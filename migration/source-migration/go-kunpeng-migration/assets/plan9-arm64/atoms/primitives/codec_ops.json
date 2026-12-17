@@ -18,6 +18,34 @@
   "guard_page_safe": true,
   "functions": [
     {
+      "name": "kp_bswap32_word",
+      "signature": "uint32_t kp_bswap32_word(uint32_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-byte-reversal"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 32},
+      "analysis_binding": {
+        "pattern": "word-byte-reversal",
+        "parameters": ["v"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_bswap64_word",
+      "signature": "uint64_t kp_bswap64_word(uint64_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-byte-reversal"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "analysis_binding": {
+        "pattern": "word-byte-reversal",
+        "parameters": ["v"],
+        "result": "result"
+      }
+    },
+    {
       "name": "kp_tbl32_neon",
       "signature": "uint8x16_t kp_tbl32_neon(uint8x16x2_t tbl, uint8x16_t idx)",
       "tier": "neon",

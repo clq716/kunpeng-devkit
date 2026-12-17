@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "forward-counted-copy",
+  "emits": "forward-counted-copy",
+  "match": {"flag": "clear-direction", "copy": "counted-copy"},
+  "where": [
+    ["eq", "$flag.df_out", "$copy.direction"],
+    ["precedes", "$flag.event", "$copy.event", "iteration"]
+  ],
+  "emit": {
+    "source": "$copy.source", "destination": "$copy.destination",
+    "width": "$copy.width", "count": "$copy.count", "event": "$copy.event"
+  }
+}

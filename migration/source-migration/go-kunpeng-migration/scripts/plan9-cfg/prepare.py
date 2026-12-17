@@ -5,6 +5,7 @@
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
 # 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
-MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
+MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "preprocess.go", "asmheader.go", "address_expr.go")
 
 
 class PreparationError(ValueError):
@@ -61,6 +62,11 @@ def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off
             path_entries.append(entry)
     sandbox_tmp = output_directory(temporary, "tmp")
     sandbox_config = output_directory(temporary, "config")
+    # Go 的后台计数进程可能在 TemporaryDirectory 清理期间重建目录。
+    # 只在本次构建的隔离配置中关闭计数，不触碰用户的配置。
+    telemetry = output_directory(output_directory(sandbox_config, "go"), "telemetry")
+    with (telemetry / "mode").open("x", encoding="ascii") as mode:
+        mode.write("off\n")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GO")}
     environment.update(
         PATH=os.pathsep.join(path_entries),
@@ -159,14 +165,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         raise PreparationError(f"Expected a regular CFG helper output: {destination}")
 
     source = Path(__file__).resolve().parent
-    if not force and destination.is_file() and os.access(destination, os.X_OK):
-        src_mtime = max((source / f).stat().st_mtime for f in MODULE_FILES if (source / f).exists())
-        if destination.stat().st_mtime >= src_mtime:
-            return {
-                "status": "available",
-                "binary": str(destination),
-                "cached": True,
-            }
+    receipt = build_dir / "inputs.sha256"
     deadline = time.monotonic() + BUILD_TIMEOUT
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=build_dir) as temporary_path:
         temporary = Path(temporary_path)
@@ -187,14 +186,8 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
                 "pass --build-go pointing at any installed Go >= 1.23 binary"
             )
 
-        for name in MODULE_FILES:
-            shutil.copyfile(source / name, temporary / name)
-        vendored = False
-        if (source / "vendor").is_dir():
-            shutil.copytree(source / "vendor", temporary / "vendor")
-            vendored = True
         go_info = json.loads(run_go(
-            launcher, ["env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH"],
+            launcher, ["env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH"],
             temporary, environment, deadline,
         ))
         if version_key(go_info["GOVERSION"]) < version_key(MIN_GO_VERSION):
@@ -202,6 +195,31 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         if (go_info["GOOS"], go_info["GOARCH"]) != (go_info["GOHOSTOS"], go_info["GOHOSTARCH"]):
             raise PreparationError("CFG helper must be built for the Go host platform")
 
+        # 内置头仅取自隔离构建所用的 Go 工具链。go_asm.h 的布局由目标包生成，不提供占位定义。
+        include = Path(go_info["GOROOT"]) / "pkg/include"
+        headers = ["package main", "func init() {"]
+        for name in ("textflag.h", "funcdata.h", "asm_amd64.h"):
+            content = (include / name).read_bytes().decode("utf-8")
+            headers.append(f'builtinHeaders["{name}"] = {json.dumps(content, ensure_ascii=False)}')
+        (temporary / "headers.go").write_text("\n".join([*headers, "}", ""]), encoding="utf-8")
+
+        # 缓存必须与当前宿主工具链、头内容和提取器来源一致。
+        inputs = sha256(json.dumps(go_info, sort_keys=True).encode())
+        inputs.update((temporary / "headers.go").read_bytes())
+        for name in MODULE_FILES:
+            inputs.update(sha256((source / name).read_bytes()).digest())
+        fingerprint = inputs.hexdigest()
+        if (not force and destination.is_file() and os.access(destination, os.X_OK)
+                and not receipt.is_symlink() and receipt.is_file() and receipt.read_bytes() == fingerprint.encode()):
+            return {"status": "available", "binary": str(destination), "cached": True,
+                    "go_version": go_info["GOVERSION"]}
+        (temporary / receipt.name).write_text(fingerprint, encoding="ascii")
+        for name in MODULE_FILES:
+            shutil.copyfile(source / name, temporary / name)
+        vendored = False
+        if (source / "vendor").is_dir():
+            shutil.copytree(source / "vendor", temporary / "vendor")
+            vendored = True
         fresh_binary = temporary / "plan9-cfg"
         run_go(
             launcher,
@@ -217,6 +235,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         if destination.is_symlink():
             raise PreparationError(f"CFG helper output must not be a symlink: {destination}")
         os.replace(fresh_binary, destination)
+        os.replace(temporary / receipt.name, receipt)
 
     return {
         "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],

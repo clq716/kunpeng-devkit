@@ -1,0 +1,36 @@
+{
+  "schema_version": 2,
+  "id": "vector-rotate64-one",
+  "emits": "vector-rotate64-one",
+  "match": {"copy": "move", "twice": "packed-add", "mix": "packed-xor", "high": "packed-shift-right"},
+  "where": [
+    ["in", "$copy.width", [128, 256, 512]],
+    ["eq", "$copy.width", "$copy.write_width"],
+    ["eq", "$twice.lhs", "$copy.result"],
+    ["eq", "$twice.rhs", "$copy.lhs"],
+    ["eq", "$twice.width", "$copy.width"],
+    ["eq", "$twice.write_width", "$copy.width"],
+    ["eq", "$twice.lane_bits", 64],
+    ["precedes", "$copy.event", "$twice.event", "block"],
+    ["eq", "$mix.rhs", "$twice.result"],
+    ["eq", "$mix.width", "$twice.width"],
+    ["eq", "$mix.write_width", "$twice.width"],
+    ["precedes", "$twice.event", "$mix.event", "block"],
+    ["eq", "$high.result", "$mix.lhs"],
+    ["eq", "$high.lhs", "$copy.lhs"],
+    ["eq", "$high.width", "$twice.width"],
+    ["eq", "$high.write_width", "$twice.width"],
+    ["eq", "$high.lane_bits", 64],
+    ["eq", "$high.constant", 63],
+    ["precedes", "$twice.event", "$high.event", "block"],
+    ["precedes", "$high.event", "$mix.event", "block"]
+  ],
+  "emit": {
+    "x": "$copy.lhs",
+    "lane_bits": "$twice.lane_bits",
+    "width": "$twice.width",
+    "result": "$mix.result",
+    "start": "$copy.event",
+    "event": "$mix.event"
+  }
+}

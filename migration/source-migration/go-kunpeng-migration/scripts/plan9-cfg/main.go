@@ -9,12 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"sourcedock.dev/petrbalvin/gasm-sdk/arch"
 	"sourcedock.dev/petrbalvin/gasm-sdk/ast"
-	"sourcedock.dev/petrbalvin/gasm-sdk/lexer"
 	"sourcedock.dev/petrbalvin/gasm-sdk/parser"
 	"sourcedock.dev/petrbalvin/gasm-sdk/token"
 )
@@ -22,6 +20,11 @@ import (
 const parserVersion = "gasm-sdk v0.38.0 (bounded source preprocessing)"
 
 type result struct {
+	InactiveDiagnostics []diagnostic `json:"inactive_diagnostics,omitempty"`
+
+	generated   map[hostScope]*generatedHeader
+	Derived     map[string]string `json:"generated_include_sha256,omitempty"`
+	Missing     map[string]bool   `json:"missing_include_paths,omitempty"`
 	Module      string            `json:"module"`
 	Revision    string            `json:"source_revision"`
 	Parser      string            `json:"parser"`
@@ -30,6 +33,8 @@ type result struct {
 	Status      string            `json:"status"`
 	Files       []string          `json:"files"`
 	FileDigests map[string]string `json:"source_sha256"`
+	Includes    map[string]string `json:"include_sha256"`
+	Builtins    map[string]string `json:"builtin_include_sha256"`
 	Functions   []function        `json:"functions"`
 	Diagnostics []diagnostic      `json:"diagnostics"`
 	Hosts       hostFacts         `json:"go_host_facts"`
@@ -37,6 +42,7 @@ type result struct {
 }
 
 type diagnostic struct {
+	Arch    string `json:"goarch,omitempty"`
 	File    string `json:"file"`
 	Line    int    `json:"line"`
 	Kind    string `json:"kind"`
@@ -44,17 +50,19 @@ type diagnostic struct {
 }
 
 type function struct {
-	ID     string    `json:"id"`
-	Name   string    `json:"name"`
-	File   string    `json:"file"`
-	Arch   string    `json:"goarch"`
-	Line   int       `json:"line"`
-	Entry  string    `json:"entry"`
-	Blocks []block   `json:"blocks"`
-	Edges  []edge    `json:"edges"`
-	Symbol asmSymbol `json:"symbol"`
-	Flags  []string  `json:"text_flags,omitempty"`
-	Frame  string    `json:"frame,omitempty"`
+	inactive   bool
+	SourceFile string    `json:"source_file,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	File       string    `json:"file"`
+	Arch       string    `json:"goarch"`
+	Line       int       `json:"line"`
+	Entry      string    `json:"entry"`
+	Blocks     []block   `json:"blocks"`
+	Edges      []edge    `json:"edges"`
+	Symbol     asmSymbol `json:"symbol"`
+	Flags      []string  `json:"text_flags,omitempty"`
+	Frame      string    `json:"frame,omitempty"`
 }
 
 type block struct {
@@ -66,13 +74,14 @@ type block struct {
 }
 
 type instruction struct {
-	Line     int          `json:"line"`
-	Op       string       `json:"op"`
-	Args     []string     `json:"args"`
-	Text     string       `json:"text"`
-	ID       string       `json:"id"`
-	Column   int          `json:"column"`
-	Operands []asmOperand `json:"operands"`
+	SourceFile string       `json:"source_file,omitempty"`
+	Line       int          `json:"line"`
+	Op         string       `json:"op"`
+	Args       []string     `json:"args"`
+	Text       string       `json:"text"`
+	ID         string       `json:"id"`
+	Column     int          `json:"column"`
+	Operands   []asmOperand `json:"operands"`
 }
 
 type edge struct {
@@ -103,7 +112,7 @@ func (p *pathFlags) Set(path string) error {
 
 // addDiagnostic 记录提取过程中的静态缺口诊断，并将整体结果状态降级为 partial。
 func (out *result) addDiagnostic(file string, line int, kind, message string) {
-	out.Diagnostics = append(out.Diagnostics, diagnostic{file, line, kind, message})
+	out.Diagnostics = append(out.Diagnostics, diagnostic{File: file, Line: line, Kind: kind, Message: message})
 	out.Status = "partial"
 }
 
@@ -261,7 +270,7 @@ func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[in
 			}
 			operands := make([]asmOperand, 0, len(node.Operands))
 			for _, v := range node.Operands {
-				operands = append(operands, operandFacts(v, goarch))
+				operands = append(operands, operandFacts(v, goarch, op))
 			}
 			b.Instructions = append(b.Instructions, instruction{
 				Line: node.Pos().Line, Column: node.Pos().Column, Op: op, Args: args, Text: repr,
@@ -364,130 +373,42 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	return f, nil
 }
 
-type replacement struct {
-	start int
-	end   int
-	text  string
-}
-
-// normalizedCondition 将简单 `#if 0/1` 或 `#if [!]defined(NAME)` 规整为 `#ifdef`/`#ifndef` 形式。
-func normalizedCondition(args []token.Token, absentName string) (string, bool) {
-	if len(args) == 1 {
-		switch args[0].Text {
-		case "0":
-			return "#ifdef " + absentName, true
-		case "1":
-			return "#ifndef " + absentName, true
-		}
-	}
-	directive := "#ifdef "
-	if len(args) > 0 && args[0].Text == "!" {
-		directive, args = "#ifndef ", args[1:]
-	}
-	if len(args) == 4 && args[0].Text == "defined" && args[1].Kind == token.LParen &&
-		args[2].Kind == token.Ident && args[3].Kind == token.RParen {
-		return directive + args[2].Text, true
-	}
-	return "", false
-}
-
-// safePreprocessor 启用预处理展开前按白名单校验所有 `#` 指令，仅放行内置 `textflag.h` 与简单条件宏。
-func safePreprocessor(src string, file string, out *result) (string, bool) {
-	tokens := lexer.Tokenize(src)
-	identifiers := map[string]bool{}
-	for _, t := range tokens {
-		if t.Kind == token.Ident {
-			identifiers[t.Text] = true
-		}
-	}
-	absentName := "__PLAN9_CFG_ABSENT__"
-	for identifiers[absentName] {
-		absentName += "_"
-	}
-	offset := len(out.Diagnostics)
-	var changes []replacement
-	checkLine := func(line []token.Token) {
-		for i, t := range line {
-			if t.Kind == token.Hash && i != 0 {
-				out.addDiagnostic(file, t.Pos.Line, "unsupported-directive",
-					"macro-produced and embedded preprocessor directives are outside the source allowlist")
-			}
-		}
-		if len(line) == 0 || line[0].Kind != token.Hash {
+// extract 在受限根目录内预处理，再由 SDK 展开宏并构建每个 TEXT 的 CFG。
+func (out *result) extract(root, file, goarch string, data []byte, active bool) {
+	report := func(line int, kind, message string) {
+		if active {
+			out.addDiagnostic(file, line, kind, message)
 			return
 		}
-		line = slices.Clone(line)
-		line = slices.DeleteFunc(line, func(t token.Token) bool { return t.Kind == token.Comment })
-		if len(line) < 2 || line[1].Kind != token.Ident {
-			out.addDiagnostic(file, line[0].Pos.Line, "unsupported-directive", "missing preprocessor directive name")
-			return
+		out.InactiveDiagnostics = append(out.InactiveDiagnostics, diagnostic{
+			Arch: goarch, File: file, Line: line, Kind: kind, Message: message,
+		})
+	}
+	defines := []string{"GOOS_linux", "GOARCH_" + goarch}
+	if goarch == "amd64" {
+		defines = append(defines, fmt.Sprintf("GOAMD64_v%d", out.Build.AMD64Level))
+	}
+	pp := preprocessor{
+		root: root, entry: file, arch: goarch, out: out,
+		defined: map[string]bool{}, bodies: map[string][]token.Token{},
+		parameterized: map[string]bool{}, repeated: map[string][]string{},
+	}
+	// cmd/asm 的 -D NAME 等价于定义 1。让 SDK 走普通宏定义，避免预定义值尾部带入 EOF。
+	for _, key := range defines {
+		pp.defined[key] = true
+		pp.emit("#define "+key+" 1", sourceLine{file, 1})
+	}
+	if err := pp.file(file, string(data), false); err != nil {
+		kind := "unsupported-directive"
+		if pp.includeError {
+			kind = "unsupported-include"
 		}
-		first := line[0]
-		switch line[1].Text {
-		case "include":
-			if len(line) == 3 && line[2].Kind == token.String {
-				if header, err := strconv.Unquote(line[2].Text); err == nil && header == "textflag.h" {
-					return
-				}
-			}
-			out.addDiagnostic(file, first.Pos.Line, "unsupported-include",
-				"only the built-in #include \"textflag.h\" is accepted")
-		case "define", "undef", "ifdef", "ifndef":
-			decl := line[1].Text
-			if len(line) >= 3 && line[2].Kind == token.Ident && (decl == "define" || len(line) == 3) {
-				return
-			}
-			out.addDiagnostic(file, first.Pos.Line, "unsupported-directive", "malformed #"+decl)
-		case "else", "endif":
-			if len(line) != 2 {
-				out.addDiagnostic(file, first.Pos.Line, "unsupported-directive", "unexpected words after #"+line[1].Text)
-			}
-		case "if":
-			last := line[len(line)-1]
-			if rewritten, ok := normalizedCondition(line[2:], absentName); ok && first.Pos.Line == last.End.Line {
-				changes = append(changes, replacement{first.Pos.Offset, last.End.Offset, rewritten})
-				return
-			}
-			out.addDiagnostic(file, first.Pos.Line, "unsupported-directive",
-				"#if requires a same-line literal 0/1 or [!]defined(NAME)")
-		default:
-			out.addDiagnostic(file, first.Pos.Line, "unsupported-directive", "unsupported #"+line[1].Text)
-		}
-	}
-	start := 0
-	for i, t := range tokens {
-		if t.Kind == token.Newline || t.Kind == token.EOF {
-			checkLine(tokens[start:i])
-			start = i + 1
-		}
-	}
-	if len(out.Diagnostics) != offset {
-		return "", false
-	}
-
-	var rewritten strings.Builder
-	start = 0
-	for _, change := range changes {
-		rewritten.WriteString(src[start:change.start])
-		rewritten.WriteString(change.text)
-		start = change.end
-	}
-	rewritten.WriteString(src[start:])
-	return rewritten.String(), true
-}
-
-// extract 对单个汇编文件内容做白名单预处理、AST 解析并逐函数构建 CFG。
-func (out *result) extract(file, goarch string, data []byte) {
-	source, ok := safePreprocessor(string(data), file, out)
-	if !ok {
+		report(pp.line, kind, err.Error())
 		return
 	}
-	defines := map[string]string{"GOOS_linux": "", "GOARCH_" + goarch: ""}
-	if goarch == "amd64" {
-		defines[fmt.Sprintf("GOAMD64_v%d", out.Build.AMD64Level)] = ""
-	}
+	source := pp.source.String()
 	tree, errors := parser.ParseWithOptions(file, source, parser.Options{
-		Expand: true, Predefines: defines,
+		Expand: true,
 	})
 	badLines := []int{}
 	for _, err := range errors {
@@ -495,7 +416,12 @@ func (out *result) extract(file, goarch string, data []byte) {
 		if diagnostic, ok := err.(parser.Error); ok {
 			line = diagnostic.Pos.Line
 		}
-		out.addDiagnostic(file, line, "parse-error", err.Error())
+		at := pp.location(line)
+		msg := err.Error()
+		if diagnostic, ok := err.(parser.Error); ok {
+			msg = fmt.Sprintf("%s:%d:%d: %s", at.file, at.line, diagnostic.Pos.Column, diagnostic.Msg)
+		}
+		report(at.line, "parse-error", msg)
 		badLines = append(badLines, line)
 	}
 	// 无宏定义且仅含内置头文件时，单个 TEXT 内指令报错不影响其他 TEXT 独立提取。
@@ -503,11 +429,8 @@ func (out *result) extract(file, goarch string, data []byte) {
 		if slices.Contains(badLines, 0) || tree == nil {
 			return
 		}
-		for _, line := range strings.Split(source, "\n") {
-			v := strings.TrimSpace(line)
-			if strings.HasPrefix(v, "#") && v != `#include "textflag.h"` {
-				return
-			}
+		if pp.userMacros {
+			return
 		}
 		for _, n := range badLines {
 			if n <= 0 || len(tree.Decls) == 0 || n < tree.Decls[0].Pos().Line {
@@ -516,7 +439,7 @@ func (out *result) extract(file, goarch string, data []byte) {
 		}
 	}
 	if len(tree.Orphans) != 0 {
-		out.addDiagnostic(file, tree.Orphans[0].Pos().Line, "orphan-statement",
+		report(pp.location(tree.Orphans[0].Pos().Line).line, "orphan-statement",
 			fmt.Sprintf("%d assembly statements occur outside any TEXT", len(tree.Orphans)))
 	}
 	seen := map[string]bool{}
@@ -536,20 +459,22 @@ func (out *result) extract(file, goarch string, data []byte) {
 			}
 		}
 		f, err := buildCFG(file, goarch, text)
+		pp.restore(&f)
 		if err != nil {
-			out.addDiagnostic(file, f.Line, "function-error", err.Error())
+			report(f.Line, "function-error", err.Error())
 			continue
 		}
 		if seen[f.ID] {
-			out.addDiagnostic(file, f.Line, "function-error", "duplicate TEXT "+f.Name)
+			report(f.Line, "function-error", "duplicate TEXT "+f.Name)
 			continue
 		}
 		seen[f.ID] = true
 		for _, edge := range f.Edges {
-			if edge.UnresolvedReason != "" {
+			if active && edge.UnresolvedReason != "" {
 				out.Status = "partial"
 			}
 		}
+		f.inactive = !active
 		out.Functions = append(out.Functions, f)
 	}
 }
@@ -646,7 +571,12 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 			continue
 		}
 		out.FileDigests[file] = digest
-		out.extract(file, goarch, data)
+		active, err := out.Build.matchAssembly(path, goarch, data)
+		if err != nil {
+			out.addDiagnostic(file, 0, "build-constraint", err.Error())
+			continue
+		}
+		out.extract(root, file, goarch, data, active)
 	}
 }
 
@@ -687,6 +617,9 @@ func run() error {
 	}
 	out := result{
 		Build: opts, Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",
+		Includes: map[string]string{}, Builtins: map[string]string{},
+		generated: map[hostScope]*generatedHeader{}, Derived: map[string]string{}, Missing: map[string]bool{},
+		Hosts: hostFacts{Files: map[string]string{}},
 		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
 	}
 	files := map[string]bool{}

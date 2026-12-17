@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "id": "vector-xor-byte-shuffle",
+  "emits": "vector-xor-byte-shuffle",
+  "match": {"mix": "packed-xor", "shuffle": "byte-shuffle"},
+  "where": [
+    ["in", "$mix.width", [128, 256, 512]],
+    ["eq", "$mix.width", "$mix.write_width"],
+    ["ne", "$mix.lhs", "$mix.rhs"],
+    ["eq", "$shuffle.lhs", "$mix.result"],
+    ["eq", "$shuffle.width", "$mix.width"],
+    ["eq", "$shuffle.write_width", "$mix.width"],
+    ["eq", "$shuffle.lane_bits", 8],
+    ["ne", "$shuffle.rhs", "$mix.result"],
+    ["precedes", "$mix.event", "$shuffle.event", "block"]
+  ],
+  "emit": {
+    "a": "$mix.lhs",
+    "b": "$mix.rhs",
+    "index": "$shuffle.rhs",
+    "width": "$shuffle.width",
+    "lane_bits": "$shuffle.lane_bits",
+    "result": "$shuffle.result",
+    "start": "$mix.event",
+    "event": "$shuffle.event"
+  }
+}

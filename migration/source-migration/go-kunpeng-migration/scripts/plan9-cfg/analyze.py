@@ -48,27 +48,17 @@ def _extract(args):
 
 def _read_cpg(args):
     graph = json.loads(args.cpg.read_text(encoding="utf-8"))
-    if graph.get("schema_version") != 1 or not all(
-        isinstance(graph.get(key), list) for key in ("functions", "go_hosts", "edges")
-    ):
-        raise ValueError("expected a plan9-cfg cpg.json with typed instructions")
     project = args.project_root
     if project:
+        run.verify_headers(project, graph)
         for field in ("source_sha256", "go_source_sha256"):
             paths = {("source", name): project / name for name in graph[field]}
             if any(".." in path.parts for path in paths.values()) or run.digest_inputs(paths) != graph[field]:
                 raise ValueError(f"{field} changed; extract the CPG again")
-    # 历史图缺少操作数角色。按当前指令表从原有带类型 AST 重新建边，不能套用旧到达定义。
-    hosts = {
-        "functions": graph["go_hosts"], "source_sha256": graph["go_source_sha256"],
-        "diagnostics": graph.get("host_diagnostics", []),
-        "inactive_assembly": [fn["id"] for fn in graph["functions"] if fn.get("build_active") is False],
-        "package_function_value_uses": graph.get("package_function_value_uses", []),
-    }
-    graph.pop("edges")
-    graph.pop("nodes", None)
-    graph["go_host_facts"] = hosts
-    return cpg.build_cpg(graph)
+    current = cpg.graph_for_analysis(graph, consume=True)
+    if current is None:
+        raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
+    return current
 
 
 def analyze(args):
@@ -91,7 +81,13 @@ def analyze(args):
     graph = _read_cpg(args) if args.cpg else _extract(args)
     active = [fn for fn in graph["functions"] if fn["goarch"] == "amd64" and fn["build_active"]]
     if not active:
-        raise ValueError(f"no active amd64 function; check tags and inputs: {graph.get('diagnostics', [])[:4]}")
+        diagnostics = graph.get("diagnostics", []) + graph.get("host_diagnostics", [])
+        raise brief.QueryError(
+            "unsupported" if diagnostics else "no-active",
+            f"no active amd64 function; check tags and inputs: {diagnostics[:4]}",
+            diagnostics=diagnostics, inactive_diagnostics=graph.get("inactive_diagnostics", []),
+            next="check build constraints and extraction diagnostics",
+        )
     if args.function:
         selected = brief._resolve_function({"functions": active}, args.function)
         graph["functions"] = [selected]

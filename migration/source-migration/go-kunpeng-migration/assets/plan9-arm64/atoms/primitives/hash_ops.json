@@ -10,7 +10,8 @@
   ],
   "tiers": [
     "scalar",
-    "hw_crc32"
+    "hw_crc32",
+    "hw_crc32_3way"
   ],
   "guard_page_safe": true,
   "functions": [
@@ -19,6 +20,7 @@
       "recognition_fields": ["hash"],
       "analysis_binding": {
         "pattern": "multiply-shift32",
+        "site_parameters": {"prime": "multiplier", "shift": "shifts"},
         "parameters": ["v", "prime", "shift"],
         "result": "result"
       },
@@ -30,6 +32,7 @@
       ],
       "requires": {
         "hash": "multiply",
+        "multiplier": {"min": -2147483648, "max": 4294967295},
         "key_bits": 32,
         "shifts": {"min": 1, "max": 31}
       }
@@ -44,24 +47,70 @@
       "name": "kp_rotl32_scalar",
       "signature": "uint32_t kp_rotl32_scalar(uint32_t v, uint32_t r)",
       "tier": "generic",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": ["word-rotate-left"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 32, "r": {"min": 1, "max": 31}},
+      "analysis_binding": {
+        "pattern": "word-rotate-left",
+        "parameters": ["v", "r"],
+        "result": "result"
+      }
     },
     {
       "name": "kp_rotr32_scalar",
       "signature": "uint32_t kp_rotr32_scalar(uint32_t v, uint32_t r)",
       "tier": "generic",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": ["word-rotate-right"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 32, "r": {"min": 1, "max": 31}},
+      "analysis_binding": {
+        "pattern": "word-rotate-right",
+        "parameters": ["v", "r"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_rotl64_scalar",
+      "signature": "uint64_t kp_rotl64_scalar(uint64_t v, uint32_t r)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-rotate-left"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64, "r": {"min": 1, "max": 63}},
+      "analysis_binding": {
+        "pattern": "word-rotate-left",
+        "parameters": ["v", "r"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_rotr64_scalar",
+      "signature": "uint64_t kp_rotr64_scalar(uint64_t v, uint32_t r)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-rotate-right"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64, "r": {"min": 1, "max": 63}},
+      "analysis_binding": {
+        "pattern": "word-rotate-right",
+        "parameters": ["v", "r"],
+        "result": "result"
+      }
     },
     {
       "name": "kp_hash4_crc32c",
       "recognition_fields": ["hash"],
       "analysis_binding": {
         "pattern": "masked-crc32c",
+        "site_parameters": {"mask": "masks"},
+        "input_load_bits": {"v": 32},
         "parameters": ["v", "mask"],
         "result": "result"
       },
       "signature": "uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask)",
-      "tier": "generic",
+      "tier": "hw_crc32",
       "guard_page_safe": true,
       "operations": [
         "hash-table-index"
@@ -96,7 +145,7 @@
     {
       "name": "kp_crc32c_3way_hw",
       "signature": "uint32_t kp_crc32c_3way_hw(uint32_t crc, const uint8_t *p, int64_t n)",
-      "tier": "hw_crc32",
+      "tier": "hw_crc32_3way",
       "guard_page_safe": true,
       "operations": [
         "crc32c-update"

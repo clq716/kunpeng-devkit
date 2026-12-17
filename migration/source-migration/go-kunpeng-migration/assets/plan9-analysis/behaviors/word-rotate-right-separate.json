@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "word-rotate-right-separate",
+  "emits": "word-rotate-right",
+  "match": {"rotate": "rorx"},
+  "where": [
+    ["in", "$rotate.width", [32, 64]],
+    ["eq", "$rotate.width", "$rotate.write_width"],
+    ["gt", "$rotate.constant", 0],
+    ["lt", "$rotate.constant", "$rotate.width"]
+  ],
+  "emit": {
+    "v": "$rotate.src2",
+    "r": "$rotate.constant",
+    "width": "$rotate.width",
+    "result": "$rotate.result",
+    "event": "$rotate.event"
+  }
+}

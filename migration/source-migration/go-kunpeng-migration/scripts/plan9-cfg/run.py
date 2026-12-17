@@ -84,6 +84,29 @@ def digest_inputs(selected):
     return checksums
 
 
+def verify_headers(project, graph):
+    """核对提取期间实际使用的项目内头文件和汇编模板，拒绝越界或符号链接。"""
+    names = graph.get("include_sha256", {})
+    if not isinstance(names, dict):
+        raise ValueError("invalid include_sha256")
+    absent = graph.get("missing_include_paths", {})
+    if not isinstance(absent, dict):
+        raise ValueError("invalid missing_include_paths")
+    paths = {}
+    for name in sorted(names.keys() | absent.keys()):
+        path = Path(name)
+        if path.is_absolute() or ".." in path.parts or path.suffix not in (".h", ".s") or str(path) != name:
+            raise ValueError(f"invalid include path: {name}")
+        if name in absent:
+            reject_symlinks(project / path)
+            if (project / path).exists():
+                raise ValueError(f"include resolution changed for {name}; extract the CPG again")
+        if name in names:
+            paths[("include", name)] = project / path
+    if digest_inputs(paths) != names:
+        raise ValueError("include_sha256 changed; extract the CPG again")
+
+
 def validate_result(graph, selected, checksums):
     """核对 Go 提取器输出与选中文件集合、哈希摘要、诊断项及完整度状态的一致性。"""
     status = graph.get("status")
@@ -106,12 +129,17 @@ def validate_result(graph, selected, checksums):
         raise ValueError("extractor diagnostic refers to a file outside its selection")
     if not (set(checksums) - set(digests)) <= diagnostic_files:
         raise ValueError("extractor omitted a selected input without a diagnostic")
+    for entry in items(graph, "inactive_diagnostics"):
+        if (entry.get("goarch"), entry.get("file")) not in selected or entry.get("file") not in digests:
+            raise ValueError("inactive diagnostic does not refer to a hashed selected input")
+    inactive = set(items(graph.get("go_host_facts", {}), "inactive_assembly"))
     unresolved_count = 0
     for function in items(graph, "functions"):
         filename = function.get("file")
         if (function.get("goarch"), filename) not in selected or filename not in digests:
             raise ValueError("extracted function could not be traced to a selected source and architecture")
-        unresolved_count += sum(unresolved(edge) for edge in items(function, "edges"))
+        if function.get("id") not in inactive:
+            unresolved_count += sum(unresolved(edge) for edge in items(function, "edges"))
     if status == "complete" and (set(digests) != set(checksums) or diagnostics or unresolved_count):
         raise ValueError("complete output must account for all inputs and have no extraction gaps")
     if status == "partial" and not (diagnostics or unresolved_count):
@@ -240,7 +268,10 @@ def run(args, *, graph_only=False):
     for arch, name in sorted(selected):
         command.extend(("-" + arch, name))
 
-    process = subprocess.run(command, capture_output=True, check=False, timeout=600)
+    # 与 prepare.py 的离线工具链默认选项一致，防止调用进程的 GOEXPERIMENT、GOARCH 等改变文件选择。
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GO")}
+    environment.update(GOOS="linux", GOARCH="amd64" if args.amd64 else "arm64")
+    process = subprocess.run(command, capture_output=True, check=False, timeout=600, env=environment)
     if process.returncode:
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
@@ -252,6 +283,7 @@ def run(args, *, graph_only=False):
         cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     cpg = build_cpg(graph)
     cpg["source_root"] = str(project)
+    verify_headers(project, cpg)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
         raise ValueError("a Go host source changed during extraction")

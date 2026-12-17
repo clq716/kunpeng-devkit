@@ -30,17 +30,17 @@
 2. `cpg.py` 计算可达性、活跃集、到达定义、控制依赖和自然循环。`plan9_flow.py` 索引图边。`may_alias` 不能证明同址。
 3. `static_ir.py` 从 CPG 提取逐条语义。操作 ID 如 `b003/i2`，定义值如 `b003/i2:AX`。合流保留全部到达定义。读改写拆成同源事件，加载的值与运算结果分开。
 4. `plan9_query.py` 编译带类型的查询。`plan9_patterns.py` 按索引连接。`plan9_provenance.py` 验证值流与合流来源。`plan9_relations.py` 检查控制路径和访存范围。各函数独立计费和缓存。
-5. `analysis_report.py` 把模式证据关联到站点。`brief.py` 将这些事实交给三库。明细先暂存，索引最后发布，重跑以最新索引为准。
+5. 普通摘要和明细共用 `analysis_report.py`。重放 CPG 时从 AST 重建依赖。`asset_registry.py` 用站点和 `binding_facts` 复算绑定。明细先暂存，最后发布索引。
 
 例如指针加上内存中的偏移时，目标旧值仍是指针来源。经结构体字段取指针后写入则标记 `origin.indirect`。裸 SP 只有在可追到入口且访问完全落在已知局部帧内时才计入栈内读写。
 
 ## 扩展行为和算子
 
-行为和组合规则采用 [v2 查询格式](AMD64语义关系与资产.md)。旧的 `components/relations/outputs` 已退役。指令、算子和报告保持各自的版本。
+扩展规则见 [v2 查询格式](AMD64语义关系与资产.md)和[资产维护](AMD64静态分析资产维护.md)。
 
 - 在 L2 提取操作及访存事件的角色，在 L3 声明值依赖、控制条件、合流约束和输出。位宽或寄存器变体可共享同一个输出类型。
 - 已有区域站点由 `applicability.requires_patterns` 限定模式。多条必要模式须在同一站点命中。对新行为，在 `requires_operations` 和 `requires_patterns` 同时声明输出类型，即可从 `pattern_sites` 直接核对绑定字段。示例见 `hash-index-update.json`。
-- 原语用 `analysis_binding` 声明模式、参数和结果，仍须满足 `requires`。当 `operations` 包含同名模式时，可以直接消费其站点。参见 `hash_ops.json` 中使用区域站点的绑定。
+- 原语用 `analysis_binding` 声明模式、参数和结果，须满足 `requires`。可用 `site_parameters` 核对参数与站点属性。`operations` 含同名模式时可直接使用其站点。
 
 ## 交付文件
 
@@ -63,7 +63,9 @@
 
 `complete` 表示没有记录到分析缺口。只有选中的 `full` 内核才覆盖整函数。局部绑定仍须检查边界、别名和副作用，计划校验与差分要求不变。
 
-16 位表与要求至少 32 位表项的骨架不兼容。可单独绑定已证明的哈希计算，保留表读写。若中间值或标志位另有用途，记录 `pending_bindings` 并保留原计算。
+`partial` 只表示局部兼容。仅有实际 `bindings` 的原语进入 `bindable`。无绑定的局部候选列入 `manual_candidates`。中间值或标志位另有用途、多个替换争用同一指令时，记录 `pending_bindings`，保留整组计算。
+
+16 位表与要求至少 32 位表项的骨架不兼容。可单独绑定已证明的哈希计算，保留表读写。
 
 首差和汉明距离仍缺完整的边界与返回语义证明，当前只报告线索或局部行为。64 位乘移也不能直接绑定 32 位乘法原语，`kp_hash6_mul` 还要求乘法前左移 16 位。
 

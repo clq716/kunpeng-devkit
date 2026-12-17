@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "multiply-shift32-separate",
+  "emits": "multiply-shift32",
+  "match": {"product": "mul", "shift": "shr"},
+  "where": [
+    ["eq", "$product.width", 32],
+    ["eq", "$product.write_width", 32],
+    ["ge", "$product.constant", -2147483648],
+    ["le", "$product.constant", 4294967295],
+    ["eq", "$shift.width", 32],
+    ["eq", "$shift.write_width", 32],
+    ["ge", "$shift.constant", 1],
+    ["le", "$shift.constant", 31],
+    ["eq", "$product.result", "$shift.old"],
+    ["precedes", "$product.event", "$shift.event", "iteration"]
+  ],
+  "emit": {
+    "v": "$product.src2",
+    "prime": "$product.constant",
+    "shift": "$shift.constant",
+    "result": "$shift.result",
+    "event": "$shift.event"
+  }
+}

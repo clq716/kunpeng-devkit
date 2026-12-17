@@ -55,6 +55,9 @@
       {
         "combine": "add",
         "returned": true,
+        "iteration_domain": "entire-slice",
+        "initial_value": 0,
+        "result_flow": "direct",
         "element_bits": 64
       }
     ],

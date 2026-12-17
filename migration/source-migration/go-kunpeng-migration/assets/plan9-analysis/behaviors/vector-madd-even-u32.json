@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "vector-madd-even-u32",
+  "emits": "vector-madd-even-u32",
+  "match": {"product": "packed-mul-udq", "sum": "packed-add"},
+  "where": [
+    ["in", "$product.width", [128, 256, 512]],
+    ["eq", "$product.width", "$product.write_width"],
+    ["eq", "$product.lane_bits", 64],
+    ["eq", "$sum.rhs", "$product.result"],
+    ["eq", "$sum.width", "$product.width"],
+    ["eq", "$sum.write_width", "$product.width"],
+    ["eq", "$sum.lane_bits", 64],
+    ["ne", "$sum.lhs", "$product.result"],
+    ["precedes", "$product.event", "$sum.event", "block"]
+  ],
+  "emit": {
+    "a": "$product.lhs",
+    "b": "$product.rhs",
+    "acc": "$sum.lhs",
+    "lane_bits": "$sum.lane_bits",
+    "width": "$sum.width",
+    "result": "$sum.result",
+    "event": "$sum.event"
+  }
+}

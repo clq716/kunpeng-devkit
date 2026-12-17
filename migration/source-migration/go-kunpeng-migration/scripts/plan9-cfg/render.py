@@ -329,6 +329,8 @@ def render(data, block_limit=DEFAULT_BLOCKS_PER_DIAGRAM):
         f"{code(data.get('goos', '未知系统'))}/{code(data.get('goarch'))}。",
         f"- 静态提取状态 {'完整' if status == 'complete' else '部分'}。输入文件 {len(files)} 个，诊断 {len(diagnostics)} 项。",
     ]
+    if excluded := items(data, "inactive_diagnostics"):
+        lines.append(f"- 未生效输入另有 {len(excluded)} 项诊断，详见 CFG JSON 的 inactive_diagnostics，不影响当前构建的提取状态。")
     if functions:
         lines.extend((
             f"- 已提取 {len(functions)} 个函数，{block_count} 个基本块，{len(all_edges)} 条边记录，"

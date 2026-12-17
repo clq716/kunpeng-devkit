@@ -23,6 +23,13 @@
     "packed-add": "add", "packed-sub": "sub", "packed-xor": "xor", "packed-or": "or", "packed-and": "and"
   },
   "hash_index_ops": {"copy": "copy", "and": "mask", "shr": "shift"},
+  "ascending_index_guards": {
+    "JGE": ["fallthrough", 0], "JCC": ["fallthrough", 0], "JAE": ["fallthrough", 0],
+    "JLT": ["taken", 0], "JL": ["taken", 0], "JCS": ["taken", 0], "JB": ["taken", 0],
+    "JLE": ["fallthrough", 1], "JLS": ["fallthrough", 1],
+    "JGT": ["taken", 1], "JG": ["taken", 1], "JHI": ["taken", 1],
+    "JEQ": ["fallthrough", 0], "JNE": ["taken", 0]
+  },
   "byte_search_edges": {"JEQ": "taken", "JE": "taken", "JZ": "taken", "JNE": "fallthrough", "JNZ": "fallthrough"},
   "scalar_types": ["uint8", "uint16", "uint32", "int8", "int16", "int32", "byte"]
 }

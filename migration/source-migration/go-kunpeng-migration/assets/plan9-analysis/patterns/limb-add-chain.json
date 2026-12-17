@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "limb-add-chain",
+  "emits": "limb-add-chain",
+  "match": {"head": "limb-add-pair", "tail": "limb-carry-pair"},
+  "where": [
+    ["eq", "$head.event", "$tail.start"],
+    ["eq", "$head.flag_link", "$tail.flag_in"],
+    ["eq", "$head.flag_out", "$tail.flag_link"],
+    ["eq", "$head.width", "$tail.width"],
+    ["ne", "$tail.hi_lhs", "$head.lo_result"],
+    ["ne", "$tail.hi_rhs", "$head.lo_result"]
+  ],
+  "emit": {
+    "lo_result": "$head.lo_result",
+    "mid_result": "$head.hi_result",
+    "hi_result": "$tail.hi_result",
+    "flag_out": "$tail.flag_out",
+    "width": "$head.width",
+    "start": "$head.start",
+    "event": "$tail.event"
+  }
+}

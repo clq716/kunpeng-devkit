@@ -24,8 +24,10 @@ except ImportError:
     sniff_asm_upstream_c = None
 
 from asset_registry import collect_magic_constants, fn_info_from_brief_row, load_registry, match_function  # noqa: E402
+from cpg import graph_for_analysis  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
+from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
 
 
 class _Signal:
@@ -64,19 +66,30 @@ TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|a
 SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
 
 
-def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
-    """根据指令助记符与寄存器操作数识别单条汇编指令涉及的 x86 ISA 标签集合。"""
-    tags: Set[str] = set()
+def classify_instruction_isa(op: str, args: List[str], encoding: Optional[str] = None) -> Set[str]:
+    """优先使用编码证据。缺少证据时按寄存器和指令族给出粗粒度 ISA 标签。"""
     op_u = op.upper()
+    tags = {tag for tag, rule in ISA_OP_RULES if rule.match(op_u)}
     arg_blob = " ".join(args)
-    if re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
+    if encoding == "evex" or re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
+        # V 前缀的通用提示不能把同一条 EVEX 同时算成 AVX2。
+        tags.discard("AVX2")
         tags.add("AVX512")
-    elif re.search(r"\bY\d+\b", arg_blob):
+    elif encoding == "vex" or re.search(r"\bY\d+\b", arg_blob):
         tags.add("AVX2")
-    for tag, rule in ISA_OP_RULES:
-        if rule.match(op_u):
-            tags.add(tag)
     return tags
+
+
+def _instruction_signals(ins):
+    """只将已建模的零掩码后缀归入基础指令族；替换适用性仍由站点证据判定。"""
+    op = ins.get("op", "").upper()
+    lane = ins.get("lane_effect") or {}
+    if op.endswith(".Z") and not ins.get("gaps") and (lane.get("mask") or {}).get("inactive") == "zero":
+        op = op[:-2]
+    args = ins.get("args", [])
+    if ins.get("operands"):
+        args = [a.get("register") or a.get("index") or "" for a in ins["operands"]]
+    return op, classify_instruction_isa(op, args, lane.get("encoding"))
 
 
 def extract_amd64_signals(
@@ -93,10 +106,7 @@ def extract_amd64_signals(
         in_loop = b.get("id") in loop_block_ids
         for ins in b.get("instructions", []):
             total_insns += 1
-            op = ins.get("op", "")
-            args = ins.get("args", [])
-            op_u = op.upper()
-            ins_tags = classify_instruction_isa(op, args)
+            op_u, ins_tags = _instruction_signals(ins)
             if ins_tags & {"SSE", "AVX2", "AVX512", "AES_CRYPTO"}:
                 vec_insns += 1
             matched_idiom = False
@@ -153,16 +163,11 @@ def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dic
     """从指令操作数与立即数字面量中匹配资产库已知算法魔数（如 CRC/SHA/xxHash 常量）。"""
     found: Dict[int, str] = {}
     for ins in instructions:
-        for operand in ins.get("operands", []):
-            val = operand.get("value")
-            if isinstance(val, int) and not isinstance(val, bool):
+        operands = ins.get("operands")
+        values = map(integer_immediate, operands) if operands else map(literal_immediate, ins.get("args", []))
+        for val in values:
+            if val is not None:
                 _record_magic_value(val, magic_table, found)
-        for a in ins.get("args", []):
-            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|0[0-7]*|[1-9]\d*))$", str(a).strip())
-            if m:
-                # Go 汇编里前导 0 表示八进制，Python int(..., 0) 会拒绝，需显式按 8 进制解析。
-                v = int(m.group(1), 8) if re.fullmatch(r"-?0[0-7]+", m.group(1)) else int(m.group(1), 0)
-                _record_magic_value(v, magic_table, found)
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
 
 
@@ -229,11 +234,10 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
     cross_block_vecs: Set[str] = set()
 
     for ins in insns:
-        op = ins.get("op", "")
-        args = ins.get("args", [])
+        op, ins_tags = _instruction_signals(ins)
         if op:
-            opcodes.add(op.upper())
-        isa_tags.update(classify_instruction_isa(op, args))
+            opcodes.add(op)
+        isa_tags.update(ins_tags)
         if ins.get("gc_pointer_writes"):
             gc_writes.append({"line": ins.get("line"), "op": op, "fields": ins["gc_pointer_writes"]})
         for mem in ins.get("memory", []):
@@ -646,7 +650,7 @@ def _build_single_brief(
             "state_writes": sinks["state_writes"],
             "state_write_count": len(sinks["state_writes"]),
             "state_write_params": state_params,
-            "unattributed_state_writes": sum(1 for item in sinks["state_writes"] if item["through_param"] is None),
+            "unattributed_state_writes": sum(1 for item in sinks["state_writes"] if not plan9_regions.has_write_origin(item)),
             "stack_write_count": len(sinks.get("stack_writes") or []),
             "indexed_access_count": len(sinks["indexed_accesses"]),
         },
@@ -656,8 +660,15 @@ def _build_single_brief(
             "gap_count": len(gaps) + sum(len(region["gaps"]) for region in analysis["regions"]),
         },
     }
+    if fn.get("source_file"):
+        row["source_file"] = fn["source_file"]
     if report is not None:
         detail = report.analyze(fn, host, row, flow, registry)
+    else:
+        # 旧接口接受只有指纹的输入。可显示线索，但缺边或缺 AST 时不能绑定。
+        row["observable"]["analysis_gap_count"] = 1
+        for site in facts:
+            site["certainty"] = "unknown"
     match_res, tiers, strategy = _match_and_strategize(fn_info_from_brief_row(row), registry)
     row.update({
         "suggested_routes": match_res["suggested_routes"],
@@ -674,6 +685,8 @@ def _build_single_brief(
         "candidates": match_res["candidates"],
         "selected_kernel": match_res["selected_kernel"],
         "bindable": match_res["bindable"],
+        "manual_candidates": match_res["manual_candidates"],
+        "binding_conflicts": match_res["binding_conflicts"],
         "matched_skeletons": match_res["matched_skeletons"],
         "matched_playbooks": match_res["matched_playbooks"],
         "matched_backlog": match_res["matched_backlog"],
@@ -685,7 +698,7 @@ def _build_single_brief(
         "c_seed_route": match_res["c_seed_route"],
         "c_seed_reason": match_res["c_seed_reason"],
     })
-    if report is not None:
+    if report is not None and report.path is not None:
         report.write(fn, host, row, registry, detail, sinks)
     return row
 
@@ -703,8 +716,14 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None) -> Dict[str, Any]:
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False) -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
+    if report is None:
+        current = graph_for_analysis(cpg, consume=consume)
+        if current is not None:
+            from analysis_report import Report
+            cpg = current
+            report = Report(None, cpg)
     registry = load_registry()
     magic_table = collect_magic_constants(registry)
     hosts: List[Dict[str, Any]] = cpg.get("go_hosts", [])
@@ -713,7 +732,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
         for fid in host.get("assembly", []):
             host_by_fn[fid] = host
     package_value_uses = cpg.get("package_function_value_uses") or []
-    # 冻结或手工构造的 CPG 可能不带图边，此时只做名称与签名层面的判断，不产出数据流事实。
+    # 仅有指纹、没有图边的输入仍可生成摘要。
     flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
     references: Dict[str, Dict[str, Any]] = {}
     sniff_cache: Dict[str, Dict[str, Any]] = {}
@@ -923,6 +942,12 @@ def render_markdown(doc: Dict[str, Any]) -> str:
                 f"- **FAST PATH (Operator Kernel)**: `{b.get('matched_standard_kernel', '')}` | tiers=`{', '.join(b['recommended_tiers'])}` "
                 f"({srcs}) — signature, effects, exits and declared semantic conditions verified; compile via `c2plan9.py`, still run the differential"
             )
+        if b.get("bindable"):
+            lines.append("- **Proven bindings** " + ", ".join(f"`{key}`" for key in b["bindable"]))
+        if b.get("manual_candidates"):
+            lines.append("- **Partial matches needing evidence** " + ", ".join(
+                f"`{key}`" for key in b["manual_candidates"]
+            ))
         lines.append(f"- **Candidates** ({len(b['candidates'])}):")
         lines.extend(_describe_candidate(candidate) for candidate in _display_candidates(b["candidates"]))
         sp = b.get("simd_profile") or {}
@@ -1118,14 +1143,17 @@ def main() -> int:
     if args.region:
         ap.error("--region requires --function")
     project = args.project_root.resolve() if args.project_root else None
-    if args.analysis_dir:
-        from analysis_report import export
-        try:
-            doc, _ = export(cpg, project, args.analysis_dir, build_briefs)
-        except (ValueError, KeyError, OSError, TypeError) as exc:
-            ap.exit(1, f"{ap.prog}: {exc}\n")
-    else:
-        doc = build_briefs(cpg, project)
+    try:
+        if args.analysis_dir:
+            from analysis_report import export
+            current = graph_for_analysis(cpg, consume=True)
+            if current is None:
+                raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
+            doc, _ = export(current, project, args.analysis_dir, build_briefs)
+        else:
+            doc = build_briefs(cpg, project, consume=True)
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        ap.exit(1, f"{ap.prog}: {exc}\n")
 
     json_text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     if args.output_json:

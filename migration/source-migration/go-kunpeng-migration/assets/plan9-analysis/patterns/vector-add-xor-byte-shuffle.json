@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "vector-add-xor-byte-shuffle",
+  "emits": "vector-add-xor-byte-shuffle",
+  "match": {"add": "packed-add", "lookup": "vector-xor-byte-shuffle"},
+  "where": [
+    ["eq", "$add.width", "$add.write_width"],
+    ["in", "$add.lane_bits", [8, 16, 32, 64]],
+    ["eq", "$add.result", "$lookup.b"],
+    ["eq", "$add.width", "$lookup.width"],
+    ["precedes", "$add.event", "$lookup.start", "block"]
+  ],
+  "emit": {
+    "a": "$add.lhs",
+    "b": "$add.rhs",
+    "c": "$lookup.a",
+    "index": "$lookup.index",
+    "lane_bits": "$add.lane_bits",
+    "width": "$lookup.width",
+    "result": "$lookup.result",
+    "event": "$lookup.event"
+  }
+}

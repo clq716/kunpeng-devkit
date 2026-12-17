@@ -9,8 +9,10 @@ from pathlib import Path
 from plan9_isa import OPERATIONS
 
 FIELDS = {
-    **dict.fromkeys("src old result base index loaded store".split(), "value"),
-    **dict.fromkeys("constant src_constant old_constant constant_result width write_width scale offset".split(), "number"),
+    **dict.fromkeys("src old result base index loaded store lhs rhs src2 src3 cf_in cf_out of_in of_out df_out".split(), "value"),
+    **dict.fromkeys("source destination count direction multiplicand product_lo product_hi".split(), "value"),
+    "prefix_event": "event",
+    **dict.fromkeys("constant src_constant old_constant constant_result width write_width lane_bits scale offset".split(), "number"),
     "memory": "memory", "event": "event",
 }
 _ACCESS = {k: FIELDS[k] for k in "event memory base index offset scale width loaded store result".split()}
@@ -114,6 +116,13 @@ def _compile(doc, level, schemas):
         return (alias, key), typ
 
     for op, *args in doc["where"]:
+        if op == "sum_eq":
+            if len(args) != 3:
+                raise ValueError("sum_eq requires three number fields")
+            fields = [ref(arg, "number")[0] for arg in args]
+            last = max((alias for alias, key in fields), key=rank.get)
+            checks[last].append((op, *fields))
+            continue
         if op == "uniform_source":
             field, _ = ref(args[0], "value")
             kind, result, same = args[1:]

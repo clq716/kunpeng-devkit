@@ -28,8 +28,15 @@
 - `where` 最多 64 个条件，全部按逻辑与解释。可用多个生产者表示不同变体。`emit` 投影 1 至 32 个字段，禁止拼接或执行表达式。
 - `$别名.字段` 是类型引用。值 ID、事件、整数、访存方向不能混用。缺失字段不能通过比较，`ne` 同样要求双方已知。
 - `eq/ne` 用于同类型比较，`lt/le/gt/ge` 限整数。`in` 接受 1 至 32 个同类字面量。字面量只允许整数或规定的访存方向。
+- `sum_eq(a,b,c)` 仅检查三个已知整数字段满足 a + b = c。它不能生成新字段或建立索引。例如向量左右移位数之和须等于通道位宽，另须核对方向、来源和非零范围。
 
 操作包含值角色 `src/old/result`、地址 `base/index/offset/scale`、宽度 `width/write_width` 及已证常量 `constant/src_constant/old_constant/constant_result`。同名寄存器的不同定义具有不同值 ID。
+
+`src/src2/src3` 对应 Go 操作数的第一至第三个位置，仅投影纯读角色。`old` 是读改写前的值。`cf_in/cf_out` 和 `of_in/of_out` 按标志分别连接，未定义的输出不得用作进位证据。
+
+`lhs/rhs` 统一未掩码、同宽向量寄存器的数学输入顺序。破坏式双操作数运算的左值为旧目的，独立目的形式取靠近目的的源为左值。`lane_bits` 描述通道位宽，不能用整个寄存器宽度代替。
+
+`prefix_event` 引用同块的重复前缀。`source/destination/count/direction` 是传送的输入值 ID。以 `direction` 连接 `df_out` 可确定方向。填充取源寄存器的低 `width` 位，复制取源地址。动态总范围不得投影为普通定长访存事件。
 
 `memory-access` 以 `memory` 区分读写，`event` 指向所属操作。`loaded` 是读入的内存值，`store` 只记录已知写入值。复制读的 `result` 取寄存器结果，算术读则取 `loaded`。例如从内存减去一个数和用内存值作减数的读写角色不同。
 

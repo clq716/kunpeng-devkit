@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "backward-counted-copy",
+  "emits": "backward-counted-copy",
+  "match": {"flag": "set-direction", "copy": "counted-copy"},
+  "where": [
+    ["eq", "$flag.df_out", "$copy.direction"],
+    ["precedes", "$flag.event", "$copy.event", "iteration"]
+  ],
+  "emit": {
+    "source": "$copy.source", "destination": "$copy.destination",
+    "width": "$copy.width", "count": "$copy.count", "event": "$copy.event"
+  }
+}

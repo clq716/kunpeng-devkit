@@ -13,6 +13,31 @@
 #include <arm_sve.h>
 #endif
 
+#if defined(__ARM_NEON)
+/* Four u8 * i8 products per lane. A product fits i16; widen before adding pairs.
+ * The final unsigned add wraps modulo 2^32. No dot-product extension required. */
+static inline uint32x4_t kp_dot_u8_i8_neon(uint32x4_t acc, uint8x16_t unsigned_bytes, int8x16_t signed_bytes) {
+    int16x8_t lo = vmulq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(unsigned_bytes))),
+                             vmovl_s8(vget_low_s8(signed_bytes)));
+    int16x8_t hi = vmulq_s16(vreinterpretq_s16_u16(vmovl_high_u8(unsigned_bytes)),
+                             vmovl_high_s8(signed_bytes));
+    int32x4_t sums = vpaddq_s32(vpaddlq_s16(lo), vpaddlq_s16(hi));
+    return vaddq_u32(acc, vreinterpretq_u32_s32(sums));
+}
+
+static inline uint32x4x2_t kp_dot_u8_i8_x2_neon(uint32x4x2_t acc, uint8x16x2_t unsigned_bytes, int8x16x2_t signed_bytes) {
+    for (int i = 0; i < 2; ++i)
+        acc.val[i] = kp_dot_u8_i8_neon(acc.val[i], unsigned_bytes.val[i], signed_bytes.val[i]);
+    return acc;
+}
+
+static inline uint32x4x4_t kp_dot_u8_i8_x4_neon(uint32x4x4_t acc, uint8x16x4_t unsigned_bytes, int8x16x4_t signed_bytes) {
+    for (int i = 0; i < 4; ++i)
+        acc.val[i] = kp_dot_u8_i8_neon(acc.val[i], unsigned_bytes.val[i], signed_bytes.val[i]);
+    return acc;
+}
+#endif
+
 /* ---- Unsigned 8-bit squared L2 distance ---- */
 static inline uint64_t kp_l2_sq_u8_scalar(const uint8_t *a, const uint8_t *b, int64_t n) {
     uint64_t acc = 0;

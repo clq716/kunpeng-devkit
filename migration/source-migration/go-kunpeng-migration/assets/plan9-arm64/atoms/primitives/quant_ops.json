@@ -20,6 +20,48 @@
   "guard_page_safe": true,
   "functions": [
     {
+      "name": "kp_dot_u8_i8_neon",
+      "signature": "uint32x4_t kp_dot_u8_i8_neon(uint32x4_t acc, uint8x16_t unsigned_bytes, int8x16_t signed_bytes)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-dot-u8-i8"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 128, "lane_bits": 32},
+      "analysis_binding": {
+        "pattern": "vector-dot-u8-i8",
+        "parameters": ["acc", "unsigned_bytes", "signed_bytes"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_dot_u8_i8_x2_neon",
+      "signature": "uint32x4x2_t kp_dot_u8_i8_x2_neon(uint32x4x2_t acc, uint8x16x2_t unsigned_bytes, int8x16x2_t signed_bytes)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-dot-u8-i8"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 256, "lane_bits": 32},
+      "analysis_binding": {
+        "pattern": "vector-dot-u8-i8",
+        "parameters": ["acc", "unsigned_bytes", "signed_bytes"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_dot_u8_i8_x4_neon",
+      "signature": "uint32x4x4_t kp_dot_u8_i8_x4_neon(uint32x4x4_t acc, uint8x16x4_t unsigned_bytes, int8x16x4_t signed_bytes)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-dot-u8-i8"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 512, "lane_bits": 32},
+      "analysis_binding": {
+        "pattern": "vector-dot-u8-i8",
+        "parameters": ["acc", "unsigned_bytes", "signed_bytes"],
+        "result": "result"
+      }
+    },
+    {
       "name": "kp_l2_sq_u8_scalar",
       "signature": "uint64_t kp_l2_sq_u8_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "scalar",

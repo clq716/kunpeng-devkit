@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "limb-cf-pair",
+  "emits": "limb-cf-pair",
+  "match": {"lo": "adcx", "hi": "adcx"},
+  "where": [
+    ["in", "$lo.width", [32, 64]],
+    ["eq", "$lo.write_width", "$lo.width"],
+    ["ne", "$lo.old", "$lo.src"],
+    ["eq", "$hi.cf_in", "$lo.cf_out"],
+    ["eq", "$hi.width", "$lo.width"],
+    ["eq", "$hi.write_width", "$lo.width"],
+    ["ne", "$hi.old", "$hi.src"],
+    ["ne", "$hi.old", "$lo.result"],
+    ["ne", "$hi.src", "$lo.result"],
+    ["precedes", "$lo.event", "$hi.event", "block"]
+  ],
+  "emit": {
+    "lo_lhs": "$lo.old",
+    "lo_rhs": "$lo.src",
+    "hi_lhs": "$hi.old",
+    "hi_rhs": "$hi.src",
+    "flag_in": "$lo.cf_in",
+    "flag_link": "$lo.cf_out",
+    "flag_out": "$hi.cf_out",
+    "width": "$lo.width",
+    "lo_result": "$lo.result",
+    "hi_result": "$hi.result",
+    "start": "$lo.event",
+    "event": "$hi.event"
+  }
+}

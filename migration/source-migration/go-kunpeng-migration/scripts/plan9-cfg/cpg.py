@@ -1,11 +1,18 @@
 """从带类型的 Plan 9 汇编控制流与 Go 宿主 AST 构建可溯源的代码属性图（CPG）。"""
 
 from collections import defaultdict, deque
+from copy import deepcopy
+from functools import partial
 from pathlib import PurePosixPath
 
 from plan9_gc_safety import annotate_gc_pointer_writes
+from plan9_calls import (
+    direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
+    matches_target, return_definitions, unknown_clobber,
+)
+from plan9_isa import FLAGS, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import raw_vnni
-from effects import effects
+from effects import effects, repeat_pairs
 
 
 def reverse_postorder(entry, successors):
@@ -88,6 +95,11 @@ def liveness(blocks, order, succ):
             use.update(set(ins["reads"]) - define)
             define.update(ins["writes"])
         uses[name], defs[name] = use, define
+    return live_sets(order, succ, uses, defs)
+
+
+def live_sets(order, succ, uses, defs):
+    """对已求出先读和确定覆盖集合的基本块计算存活范围。"""
     live_in = {b: set() for b in order}
     live_out = {b: set() for b in order}
     changed = True
@@ -107,16 +119,42 @@ def touches_memory(ins):
     return bool(ins["gaps"]) or any(m["access"] != "prefetch" for m in ins["memory"])
 
 
-def reaching(function, order, blocks, pred, succ, edges, loops):
+def _flag_inputs(function, code, uses):
+    """沿原样保留的标志逐位传递不确定性，只有真正消费该标志的指令才受影响。"""
+    sources = [(i["id"], flag) for i in code for flag in i["undefined_flags"]]
+    if frame_bytes(function):
+        sources.extend((function["id"], f) for f in FLAGS)
+    # 编译器插入的非零帧序言可能改变标志。沿回边也只处理每个标志一次。
+    pending, seen = deque(sources), set(sources)
+    while pending:
+        src, flag = pending.popleft()
+        for ins in uses.get((src, flag), ()):
+            if flag not in ins.get("preserved_flags", ()):
+                ins.setdefault("undefined_flag_inputs", []).append(flag)
+                continue
+            key = (ins["id"], flag)
+            if key not in seen:
+                seen.add(key)
+                ins["undefined_flags"].append(flag)
+                pending.append(key)
+    for ins in code:
+        if ins["undefined_flags"]:
+            ins["undefined_flags"].sort()
+        if "undefined_flag_inputs" in ins:
+            ins["undefined_flag_inputs"] = sorted(set(ins["undefined_flag_inputs"]))
+
+
+def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
     """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。"""
     names = sorted({v for b in order for i in blocks[b]["instructions"] for v in i["reads"] + i["writes"]})
     if any(i["gaps"] for b in order for i in blocks[b]["instructions"]):
         # 未建模算术、不透明控制流与调用可能读写任意活跃单元，保守展开覆盖全集。
         for b in order:
             for ins in blocks[b]["instructions"]:
-                if ins["gaps"]:
+                if unknown_clobber(ins):
                     ins["reads"] = sorted(set(names) | set(ins["reads"]))
-                    ins["writes"] = sorted(set(names) | set(ins["writes"]))
+                    clobbers = ins.get("call_effect", {}).get("may_write", names)
+                    ins["writes"] = sorted(set(clobbers) | set(ins["writes"]))
     # 用单一 @memory 令牌按稀疏方式串联可能别名的访存，避免 O(N^2) 边爆炸。
     initial = {v: frozenset([function["id"]]) for v in [*names, "@memory"]}
     outgoing = {}
@@ -150,6 +188,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops):
                 if child not in queued:
                     queued.add(child)
                     pending.append(child)
+    flag_uses = defaultdict(list) if function.get("goarch") == "amd64" else None
     # 沿回边传入且定义位于循环体内的值记为循环携带变量；其余继承自入口的为循环不变量。
     owners = {i["id"]: b for b in order for i in blocks[b]["instructions"]}
     carried = {}
@@ -168,6 +207,8 @@ def reaching(function, order, blocks, pred, succ, edges, loops):
                 keys = [*keys, "@memory"]
             for k in keys:
                 for d in sorted(state.get(k, ())):
+                    if flag_uses is not None and k in FLAGS:
+                        flag_uses[d, k].append(ins)
                     edges.append(
                         {
                             "kind": "may_alias" if k == "@memory" else "reaching_def",
@@ -177,6 +218,15 @@ def reaching(function, order, blocks, pred, succ, edges, loops):
                         }
                     )
             updated(ins, state)
+    if flag_uses or returns is not None:
+        code = [i for b in order for i in blocks[b]["instructions"]]
+        if flag_uses:
+            _flag_inputs(function, code, flag_uses)
+        if returns is not None:
+            returns.update(return_definitions(function, outgoing))
+            # 结果或控制流依赖未定义值时，无法保证所有正常出口的返回定义有效。
+            if any(i.get("undefined_flag_inputs") or i.get("result_requires_nonzero") for i in code):
+                returns["definite"].clear()
     return carried
 
 
@@ -318,6 +368,14 @@ def decode_vex_bytes(function):
     function["blocks"], function["edges"] = normalized, new_edges
 
 
+def _location(function, item):
+    """file 标记构建入口，模板中的行号由 source_file 定位。"""
+    loc = {"file": function["file"], "line": item["line"]}
+    if item.get("source_file"):
+        loc["source_file"] = item["source_file"]
+    return loc
+
+
 def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
     """将函数的所有基本块、标签、指令、操作数与访存访问边写入属性图。"""
     base = function["id"]
@@ -330,24 +388,26 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
             lid = f"{bid}/label{n}"
             nodes.append({"kind": "label", "id": lid, "name": label})
             edges.append({"kind": "contains", "from": bid, "to": lid})
+        pairs = repeat_pairs(b["instructions"]) if function["goarch"] == "amd64" else {}
         for pos, ins in enumerate(b["instructions"]):
             if "operands" not in ins or "id" not in ins:
                 raise ValueError("extractor has no typed assembly AST; rebuild the current plan9-cfg helper")
             is_last = pos + 1 == len(b["instructions"])
             flow = by_source[name][0]["kind"] if is_last and by_source[name] else ""
             ins["flow"] = flow
-            effects(ins, function["goarch"], flow)
+            ins.pop("call_effect", None)
+            effects(ins, function["goarch"], flow, pairs.get(pos))
             for part in ins.get("encoding_evidence", []):
                 raw_id = part["id"] + "/encoding"
                 nodes.append({
-                    "id": raw_id, "kind": "encoding", "file": function["file"],
-                    "line": part["line"], "column": part["column"],
+                    "id": raw_id, "kind": "encoding", **_location(function, part),
+                    "column": part["column"],
                     "op": part["op"], "args": part["args"],
                 })
                 edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
             nodes.append({
-                "kind": "instruction", "id": ins["id"], "file": function["file"],
-                "line": ins["line"], "column": ins["column"], "op": ins["op"],
+                "kind": "instruction", "id": ins["id"], **_location(function, ins),
+                "column": ins["column"], "op": ins["op"],
             })
             edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
             if pos:
@@ -358,12 +418,18 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
                 oid = f"{ins['id']}/o{idx}"
                 nodes.append({"kind": "operand", "id": oid, "syntax": operand})
                 edges.append({"kind": "contains", "from": ins["id"], "to": oid, "ordinal": idx})
-                for m in ins["memory"]:
-                    if m["operand"] == idx:
-                        edges.append({
-                            "kind": "memory_access", "from": ins["id"], "to": oid,
-                            "access": m["access"], "width_bits": m["width_bits"],
-                        })
+            for index, m in enumerate(ins["memory"]):
+                if m["operand"] is None:
+                    # 隐式栈访存独立成点，不改写原操作数列表，重放仍能按原形态查表。
+                    oid = f"{ins['id']}/implicit{index}"
+                    nodes.append({"kind": "operand", "id": oid, "syntax": m["address"], "implicit": True})
+                    edges.append({"kind": "contains", "from": ins["id"], "to": oid, "implicit": True})
+                else:
+                    oid = f"{ins['id']}/o{m['operand']}"
+                edges.append({
+                    "kind": "memory_access", "from": ins["id"], "to": oid,
+                    "access": m["access"], "width_bits": m["width_bits"],
+                })
 
 
 def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by_source, carried, edges):
@@ -404,12 +470,13 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
                 })
 
 
-def build_function(function, graph, inactive):
-    """为单个汇编函数完成硬编码还原、节点构建、数据流/控制依赖分析与区域划分。"""
+def _prepare_function(function, graph, inactive):
+    """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
     decode_vex_bytes(function)
+    function.pop("caller_live_out", None)
     nodes, edges = graph["nodes"], graph["edges"]
     base = function["id"]
-    nodes.append({"id": base, "kind": "asm_text", "file": function["file"], "line": function["line"]})
+    nodes.append({"id": base, "kind": "asm_text", **_location(function, function)})
     blocks = {b["id"]: b for b in function["blocks"]}
     succ, pred = defaultdict(set), defaultdict(set)
     by_source, incoming = defaultdict(list), defaultdict(list)
@@ -445,8 +512,16 @@ def build_function(function, graph, inactive):
                 "to": blocks[e["to"]]["instructions"][0]["id"],
                 "transfer": e["kind"],
             })
+    if function["goarch"] == "amd64":
+        track_mxcsr(i for b in order for i in blocks[b]["instructions"])
+    mark_normal_returns(function, blocks, by_source, reached)
+    return partial(_dataflow, function, blocks, order, succ, pred, incoming, by_source, edges)
+
+
+def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns):
+    reached = set(order)
     loops = natural_loops(succ, pred, function["entry"])
-    carried = reaching(function, order, blocks, pred, succ, edges, loops)
+    carried = reaching(function, order, blocks, pred, succ, edges, loops, returns.get(function["id"]))
     live_in, live_out = liveness(blocks, order, succ)
     control_edges(function, blocks, succ, pred, reached, edges)
     function["regions"].append(
@@ -459,8 +534,8 @@ def build_function(function, graph, inactive):
         )
 
 
-def connect_calls(graph):
-    """解析同包或已知模块内的汇编直接调用与尾跳，补全跨函数调用边、返回边与被调摘要。"""
+def _resolved_transfers(graph):
+    """按符号、作用域、ABI 和构建条件解析直接调用及跳转。"""
     functions = graph["functions"]
     index = defaultdict(list)
     for f in functions:
@@ -469,8 +544,12 @@ def connect_calls(graph):
             index[key].append(f)
     for f in functions:
         blocks = {b["id"]: b for b in f["blocks"]}
+        continuations = defaultdict(list)
         for e in f["edges"]:
-            if e.get("target_kind") != "symbol" or e["from"] not in f.get("reachable_blocks") or []:
+            if e["kind"] == "next" and e.get("to"):
+                continuations[e["from"]].append(blocks[e["to"]]["instructions"][0]["id"])
+        for e in f["edges"]:
+            if e.get("target_kind") != "symbol" or e.get("unresolved_reason") or e["from"] not in f["reachable_blocks"]:
                 continue
             ins = blocks[e["from"]]["instructions"][-1]
             target = ins["operands"][-1].get("symbol", {})
@@ -486,39 +565,142 @@ def connect_calls(graph):
             candidates = [
                 c
                 for c in index[key]
-                if bool(c["symbol"].get("static")) == bool(target.get("static"))
+                if matches_target(c, target)
                 and (not target.get("static") or c["file"] == f["file"])
             ]
-            if len(candidates) != 1 or target.get("offset"):
+            if (len(candidates) != 1 or target.get("offset")
+                    or f["goarch"] == "amd64" and not direct_symbol(ins)):
                 ins["call_resolution"] = "ambiguous-or-external"
                 continue
             callee = candidates[0]
             ins["callee"] = callee["id"]
+            call = e["kind"] == "call"
             graph["edges"].append({
-                "kind": "direct_call" if e["kind"] == "call" else "direct_transfer",
-                "from": ins["id"],
-                "to": callee["id"],
+                "kind": "direct_call" if call else "direct_transfer",
+                "from": ins["id"], "to": callee["id"],
             })
-            if e["kind"] == "call":
-                continuations = [
-                    blocks[n["to"]]["instructions"][0]["id"]
-                    for n in f["edges"]
-                    if n["from"] == e["from"] and n["kind"] == "next" and n.get("to")
-                ]
-                for ret in callee["edges"]:
-                    if ret["kind"] != "return" or ret["from"] not in callee["reachable_blocks"]:
-                        continue
-                    retblock = next(b for b in callee["blocks"] if b["id"] == ret["from"])
-                    for nxt in continuations:
-                        graph["edges"].append({
-                            "kind": "returns_to",
-                            "from": retblock["instructions"][-1]["id"],
-                            "to": nxt,
-                            "callsite": ins["id"],
-                        })
-            # 即使命中本地辅助函数仍保留调用边界摘要，确保上层能观测输入输出与缺口。
+            yield f, ins, callee, continuations[e["from"]] if call else None
+
+
+def connect_calls(graph):
+    """保留直接目标的证据。无帧单跳入口可使用最终叶函数的返回值，不展开调用链。"""
+    resolved = list(_resolved_transfers(graph))
+    forwards = {f["id"]: target for f, ins, target, after in resolved
+                if after is None and forwards_call(f, ins)}
+    linked, leaves, exits = [], {}, {}
+    for caller, ins, target, after in resolved:
+        callee = target
+        if after is not None:
+            if "call_effect" in ins and local_transfer(caller, ins) and target is not caller:
+                end = forwards.get(target["id"], target)
+                if end["id"] not in leaves:
+                    leaves[end["id"]] = leaf_registers(end)
+                if end is not caller and leaves[end["id"]] is not None:
+                    callee = end
+                    clobbers, reads = leaves[callee["id"]]
+                    ins["reads"] = sorted(reads.union(ins["reads"]))
+                    ins["call_effect"].update(callee=callee["id"], may_write=clobbers)
+                    if target is not end:
+                        ins["call_effect"]["via"] = target["id"]
+            if callee["id"] not in exits:
+                returning = {e["from"] for e in callee["edges"] if e["kind"] == "return"}
+                exits[callee["id"]] = [b["instructions"][-1]["id"] for b in callee["blocks"]
+                                       if b["id"] in returning and b["reachable"]]
+            for source in exits[callee["id"]]:
+                for nxt in after:
+                    graph["edges"].append({
+                        "kind": "returns_to", "from": source, "to": nxt, "callsite": ins["id"],
+                    })
+        linked.append((ins, callee))
+    return linked
+
+
+def _observed_outputs(functions, linked, returns, edges):
+    """传播调用者可能观察的值。此处不推断跳转透明性，也不缩小任何调用的改写范围。"""
+    targets = {ins["id"]: target["id"] for ins, target in linked}
+    observed, inputs = defaultdict(set), defaultdict(set)
+    parents, calls, transfers = defaultdict(set), defaultdict(set), defaultdict(dict)
+    for fn in functions:
+        fn.pop("transfer_live_in", None)
+        if fn["goarch"] != "amd64" or not fn.get("regions"):
+            continue
+        fid, scope = fn["id"], fn["regions"][0]
+        inputs[fid].update(VECTOR_UNITS.intersection(scope["live_in"]))
+        ends = {b["id"]: b["instructions"][-1] for b in fn["blocks"] if b["reachable"]}
+        for edge in scope["exits"]:
+            ins = ends[edge["from"]]
+            if edge["kind"] == "trap" or (edge["kind"] == "return" and not ins["operands"]
+                                          and not edge.get("unresolved_reason")):
+                continue
+            target = None if edge.get("unresolved_reason") else targets.get(ins["id"])
+            if target:
+                parents[target].add(fid)
+            else:
+                inputs[fid].update(VECTOR_UNITS)
+            if edge["kind"] == "call" and target:
+                calls[fid].add(target)
+            else:
+                transfers[fid][ins["id"]] = target
+        # 缺失后继边的旧图不能证明本块的结果无使用者。
+        for missing in sorted(ends.keys() - {e["from"] for e in fn["edges"]}):
+            inputs[fid].update(VECTOR_UNITS)
+            transfers[fid][ends[missing]["id"]] = None
+
+    # 传入向量可能由多层调用或尾跳的最终目标读取。不可解析的出口保守观察全部向量。
+    def propagate(values, successors):
+        queue = deque((f, r) for f, regs in values.items() for r in regs)
+        while queue:
+            fid, reg = queue.popleft()
+            for target in successors(fid, reg):
+                if target and reg not in values[target]:
+                    values[target].add(reg)
+                    queue.append((target, reg))
+
+    propagate(inputs, lambda f, r: parents.get(f, ()))
+    for edge in edges:
+        if edge["kind"] == "reaching_def" and edge["from"] in targets:
+            observed[targets[edge["from"]]].add(edge["value"])
+    for fid, sites in transfers.items():
+        used = set()
+        for target in sites.values():
+            used.update(inputs[target] if target else VECTOR_UNITS)
+        for child in calls.get(fid, ()):
+            observed[child].update(used)
+
+    def consumers(fid, reg):
+        yield from transfers.get(fid, {}).values()
+        possible = returns.get(fid, {}).get("possible", {})
+        for source in possible.get(reg, ()):
+            yield targets.get(source)
+        if reg in VECTOR_UNITS and (reg not in possible or fid in transfers):
+            # 无显式读写的中间包装也能传递高位，局部到达定义可能根本没有该寄存器。
+            yield from calls.get(fid, ())
+
+    propagate(observed, consumers)
+    for fn in functions:
+        fid = fn["id"]
+        if fid in transfers:
+            forwarded = VECTOR_UNITS.intersection(observed[fid])
+            fn["transfer_live_in"] = {
+                "/".join(event.rsplit("/", 2)[-2:]):
+                    sorted(inputs[target] | forwarded if target else VECTOR_UNITS)
+                for event, target in transfers[fid].items()
+            }
+    return observed
+
+
+def _call_summaries(linked, returns, edges, functions):
+    """只在全部函数完成活跃性计算后发布摘要，每个目标求一次。"""
+    summaries = {}
+    observed = _observed_outputs(functions, linked, returns, edges)
+    for ins, callee in linked:
+        if callee["id"] not in summaries:
             scope = callee["regions"][0]
-            ins["callee_summary"] = {
+            possible = returns.get(callee["id"], {}).get("possible", {})
+            live = {r: possible[r] for r in sorted(observed[callee["id"]]) if r in possible}
+            if live:
+                callee["caller_live_out"] = live
+            summaries[callee["id"]] = {
                 "inputs": scope["live_in"],
                 "outputs": sorted({
                     v
@@ -528,8 +710,59 @@ def connect_calls(graph):
                     for v in i["writes"]
                 }),
                 "memory": [m["instruction"] for m in scope["memory"]],
+                "memory_accesses": sorted({m["access"] for m in scope["memory"] if m["access"] != "prefetch"}),
                 "gaps": scope["gaps"],
             }
+        ins["callee_summary"] = summaries[callee["id"]]
+        effect = ins.get("call_effect", {})
+        definite = returns.get(callee["id"], {}).get("definite")
+        if effect.get("callee"):
+            effect["memory_accesses"] = ins["callee_summary"]["memory_accesses"]
+            if definite:
+                effect.update(return_definitions=definite, inputs=ins["callee_summary"]["inputs"])
+
+
+def graph_for_analysis(graph, *, consume=False):
+    """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
+    if (graph.get("schema_version") != 1 or not graph.get("edges")
+            or not all(isinstance(graph.get(k), list) for k in ("functions", "go_hosts", "edges"))
+            or "status" not in graph or "go_source_sha256" not in graph):
+        return None
+    for fn in graph["functions"]:
+        if fn["goarch"] != "amd64" or fn.get("build_active") is False:
+            continue
+        if (not fn.get("entry") or not fn.get("blocks") or "edges" not in fn
+                or not fn.get("reachable_blocks") or not fn.get("regions")):
+            return None
+        for block in fn["blocks"]:
+            if not block.get("instructions"):
+                return None
+            for ins in block["instructions"]:
+                if not ins.get("id") or not isinstance(ins.get("operands"), list):
+                    return None
+
+    # CLI 独占刚读入的图，可先释放旧节点和边。库调用只复制建图会改写的函数。
+    if consume:
+        cfg = graph
+        cfg.pop("nodes", None)
+        cfg.pop("edges")
+    else:
+        cfg = {k: v for k, v in graph.items() if k not in ("edges", "nodes")}
+        cfg["functions"] = deepcopy([
+            {k: v for k, v in fn.items() if k != "regions"} for fn in graph["functions"]
+        ])
+    for fn in cfg["functions"]:
+        for block in fn["blocks"]:
+            for ins in block["instructions"]:
+                for key in ("gc_pointer_writes", "callee", "callee_summary", "call_resolution"):
+                    ins.pop(key, None)
+    cfg["go_host_facts"] = {
+        "functions": graph["go_hosts"], "source_sha256": graph["go_source_sha256"],
+        "diagnostics": graph.get("host_diagnostics", []),
+        "inactive_assembly": [fn["id"] for fn in graph["functions"] if fn.get("build_active") is False],
+        "package_function_value_uses": graph.get("package_function_value_uses", []),
+    }
+    return build_cpg(cfg)
 
 
 def build_cpg(cfg):
@@ -546,9 +779,13 @@ def build_cpg(cfg):
         "package_function_value_uses": hosts.get("package_function_value_uses") or [],
     }
     inactive = set(hosts.get("inactive_assembly", []))
-    for f in graph["functions"]:
-        build_function(f, graph, f["id"] in inactive)
-    connect_calls(graph)
+    prepared = [_prepare_function(f, graph, f["id"] in inactive) for f in graph["functions"]]
+    linked = connect_calls(graph)
+    returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
+    for finish in prepared:
+        if finish:
+            finish(returns)
+    _call_summaries(linked, returns, graph["edges"], graph["functions"])
     for host in graph["go_hosts"]:
         graph["nodes"].append(
             {"kind": "go_function", "id": host["id"], "file": host["file"], "line": host["line"]}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "id": "counted-copy",
+  "emits": "counted-copy",
+  "match": {"prefix": "repeat-prefix", "move": "repeat-copy"},
+  "where": [
+    ["eq", "$prefix.event", "$move.prefix_event"],
+    ["precedes", "$prefix.event", "$move.event", "block"]
+  ],
+  "emit": {
+    "source": "$move.source", "destination": "$move.destination",
+    "width": "$move.width", "count": "$move.count", "direction": "$move.direction",
+    "event": "$move.event"
+  }
+}

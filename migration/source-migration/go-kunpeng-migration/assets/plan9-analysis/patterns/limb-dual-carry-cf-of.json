@@ -1,0 +1,29 @@
+{
+  "schema_version": 2,
+  "id": "limb-dual-carry-cf-of",
+  "emits": "limb-dual-carry",
+  "match": {"cf": "limb-cf-pair", "of": "limb-of-pair"},
+  "where": [
+    ["eq", "$cf.lo_result", "$of.lo_lhs"],
+    ["eq", "$cf.hi_result", "$of.hi_lhs"],
+    ["eq", "$cf.width", "$of.width"],
+    ["ne", "$cf.flag_link", "$of.flag_link"],
+    ["ne", "$of.lo_rhs", "$cf.hi_result"],
+    ["ne", "$of.hi_rhs", "$cf.lo_result"],
+    ["ne", "$cf.hi_rhs", "$of.lo_result"],
+    ["ne", "$cf.hi_lhs", "$of.lo_result"],
+    ["precedes", "$cf.start", "$of.start", "block"],
+    ["precedes", "$cf.event", "$of.event", "block"]
+  ],
+  "emit": {
+    "cf_in": "$cf.flag_in",
+    "cf_out": "$cf.flag_out",
+    "of_in": "$of.flag_in",
+    "of_out": "$of.flag_out",
+    "width": "$cf.width",
+    "lo_result": "$of.lo_result",
+    "hi_result": "$of.hi_result",
+    "start": "$cf.start",
+    "event": "$of.event"
+  }
+}

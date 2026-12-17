@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "id": "limb-product-adx-src",
+  "emits": "limb-product-adx",
+  "match": {"p": "limb-product", "lo": "adox", "hi": "adcx"},
+  "where": [
+    ["eq", "$lo.src", "$p.lo"],
+    ["eq", "$lo.width", "$p.width"],
+    ["eq", "$lo.write_width", "$p.width"],
+    ["ne", "$lo.old", "$p.lo"],
+    ["ne", "$lo.old", "$p.hi"],
+    ["precedes", "$p.event", "$lo.event", "block"],
+    ["eq", "$hi.src", "$p.hi"],
+    ["eq", "$hi.width", "$p.width"],
+    ["eq", "$hi.write_width", "$p.width"],
+    ["ne", "$hi.old", "$p.lo"],
+    ["ne", "$hi.old", "$p.hi"],
+    ["ne", "$hi.old", "$lo.result"],
+    ["ne", "$lo.old", "$hi.result"],
+    ["precedes", "$p.event", "$hi.event", "block"]
+  ],
+  "emit": {
+    "a": "$p.a",
+    "b": "$p.b",
+    "lo": "$p.lo",
+    "hi": "$p.hi",
+    "lo_addend": "$lo.old",
+    "hi_addend": "$hi.old",
+    "lo_result": "$lo.result",
+    "hi_result": "$hi.result",
+    "cf_in": "$hi.cf_in",
+    "cf_out": "$hi.cf_out",
+    "of_in": "$lo.of_in",
+    "of_out": "$lo.of_out",
+    "width": "$p.width",
+    "product_event": "$p.event"
+  }
+}

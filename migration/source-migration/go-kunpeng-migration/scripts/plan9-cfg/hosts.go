@@ -2,18 +2,21 @@ package main
 
 import (
 	"bytes"
-	"maps"
 	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/format"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"go/version"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +52,14 @@ func (o buildOptions) context(arch string) build.Context {
 	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "linux", arch, o.Cgo
 	ctx.BuildTags = strings.FieldsFunc(o.Tags, func(c rune) bool { return c == ',' || c == ' ' })
 	ctx.ToolTags = nil
+	if o.sameToolchain() {
+		// 保留当前工具链的实验开关。宿主架构等级由目标选项替换。
+		for _, tag := range build.Default.ToolTags {
+			if strings.HasPrefix(tag, "goexperiment.") {
+				ctx.ToolTags = append(ctx.ToolTags, tag)
+			}
+		}
+	}
 	if arch == "amd64" {
 		for i := 1; i <= o.AMD64Level; i++ {
 			ctx.ToolTags = append(ctx.ToolTags, fmt.Sprintf("amd64.v%d", i))
@@ -64,6 +75,60 @@ func (o buildOptions) context(arch string) build.Context {
 		}
 	}
 	return ctx
+}
+
+func (o buildOptions) sameToolchain() bool {
+	return o.GoVersion == "" || o.GoVersion == runtime.Version() || o.GoVersion == version.Lang(runtime.Version())
+}
+
+// 版本不同时，禁止把未知的工具链实验标签默认为关闭。只检查 MatchFile 实际读取的文件头。
+func (o buildOptions) matchFile(ctx build.Context, dir, name string) (bool, error) {
+	if o.sameToolchain() {
+		return ctx.MatchFile(dir, name)
+	}
+	var header bytes.Buffer
+	open := ctx.OpenFile
+	if open == nil {
+		open = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+	}
+	ctx.OpenFile = func(path string) (io.ReadCloser, error) {
+		f, err := open(path)
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			io.Reader
+			io.Closer
+		}{io.TeeReader(f, &header), f}, nil
+	}
+	active, err := ctx.MatchFile(dir, name)
+	if err == nil && bytes.Contains(header.Bytes(), []byte("goexperiment.")) {
+		for _, line := range strings.Split(header.String(), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.Contains(line, "goexperiment.") && (constraint.IsGoBuild(line) || constraint.IsPlusBuild(line)) {
+				return false, fmt.Errorf("cannot verify goexperiment tags for %s with %s", o.GoVersion, runtime.Version())
+			}
+		}
+	}
+	return active, err
+}
+
+// 在解析前按入口和架构判定一次，构建约束、摘要与解析器必须使用同一份源码。
+func (o buildOptions) matchAssembly(path, arch string, data []byte) (bool, error) {
+	ctx := o.context(arch)
+	opened := false
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		opened = true
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	dir, name := filepath.Split(path)
+	active, err := o.matchFile(ctx, dir, name)
+	if !active && err == nil && !opened {
+		// 文件名已被架构或系统后缀排除时，MatchFile 不会读头。仍需报告损坏的构建约束。
+		ctx.UseAllFiles = true
+		_, err = o.matchFile(ctx, dir, name)
+	}
+	return active, err
 }
 
 // baselineContext 在主构建配置上追加基线标签，用来找出同一宿主函数在纯 Go 基线构建下的实现。
@@ -827,7 +892,7 @@ func knownLayout(typ types.Type) bool {
 	case *types.Basic:
 		return t.Kind() != types.Invalid && t.Info()&types.IsUntyped == 0
 	case *types.Array:
-		return knownLayout(t.Elem())
+		return t.Len() >= 0 && knownLayout(t.Elem())
 	case *types.Struct:
 		for i := 0; i < t.NumFields(); i++ {
 			if !knownLayout(t.Field(i).Type()) {
@@ -854,35 +919,72 @@ func knownPrefix(count int, at func(int) *types.Var, sizes types.Sizes) []*types
 	return vars
 }
 
-func alignUp(offset, align int64) int64 {
-	return (offset + align - 1) / align * align
+// explicitPointer 只信任签名中明确写出的 *T，不把未解析的命名类型猜成指针。
+func explicitPointer(fields *ast.FieldList, index int) ast.Expr {
+	if fields != nil {
+		for _, f := range fields.List {
+			index -= max(1, len(f.Names))
+			if index < 0 {
+				if _, ok := ast.Unparen(f.Type).(*ast.StarExpr); ok {
+					return f.Type
+				}
+				break
+			}
+		}
+	}
+	return nil
 }
 
-// frameLayout 按字段对齐规则推导 ABI0 栈帧里各参数与返回值的偏移；任一槽位布局未知时标记为不完整。
-func frameLayout(sig *types.Signature, sizes types.Sizes) *goFrame {
-	frame := &goFrame{Params: []goSlot{}, Results: []goSlot{}, Complete: true}
+// ABI0 参数区结束后按机器字对齐。结果区内部仍按各返回类型自身的对齐规则排列。
+func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, set *token.FileSet) *goFrame {
+	frame := &goFrame{Params: []goSlot{}, Results: []goSlot{}}
+	word := sizes.Sizeof(types.Typ[types.Uintptr])
 	groups := []struct {
 		tuple *types.Tuple
 		slots *[]goSlot
 	}{{sig.Params(), &frame.Params}, {sig.Results(), &frame.Results}}
 	offset := int64(0)
-	for _, group := range groups {
-		for i := 0; i < group.tuple.Len(); i++ {
-			v := group.tuple.At(i)
-			size, align := sizes.Sizeof(v.Type()), sizes.Alignof(v.Type())
-			if !knownLayout(v.Type()) || size < 0 || align <= 0 {
-				frame.Complete = false
+	partial := false
+	for g, group := range groups {
+		if g == 1 {
+			if partial || offset > (1<<63-1)-(word-1) {
 				return frame
 			}
-			offset = alignUp(offset, align)
+			offset = (offset + word - 1) / word * word
+		}
+		for i := 0; i < group.tuple.Len(); i++ {
+			v := group.tuple.At(i)
+			t := v.Type()
+			label := types.TypeString(t, nil)
+			ptr, isPointer := t.Underlying().(*types.Pointer)
+			if !knownLayout(t) || isPointer && ptr.Elem().Underlying() == types.Typ[types.Invalid] {
+				if g != 0 {
+					return frame
+				}
+				expr := explicitPointer(syntax.Params, i)
+				if expr == nil {
+					return frame
+				}
+				// 仅获知指针本身的宽度，保留可证输入前缀。不得推导目标布局或完整返回区。
+				partial, t, label = true, types.Typ[types.Uintptr], goText(set, expr)
+			}
+			size, align := sizes.Sizeof(t), sizes.Alignof(t)
+			if size < 0 || align <= 0 || offset > (1<<63-1)-(align-1) {
+				return frame
+			}
+			offset = (offset + align - 1) / align * align
+			if offset > (1<<63-1)-size {
+				return frame
+			}
 			name := v.Name()
 			if name == "" || name == "_" {
 				name = fmt.Sprintf("arg%d", i+1)
 			}
-			*group.slots = append(*group.slots, goSlot{Name: name, Type: types.TypeString(v.Type(), nil), Offset: offset, Size: size})
+			*group.slots = append(*group.slots, goSlot{Name: name, Type: label, Offset: offset, Size: size})
 			offset += size
 		}
 	}
+	frame.Complete = true
 	return frame
 }
 
@@ -942,7 +1044,7 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 }
 
 // collectActivePackages 根据构建约束筛选生效的汇编函数所属包，并登记不生效的汇编 ID。
-func collectActivePackages(root string, out *result, h *hostFacts, addGap func(string, error)) (map[hostScope]map[string][]string, []hostScope) {
+func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScope]map[string][]string, []hostScope) {
 	packages := map[hostScope]map[string][]string{}
 	for _, f := range out.Functions {
 		path := filepath.FromSlash(f.File)
@@ -950,12 +1052,7 @@ func collectActivePackages(root string, out *result, h *hostFacts, addGap func(s
 			path = filepath.Join(root, path)
 		}
 		k := hostScope{filepath.Dir(path), f.Arch}
-		ctx := out.Build.context(f.Arch)
-		ok, err := ctx.MatchFile(k.dir, filepath.Base(path))
-		if err != nil {
-			addGap(f.File, err)
-		}
-		if err != nil || !ok {
+		if f.inactive {
 			h.Inactive = append(h.Inactive, f.ID)
 			continue
 		}
@@ -1011,6 +1108,7 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 	ctx := out.Build.context(k.arch)
 	baseline := out.Build.baselineContext(k.arch)
 	set := token.NewFileSet()
+	var generatedInputBytes int64
 	// 仅把 Go 调用绑定到当前构建配置下真实存在的无体汇编声明。
 	for _, e := range entry {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
@@ -1018,11 +1116,11 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		}
 		path := filepath.Join(k.dir, e.Name())
 		name := displayPath(root, path)
-		if e.Type()&os.ModeSymlink != 0 {
-			addGap(name, fmt.Errorf("symlink in package Go sources"))
+		if !e.Type().IsRegular() {
+			addGap(name, fmt.Errorf("symlink or nonregular file in package Go sources"))
 			continue
 		}
-		active, err := ctx.MatchFile(k.dir, e.Name())
+		active, err := out.Build.matchFile(ctx, k.dir, e.Name())
 		if err != nil {
 			addGap(name, err)
 			continue
@@ -1030,12 +1128,25 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		isBaseline := false
 		if !active {
 			// 主构建不生效的文件只在基线标签下生效时才解析，用于定位纯 Go 基线实现。
-			if out.Build.BaselineTag == "" {
+			if asmTargets == nil || out.Build.BaselineTag == "" {
 				continue
 			}
-			if isBaseline, err = baseline.MatchFile(k.dir, e.Name()); err != nil || !isBaseline {
+			if isBaseline, err = out.Build.matchFile(baseline, k.dir, e.Name()); err != nil || !isBaseline {
 				continue
 			}
+		}
+		// 推导生成头仅需当前包的声明，限制增量解析工作，不加载外部包或基线源码。
+		if asmTargets == nil {
+			meta, err := e.Info()
+			if err != nil {
+				addGap(name, err)
+				return source
+			}
+			if len(source.files) >= 2048 || meta.Size() > (32<<20)-generatedInputBytes {
+				addGap(name, fmt.Errorf("go_asm.h package source budget exceeded"))
+				return source
+			}
+			generatedInputBytes += meta.Size()
 		}
 		data, err := readSelected(path)
 		if err != nil {
@@ -1051,7 +1162,10 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		if !ctx.CgoEnabled && slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == "\"C\"" }) {
 			continue
 		}
-		spans := statementSpans(tree)
+		var spans [][2]token.Pos
+		if asmTargets != nil {
+			spans = statementSpans(tree)
+		}
 		pkg := tree.Name.Name
 		if isBaseline {
 			if source.baseline[pkg] == nil {
@@ -1078,10 +1192,13 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			continue
 		}
 		h.Files[name] = sum
-		if stillBaseline, err := baseline.MatchFile(k.dir, e.Name()); err == nil {
+		source.files = append(source.files, parsedGoFile{name, tree})
+		if asmTargets == nil {
+			continue
+		}
+		if stillBaseline, err := out.Build.matchFile(baseline, k.dir, e.Name()); err == nil {
 			source.activeInBaseline[name] = stillBaseline
 		}
-		source.files = append(source.files, parsedGoFile{name, tree})
 		if source.declared[pkg] == nil {
 			source.declared[pkg] = map[string][]string{}
 		}
@@ -1196,7 +1313,7 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 				}
 				if fn, ok := info.Defs[f.Name].(*types.Func); ok && f.Recv == nil {
 					if sig, ok := fn.Type().(*types.Signature); ok {
-						item.Frame = frameLayout(sig, sizes)
+						item.Frame = frameLayout(sig, sizes, f.Type, set)
 						if len(item.Assembly) == 1 {
 							item.GCPointerSlots = pointerSlots(set, sig, sizes)
 						}
@@ -1411,11 +1528,11 @@ func goImplementation(source packageSource, pkg, key string, implementations map
 
 // collectHosts 扫描所有包含选中汇编的 Go 包，汇总宿主函数声明、调用点、源文件哈希与不生效汇编列表。
 func collectHosts(root string, out *result) hostFacts {
-	h := hostFacts{Functions: []goHost{}, Files: map[string]string{}, Diagnostics: []diagnostic{}}
+	h := hostFacts{Functions: []goHost{}, Files: out.Hosts.Files, Diagnostics: []diagnostic{}}
 	addGap := func(file string, err error) {
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
 	}
-	packages, keys := collectActivePackages(root, out, &h, addGap)
+	packages, keys := collectActivePackages(root, out, &h)
 	for _, k := range keys {
 		source := parsePackageFiles(root, k, out, packages[k], &h, addGap)
 		extractFileHosts(k, source, &h)

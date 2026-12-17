@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "vector-u64-accumulate",
+  "emits": "vector-u64-accumulate",
+  "match": {"first": "packed-add", "second": "packed-add"},
+  "where": [
+    ["in", "$first.width", [128, 256, 512]],
+    ["eq", "$first.width", "$first.write_width"],
+    ["eq", "$first.lane_bits", 64],
+    ["eq", "$second.lhs", "$first.result"],
+    ["eq", "$second.width", "$first.width"],
+    ["eq", "$second.write_width", "$first.width"],
+    ["eq", "$second.lane_bits", 64],
+    ["ne", "$second.rhs", "$first.result"],
+    ["precedes", "$first.event", "$second.event", "block"]
+  ],
+  "emit": {
+    "acc": "$first.lhs",
+    "a": "$first.rhs",
+    "b": "$second.rhs",
+    "lane_bits": "$first.lane_bits",
+    "width": "$first.width",
+    "result": "$second.result",
+    "event": "$second.event"
+  }
+}

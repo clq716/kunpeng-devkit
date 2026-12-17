@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "vector-add-xor",
+  "emits": "vector-add-xor",
+  "match": {"add": "packed-add", "mix": "packed-xor"},
+  "where": [
+    ["in", "$add.width", [128, 256, 512]],
+    ["eq", "$add.width", "$add.write_width"],
+    ["in", "$add.lane_bits", [8, 16, 32, 64]],
+    ["eq", "$mix.rhs", "$add.result"],
+    ["eq", "$mix.width", "$add.width"],
+    ["eq", "$mix.write_width", "$add.width"],
+    ["ne", "$mix.lhs", "$add.result"],
+    ["precedes", "$add.event", "$mix.event", "block"]
+  ],
+  "emit": {
+    "a": "$add.lhs",
+    "b": "$add.rhs",
+    "c": "$mix.lhs",
+    "lane_bits": "$add.lane_bits",
+    "width": "$add.width",
+    "result": "$mix.result",
+    "event": "$mix.event"
+  }
+}

@@ -25,15 +25,23 @@ static inline uint8x16_t kp_tbl64_neon(uint8x16x4_t tbl, uint8x16_t idx) {
 #endif
 
 /* ---- 32-bit and 64-bit byte-order reversal (endian conversion) ---- */
+static inline uint32_t kp_bswap32_word(uint32_t v) {
+    return __builtin_bswap32(v);
+}
+
+static inline uint64_t kp_bswap64_word(uint64_t v) {
+    return __builtin_bswap64(v);
+}
+
 static inline void kp_bswap32_scalar(uint32_t *dst, const uint32_t *src, int64_t n) {
     for (int64_t i = 0; i < n; i++) {
-        dst[i] = __builtin_bswap32(src[i]);
+        dst[i] = kp_bswap32_word(src[i]);
     }
 }
 
 static inline void kp_bswap64_scalar(uint64_t *dst, const uint64_t *src, int64_t n) {
     for (int64_t i = 0; i < n; i++) {
-        dst[i] = __builtin_bswap64(src[i]);
+        dst[i] = kp_bswap64_word(src[i]);
     }
 }
 

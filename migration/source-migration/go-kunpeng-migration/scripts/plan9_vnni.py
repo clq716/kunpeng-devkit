@@ -1,6 +1,6 @@
 """解码 Go Plan 9 汇编中以 BYTE/LONG 硬编码的寄存器形态 AVX-VNNI VPDPBUSD 指令。"""
 
-import re
+from plan9_isa import integer_immediate, literal_immediate
 
 
 def raw_vnni(instructions):
@@ -8,18 +8,24 @@ def raw_vnni(instructions):
 
     输入为连续的 BYTE/LONG 伪指令序列（小端字节序）；是否允许合并需由上层 CFG 确认中间无跳转入口。
     """
+    if not isinstance(instructions, (list, tuple)) or not 1 <= len(instructions) <= 5:
+        return
     data = bytearray()
     for ins in instructions:
-        size = {"BYTE": 1, "LONG": 4}.get(ins.get("op"))
-        args = ins.get("args", [])
-        if not size or len(args) != 1:
+        if not isinstance(ins, dict) or not isinstance(ins.get("op"), str):
             return
-        literal = re.fullmatch(r"\s*\$\s*([-+]?)\s*(0[xX][0-9a-fA-F]+|\d+)\s*", args[0])
-        if not literal:
+        size = {"BYTE": 1, "LONG": 4}.get(ins["op"])
+        operands = ins.get("operands") or ins.get("args")
+        if not size or not isinstance(operands, (list, tuple)) or len(operands) != 1:
             return
-        raw = literal[1] + literal[2]
-        n = int(raw, 16 if "x" in raw.lower() else 10)
-        if not -(1 << (8 * size - 1)) <= n < (1 << (8 * size)):
+        # 前端已按 Go 语法求值。遇到地址、符号或解析缺口时不得再从原文猜数值。
+        if ins.get("operands"):
+            if not isinstance(operands[0], dict):
+                return
+            n = integer_immediate(operands[0])
+        else:
+            n = literal_immediate(operands[0])
+        if n is None or not -(1 << (8 * size - 1)) <= n < (1 << (8 * size)):
             return
         data.extend((n % (1 << (size * 8))).to_bytes(size, "little"))
         if len(data) > 5:

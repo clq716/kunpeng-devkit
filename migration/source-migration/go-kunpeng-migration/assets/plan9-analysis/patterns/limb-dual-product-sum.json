@@ -1,0 +1,43 @@
+{
+  "schema_version": 2,
+  "id": "limb-dual-product-sum",
+  "emits": "limb-dual-product-sum",
+  "match": {"mix": "limb-product-adx", "dual": "limb-dual-carry", "lo": "adcx", "hi": "adox"},
+  "where": [
+    ["eq", "$dual.cf_out", "$mix.cf_out"],
+    ["eq", "$dual.of_in", "$mix.of_in"],
+    ["eq", "$dual.lo_result", "$mix.lo_result"],
+    ["eq", "$dual.width", "$mix.width"],
+    ["eq", "$lo.event", "$dual.start"],
+    ["eq", "$lo.result", "$mix.lo_addend"],
+    ["eq", "$lo.cf_out", "$mix.cf_in"],
+    ["ne", "$lo.result", "$mix.a"],
+    ["ne", "$lo.result", "$mix.b"],
+    ["ne", "$lo.old", "$mix.lo"],
+    ["ne", "$lo.old", "$mix.hi"],
+    ["ne", "$lo.src", "$mix.lo"],
+    ["ne", "$lo.src", "$mix.hi"],
+    ["eq", "$hi.event", "$dual.event"],
+    ["eq", "$hi.old", "$mix.hi_result"],
+    ["eq", "$hi.of_in", "$mix.of_out"],
+    ["ne", "$hi.src", "$mix.lo"],
+    ["ne", "$hi.src", "$mix.hi"]
+  ],
+  "emit": {
+    "a": "$mix.a",
+    "b": "$mix.b",
+    "x_lo": "$lo.old",
+    "x_hi": "$mix.hi_addend",
+    "y_lo": "$lo.src",
+    "y_hi": "$hi.src",
+    "cf_in": "$dual.cf_in",
+    "of_in": "$dual.of_in",
+    "lo_result": "$dual.lo_result",
+    "hi_result": "$dual.hi_result",
+    "cf_out": "$dual.cf_out",
+    "of_out": "$dual.of_out",
+    "width": "$dual.width",
+    "product_event": "$mix.product_event",
+    "event": "$dual.event"
+  }
+}

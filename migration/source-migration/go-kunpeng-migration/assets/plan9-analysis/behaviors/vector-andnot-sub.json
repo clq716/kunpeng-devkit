@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "vector-andnot-sub",
+  "emits": "vector-andnot-sub",
+  "match": {"mask": "packed-and-not", "diff": "packed-sub"},
+  "where": [
+    ["in", "$mask.width", [128, 256, 512]],
+    ["eq", "$mask.width", "$mask.write_width"],
+    ["eq", "$diff.rhs", "$mask.result"],
+    ["eq", "$diff.width", "$mask.width"],
+    ["eq", "$diff.write_width", "$mask.width"],
+    ["in", "$diff.lane_bits", [8, 16, 32, 64]],
+    ["ne", "$diff.lhs", "$mask.result"],
+    ["precedes", "$mask.event", "$diff.event", "block"]
+  ],
+  "emit": {
+    "x": "$diff.lhs",
+    "mask": "$mask.lhs",
+    "y": "$mask.rhs",
+    "lane_bits": "$diff.lane_bits",
+    "width": "$diff.width",
+    "result": "$diff.result",
+    "event": "$diff.event"
+  }
+}

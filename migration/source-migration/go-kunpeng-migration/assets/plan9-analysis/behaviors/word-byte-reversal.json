@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "word-byte-reversal",
+  "emits": "word-byte-reversal",
+  "match": {"swap": "bswap"},
+  "where": [
+    ["in", "$swap.width", [32, 64]],
+    ["eq", "$swap.width", "$swap.write_width"]
+  ],
+  "emit": {
+    "v": "$swap.old",
+    "width": "$swap.width",
+    "result": "$swap.result",
+    "event": "$swap.event"
+  }
+}

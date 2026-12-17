@@ -2,12 +2,14 @@
 
 from itertools import product
 import json
+import math
 from pathlib import Path
+import struct
 from typing import NamedTuple
 
 
 _ROOT = Path(__file__).resolve().parents[1] / "assets" / "plan9-analysis"
-_ROLES = {"read", "write", "read-write", "address", "target", "prefetch"}
+_ROLES = {"read", "write", "read-write", "address", "target", "prefetch", "ignore"}
 
 
 def _unique(pairs):
@@ -39,6 +41,7 @@ _VECTORS = {
     for prefix in _ARCH["vector_widths"]
     for n in range(_ARCH["vector_count"])
 }
+_MASKS = frozenset(f"K{i}" for i in range(8))
 _ALIASES.update({name: _ARCH["vector_unit"] + name[1:] for name in _VECTORS})
 _CONDITIONS = _unique(
     (code, tuple(row["reads"])) for row in _ARCH["conditions"] for code in row["codes"]
@@ -58,6 +61,25 @@ GPRS = frozenset(_GPRS)
 VECTOR_UNITS = frozenset(unit(name) for name in _VECTORS)
 
 
+def _leaf_call(spec):
+    """将叶调用时仍可能被序言、尾声和链接器改写的单元展开为保守上界。"""
+    fields = {"required_text_flags", "optional_text_flags", "implicit_clobbers"}
+    if not isinstance(spec, dict) or set(spec) != fields or any(
+            not isinstance(row, list) or not all(type(x) is str and x for x in row)
+            or len(row) != len(set(row)) for row in spec.values()):
+        raise ValueError("非法叶调用资产")
+    required = frozenset(spec["required_text_flags"])
+    optional = frozenset(spec["optional_text_flags"])
+    clobbers = frozenset(spec["implicit_clobbers"])
+    if (not required or required & optional or "SP" not in clobbers
+            or clobbers - GPRS - VECTOR_UNITS - {"flags", "MXCSR", "DF"}):
+        raise ValueError("非法叶调用标志或隐式改写单元")
+    return required, required | optional, (clobbers - {"flags"}) | (set(FLAGS) if "flags" in clobbers else set())
+
+
+LEAF_REQUIRED, LEAF_ALLOWED, LEAF_CLOBBERS = _leaf_call(_ARCH.get("leaf_call"))
+
+
 class Rule(NamedTuple):
     operation: str
     roles: tuple
@@ -68,25 +90,72 @@ class Rule(NamedTuple):
     writes: tuple
     undefined: tuple
     count_register: str
-    imm8_min: int
-    requires_encoding: bool
+    imm_min: int
+    imm_max: int
+    first_register: str
+    lane_bits: int
+    predicate: str
+    encoding: str
+    stack_delta: int
+    legacy_vectors: bool
+    constant_symbol: str = ""
 
 
 def _expand(names):
     for name in names:
         if name in _GROUPS:
             yield from _GROUPS[name]
-        elif name in FLAGS or name in _GPRS:
+        elif name in FLAGS or name in _GPRS or name in {"MXCSR", "DF"}:
             yield name
         else:
             raise ValueError(f"未知的隐式寄存器或标志 {name}")
 
 
+def _check_lane_attributes(attributes, rules):
+    """静态通道属性只接受声明过的字段和字面量，不能覆盖计算出的操作与角色。"""
+    if not isinstance(attributes, dict):
+        raise ValueError("非法通道属性表")
+    sizes = {}
+    for rule in rules.values():
+        if rule.lane_bits:
+            sizes[rule.operation] = min(sizes.get(rule.operation, len(rule.roles)), len(rule.roles))
+    for op, attrs in attributes.items():
+        if op not in sizes or not isinstance(attrs, dict):
+            raise ValueError(f"未知通道操作 {op}")
+        for key, value in attrs.items():
+            if key in {"index_top_bit_zeroes", "source_signed", "result_signed", "invert_input", "signed",
+                       "fused", "negate_product"}:
+                valid = type(value) is bool
+            elif key in {"group_bits", "source_stride", "multiplicand_bits", "addend_bits", "source_lane_bits"}:
+                valid = type(value) is int and 0 < value <= 512
+            elif key == "product_shift":
+                valid = type(value) is int and 0 <= value < 128
+            elif key == "saturation":
+                valid = value in ("unsigned", "signed")
+            elif key == "overflow":
+                valid = value == "wrap"
+            elif key == "rounding":
+                valid = value in ("mxcsr", "toward-zero", "up")
+            elif key == "exceptions":
+                valid = value == "mxcsr"
+            elif key in {"source_order", "table_operands"}:
+                valid = (isinstance(value, list) and bool(value) and
+                         all(type(i) is int and 0 <= i < sizes[op] for i in value) and len(value) == len(set(value)))
+            else:
+                valid = (key in {"data_operand", "index_operand", "mask_operand", "set_operand", "clear_operand",
+                                 "matrix_operand", "accumulator_operand", "low_operand", "high_operand",
+                                 "signed_operand", "unsigned_operand", "upper_operand"}
+                         and type(value) is int and 0 <= value < sizes[op])
+            if not valid:
+                raise ValueError(f"非法通道属性 {op}.{key}")
+
+
 def _compile(data):
     """展开固定宽度、条件码和形态。重叠形态直接报错，不依赖 JSON 排列顺序。"""
-    rules, operations = {}, {}
+    rules, operations, overloads = {}, {}, set()
     classes = data["operand_classes"]
-    valid_kinds = {"memory", "immediate", "symbol", "gpr", *_ARCH["vector_widths"]}
+    valid_kinds = {"memory", "immediate", "address-immediate", "float", "symbol",
+                   "gpr", "gpr-alias", "x87", "K", *_ARCH["vector_widths"]}
     if any(not group or set(group) - valid_kinds for group in classes.values()):
         raise ValueError("操作数类别包含空集或未知类型")
     for family in data["families"]:
@@ -95,12 +164,23 @@ def _compile(data):
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
             raise ValueError(f"操作数与角色不匹配 {family['form']}")
         if "imm8_min" in form and (
-            form["imm8_min"] not in (0, -128) or any(not row or row[0] != "imm" for row in form["shapes"])
+            form["imm8_min"] not in (0, -128) or any(
+                row.count("imm") != 1 or "imm" not in (row[0], row[-1]) for row in form["shapes"]
+            )
         ):
             raise ValueError(f"非法字节立即数形态 {family['form']}")
+        if "imm8_max" in form and ("imm8_min" not in form or not 0 <= form["imm8_max"] <= 255):
+            raise ValueError(f"非法立即数上限 {family['form']}")
+        if "first_register" in form and form["first_register"] not in _VECTORS:
+            raise ValueError(f"非法固定寄存器 {family['form']}")
+        if family.get("predicate") not in (None, "equal", "signed-greater"):
+            raise ValueError(f"非法比较谓词 {family['operations']}")
+        legacy = form.get("legacy_vectors", family.get("legacy_vectors", False))
+        if type(legacy) is not bool or ("legacy_vectors" in form and "legacy_vectors" in family):
+            raise ValueError(f"非法寄存器范围 {family['operations']}")
         reads = tuple(_expand(family.get("reads", ())))
         writes = tuple(_expand(family.get("writes", ())))
-        writes_data = bool({"write", "read-write"}.intersection(roles) or GPRS.intersection(writes))
+        writes_data = bool({"write", "read-write"}.intersection(roles) or set(writes).difference(FLAGS))
         undefined = tuple(family.get("undefined", ()))
         if set(undefined) - set(writes).intersection(FLAGS):
             raise ValueError(f"未定义标志必须包含在写入标志中 {family['operations']}")
@@ -110,7 +190,10 @@ def _compile(data):
             family["operations"].items(), sizes, conditions.items()
         ):
             op = stem + size + code
-            if operations.setdefault(op, operation) != operation:
+            # 同名双移位需要看第三个操作数。旧图的纯助记符查询保持二元语义。
+            if form.get("overload"):
+                overloads.add(op)
+            elif operations.setdefault(op, operation) != operation:
                 raise ValueError(f"指令操作冲突 {op}")
             for row in form["shapes"]:
                 for shape in product(*(classes[kind] for kind in row)):
@@ -121,25 +204,194 @@ def _compile(data):
                             continue
                         width = widths.pop()
                     out = family.get("write_width_bits", width) if writes_data else 0
+                    if family.get("vector_result"):
+                        out = _ARCH["vector_widths"][shape[-1]]
+                    delta = family.get("stack_delta", 0)
+                    if "ignore" in roles and (op not in ("NOP", "NOPW", "NOPL") or operation != "nop"
+                                              or roles != ("ignore",) or reads or writes):
+                        raise ValueError(f"非法忽略操作数形态 {op}")
+                    if "stack_delta" in family or operation in ("push", "pop"):
+                        shapes = (("gpr",), ("immediate",), ("memory",)) if operation == "push" else (("gpr",),)
+                        if (operation not in ("push", "pop") or shape not in shapes
+                                or reads != ("SP",) or writes != ("SP",) or width != 64 or out != width
+                                or type(delta) is not int or delta != (-8 if operation == "push" else 8)
+                                or roles != (("read",) if delta < 0 else ("write",))):
+                            raise ValueError(f"非法栈操作形态 {op}")
+                    lane = family.get("lane_bits", 0)
+                    # 比较和符号掩码每个输入元素只写一位，K 目的的其余位清零。
+                    mask_output = shape[-1:] == ("K",)
+                    lane_width = width if mask_output or operation == "extract-mask" else out
+                    if lane and (lane not in (8, 16, 32, 64, 128) or lane_width < lane or lane_width % lane):
+                        raise ValueError(f"非法通道宽度 {op}")
+                    if "K" in shape:
+                        if (not mask_output or not lane or operation != "packed-float-compare"
+                                or shape.count("K") != 1 or roles[-1] != "write"):
+                            raise ValueError(f"非法掩码目的 {op}")
+                        out = width // lane
+                    if "float" in shape and (shape != ("float", "X") or width not in (32, 64)
+                                             or lane != width or roles[0] != "read"):
+                        raise ValueError(f"非法浮点立即数形态 {op}")
                     extension = family.get("extension", "")
                     if extension and (extension not in {"sign", "zero"} or not 0 < width < out):
                         raise ValueError(f"非法扩展宽度或类型 {op}")
                     if (op, shape) in rules:
                         raise ValueError(f"重复的操作数形态 {op} {shape}")
+                    minimum, maximum = form.get("imm8_min"), form.get("imm8_max", 255)
+                    if form.get("full_immediate") and shape[0] == "immediate":
+                        minimum, maximum = -(1 << (width - 1)), (1 << width) - 1
                     rules[op, shape] = Rule(
                         operation, roles, width, out, extension, reads + flags, writes, undefined,
-                        form.get("count_register"), form.get("imm8_min"), form.get("requires_encoding", False),
+                        form.get("count_register"), minimum, maximum,
+                        form.get("first_register"), lane, family.get("predicate"),
+                        "evex" if operation == "dot-product" else "", delta, legacy,
                     )
+    if overloads - operations.keys():
+        raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
+    _check_lane_attributes(data.get("lane_attributes"), rules)
     return rules, operations
+
+
+def _vector_layouts(layouts, forms, existing):
+    """动态布局使用有限形态和精确助记符，位宽按操作数角色计算。"""
+    valid = set(_ARCH["vector_operations"]) | {
+        "move", "aligned-move", "zero-extend", "truncate", "expand", "compress", "extract", "broadcast-group",
+        "gather", "scatter"}
+    result = {}
+    sizes = set(_ARCH["widths"].values())
+    if not isinstance(layouts, dict) or layouts.keys() - valid:
+        raise ValueError("未知动态向量操作")
+    for kind, codes in layouts.items():
+        if not isinstance(codes, dict) or not codes:
+            raise ValueError("向量操作必须提供指令名和通道宽度")
+        for name, bits in codes.items():
+            if not name.startswith("V") or name in existing or name in result:
+                raise ValueError(f"重复或非法的向量形态 {name}")
+            if kind in {"gather", "scatter"}:
+                if (bits not in ([32, 32], [32, 64], [64, 64]) or not all(type(v) is int for v in bits)):
+                    raise ValueError(f"非法向量索引与数据位宽 {name}")
+                bits = tuple(bits)
+            elif kind in {"zero-extend", "truncate", "broadcast-group"}:
+                if (not isinstance(bits, list) or len(bits) != 2 or not all(type(v) is int for v in bits)
+                        or bits[1] not in sizes or bits[0] == bits[1]
+                        or (bits[0] < bits[1]) != (kind == "zero-extend")
+                        or bits[0] not in ({128, 256} if kind == "broadcast-group" else sizes)):
+                    raise ValueError(f"非法向量变宽 {name}")
+                bits = tuple(bits)
+            elif type(bits) is not int or bits not in ({128, 256} if kind == "extract" else sizes):
+                raise ValueError(f"非法向量通道宽度 {name}")
+            result[name] = kind, bits
+    if not isinstance(forms, dict) or set(forms) != {"vex_only", "shared_counts", "variable_counts", "group_bytes"}:
+        raise ValueError("非法向量形态表")
+    for group, names in forms.items():
+        if (not isinstance(names, list) or len(names) != len(set(names)) or set(names) - result.keys()
+                or group != "vex_only" and any(result[n][0] not in ("shift-left", "shift-right") for n in names)):
+            raise ValueError(f"非法向量形态引用 {group}")
+    shifts = forms["variable_counts"] + forms["shared_counts"] + forms["group_bytes"]
+    if len(set(shifts)) != len(shifts):
+        raise ValueError("向量移位形态冲突")
+    return result
+
+
+def _repeat(spec, existing):
+    """只接受计数、方向、读源和写目的固定的字符串传送。"""
+    if (not isinstance(spec, dict) or set(spec) != {"prefix", "count", "destination", "direction", "copy", "fill"}
+            or spec["direction"] != "DF" or not isinstance(spec["prefix"], str) or not spec["prefix"]
+            or spec["prefix"] in existing):
+        raise ValueError("非法重复前缀")
+    table = {}
+    for mode in ("copy", "fill"):
+        group = spec[mode]
+        if not isinstance(group, dict) or set(group) != {"source", "widths"} or not isinstance(group["widths"], dict):
+            raise ValueError("非法重复传送形态")
+        registers = {group["source"], spec["count"], spec["destination"]}
+        if len(registers) != 3 or not registers <= GPRS:
+            raise ValueError("非法字符串隐式寄存器")
+        for name, width in group["widths"].items():
+            if (not name or name == spec["prefix"] or name in table or name in existing
+                    or type(width) is not int or width not in (8, 16, 32, 64)):
+                raise ValueError("重复或非法字符串指令形态")
+            table[name] = (mode, width, group["source"])
+    return table
+
+
+def _wide_products(layouts, rules):
+    """按低半、高半顺序声明两处目的。隐式乘数复用指令族的唯一读取寄存器。"""
+    if not isinstance(layouts, dict):
+        raise ValueError("缺少宽乘法结果布局")
+    result = {}
+    for rule in rules.values():
+        kind = rule.operation
+        if kind not in layouts:
+            continue
+        pair = layouts[kind]
+        if (not isinstance(pair, list) or len(pair) != 2 or pair[0] == pair[1]
+                or len(rule.reads) != 1 or rule.reads[0] not in GPRS
+                or rule.width_bits not in (32, 64) or rule.write_width_bits != rule.width_bits):
+            raise ValueError(f"非法宽乘法布局 {kind}")
+        implicit = set(rule.writes) - set(FLAGS)
+        if implicit:
+            valid = rule.roles == ("read",) and all(isinstance(r, str) and r in GPRS for r in pair) and set(pair) == implicit
+        else:
+            valid = (rule.roles == ("read", "write", "write")
+                     and all(type(pos) is int for pos in pair) and set(pair) == {1, 2})
+        layout = (rule.reads[0], *pair)
+        if not valid or result.setdefault(kind, layout) != layout:
+            raise ValueError(f"宽乘法目的与角色不符 {kind}")
+    if result.keys() != layouts.keys():
+        raise ValueError("宽乘法布局引用了未知操作")
+    return result
+
+
+def _traps(spec, rules):
+    """除法正常路径有确定的读写集合，但两种算术异常都必须保留。"""
+    if (not isinstance(spec, dict) or set(spec) != {"div", "idiv"}
+            or any(reasons != ["divide-by-zero", "quotient-overflow"] for reasons in spec.values())):
+        raise ValueError("非法整数除法异常表")
+    for (op, shape), rule in rules.items():
+        if rule.operation not in spec:
+            continue
+        # 字节除法的商和余数分别写入 AL、AH，合计覆盖 AX 的低 16 位。
+        bits = rule.width_bits
+        pair = ("AX",) if bits == 8 else ("AX", "DX")
+        if (op[:-1] != rule.operation.upper() or _ARCH["widths"].get(op[-1]) != bits
+                or rule.write_width_bits != max(16, bits)
+                or rule.roles != ("read",) or rule.reads != pair or rule.writes != pair + FLAGS
+                or set(rule.undefined) != set(FLAGS)
+                or shape not in (("gpr",), ("memory",)) and not (bits == 8 and shape == ("gpr-alias",))):
+            raise ValueError(f"非法整数除法形态 {op}")
+    if spec.keys() - {rule.operation for rule in rules.values()}:
+        raise ValueError("异常表引用了未知操作")
+    return spec
 
 
 _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
+    WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
+    TRAPS = _traps(_TABLE["traps"], _RULES)
+    VECTOR_FORMS = _TABLE["vector_forms"]
+    VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
+    REPEAT = _TABLE["repeat"]
+    REPEATED = _repeat(REPEAT, _OPERATIONS)
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
-OPERATIONS = frozenset(_OPERATIONS.values())
+OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
+    "repeat-prefix", "repeat-copy", "repeat-fill", "expand", "compress", "truncate", "extract"}
+VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
+_MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
+RESULT_REQUIRES_NONZERO = frozenset(_TABLE["result_requires_nonzero"])
+if not RESULT_REQUIRES_NONZERO or RESULT_REQUIRES_NONZERO - OPERATIONS:
+    raise ValueError("非零输入约束引用了未声明的操作")
+if _MXCSR_OPERATIONS - OPERATIONS:
+    raise ValueError("MXCSR 操作表引用了未声明的操作")
+VECTOR_OPERATIONS = _ARCH["vector_operations"]
+if not set(VECTOR_OPERATIONS.values()) <= OPERATIONS:
+    raise ValueError("向量操作映射引用了未声明的操作")
+VECTOR_WIDTHS = {name: _ARCH["vector_widths"][kind] for name, kind in _VECTORS.items()}
 ZEROING = frozenset(_TABLE["zeroing"])
+REGISTER_WRITEMASKS = frozenset(_TABLE["register_writemasks"])
+if REGISTER_WRITEMASKS - _OPERATIONS.keys():
+    raise ValueError("掩码形态引用了未声明的指令")
 
 
 def operation_of(op):
@@ -147,48 +399,283 @@ def operation_of(op):
     return _OPERATIONS.get(op, "opaque")
 
 
+def track_mxcsr(instructions):
+    """在建图前关联可达浮点运算的控制模式读取和累积异常状态写入。"""
+    for ins in instructions:
+        if ins.get("operation") in _MXCSR_OPERATIONS:
+            for field in ("reads", "writes"):
+                if "MXCSR" not in ins[field]:
+                    ins[field] = sorted([*ins[field], "MXCSR"])
+
+
+def mask(arg, *, writemask=False):
+    """K0 可作为普通寄存器或比较目的，不能作为写掩码。"""
+    name = arg.get("register")
+    return (arg.get("kind") == "register" and arg.get("register_class") == "mask"
+            and name in _MASKS and (not writemask or name != "K0"))
+
+
+def integer_immediate(arg):
+    """地址立即数的 value 可能只记录位移，不能当作数值参与常量传播。"""
+    value = arg.get("value")
+    # Go 末位裸常量可同时保留等值的 offset。带基址、符号等寻址字段的操作数不适用。
+    if (arg.get("kind") == "immediate" and type(value) is int
+            and arg.keys() <= {"kind", "raw", "value", "offset"} and arg.get("offset", value) == value):
+        return value
+
+
+def literal_immediate(text):
+    """仅为缺少类型化操作数的旧图解析单个 Go 整数字面量，不求值表达式。"""
+    if not isinstance(text, str) or not text.lstrip().startswith("$"):
+        return
+    raw = text.lstrip()[1:].strip()
+    negative = raw.startswith("-")
+    if raw.startswith(("-", "+")):
+        raw = raw[1:].lstrip()
+    if not raw or not raw.isascii() or not raw[0].isdigit():
+        return
+    # Go 保留 012 和 0_12 两种旧式八进制写法。显式 0x、0o、0b 可交给 int。
+    octal = len(raw) > 1 and raw[0] == "0" and (raw[1].isdigit() or raw[1] == "_")
+    try:
+        value = int(raw, 8 if octal else 0)
+    except ValueError:
+        return
+    return -value if negative else value
+
+
 def _operand_class(arg):
     kind = arg.get("kind")
+    if "float" in arg:
+        return "float" if kind == "immediate" and arg.keys() <= {"kind", "raw", "float"} else None
+    if kind == "immediate" and (arg.get("base") or arg.get("index") or arg.get("symbol")):
+        if (arg.get("shift") or arg.get("literal") or arg.get("base") and arg["base"] not in GPRS
+                or arg.get("index") and (arg["index"] not in GPRS or arg.get("scale") not in (1, 2, 4, 8))):
+            return None
+        return "address-immediate"
     if kind == "memory" and arg.get("index") in _VECTORS:
         return None  # 向量变址交由 gather/scatter 通道模型解析
     if kind != "register":
         return kind if kind in {"memory", "immediate", "symbol"} else None
     name = arg.get("register")
+    if mask(arg):
+        return "K"
     if name in _VECTORS and arg.get("register_class") in (None, "vector"):
         return _VECTORS[name]
+    if arg.get("register_class") == "float" and name in {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}:
+        return "x87"
     if unit(name) in _GPRS and arg.get("register_class") in (None, "general-purpose", "sub-register"):
-        return "gpr"
+        return "gpr" if name in _GPRS and arg.get("register_class") != "sub-register" else "gpr-alias"
 
 
 def _shift_effect(rule, operand):
     """只有移位计数确定为非零时，才能去掉旧标志依赖。变量和有效零计数保留表中保守结果。"""
-    if operand["kind"] == "register":
-        return rule if operand["register"] in {rule.count_register, "CL"} else None
-    value = operand.get("value")
-    if type(value) is not int:
-        return rule
+    variable = operand["kind"] == "register"
+    if variable and operand["register"] not in {rule.count_register, "CL"}:
+        return None
+    value = integer_immediate(operand)
+    if not variable and rule.operation in ("shld", "shrd") and (value is None or not -128 <= value <= 127):
+        return None
     bits = rule.width_bits
-    count = value & (63 if bits == 64 else 31)
+    count = None if value is None else value & (63 if bits == 64 else 31)
     rotate = rule.operation in {"rol", "ror"}
-    if not count or rotate and count % bits == 0:
+    if count == 0:
         return rule
     undefined = [] if rotate else ["AF"]
     if count != 1:
         undefined.append("OF")
-    if count >= bits and rule.operation in {"shr", "shl"}:
+    if (bits < 32 if count is None else count >= bits) and rule.operation in {"shr", "shl"}:
         undefined.append("CF")
-    return rule._replace(reads=(), undefined=tuple(undefined))
+    # 计数可为零时保留旧标志依赖。只要存在未定义结果的计数，便不得发布确定的标志值。
+    return rule._replace(reads=rule.reads if count is None else (), undefined=tuple(undefined))
 
 
-def lookup(op, operands, encoding_evidence=False):
+def _float_rule(rule, text):
+    """Go x86 progedit 先取 float64，再按精度选常量池。仅正零传送改写成 XORPS。"""
+    if (not isinstance(text, str) or not text.isascii() or text != text.strip()
+            or not any(c in text for c in ".eE")):
+        return None
+    try:
+        value = float(text)
+        if not math.isfinite(value):
+            return None
+        if rule.operation == "low-move" and struct.pack(">d", value) == bytes(8):
+            return rule
+        bits = struct.pack(">f" if rule.width_bits == 32 else ">d", value)
+    except (ValueError, OverflowError):
+        return None
+    return rule._replace(constant_symbol=f"$f{rule.width_bits}.{bits.hex()}")
+
+
+def _scalar_operand(arg):
+    """核对标量寻址和字节别名。允许的操作数种类及寄存器位宽由形态表限定。"""
+    if arg.get("shift"):
+        return False
+    base, index, symbol = arg.get("base"), arg.get("index"), arg.get("symbol")
+    if arg["kind"] == "register":
+        name = arg["register"]
+        return not (base or index or symbol) and (
+            name in GPRS or name in {"AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH", "SIB", "DIB", "BPB"}
+            or name.endswith("B") and name[:-1] in GPRS and name.startswith("R"))
+    if (base and base not in GPRS or not index and arg.get("scale") or index and (
+            index not in GPRS or index == "SP" or arg.get("scale") not in (1, 2, 4, 8))):
+        return False
+    if symbol:
+        return not base and bool(symbol.get("name")) and (
+            symbol.get("pseudo") in ("SP", "FP") or symbol.get("pseudo") == "SB" and not index)
+    offset = arg.get("offset", 0)
+    return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
+
+
+def lookup(op, operands, encoding_evidence=None):
     """只接受已登记的形态和编码条件，未建模的指令由调用方记录缺口。"""
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
-    if not rule or rule.requires_encoding and not encoding_evidence:
+    if not rule:
         return None
-    if rule.imm8_min is not None:
-        immediate = operands[0].get("value")
-        if type(immediate) is not int or not rule.imm8_min <= immediate <= 255:
+    if rule.encoding and encoding_evidence is not None:
+        # Go 直接助记符走 EVEX。BYTE/LONG 路径另按 VEX 解码，须逐个寄存器匹配。
+        from plan9_vnni import raw_vnni
+
+        if raw_vnni(encoding_evidence) != {"op": op, "args": [arg.get("register") for arg in operands]}:
+            return None
+        rule = rule._replace(encoding="vex")
+    if rule.operation in TRAPS or rule.stack_delta or rule.operation == "nop" and operands:
+        arg = operands[0]
+        if rule.stack_delta and arg.get("register") == "SP":
+            return None
+        if arg["kind"] == "immediate" and not arg.get("symbol"):
+            # SDK 也将裸整数标为 immediate。Go 按绝对地址处理，NOP 不访问它，PUSHQ 则不可按常量压栈。
+            value = integer_immediate(arg)
+            raw = arg.get("raw", "$")
+            limit = 1 << (32 if rule.operation == "push" else 31)
+            if (value is None or not -(1 << 31) <= value < limit or not isinstance(raw, str)
+                    or not raw.strip() or raw.lstrip().startswith("$") != (rule.operation == "push")):
+                return None
+        elif rule.operation == "nop" and arg["kind"] == "register":
+            if any(arg.get(k) for k in ("base", "index", "shift", "symbol")):
+                return None
+        elif not _scalar_operand(arg):
+            return None
+    if (rule.operation == "extract-lane" and not op.startswith("V")
+            and unit(operands[1]["register"]) not in _GROUPS["low-vectors"]):
+        return None
+    if rule.legacy_vectors and any(
+        arg.get("register") in _VECTORS and unit(arg["register"]) not in _GROUPS["low-vectors"] for arg in operands
+    ):
+        return None
+    if rule.first_register and operands[0].get("register") != rule.first_register:
+        return None
+    if rule.imm_min is not None:
+        immediate = integer_immediate(operands[0] if operands[0]["kind"] == "immediate" else operands[-1])
+        if type(immediate) is not int or not rule.imm_min <= immediate <= rule.imm_max:
             return None
     if rule.count_register:
         return _shift_effect(rule, operands[0])
+    if operands and "float" in operands[0]:
+        return _float_rule(rule, operands[0]["float"])
     return rule
+
+
+def lanes(rule, operands):
+    """固定形态通道说明。索引使用 Go 操作数顺序，破坏式 SSE 目的寄存器也是输入。"""
+    bits = rule.lane_bits
+    if not bits:
+        return None
+    count = rule.write_width_bits // bits
+    operation = rule.operation
+    inputs = [i for i, (role, arg) in enumerate(zip(rule.roles, operands))
+              if role in ("read", "read-write") and arg["kind"] != "immediate"]
+    output = rule.roles.index("read-write") if "read-write" in rule.roles else len(operands) - 1
+    detail = dict(operation=operation, lane_bits=bits, lanes=count, inputs=inputs, output=output)
+    if rule.encoding:
+        detail.update(encoding=rule.encoding, zero_upper=True)
+    for key, value in _TABLE["lane_attributes"].get(operation, {}).items():
+        detail[key] = list(value) if isinstance(value, list) else value
+    if rule.roles[output] == "read-write":
+        detail["reads_old_destination"] = True
+    for i, arg in enumerate(operands):
+        if arg["kind"] == "memory":
+            detail.update(memory_operand=i, access_bits=rule.width_bits)
+    if operands[0]["kind"] == "immediate" and "float" in operands[0]:
+        inputs.insert(0, 0)
+        if rule.constant_symbol:
+            detail.update(constant_symbol=rule.constant_symbol, access_bits=bits)
+        else:
+            detail["zero_xmm"] = True
+    elif operands[0]["kind"] == "immediate":
+        detail["immediate"] = operands[0]["value"]
+    elif operands[-1]["kind"] == "immediate":
+        detail["immediate"] = operands[-1]["value"]
+    if operation == "low-move":
+        detail["lanes"] = 1
+        if operands[output]["kind"] == "register":
+            detail.update(xmm_upper="preserve" if rule.roles[output] == "read-write" else "zero",
+                          above_xmm="preserve" if rule.legacy_vectors else "zero")
+    elif operation == "scalar-convert-s32-f64":
+        # 有符号 32 位整数可精确表示为 double，XMM 高 64 位取自第二个源。
+        detail.update(lanes=1, xmm_upper="copy", above_xmm="zero")
+    elif detail.get("fused") or (operation in ("float-add", "float-sub", "float-mul", "float-div")
+                                and rule.width_bits == bits):
+        # 仅描述一个标量通道及浮点环境依赖。不得按整数运算或独立的乘、加折叠。
+        detail.update(lanes=1, xmm_upper="preserve", above_xmm="preserve" if rule.legacy_vectors else "zero",
+                      rounding="mxcsr", exceptions="mxcsr")
+    elif operation in ("unpack-low", "unpack-high"):
+        per_group = 128 // bits
+        start = per_group // 2 if operation == "unpack-high" else 0
+        detail.update(group_bits=128, lane_map=[
+            [1 - i % 2, i // per_group * per_group + start + (i % per_group) // 2] for i in range(count)
+        ])
+    elif operation == "insert":
+        selected = detail["immediate"] & (count - 1)
+        detail["lane_map"] = [[1, 0] if i == selected else [2, i] for i in range(count)]
+    elif operation == "insert-group":
+        span = rule.width_bits // bits
+        start = (detail["immediate"] & (count // span - 1)) * span
+        detail["lane_map"] = [[1, i - start] if start <= i < start + span else [2, i] for i in range(count)]
+    elif operation == "extract-lane":
+        detail.update(lanes=1, lane_map=[[1, detail["immediate"] & (128 // bits - 1)]])
+    elif operation in ("duplicate-odd", "duplicate-even"):
+        odd = int(operation == "duplicate-odd")
+        detail["lane_map"] = [[0, (i & ~1) + odd] for i in range(count)]
+    elif operation == "broadcast":
+        detail["lane_map"] = [[0, 0] for _ in range(count)]
+    elif operation in ("shuffle-low-words", "shuffle-high-words") or (operation == "shuffle" and bits in (32, 64)):
+        # 每组 4 个元素由相同的 imm8 控制。字重排在每个 128 位块中只变换指定的一半。
+        high = operation == "shuffle-high-words"
+        detail.update(group_bits=max(128, bits * 4), lane_map=[
+            [1, i if bits == 16 and bool(i & 4) != high else
+             i // 4 * 4 + ((detail["immediate"] >> (2 * (i % 4))) & 3)] for i in range(count)
+        ])
+    elif operation in ("packed-float-compare", "extract-mask"):
+        if operation == "packed-float-compare":
+            detail.update(predicate=detail["immediate"], source_order=inputs[::-1])
+        else:
+            detail["select_bit"] = bits - 1
+        if operation == "extract-mask" or mask(operands[output]):
+            detail.update(lane_bits=1, lanes=rule.width_bits // bits, source_lane_bits=bits, zero_upper=True)
+    elif operation == "packed-float-round":
+        control = detail["immediate"]
+        detail["rounding"] = "mxcsr" if control & 4 else ("nearest-even", "down", "up", "toward-zero")[control & 3]
+        detail["suppress_precision_exception"] = bool(control & 8)
+    elif operation == "blend":
+        detail["lane_map"] = [[1 if detail["immediate"] & (1 << i) else 2, i] for i in range(count)]
+    elif operation == "blend-variable":
+        detail["select_bit"] = bits - 1
+    elif operation in ("pack-unsigned-saturate", "pack-signed-saturate"):
+        detail["source_lane_bits"] = bits * 2
+    elif operation in ("permute-dwords", "permute-bytes"):
+        detail["index_mask"] = count - 1
+    elif operation == "permute-two-index":
+        detail.update(index_operand=output, table_select_mask=count, index_mask=count - 1)
+    elif operation == "align-elements":
+        offset = detail["immediate"] & (count - 1)
+        detail["lane_map"] = [[1 + i // count, i % count] for i in range(offset, offset + count)]
+    elif operation == "packed-funnel-right":
+        detail["shift"] = detail["immediate"] & (bits - 1)
+    elif operation == "packed-mul-udq" and rule.width_bits == 64:
+        detail.update(broadcast_operand=0, broadcast_bits=64)
+    elif operation in ("zero-extend", "sign-extend", "convert-s32-f64", "convert-f32-f64",
+                       "packed-madd-s16", "packed-madd-u8-s8-saturate"):
+        detail["source_lane_bits"] = bits // 2
+    elif rule.predicate:
+        detail["predicate"] = rule.predicate
+    return detail

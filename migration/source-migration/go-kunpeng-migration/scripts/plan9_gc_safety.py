@@ -14,9 +14,11 @@ def offset(address):
     return address.get("offset", address.get("symbol", {}).get("offset", 0))
 
 
-def simple_address(address):
+def simple_address(address, *, allow_immediate=False):
     """判断操作数是否为不含变址寄存器和移位的简单基址加偏移寻址。"""
-    return address.get("kind") == "memory" and not (address.get("index") or address.get("shift"))
+    kind = address.get("kind")
+    return (kind == "memory" or allow_immediate and kind == "immediate") and not (
+        address.get("index") or address.get("shift"))
 
 
 def parameter_slots(host):
@@ -65,7 +67,9 @@ def origins(ins, register, arch, code, flow, slots, seeds, seen):
         delta = 0
         if op == MOVE[arch] and len(args) == 2 and first["kind"] == "register":
             base = first.get("register")
-        elif op == ADDRESS.get(arch) and len(args) == 2 and simple_address(first) and not first.get("symbol"):
+        elif (len(args) == 2 and not first.get("symbol") and simple_address(first, allow_immediate=True)
+              and (op == ADDRESS.get(arch) or (parent.get("operation") == "address"
+                   and parent.get("write_width_bits") == 64 and parent.get("roles") == ["address", "write"]))):
             base = first.get("base")
             delta = offset(first)
         elif op in ADD_IMMEDIATE[arch] and first["kind"] == "immediate" and type(first.get("value")) is int:

@@ -18,6 +18,10 @@
     "dependency": "independent-lanes"
   },
   "go_sig": null,
+  "applicability": {
+    "requires_operations": ["vector-u64-accumulate"],
+    "requires_patterns": ["vector-u64-accumulate"]
+  },
   "match_rules": {
     "name_tokens": [
       "u64addlane"

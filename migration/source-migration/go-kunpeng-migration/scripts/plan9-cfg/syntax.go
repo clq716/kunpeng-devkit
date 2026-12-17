@@ -11,6 +11,7 @@ import (
 type asmSymbol struct {
 	Name    string `json:"name"`
 	Package string `json:"package,omitempty"`
+	Linkage string `json:"linkage,omitempty"`
 	ABI     string `json:"abi,omitempty"`
 	Pseudo  string `json:"pseudo,omitempty"`
 	Static  bool   `json:"static,omitempty"`
@@ -19,7 +20,15 @@ type asmSymbol struct {
 
 // symbolFacts 将 gasm-sdk 的符号 AST 节点转换为可序列化的汇编符号元数据。
 func symbolFacts(s *ast.Symbol) asmSymbol {
-	return asmSymbol{Name: s.Name, Package: s.Pkg, ABI: s.ABI, Pseudo: s.Pseudo, Static: s.Static, Offset: s.Offset}
+	symbol := asmSymbol{Name: s.Name, Package: s.Pkg, ABI: s.ABI, Pseudo: s.Pseudo, Static: s.Static, Offset: s.Offset}
+	if s.Pseudo == "SB" {
+		// SDK 对裸名和当前包的 ·name 都给出空 Pkg，二者的链接作用域不同。
+		symbol.Linkage = "bare"
+		if s.Pkg != "" || strings.HasPrefix(s.Raw, "·") {
+			symbol.Linkage = "package"
+		}
+	}
+	return symbol
 }
 
 type asmOperand struct {
@@ -61,10 +70,23 @@ func goRegister(raw, target string) (name, class string) {
 }
 
 // operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。
-func operandFacts(o *ast.Operand, target string) asmOperand {
+func operandFacts(o *ast.Operand, target, op string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}
 	sym := a.Sym
+	// SDK 的整数折叠只覆盖一部分位移表达式。裸寄存器、符号和普通位移继续使用原 AST。
+	if target == "amd64" && o.Kind == ast.OpAddr && sym == nil {
+		if prefix, _, ok := strings.Cut(o.Raw, "("); ok {
+			plain := !a.HasOff && (a.Base != "" || a.Index != "")
+			if a.HasOff {
+				_, err := strconv.ParseUint(strings.Trim(prefix, " +-"), 0, 64)
+				plain = err == nil && int64(int32(a.Offset)) == a.Offset
+			}
+			if !plain || a.Shift != "" {
+				return amd64Displacement(o.Raw, op)
+			}
+		}
+	}
 	if o.Kind == ast.OpImmediate {
 		v.Kind = "immediate"
 		v.Float, v.Literal = o.Imm.Float, o.Imm.Str
@@ -102,6 +124,9 @@ func operandFacts(o *ast.Operand, target string) asmOperand {
 		if sym.HasOff {
 			v.Offset = sym.Offset
 		}
+	}
+	if target == "amd64" && (v.Kind == "immediate" || v.Symbol != nil) {
+		return amd64Scalar(v, op)
 	}
 	return v
 }

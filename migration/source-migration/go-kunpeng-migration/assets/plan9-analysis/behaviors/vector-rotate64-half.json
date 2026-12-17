@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "vector-rotate64-half",
+  "emits": "vector-rotate64-half",
+  "match": {"swap": "shuffle"},
+  "where": [
+    ["in", "$swap.width", [128, 256, 512]],
+    ["eq", "$swap.width", "$swap.write_width"],
+    ["eq", "$swap.lane_bits", 32],
+    ["eq", "$swap.constant", 177]
+  ],
+  "emit": {
+    "x": "$swap.lhs",
+    "width": "$swap.width",
+    "dword_control": "$swap.constant",
+    "result": "$swap.result",
+    "event": "$swap.event"
+  }
+}

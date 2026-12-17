@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "word-load-byte-reversal",
+  "emits": "word-load-byte-reversal",
+  "match": {"swap": "word-byte-reversal", "read": "word-load"},
+  "where": [
+    ["eq", "$swap.v", "$read.value"],
+    ["eq", "$swap.width", "$read.width"],
+    ["precedes", "$read.event", "$swap.event", "iteration"]
+  ],
+  "emit": {
+    "read": "$read.event",
+    "base": "$read.base",
+    "offset": "$read.offset",
+    "width": "$swap.width",
+    "result": "$swap.result",
+    "event": "$swap.event"
+  }
+}

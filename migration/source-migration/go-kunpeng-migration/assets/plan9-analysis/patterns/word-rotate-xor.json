@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "word-rotate-xor",
+  "emits": "word-rotate-xor",
+  "match": {"x": "xor", "a": "word-rotate-right", "b": "word-rotate-right"},
+  "where": [
+    ["eq", "$a.result", "$x.old"],
+    ["eq", "$b.result", "$x.src"],
+    ["ne", "$a.r", "$b.r"],
+    ["eq", "$a.width", "$b.width"],
+    ["eq", "$x.width", "$a.width"],
+    ["precedes", "$a.event", "$x.event", "iteration"],
+    ["precedes", "$b.event", "$x.event", "iteration"]
+  ],
+  "emit": {
+    "a": "$a.v",
+    "b": "$b.v",
+    "r1": "$a.r",
+    "r2": "$b.r",
+    "width": "$x.width",
+    "result": "$x.result",
+    "event": "$x.event"
+  }
+}

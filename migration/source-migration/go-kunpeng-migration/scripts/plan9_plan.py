@@ -37,7 +37,9 @@ if str(_SCRIPT_DIR) not in sys.path:
 from asset_registry import (  # noqa: E402
     compare_go_signatures,
     default_assets_dir,
+    fn_info_from_brief_row,
     load_registry,
+    match_function,
     parse_go_signature,
     primitive_applicability,
 )
@@ -48,11 +50,14 @@ LIBRARY_SOURCES = ("kernel", "skeleton", "primitive")
 IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 # 资产特性名到 `-march` 关键字的归一表：内核档位的 requires 与骨架头文件的 __ARM_FEATURE_ 守卫都按它核对。
 FEATURE_TOKENS = {
-    "crc": "crc", "pmull": "crypto", "simd": "simd", "sve": "sve", "dotprod": "dotprod", "aes": "aes",
+    "crc": "crc", "pmull": "crypto", "crypto": "crypto", "simd": "simd", "sve": "sve", "dotprod": "dotprod", "aes": "aes",
     "sha2": "sha2", "sha3": "sha3", "sm4": "sm4", "bf16": "bf16", "i8mm": "i8mm", "fp16": "fp16",
 }
 # 原语档位名所依赖的 -march 关键字。
-TIER_FEATURES = {"neon": "simd", "sve": "sve", "hw_crc32": "crc", "crypto": "crypto", "dotprod": "dotprod"}
+TIER_FEATURES = {
+    "neon": {"simd"}, "sve": {"sve"}, "hw_crc32": {"crc"}, "hw_crc32_3way": {"crc", "crypto"},
+    "crypto": {"crypto"}, "pmull": {"crypto"}, "dotprod": {"dotprod"},
+}
 ASSET_SUFFIXES = (".json", ".h", ".c")
 # 适配 C 里的受控调用标记：脚本按计划中同 ID 的原语区域生成带类型的调用。
 MARKER = re.compile(r"^([ \t]*)/\*[ \t]*@kp-call[ \t]+([A-Za-z0-9_.-]+)[ \t]*\*/[ \t]*\r?\n", re.M)
@@ -97,7 +102,20 @@ def digest_of(value: Any) -> str:
 
 
 def _march_features(march: str) -> Set[str]:
-    return {feature for feature, token in FEATURE_TOKENS.items() if re.search(rf"(^|\+){token}($|\+)", march.lower())}
+    base, *modifiers = march.lower().split("+")
+    features = set()
+    if re.fullmatch(r"armv(?:8\.[1-9]\d*|9(?:\.\d+)?)-a", base):
+        features.add("crc")
+    for modifier in modifiers:
+        name = modifier.removeprefix("no")
+        affected = {"aes", "sha2"} if name == "crypto" else {name}
+        if modifier.startswith("no"):
+            features.difference_update(affected)
+        else:
+            features.update(affected)
+    if {"aes", "sha2"} <= features:
+        features.add("crypto")
+    return features
 
 
 def _target_features(provided: Set[str]) -> Set[str]:
@@ -122,22 +140,25 @@ def _instruction_ids(function: Optional[Dict[str, Any]]) -> Set[str]:
     }
 
 
-def _site(row: Dict[str, Any], site_id: str) -> Optional[Dict[str, Any]]:
-    return next((fact for fact in row["operations"] if fact.get("site_id") == site_id), None)
+def _sites(row):
+    return [*row["operations"], *(row.get("pattern_sites") or [])]
+
+
+def _bound_sites(item):
+    return {site_id for binding in item.get("bindings", [])
+            for site_id in binding.get("site_ids", [binding["site_id"]])}
 
 
 def _sites_of(row: Dict[str, Any], operation: str) -> List[Dict[str, Any]]:
-    return [fact for fact in row["operations"] if fact["operation"] == operation]
+    return [fact for fact in _sites(row) if fact["operation"] == operation]
 
 
 
 def _resolve_slice(row: Dict[str, Any], region_id: str, site_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """把 `slice-<站点 ID>` 或 `slice-<操作>` 解析到一个站点；一个操作有多个站点时必须给 site_id。"""
-    wanted = site_id or region_id[len("slice-"):]
-    found = _site(row, wanted)
-    if found:
-        return found
-    candidates = _sites_of(row, wanted)
+    wanted = region_id[len("slice-"):]
+    candidates = [site for site in _sites(row) if wanted in (site.get("site_id"), site["operation"])
+                  and (not site_id or site.get("site_id") == site_id)]
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -558,6 +579,12 @@ class _Validator:
         functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
         inactive = {item.get("function_id") for item in briefs.get("inactive") or [] if item.get("build_active") is False}
         self.registry = load_registry()
+        # 用当前资产逐函数复算一次，计划不能沿用旧摘要里的绑定结论和 ISA 档位。
+        for row in rows.values():
+            if _sites(row):
+                verified = match_function(fn_info_from_brief_row(row), self.registry)
+                row["candidates"] = [item for item in row["candidates"] if item["kind"] != "primitive"]
+                row["candidates"].extend(item for item in verified["candidates"] if item["kind"] == "primitive")
         for entry in self.plan["entries"]:
             self.check_entry(entry, rows, functions, inactive)
 
@@ -782,8 +809,8 @@ class _Validator:
                 continue
             if kind == "kernel" and region_id != FUNCTION_REGION:
                 self.fail(name, label, source, "the `function` region for a whole-kernel replacement", region_id)
-            known = {item["id"] for item in row["regions"]} | {f"slice-{fact['site_id']}" for fact in row["operations"]} | {
-                f"slice-{key}" for key in {fact["operation"] for fact in row["operations"]}}
+            known = {item["id"] for item in row["regions"]} | {
+                f"slice-{key}" for fact in _sites(row) for key in (fact["site_id"], fact["operation"])}
             if region_id not in known and region_id not in (FUNCTION_REGION, BODY_REGION):
                 self.fail(name, label, source, "a region or slice id from the brief", region_id, sorted(known)[:12])
                 continue
@@ -796,7 +823,8 @@ class _Validator:
             checked += 1
             verdict = {"region": region_id, "source": source, "kind": source_kind, "asset": asset, "applicability": "ok", "notes": []}
             if source_kind in LIBRARY_SOURCES:
-                self.check_library_binding(name, label, source, row, region, operation, evidence, features, verdict)
+                blocks = self.region_blocks(row, function, region_id, declared)
+                self.check_library_binding(name, label, source, row, region, operation, evidence, features, verdict, blocks)
             else:
                 self.check_own_code(name, label, source, row, region, operation, verdict, function, declared, features)
             verdict["sources_checked"] = checked
@@ -805,26 +833,34 @@ class _Validator:
 
     def check_library_binding(
         self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
-        operation: str, evidence: List[str], features: Set[str], verdict: Dict[str, Any],
+        operation: str, evidence: List[str], features: Set[str], verdict: Dict[str, Any], blocks: Set[str],
     ) -> None:
         asset = str(region.get("asset") or "")
         source_kind = region["source"]
         if not asset:
             self.fail(name, label, source, "an asset id", "none")
             return
+        candidate = next((item for item in row["candidates"] if item["id"] == asset), None)
+        if source_kind in ("primitive", "skeleton"):
+            site = self.check_site_evidence(name, label, source, row, region, evidence, verdict, blocks)
+            if site is None:
+                return
+            if operation and site["operation"] != operation:
+                self.fail(name, label, source, "the operation of the bound site", operation, site["operation"])
         if source_kind == "primitive":
             header, _, function = asset.partition(".")
-            outcome = primitive_applicability(header, function, row["operations"], self.registry)
+            outcome = primitive_applicability(header, function, [site], self.registry)
             verdict["notes"] = outcome["conflicts"] + outcome["unchecked"]
             if outcome["applicability"] == "incompatible":
                 self.fail(name, label, source, "a primitive compatible with the extracted operation", outcome["conflicts"], evidence[:4])
             elif outcome["applicability"] != "partial":
                 self.fail(name, label, source, "operation evidence for the primitive", outcome["unchecked"], evidence[:4])
-            self.check_site_evidence(name, label, source, row, region, evidence, verdict)
+            _, entry, _, _ = _primitive(self.registry, asset)
+            if (entry or {}).get("analysis_binding") and site["site_id"] not in _bound_sites(candidate or {}):
+                self.fail(name, label, source, "a verified primitive binding at this site", site["site_id"], asset)
             self.check_bindings(name, label, source, region, verdict)
             self.check_primitive_isa(name, label, source, asset, features)
             return
-        candidate = next((item for item in row["candidates"] if item["id"] == asset), None)
         wanted = "full" if source_kind == "kernel" else ("partial", "full")
         if candidate is None:
             self.fail(name, label, source, f"a {source_kind} recalled for the function", asset)
@@ -835,8 +871,6 @@ class _Validator:
                 candidate.get("conflicts") or candidate.get("unchecked"),
             )
         if source_kind == "skeleton":
-            self.check_site_evidence(name, label, source, row, region, evidence, verdict)
-        if source_kind == "skeleton":
             # 骨架头文件里被 #if !defined 守卫的 ARM 特性必须由目标的 -march 提供。
             header = _skeleton_header(self.registry, asset)
             guarded = re.findall(r"!\s*defined\s*\(\s*__ARM_FEATURE_([A-Z0-9_]+)\s*\)", header.read_text(encoding="utf-8", errors="ignore")) if header else []
@@ -845,7 +879,7 @@ class _Validator:
                 self.fail(name, label, source, "march providing the skeleton header features", lacking, guarded)
 
     def check_site_evidence(self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
-                            evidence: List[str], verdict: Dict[str, Any]) -> None:
+                            evidence: List[str], verdict: Dict[str, Any], blocks: Set[str]) -> Optional[Dict[str, Any]]:
         """库绑定的证据必须包含它所绑定站点的锚点，并落在该站点的依赖切片内。"""
         region_id = str(region.get("region") or "")
         if region_id.startswith("slice-"):
@@ -855,25 +889,31 @@ class _Validator:
                 self.fail(name, label, source, "a site id of this source; set `site_id` when the operation has several sites",
                           f"{count} sites named {region_id[len('slice-'):]}")
                 return
-            allowed = {site["anchor"], *site["evidence"], *site["slice"]["instructions"]}
+            allowed = {site["anchor"], *site["evidence"], *(site.get("slice") or {}).get("instructions", [])}
             if site["anchor"] not in set(evidence):
                 self.fail(name, label, source, f"evidence that include the site anchor {site['anchor']}", sorted(evidence), site["evidence"][:6])
             elif not set(evidence) <= allowed:
                 self.fail(name, label, source, f"evidence inside the {site['operation']} data-flow slice of {site['site_id']}",
-                          sorted(set(evidence) - allowed), sorted(site["slice"]["instructions"])[:8])
+                          sorted(set(evidence) - allowed), sorted(allowed)[:8])
             verdict["site_id"] = site["site_id"]
-            return
+            return site
         # 循环或函数区域：站点取区域内锚定的同操作站点。
-        blocks = self.region_blocks(row, None, region_id, []) if region_id != BODY_REGION else {fact["anchor"].split("/")[0] for fact in row["operations"]}
-        sites = [fact for fact in _sites_of(row, str(region.get("operation") or "")) if fact["anchor"].split("/")[0] in blocks]
+        sites = [fact for fact in _sites_of(row, str(region.get("operation") or ""))
+                 if fact["anchor"].split("/")[0] in blocks and
+                 (not region.get("site_id") or region["site_id"] == fact["site_id"])]
         if not sites:
             self.fail(name, label, source, "an operation site anchored inside the region", region.get("operation"))
             return
         anchors = {fact["anchor"] for fact in sites}
-        if not anchors & set(evidence):
+        selected = [fact for fact in sites if fact["anchor"] in evidence]
+        if not selected:
             self.fail(name, label, source, "evidence that includes the anchor of a bound site", sorted(anchors)[:6], evidence)
             return
-        verdict["site_id"] = sites[0]["site_id"]
+        if len(selected) != 1:
+            self.fail(name, label, source, "one bound site, selected by site_id", [f["site_id"] for f in selected])
+            return
+        verdict["site_id"] = selected[0]["site_id"]
+        return selected[0]
 
     def check_bindings(self, name: str, label: str, source: str, region: Dict[str, Any], verdict: Dict[str, Any]) -> None:
         """绑定只允许已声明的值：形参名来自原语签名，取值是标识符而不是 C 表达式；结果与消费者必须可解析。"""
@@ -898,9 +938,10 @@ class _Validator:
     def check_primitive_isa(self, name: str, label: str, source: str, asset: str, features: Set[str]) -> None:
         """原语所在档位需要的 -march 关键字必须由入口的 march 提供。"""
         _, entry, _, _ = _primitive(self.registry, asset)
-        needed = TIER_FEATURES.get(str((entry or {}).get("tier")))
-        if needed and needed not in features:
-            self.fail(name, label, source, f"march providing the primitive tier feature {needed}", (entry or {}).get("tier"))
+        tier = (entry or {}).get("tier")
+        missing = TIER_FEATURES.get(tier, set()) - features
+        if missing:
+            self.fail(name, label, source, f"march providing the primitive tier feature {', '.join(sorted(missing))}", tier)
 
     def check_own_code(
         self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any], operation: str,
@@ -920,7 +961,7 @@ class _Validator:
             if record["state_writes"] and not region.get("writes"):
                 self.fail(name, label, source, "`writes` covering the region's state writes", "missing", record["state_writes"])
         if record is None and label.startswith("slice-") and not region.get("writes"):
-            facts = [fact for fact in row["operations"] if f"slice-{fact['site_id']}" == label]
+            facts = [fact for fact in _sites(row) if f"slice-{fact['site_id']}" == label]
             if any(fact.get("write_back") == "store" for fact in facts):
                 self.fail(name, label, source, "`writes` covering the slice's store", "missing")
         self.check_overrides(name, label, source, row, region, function, declared, features, verdict)
@@ -930,15 +971,23 @@ class _Validator:
         """列出与本区域重叠、在目标 march 下局部适用的资产；每个要么已被本入口绑定，要么有写明依据与证据的 override。"""
         region_id = str(region.get("region") or "")
         blocks = self.region_blocks(row, function, region_id, declared)
+        sites = [site for site in _sites(row) if site["anchor"].split("/")[0] in blocks]
+        region_sites = {site["site_id"] for site in sites}
         overlapping = []
         for item in row["candidates"]:
             if item["kind"] not in ("primitive", "skeleton") or item["applicability"] not in ("partial", "full"):
                 continue
-            needed = TIER_FEATURES.get(str(item.get("tier")))
-            if item["kind"] == "primitive" and needed and needed not in features:
-                continue  # 目标 march 不提供该档位所需的 ISA，只保留语义候选。
+            if item["kind"] == "primitive":
+                _, entry, _, _ = _primitive(self.registry, item["id"])
+                if not entry or TIER_FEATURES.get(entry.get("tier"), set()) - features:
+                    continue
+                applicable = (_bound_sites(item) if entry.get("analysis_binding") else
+                              {s["site_id"] for s in item["sites"] if s["applicability"] == "partial"})
+                if applicable & region_sites:
+                    overlapping.append(item)
+                continue
             operations = {str(reason).split(":", 1)[1] for reason in item.get("recall") or [] if str(reason).startswith("operation:")}
-            if any(fact["operation"] in operations and fact["anchor"].split("/")[0] in blocks for fact in row["operations"]):
+            if any(fact["operation"] in operations for fact in sites):
                 overlapping.append(item)
         if not overlapping:
             return

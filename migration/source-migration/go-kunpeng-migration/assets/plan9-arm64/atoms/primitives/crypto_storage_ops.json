@@ -67,8 +67,72 @@
       "guard_page_safe": true
     },
     {
+      "name": "kp_rotl64_32_neon",
+      "signature": "uint64x2_t kp_rotl64_32_neon(uint64x2_t x)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-rotate64-half"],
+      "recognition_fields": ["dword_control"],
+      "requires": {"width": 128, "dword_control": 177},
+      "analysis_binding": {
+        "pattern": "vector-rotate64-half",
+        "parameters": ["x"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_rotl64_1_neon",
+      "signature": "uint64x2_t kp_rotl64_1_neon(uint64x2_t x)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-rotate64-one"],
+      "recognition_fields": ["lane_bits"],
+      "requires": {"width": 128, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-rotate64-one",
+        "parameters": ["x"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_madd_even_u32_neon",
+      "signature": "uint64x2_t kp_madd_even_u32_neon(uint64x2_t acc, uint32x4_t a, uint32x4_t b)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-madd-even-u32"],
+      "recognition_fields": ["lane_bits"],
+      "requires": {"width": 128, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-madd-even-u32",
+        "parameters": ["acc", "a", "b"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_xor_shuffle_bytes_neon",
+      "signature": "uint8x16_t kp_xor_shuffle_bytes_neon(uint8x16_t a, uint8x16_t b, uint8x16_t index)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-xor-byte-shuffle"],
+      "recognition_fields": ["lane_bits"],
+      "requires": {"width": 128, "lane_bits": 8},
+      "analysis_binding": {
+        "pattern": "vector-xor-byte-shuffle",
+        "parameters": ["a", "b", "index"],
+        "result": "result"
+      }
+    },
+    {
       "name": "kp_rotl32_16_neon",
       "signature": "uint32x4_t kp_rotl32_16_neon(uint32x4_t x)",
+      "operations": ["vector-rotate-left"],
+      "recognition_fields": ["lane_bits", "distance"],
+      "requires": {"width": 128, "lane_bits": 32, "distance": 16},
+      "analysis_binding": {
+        "pattern": "vector-rotate-left",
+        "parameters": ["x"],
+        "result": "result"
+      },
       "tier": "neon",
       "guard_page_safe": true
     },
@@ -119,6 +183,21 @@
       "signature": "void kp_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *lo, uint64_t *hi)",
       "tier": "generic",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_u64_product",
+      "signature": "kp_u64_pair_t kp_u64_product(uint64_t a, uint64_t b)",
+      "tier": "generic",
+      "guard_page_safe": true,
+      "operations": ["limb-product"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "analysis_binding": {
+        "pattern": "limb-product",
+        "parameters": ["a", "b"],
+        "input_load_bits": {"b": 64},
+        "result": ["lo", "hi"]
+      }
     },
     {
       "name": "kp_bigint_addmul_carry_u64",

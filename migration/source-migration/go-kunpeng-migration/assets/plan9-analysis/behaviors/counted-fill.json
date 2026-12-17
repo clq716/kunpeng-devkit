@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "id": "counted-fill",
+  "emits": "counted-fill",
+  "match": {"prefix": "repeat-prefix", "move": "repeat-fill"},
+  "where": [
+    ["eq", "$prefix.event", "$move.prefix_event"],
+    ["precedes", "$prefix.event", "$move.event", "block"]
+  ],
+  "emit": {
+    "source": "$move.source", "destination": "$move.destination",
+    "width": "$move.width", "count": "$move.count", "direction": "$move.direction",
+    "event": "$move.event"
+  }
+}

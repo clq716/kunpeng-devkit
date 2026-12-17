@@ -5,6 +5,8 @@
   "match": {"product": "mul", "shift": "shr"},
   "where": [
     ["eq", "$product.width", 64],
+    ["ge", "$product.src_constant", 0],
+    ["le", "$product.src_constant", 18446744073709551615],
     ["eq", "$shift.width", 64],
     ["ge", "$shift.constant", 1],
     ["le", "$shift.constant", 63],

@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "vector-dot-u8-i8-chain",
+  "emits": "vector-dot-u8-i8-chain",
+  "match": {"first": "vector-dot-u8-i8", "second": "vector-dot-u8-i8"},
+  "where": [
+    ["eq", "$second.acc", "$first.result"],
+    ["eq", "$second.width", "$first.width"],
+    ["precedes", "$first.event", "$second.event", "block"]
+  ],
+  "emit": {
+    "acc": "$first.acc",
+    "unsigned_first": "$first.unsigned_bytes",
+    "signed_first": "$first.signed_bytes",
+    "unsigned_second": "$second.unsigned_bytes",
+    "signed_second": "$second.signed_bytes",
+    "width": "$first.width",
+    "lane_bits": "$first.lane_bits",
+    "result": "$second.result",
+    "event": "$second.event"
+  }
+}

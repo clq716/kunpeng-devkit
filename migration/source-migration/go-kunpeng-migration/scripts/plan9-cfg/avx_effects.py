@@ -2,7 +2,9 @@
 
 import re
 
-WIDTH = {"X": 128, "Y": 256, "Z": 512}
+import plan9_isa as isa
+from plan9_isa import integer_immediate as immediate, mask
+
 SUFFIX = {"B": 8, "W": 16, "D": 32, "Q": 64}
 BITWISE = {"AND": "and", "ANDN": "and-not", "OR": "or", "XOR": "xor", "ADD": "add", "SUB": "sub"}
 
@@ -14,18 +16,9 @@ def register(arg):
 
 def vector(arg):
     """返回向量寄存器位宽（128/256/512）；非向量操作数返回 0。"""
-    reg = register(arg)
-    return WIDTH.get(reg[:1], 0) if arg.get("register_class") == "vector" else 0
-
-
-def mask(arg, *, writemask=False):
-    """判断操作数是否为 AVX-512 掩码寄存器（`writemask=True` 排除不可做写掩码的 K0）。"""
-    return re.fullmatch(r"K[1-7]" if writemask else r"K[0-7]", register(arg)) is not None
-
-
-def immediate(arg):
-    """提取立即数操作数的整数值，非立即数返回 None。"""
-    return arg.get("value") if arg.get("kind") == "immediate" else None
+    if arg.get("kind") == "register" and arg.get("register_class") == "vector":
+        return isa.VECTOR_WIDTHS.get(register(arg), 0)
+    return 0
 
 
 def ordinary_memory(arg):
@@ -39,10 +32,12 @@ def lane_effect(operation, lane_bits, lanes, inputs, output, **extra):
 
 
 def indexed(op, args):
-    """建模 32/64 位同宽 VPGATHER/VPSCATTER 指令的读写角色、掩码清除与异常行为。"""
-    if len(args) != 3 or op not in {"VPGATHERDD", "VPGATHERQQ", "VPSCATTERDD", "VPSCATTERQQ"}:
+    """按 VSIB 索引位宽和数据位宽分别推算实际访问的通道，检查物理寄存器重叠。"""
+    family, layout = isa.VECTOR_LAYOUTS.get(op, (None, None))
+    if len(args) != 3 or family not in ("gather", "scatter"):
         return
-    gather = op.startswith("VPGATHER")
+    index_bits, lane_bits = layout
+    gather = family == "gather"
     evex = mask(args[1], writemask=True)
     data_index = 2 if gather else 0
     address_index = (0 if evex else 1) if gather else 2
@@ -51,23 +46,20 @@ def indexed(op, args):
     addr = args[address_index]
     value = register(args[data_index])
     index = addr.get("index", "")
-    if (
-        not size
-        or addr.get("kind") != "memory"
-        or not re.fullmatch(value[:1] + r"\d+", index)
-        or addr.get("scale") not in (1, 2, 4, 8)
-        or index == value
-        and gather
-        or not evex
-        and (
-            not gather
-            or size == 512
-            or vector(args[mask_index]) != size
-            or register(args[mask_index]) in {index, value}
-        )
-    ):
+    lanes = size // lane_bits
+    if (not size or addr.get("kind") != "memory"
+            or addr.get("base") and addr["base"] not in isa.GPRS
+            or type(addr.get("scale")) is not int or addr["scale"] not in (1, 2, 4, 8)
+            or isa.VECTOR_WIDTHS.get(index) != max(128, lanes * index_bits)
+            or gather and isa.unit(index) == isa.unit(value)):
         return
-    lane_bits = SUFFIX[op[-1]]
+    if not evex:
+        # AVX2 的掩码是同宽向量，三个操作数必须占用互不相同的低 16 个寄存器。
+        m = register(args[mask_index])
+        if (not gather or vector(args[mask_index]) != size
+                or not {m, value, index} <= isa.VEX_REGISTERS
+                or isa.unit(m) in {isa.unit(index), isa.unit(value)}):
+            return
     roles = ["read", "read", "read-write"] if gather else ["read", "read", "write"]
     roles[mask_index] = "read-write"
     return (
@@ -76,11 +68,12 @@ def indexed(op, args):
         lane_effect(
             "gather" if gather else "scatter",
             lane_bits,
-            size // lane_bits,
+            lanes,
             [address_index if gather else data_index],
             data_index if gather else address_index,
-            index_bits=lane_bits,
+            index_bits=index_bits,
             signed_index=True,
+            encoding="evex" if evex else "vex",
             memory_operand=address_index,
             mask={
                 "operand": mask_index,
@@ -108,6 +101,8 @@ def condition_mask(op, args):
         if base == "KNOT":
             return ["read", "write"], width, lane_effect("mask-not", 1, width, [0], 1)
         return ["read", "read"], width, lane_effect(base.lower(), 1, width, [0, 1], None)
+    if base == "KADD" and len(args) == 3 and all(mask(a) for a in args):
+        return ["read", "read", "write"], width, lane_effect("mask-add", width, 1, [0, 1], 2)
     if base in {"KAND", "KOR", "KXOR", "KXNOR"} and len(args) == 3 and all(mask(a) for a in args):
         operation = "xnor" if base == "KXNOR" else BITWISE[base[1:]]
         return ["read", "read", "write"], width, lane_effect("mask-" + operation, 1, width, [0, 1], 2)
@@ -128,31 +123,91 @@ def condition_mask(op, args):
             )
 
 
+def masked_registers(op, inputs, dest, zero):
+    """只给已核实的寄存器形态添加 EVEX 写掩码，沿用无掩码指令的输入与通道。"""
+    operands = [*inputs, dest]
+    if any(a.get("kind") != "immediate" and not vector(a) for a in operands):
+        return
+    rule = isa.lookup(op, operands)
+    if not rule:
+        return
+    info = isa.lanes(rule, operands)
+    # 掩码插在目的之前。即使使用 .Z，累加器和双表排列的索引仍须读取旧目的。
+    old, output = len(inputs), len(inputs) + 1
+    info["inputs"] = [output if i == old else i for i in info["inputs"]]
+    for key in ("output", "index_operand", "accumulator_operand"):
+        if info.get(key) == old:
+            info[key] = output
+    info["mask"] = dict(operand=old, mode="bit", inactive="zero" if zero else "merge",
+                        lane_bits=info["lane_bits"], lanes=info["lanes"])
+    roles = [*rule.roles[:-1], "read", rule.roles[-1]]
+    if not zero:
+        roles[-1] = "read-write"
+        info["reads_old_destination"] = True
+    return roles, rule.width_bits, info
+
+
 def vector_operation(op, args):
     """剥离可选 EVEX 写掩码与 `.Z` 零掩码修饰符，结合描述符生成操作数角色与内存元数据。"""
-    base, _, modifier = op.partition(".")
-    if modifier not in ("", "Z") or not args:
+    base, separator, modifier = op.partition(".")
+    if not args or (separator and modifier != "Z"):
         return
     output = len(args) - 1
     mask_index = output - 1 if output > 1 and mask(args[output - 1], writemask=True) else None
     if modifier and mask_index is None:
         return
+    if base in isa.VECTOR_FORMS["vex_only"] and (mask_index is not None or any(
+            vector(a) and register(a) not in isa.VEX_REGISTERS for a in args)):
+        return
     sources = [i for i in range(output) if i != mask_index]
     dest = args[output]
     inputs = [args[i] for i in sources]
+    if mask_index is not None and base in isa.REGISTER_WRITEMASKS:
+        return masked_registers(base, inputs, dest, bool(modifier))
     width = vector(dest) or next((v for a in inputs if (v := vector(a))), 0)
     if not width:
         return
+    # VPBLENDM 的 K 位选择两个来源，未选通的通道来自第二个显式输入。
+    if base in ("VPBLENDMD", "VPBLENDMQ"):
+        if modifier or mask_index is None or not vector(dest) or len(inputs) != 2 or any(
+                vector(a) != width for a in inputs):
+            return
+        bits = SUFFIX[base[-1]]
+        return ["read", "read", "read", "write"], width, lane_effect(
+            "mask-select", bits, width // bits, sources, output, active_operand=0, inactive_operand=1,
+            mask=dict(operand=mask_index, mode="bit", inactive="source", lane_bits=bits, lanes=width // bits),
+        )
+    if base in ("VPTESTMD", "VPTESTMQ") and mask(dest):
+        if mask_index is not None or len(inputs) != 2 or any(vector(a) != width for a in inputs):
+            return
+        bits = SUFFIX[base[-1]]
+        return ["read", "read", "write"], width, lane_effect(
+            "mask-test-nonzero", 1, width // bits, sources, output, source_lane_bits=bits, zero_upper=True,
+        )
+    if base in ("VPCMPUB", "VPCMPUW", "VPCMPUD", "VPCMPUQ") and mask(dest):
+        if mask_index is not None or len(inputs) != 3 or any(vector(a) != width for a in inputs[1:]):
+            return
+        predicate = immediate(inputs[0])
+        if type(predicate) is not int or not 0 <= predicate < 8:
+            return
+        bits = SUFFIX[base[-1]]
+        return ["read", "read", "read", "write"], width, lane_effect(
+            "compare", 1, width // bits, [1, 2], output, source_lane_bits=bits, zero_upper=True,
+            predicate=predicate, signed=False,
+        )
     # 未建模编码返回 None，由上层保留保守数据流缺口。
     detail = vector_descriptor(base, inputs, sources, dest, width)
     if detail is None:
         return
     operation, lane_bits, lanes, meta = detail
     if mask_index is not None:
-        if operation in {"extract", "ternary"} or modifier and ordinary_memory(dest):
+        # 两路广播重复访问同一对源元素，不能套用输出掩码逐项推算读地址。
+        if (operation in {"extract", "ternary"} or (operation == "broadcast" and "group_bits" in meta)
+                or base in isa.VECTOR_FORMS["group_bytes"] or (modifier and ordinary_memory(dest))
+                or "count_bits" in meta and ordinary_memory(inputs[0])):
             return
         inactive = "skip" if ordinary_memory(dest) else "zero" if modifier or mask(dest) else "merge"
-        mask_bits = 64 if base == "VSHUFI64X2" else lane_bits
+        mask_bits = 64 if base in ("VSHUFI64X2", "VSHUFF64X2") else lane_bits
         meta["mask"] = {
             "operand": mask_index,
             "mode": "bit",
@@ -160,8 +215,14 @@ def vector_operation(op, args):
             "lane_bits": mask_bits,
             "lanes": lane_bits * lanes // mask_bits,
         }
+        if operation in ("expand", "compress"):
+            # 位图选择展开的目标或压缩的来源。另一端从第 0 项连续访问，长度由有效位数决定。
+            packed = sources[0] if operation == "expand" else output
+            meta["mask"].update(packed_operand=packed, packed_lanes="popcount", packed_index="active-rank")
     roles = ["read"] * len(args)
     merge = meta.get("mask", {}).get("inactive") == "merge"
+    if merge:
+        meta["reads_old_destination"] = True
     roles[output] = "read-write" if merge or operation == "ternary" else "write"
     transfer = next((arg for arg in inputs + [dest] if ordinary_memory(arg)), None)
     if transfer is not None:
@@ -181,13 +242,13 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
     size = vector(dest)
     widths = [vector(a) for a in inputs]
     src = inputs[0] if inputs else {}
-    if m := re.fullmatch(r"VMOVD(?:QU|QA)([0-9]+)?", op):
-        if len(inputs) == 1 and (
-            size and widths[0] == size or ordinary_memory(src) and size or ordinary_memory(dest) and widths[0]
-        ):
-            bits = int(m[1]) if m[1] else 8
-            if bits in (8, 16, 32, 64):
-                return "move", bits, width // bits, {}
+    family, layout = isa.VECTOR_LAYOUTS.get(op, (None, None))
+    if family in ("move", "aligned-move") and len(inputs) == 1:
+        if size and widths[0] == size or ordinary_memory(src) and size or ordinary_memory(dest) and widths[0]:
+            meta = {}
+            if family == "aligned-move" and (ordinary_memory(src) or ordinary_memory(dest)):
+                meta["aligned_to_bytes"] = width // 8
+            return "move", layout, width // layout, meta
     if op == "VMOVQ" and len(inputs) == 1:
         if (
             widths[0] == 128
@@ -196,41 +257,57 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
             and (ordinary_memory(src) or src.get("register_class") == "general-purpose")
         ):
             return "low-move", 64, 1, {"zero_upper": bool(size)}
-    if len(inputs) == 1 and size and widths[0] == 128 and op == "VPMOVZXBD":
-        return "zero-extend", 32, size // 32, {"source_lane_bits": 8}
+    if len(inputs) == 1 and size and family == "zero-extend":
+        src_bits, bits = layout
+        lanes = size // bits
+        access = lanes * src_bits
+        if widths[0] == max(128, access) or ordinary_memory(src):
+            return family, bits, lanes, {"source_lane_bits": src_bits, "access_bits": access}
+    if len(inputs) == 1 and widths[0] and family == "truncate":
+        src_bits, bits = layout
+        lanes = widths[0] // src_bits
+        written = lanes * bits
+        if size == max(128, written) or ordinary_memory(dest):
+            return family, bits, lanes, {
+                "source_lane_bits": src_bits, "access_bits": widths[0] if size else written, "zero_upper": bool(size),
+            }
+    if len(inputs) == 1 and family == "broadcast-group" and size > layout[0] and ordinary_memory(src):
+        group_bits, bits = layout
+        lanes = size // bits
+        return "broadcast", bits, lanes, {
+            "group_bits": group_bits, "access_bits": group_bits,
+            "lane_map": [[source_indices[0], i % (group_bits // bits)] for i in range(lanes)],
+        }
+    if len(inputs) == 1 and family in ("expand", "compress"):
+        unpacked, packed = (dest, src) if family == "expand" else (src, dest)
+        if vector(unpacked) and (vector(packed) == width or ordinary_memory(packed)):
+            return family, layout, width // layout, {}
     if len(inputs) == 1 and size and (src.get("register_class") == "general-purpose" or ordinary_memory(src)):
         if op in ("VPBROADCASTD", "VPBROADCASTQ"):
             bits = SUFFIX[op[-1]]
             return "broadcast", bits, size // bits, {"access_bits": bits}
-    if m := re.fullmatch(r"VP(ANDN?|OR|XOR|ADD|SUB)([BDWQL])?", op):
-        if len(inputs) == 2 and size and widths[1] == size and (widths[0] == size or ordinary_memory(src)):
-            bits = SUFFIX.get(m[2], 32)
-            return BITWISE[m[1]], bits, size // bits, {}
-    if m := re.fullmatch(r"VPS(LL|RL)(V?)([DQ]|DQ)", op):
-        direction, variable, suffix = m.groups()
+    if family in ("shift-left", "shift-right"):
         if len(inputs) != 2 or not size or widths[1] != size:
             return
-        bits = 8 if suffix == "DQ" else SUFFIX[suffix]
         count = immediate(src)
-        if variable and suffix != "DQ" and widths[0] == size:
-            return (
-                f"shift-{'left' if direction == 'LL' else 'right'}",
-                bits,
-                size // bits,
-                {"out_of_range": "zero"},
-            )
-        if not variable and type(count) is int and 0 <= count < 256:
-            mode = "left" if direction == "LL" else "right"
-            return (
-                f"shift-{mode}",
-                bits,
-                size // bits,
-                {
-                    "immediate": count,
-                    "out_of_range": "zero",
-                    **({"group_bits": 128} if suffix == "DQ" else {}),
-                },
-            )
+        if op in isa.VECTOR_FORMS["variable_counts"]:
+            if widths[0] == size:
+                return family, layout, size // layout, {"out_of_range": "zero"}
+        elif op in isa.VECTOR_FORMS["shared_counts"] and (widths[0] == 128 or ordinary_memory(src)):
+            # XMM/m128 的低 64 位给出所有通道共享的无符号计数，越界清零。
+            meta = {"count_operand": source_indices[0], "count_bits": 64, "count_mode": "shared",
+                    "out_of_range": "zero"}
+            if ordinary_memory(src):
+                meta["access_bits"] = 128
+            return family, layout, size // layout, meta
+        elif type(count) is int and 0 <= count < 256:
+            meta = {"immediate": count, "out_of_range": "zero"}
+            if op in isa.VECTOR_FORMS["group_bytes"]:
+                meta["group_bits"] = 128
+            return family, layout, size // layout, meta
+    elif family in isa.VECTOR_OPERATIONS and len(inputs) == 2 and size and widths[1] == size:
+        if widths[0] == size or ordinary_memory(src):
+            return family, layout, size // layout, {}
     if len(inputs) == 2 and op == "VPCMPGTD":
         vector_width = widths[1]
         if (
@@ -274,7 +351,7 @@ def lane_routing(op, inputs, sources, dest, width):
             )
         if widths[0] == size and size in (256, 512):
             return "permute", 64, lanes, {"data_operand": sources[0], "index_operand": sources[1]}
-    if op == "VSHUFI64X2" and len(inputs) == 3 and size in (256, 512) and widths[1:] == [size, size]:
+    if op in ("VSHUFI64X2", "VSHUFF64X2") and len(inputs) == 3 and size in (256, 512) and widths[1:] == [size, size]:
         if type(imm) is int and 0 <= imm < 256:
             groups = size // 128
             bits = groups.bit_length() - 1
@@ -289,16 +366,11 @@ def lane_routing(op, inputs, sources, dest, width):
                     ],
                 },
             )
-    if op in {"VEXTRACTI32X4", "VEXTRACTI64X2", "VEXTRACTI128", "VPEXTRQ"} and len(inputs) == 2:
-        bits = 64 if op == "VPEXTRQ" else 128
-        valid_source_width = {128} if bits == 64 else {256} if op == "VEXTRACTI128" else {256, 512}
-        good_dest = (
-            ordinary_memory(dest) or dest.get("register_class") == "general-purpose"
-            if bits == 64
-            else size == 128 or ordinary_memory(dest)
-        )
-        if good_dest and widths[1] in valid_source_width and type(imm) is int and 0 <= imm < 256:
-            return "extract", bits, 1, {"lane_map": [[sources[1], imm & (widths[1] // bits - 1)]]}
+    family, bits = isa.VECTOR_LAYOUTS.get(op, (None, None))
+    if family == "extract" and len(inputs) == 2:
+        good_dest = size == bits or ordinary_memory(dest)
+        if good_dest and widths[1] > bits and type(imm) is int and 0 <= imm < 256:
+            return family, bits, 1, {"lane_map": [[sources[1], imm & (widths[1] // bits - 1)]]}
     if (
         op in {"VPBLENDD", "VPBLENDW"}
         and len(inputs) == 3

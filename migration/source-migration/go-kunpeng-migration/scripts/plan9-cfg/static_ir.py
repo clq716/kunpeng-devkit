@@ -2,7 +2,8 @@
 
 from collections import defaultdict, deque
 
-from plan9_isa import GPRS, unit
+from plan9_calls import unknown_clobber
+from plan9_isa import GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, integer_immediate, unit
 from plan9_relations import memory_events
 
 
@@ -38,6 +39,45 @@ def _address(op, address):
         op["scale"] = address.get("scale") or 1
 
 
+def _vector_inputs(op):
+    """统一破坏式 SSE 和独立目的 AVX。只为未掩码、等宽的寄存器运算投影数据源。"""
+    lane = op.get("lane_effect") or {}
+    if lane and not lane.get("group_bits"):
+        op["kind"] = VECTOR_OPERATIONS.get(op["kind"], op["kind"])
+    if not (lane or op["kind"] == "move") or lane.get("mask") or op.get("accesses"):
+        return
+    operands = op["operands"]
+    width = op["write_width"]
+    if (not op.get("result") or width != op["width"] or not operands
+            or VECTOR_WIDTHS.get(operands[-1].get("register")) != width):
+        return
+    data = [a for a, role in zip(operands, op["roles"]) if role in ("read", "read-write")
+            and a["kind"] != "immediate"]
+    if not 1 <= len(data) <= 3 or any(VECTOR_WIDTHS.get(a.get("register")) != width for a in data):
+        return
+    if lane:
+        op["lane_bits"] = lane["lane_bits"]
+    if len(data) == 3:
+        # 三输入按 src/src2/old 或 src/src2/src3 分别连接，不能伪造双目运算。
+        return
+    op["lhs"] = _input(op, data[-1])
+    if len(data) == 2:
+        op["rhs"] = _input(op, data[0])
+
+
+def _product_values(op, layout):
+    """乘法两半共用同一次输入读取。目的重合时只能观察到一个结果，不能发布完整乘积。"""
+    source, lo, hi = layout
+    args = op["operands"]
+    if not isinstance(lo, str):
+        lo, hi = (unit(args[i].get("register")) for i in (lo, hi))
+    if lo == hi or lo not in op["writes"] or hi not in op["writes"]:
+        return
+    value = _input(op, {"register": source})
+    if value and op.get("src"):
+        op.update(multiplicand=value, product_lo=op["writes"][lo], product_hi=op["writes"][hi])
+
+
 def _operation(ins, block, entry, flow):
     ident = ins["id"]
     oid = short(ident)
@@ -55,7 +95,18 @@ def _operation(ins, block, entry, flow):
     }
     if "constant_result" in ins:
         op["constant_result"] = ins["constant_result"]
-    for key in ("extension", "lane_effect", "undefined_flags", "encoding_evidence"):
+    if ins.get("source_file"):
+        op["source_file"] = ins["source_file"]
+    if ins.get("call_effect"):
+        op["call_effect"] = ins["call_effect"]
+    if ins.get("repeat"):
+        repeat = ins["repeat"]
+        op["repeat"] = dict(repeat, prefix=short(repeat["prefix"]))
+        op["prefix_event"] = op["repeat"]["prefix"]
+        for key in ("source", "destination", "count", "direction"):
+            op[key] = _input(op, {"register": repeat[key]})
+    for key in ("extension", "lane_effect", "undefined_flags", "encoding_evidence", "traps",
+                "preserved_flags", "undefined_flag_inputs", "result_requires_nonzero"):
         if ins.get(key):
             op[key] = ins[key]
     if op["kind"] == "opaque" and not op["gaps"]:
@@ -80,16 +131,27 @@ def _operation(ins, block, entry, flow):
             op["result"] = writes.get(name)
             if role == "read-write":
                 op["old"] = _input(op, operand)
-        if pos == 0 and role == "read":
-            if operand["kind"] == "immediate" and "value" in operand:
-                op["constant"] = operand["value"]
-                op["src"] = "const:" + str(operand["value"])
+        if pos < 3 and role == "read":
+            key = ("src", "src2", "src3")[pos]
+            if (value := integer_immediate(operand)) is not None:
+                value = ins.get("stack_immediate", value)
+                if pos == 0:
+                    op["constant"] = value
+                op[key] = "const:" + str(value)
             elif operand["kind"] == "memory":
-                op["src"] = op.get("loaded")
+                op[key] = op.get("loaded")
             else:
-                op["src"] = _input(op, operand)
+                op[key] = _input(op, operand)
+    _vector_inputs(op)
+    if op["kind"] in WIDE_PRODUCTS and not op["gaps"]:
+        _product_values(op, WIDE_PRODUCTS[op["kind"]])
+    for flag in ("CF", "OF", "DF"):
+        if flag in reads:
+            op[flag.lower() + "_in"] = _input(op, {"register": flag})
+        if flag in writes and flag not in ins.get("undefined_flags", ()):
+            op[flag.lower() + "_out"] = writes[flag]
     # 内存读改写产生新值，不能把它的源操作数当成最终写回值。
-    if op.get("memory") == "write" and op["kind"] == "copy":
+    if op.get("memory") == "write" and op["kind"] in ("copy", "push"):
         op["store"] = op.get("src")
     op = {k: v for k, v in op.items() if v is not None}
     if accesses:
@@ -128,6 +190,96 @@ def _constants(ops):
                 op[role + "_constant"] = known[op[role]]
 
 
+def _memory_inputs(by_id, calls, edges, dependents):
+    """可能的别名只用于撤销依赖内存的证明，绝不用于认定两次访问同址。"""
+    readers = {oid for oid, effect in calls.items() if effect.get("return_definitions")
+               and any("read" in mode for mode in effect.get("memory_accesses", ()))}
+    if not readers:
+        return
+    for oid, op in by_id.items():
+        modes = calls.get(oid, {}).get("memory_accesses")
+        if modes is not None:
+            if any("write" in mode for mode in modes):
+                source = (oid, "returns") if calls[oid].get("return_definitions") else oid
+                dependents[source].add((oid, "memory"))
+        elif unknown_clobber(op) or any("write" in m["access"] for m in op.get("accesses", ())):
+            dependents[oid].add((oid, "memory"))
+    for edge in edges:
+        if edge["kind"] != "may_alias" or edge["from"] == "entry":
+            continue
+        state, use = (edge["from"], "memory"), edge["to"]
+        dependents[state].add((use, "memory"))
+        if use in readers:
+            dependents[state].add((use, "returns"))
+
+
+def _propagate(seeds, dependents):
+    queue = deque(seeds)
+    while queue:
+        for use in dependents.get(queue.popleft(), ()):
+            if use not in seeds:
+                seeds.add(use)
+                queue.append(use)
+    return seeds
+
+
+def _unknown_inputs(by_id, edges):
+    """将指令缺口、条件码、内存状态与条件返回值分开求解。每个状态至多入队一次。"""
+    calls = {oid: op["call_effect"] for oid, op in by_id.items() if op.get("call_effect")}
+    dependents = defaultdict(set)
+    missing = {oid for oid, op in by_id.items() if op["gaps"]}
+    conditional = set()
+    for oid, op in by_id.items():
+        for flag in op.get("preserved_flags", ()):
+            dependents[oid].add((oid, flag))
+        if not (flags := op.get("undefined_flag_inputs")):
+            continue
+        if oid in calls:
+            if set(flags).intersection(calls[oid].get("inputs", ())):
+                missing.add((oid, "returns"))
+        else:
+            missing.add(oid)
+    for edge in edges:
+        src, dest = edge["from"], edge["to"]
+        if edge["kind"] != "reaching_def" or src == "entry":
+            continue
+        register = edge["value"]
+        source = by_id[src]
+        guarded = (calls and source.get("result_requires_nonzero")
+                   and source["writes"].get(register) == source.get("result"))
+        if register in by_id[src].get("preserved_flags", ()):
+            src = (src, register)
+        elif src in calls:
+            if register == "SP" and calls[src].get("restores_frame_base"):
+                continue
+            if register in calls[src].get("return_definitions", {}):
+                src = (src, "returns")
+        if register in by_id[dest].get("preserved_flags", ()):
+            dest = (dest, register)
+        elif dest in calls and register in calls[dest].get("inputs", ()):
+            dest = (dest, "returns")
+        if guarded:
+            conditional.add(dest)
+        dependents[src].add(dest)
+    _memory_inputs(by_id, calls, edges, dependents)
+    # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
+    if conditional:
+        reach = _propagate(conditional, dependents)
+        missing.update((oid, "returns") for oid in calls if (oid, "returns") in reach)
+    _propagate(missing, dependents)
+    for oid, op in by_id.items():
+        if oid in missing and not op["gaps"]:
+            op["gaps"].append("depends-on-unknown-value")
+        if oid in calls and (oid, "returns") in missing:
+            # 同一个叶在不同调用点的证明独立。不能改写原 CPG 可重放的条件摘要。
+            op["call_effect"] = dict(calls[oid], unknown_inputs=True)
+            op["call_effect"].pop("return_definitions", None)
+        for flag in op.get("preserved_flags", ()):
+            if (oid, flag) in missing:
+                op.pop(flag.lower() + "_out", None)
+                op.setdefault("unknown_flags", []).append(flag)
+
+
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
@@ -139,21 +291,15 @@ def lower(function, flow, edges):
     by_id = {op["id"]: op for op in operations}
     if not operations or len(by_id) != len(operations):
         raise ValueError(f"{entry}: missing reachable instructions or duplicate ids")
-    dependents = defaultdict(set)
-    for edge in edges:
-        src, dest = edge["from"], edge["to"]
-        if edge["kind"] == "reaching_def" and src != "entry":
-            dependents[src].add(dest)
-    missing = {op["id"] for op in operations if op["gaps"]}
-    queue = deque(sorted(missing))
-    while queue:
-        for use in dependents[queue.popleft()]:
-            op = by_id.get(use)
-            if op is None or op["gaps"]:
-                continue
-            op["gaps"].append("depends-on-unknown-value")
-            queue.append(use)
+    for reg, definitions in function.get("caller_live_out", {}).items():
+        for definition in definitions:
+            op = by_id[short(definition)]
+            op.setdefault("used_by_caller", []).append(op["writes"][reg])
+    _unknown_inputs(by_id, edges)
     _constants(operations)
+    for op in operations:
+        if op.get("result_requires_nonzero") and op.get("src_constant", 0) % (1 << op["width"]):
+            op.pop("result_requires_nonzero")
     return operations, edges
 
 

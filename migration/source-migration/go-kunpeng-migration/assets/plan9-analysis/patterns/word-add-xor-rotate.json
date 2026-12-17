@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "word-add-xor-rotate",
+  "emits": "word-add-xor-rotate",
+  "match": {"s": "add", "x": "xor", "r": "word-rotate-left"},
+  "where": [
+    ["eq", "$x.result", "$r.v"],
+    ["eq", "$x.width", "$r.width"],
+    ["eq", "$s.result", "$x.src"],
+    ["ne", "$x.old", "$s.result"],
+    ["eq", "$s.width", "$x.width"],
+    ["precedes", "$s.event", "$x.event", "iteration"],
+    ["precedes", "$x.event", "$r.event", "iteration"]
+  ],
+  "emit": {
+    "a": "$s.old",
+    "b": "$s.src",
+    "c": "$x.old",
+    "distance": "$r.r",
+    "width": "$r.width",
+    "result": "$r.result",
+    "event": "$r.event"
+  }
+}

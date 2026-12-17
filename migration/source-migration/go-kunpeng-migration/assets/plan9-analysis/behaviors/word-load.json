@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "word-load",
+  "emits": "word-load",
+  "match": {"read": "copy"},
+  "where": [
+    ["eq", "$read.memory", "read"],
+    ["in", "$read.width", [32, 64]],
+    ["eq", "$read.width", "$read.write_width"]
+  ],
+  "emit": {
+    "base": "$read.base",
+    "offset": "$read.offset",
+    "width": "$read.width",
+    "value": "$read.result",
+    "event": "$read.event"
+  }
+}

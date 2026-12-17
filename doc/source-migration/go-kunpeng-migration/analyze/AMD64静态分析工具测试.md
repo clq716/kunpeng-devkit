@@ -66,9 +66,9 @@ PY
 
 | 检查场景 | 应看到的结果 |
 |---|---|
-| 合成样本 | 9 条可达操作。命中 `masked-crc32c-update`，仅哈希及掩码 2 条绑定 `hash_ops.kp_hash4_crc32c`。16 位表读写留在剩余 7 条中，整函数无选中内核 |
+| 合成样本 | 9 条可达操作。命中 `masked-crc32c-update`，哈希及掩码绑定 `hash_ops.kp_hash4_crc32c`，`required_loads` 保留 32 位读。16 位表读写留在剩余 7 条中 |
 | 将合成样本的清零替换为 `MOVL $1, DX` 并重跑 | 零初值条件不满足，不能绑定上述原语 |
-| 在合成样本掩码指令后插入 `SETEQ R9` | 标志位仍被使用。`matches.json` 中 `pending_bindings` 给出 `shared-output`，10 条操作全部保留 |
+| 掩码后插入 `SETEQ R9` | 标志位仍被使用，`pending_bindings` 给出 `shared-output`。`bindable` 为空，原语在 `manual_candidates`，10 条操作全部保留 |
 | 在样本同包 Go 文件增加 `var Selected = Probe` | `briefs.json` 的 `function_value_uses` 指向初始化文件和行号 |
 | 缺少 Go 声明或调用效果未知 | 查看 `gaps.json`，分别查找 `missing-or-incomplete-go-frame` 和 `call-effects-require-summary`，不应选中整函数内核 |
 | 真实项目的间接写入 | 从 `function.json` 的 `sinks.state_writes` 追溯操作 ID。核对参数来源、读改写旧值和字段间接读取。来源不明须保留缺口 |
@@ -84,17 +84,17 @@ PY
 ```bash
 python3 -B "$S/asset_registry.py" validate --strict
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-python3 -B -m pytest -q --no-header -p no:cacheprovider "$T"/testcases/test_scripts/test_analysis_*.py
+python3 -B -m pytest -q --no-header -p no:cacheprovider "$T"/testcases/test_scripts/test_{analysis_*,crc_primitive_isa}.py
 python3 -B "$T/run_all.py" --stage all --report-dir "$WORK_DIR/regression"
 ```
 
 ## 5. 固定语料复测
-在已有 `analysis_corpus/v1` 和两份基线的环境执行。先用开发集排查，再用验证集评估。工具链和构建参数须与基线一致。每次生成独立目录，勿使用 `--record-baseline`。
+使用 Python 3.10+、已有 `analysis_corpus/v1` 和基线。先开发后验证，保持工具链和参数一致。勿使用 `--record-baseline`。详见[资产维护](AMD64静态分析资产维护.md)。
 
 ```bash
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-python3 -B "$T/run_analysis_corpus.py" --split dev --work-dir "$HOME/Workspace/plan9-analysis-results"
-python3 -B "$T/run_analysis_corpus.py" --split validation --work-dir "$HOME/Workspace/plan9-analysis-results"
+python3 -B "$T/run_analysis_corpus.py" --split dev --jobs 4 --work-dir "$HOME/Workspace/plan9-analysis-results"
+python3 -B "$T/run_analysis_corpus.py" --split validation --jobs 4 --work-dir "$HOME/Workspace/plan9-analysis-results"
 ```
 
-查看各自的 `summary.json`。先确认 `comparison` 中 `lost`、`changed_origin`、`newly_unsupported` 为零，再比较 `paired_delta` 的 `unknown_rate`、`bound_rate` 和 `full_kernels`。覆盖变化须结合具体站点审查，尤其检查新增整函数替换和 `budget-exhausted`。
+查 `summary.json`，确认 `lost`、`changed_origin`、`newly_unsupported` 为零。比较 `paired_delta` 中的 `unknown_rate`、`bound_rate`、`full_kernels`。另查每条 `c2plan9-primitive` 路线须有原语绑定，逐站点核实覆盖变化和预算耗尽。

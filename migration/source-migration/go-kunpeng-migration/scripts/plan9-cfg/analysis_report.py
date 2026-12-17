@@ -13,6 +13,9 @@ import run
 import static_ir
 import plan9_patterns
 from asset_registry import _covered_operations, default_assets_dir
+from cpg import live_sets
+from plan9_isa import VECTOR_LAYOUTS, VECTOR_UNITS, VECTOR_WIDTHS
+from plan9_regions import has_write_origin
 
 
 ROOT = default_assets_dir().parent / "plan9-analysis"
@@ -63,12 +66,90 @@ def _pattern_site(fact):
     }
 
 
-def _matches(row, facts, registry, specs, by_id, gaps, uses):
-    """匹配证据不等于替换范围。只有同一站点上有值绑定的原语才给出具体操作集合。"""
-    sites = {site["site_id"]: site for site in [*row["operations"], *row["pattern_sites"]]}
-    patterns = defaultdict(list)
+def _boundary(items, ids, written, uses):
+    """回边上的中间值也跨越替换边界，即使下一轮的使用者仍是同一操作。"""
+    carried = {v for op in items for choices in op["reads"].values() for v in choices
+               if (len(choices) > 1 or v in op["writes"].values()) and v in written}
+    outputs = carried | {v for v in written if uses.get(v, set()).difference(ids)}
+    return carried, sorted(outputs)
+
+
+def _cross_call_vectors(fn, by_id):
+    """追踪调用两侧可能观察的高位。窄写即使覆盖了低位的到达定义，也可能保留旧高位。"""
+    returned = VECTOR_UNITS.intersection(fn.get("caller_live_out", ()))
+    transfers = fn.get("transfer_live_in", {})
+    if not returned and not transfers and not any(op["kind"] == "call" for op in by_id.values()):
+        return set()
+    blocks, succ = defaultdict(list), defaultdict(set)
+    uses, defs = defaultdict(set), defaultdict(set)
+    for op in by_id.values():
+        block = op["block"]
+        reads = returned if op["kind"] == "return" else set()
+        if op["kind"] == "call":
+            reads = VECTOR_UNITS.intersection(op["reads"])
+        if op["id"] in transfers:
+            reads = reads.union(transfers[op["id"]])
+        writes = VECTOR_UNITS.intersection(op["writes"])
+        # 动态布局表只接受 VEX/EVEX 指令。其他窄写缺少上部覆盖证据时继续追溯。
+        full = (writes and not op["gaps"] and op["opcode"] in VECTOR_LAYOUTS
+                and op["write_width"] >= 128 and not op.get("lane_effect", {}).get("mask"))
+        uses[block].update(reads - defs[block])
+        if full:
+            defs[block].update(writes)
+        blocks[block].append((op["id"], reads, writes, full))
+    for edge in fn.get("edges", ()):
+        if edge.get("to") in blocks:
+            succ[edge["from"]].add(edge["to"])
+    _, outgoing = live_sets(list(blocks), succ, uses, defs)
+    protected = set()
+    for block, items in blocks.items():
+        live = outgoing[block]
+        for oid, reads, writes, full in reversed(items):
+            if writes & live or oid in transfers and writes & reads:
+                protected.add(oid)
+            if full:
+                live.difference_update(writes)
+            live.update(reads)
+    return protected
+
+
+def _binding_facts(fn, facts, specs, by_id, uses):
+    """只保留有原语契约的计算。摘要复算也需核对输入、结果和切片之外仍活跃的值。"""
+    kinds = {spec["pattern"] for spec in specs.values()}
+    widest = max((VECTOR_WIDTHS.get(a.get("register"), 0)
+                  for op in by_id.values() for a in op["operands"]), default=0)
+    protected = _cross_call_vectors(fn, by_id) if widest else set()
+    evidence = {}
     for fact in facts:
-        patterns[fact["kind"], fact["operations"][0]].append(fact)
+        if fact["kind"] not in kinds or fact["certainty"] != "observed":
+            continue
+        ids = fact["operations"]
+        # SSE 保留高位，VEX 会清零。混用时须另证高位活性，暂只报告行为。
+        if protected.intersection(ids) or any(
+                ("lhs" in by_id[i] or "lane_bits" in by_id[i]) and by_id[i]["write_width"] < widest for i in ids):
+            continue
+        items = [by_id[i] for i in ids]
+        # 修改机器栈指针的副作用不能作为普通整数结果交给局部原语。
+        if any("SP" in op["writes"] or op.get("traps") or op.get("result_requires_nonzero") for op in items):
+            continue
+        written = {v for op in items for v in op["writes"].values()}
+        _, outputs = _boundary(items, set(ids), written, uses)
+        accesses = [op for op in items if op.get("accesses")]
+        if any(op.get("memory") != "read" or not op.get("loaded") for op in accesses):
+            continue
+        inputs = {choices[0] for op in items for choices in op["reads"].values() if len(choices) == 1}
+        inputs.update(value for op in items for value in op.get("merged", ()))
+        evidence[fact["id"]] = {
+            "kind": fact["kind"], "operations": ids, "bindings": fact["bindings"],
+            "inputs": sorted(inputs - written), "writes": sorted(written), "live_out": outputs,
+            "loads": {op["loaded"]: op["accesses"][0]["width_bits"] for op in accesses},
+        }
+    return evidence
+
+
+def _matches(row, facts, registry, by_id, gaps):
+    """路线、明细与覆盖复用同一批已核对的站点绑定。"""
+    sites = {site["site_id"]: site for site in [*row["operations"], *row["pattern_sites"]]}
     matches, assignments = [], defaultdict(list)
     for item in row["candidates"]:
         key = item["id"]
@@ -85,46 +166,22 @@ def _matches(row, facts, registry, specs, by_id, gaps, uses):
             ids = {fid for sid in matching if set(required) <= set(sites[sid]["patterns"])
                    for fid in sites[sid]["pattern_ids"]}
             match["pattern_sites"] = [fact["id"] for fact in facts if fact["id"] in ids and fact["kind"] in required]
-        match["bindings"] = []
+        match.setdefault("bindings", [])
         if item["kind"] == "kernel" and item["applicability"] == "full" and not gaps:
             match["scope"] = "function"
             if key == row["matched_standard_kernel"]:
                 match["implementation"] = row["selected_kernel"]
                 for operation in by_id:
                     assignments[operation].append(key)
-        elif item["kind"] == "primitive" and key in specs and not row["fast_path"]:
-            spec = specs[key]
-            for verdict in item["sites"]:
-                if verdict["applicability"] != "partial":
-                    continue
-                site = sites[verdict["site_id"]]
-                for fact in patterns[spec["pattern"], site["anchor"]]:
-                    values = fact["bindings"]
-                    ids = fact["operations"]
-                    if not set(ids).issubset(site["evidence"]):
-                        continue
-                    # 只有声明的结果会从原语返回。额外活跃的中间值或条件码须保留原计算。
-                    result = values[spec["result"]]
-                    shared = sorted(v for oid in ids for v in by_id[oid]["writes"].values()
-                                    if v != result and uses.get(v, set()).difference(ids))
-                    if shared:
-                        match.setdefault("pending_bindings", []).append({
-                            "site_id": site["site_id"], "fact": fact["id"], "operations": ids,
-                            "reason": "shared-output", "values": shared,
-                        })
-                        continue
-                    match["bindings"].append({
-                        "site_id": site["site_id"], "fact": fact["id"], "operations": ids,
-                        "parameters": {p: values[p] for p in spec["parameters"]},
-                        "result": result,
-                    })
-                    for operation in ids:
-                        assignments[operation].append(key)
+        elif item["kind"] == "primitive":
+            for binding in match["bindings"]:
+                for oid in binding["operations"]:
+                    assignments[oid].append(key)
         matches.append(match)
     return matches, assignments
 
 
-def _coverage(ops, facts, assignments):
+def _coverage(ops, facts, assignments, conflicts):
     levels = {op["id"]: "unknown" if op["gaps"] else "L1" for op in ops}
     for fact in facts:
         if fact.get("certainty") == "unknown":
@@ -134,9 +191,8 @@ def _coverage(ops, facts, assignments):
                 levels[oid] = max(levels[oid], fact["level"])
     for oid in assignments:
         levels[oid] = "L4"
-    # 统计上取最高识别层级，多个重叠实现仍需下游裁定，不能减掉两次。
-    conflicts = {k: v for k, v in assignments.items() if len(v) > 1}
-    bound = {k for k in assignments if k not in conflicts}
+    # 候选如有争议，整条绑定都已在选路前撤回。
+    bound = set(assignments)
     counts = Counter(levels.values())
     coverage = {
         "reachable": len(ops), "highest_level": {k: counts[k] for k in ("L1", "L2", "L3", "L4", "unknown")},
@@ -155,12 +211,13 @@ def _residuals(ops, uses, levels, bound):
         ids = {op["id"] for op in items}
         written = {v for op in items for v in op["writes"].values()}
         inputs = {v for op in items for vals in op["reads"].values() for v in vals}
+        carried, outputs = _boundary(items, ids, written, uses)
         remaining.append({
             "id": f"residual-{len(remaining) + 1}", "block": block,
             "operations": [op["id"] for op in items],
             "levels": sorted({levels[i] for i in ids}),
-            "inputs": sorted(inputs - written),
-            "outputs": sorted(v for v in written if uses[v] - ids),
+            "inputs": sorted((inputs - written) | carried),
+            "outputs": outputs,
             "accesses": [op["id"] for op in items if op.get("accesses")],
             "reason": "unknown-effects" if any(op["gaps"] for op in items) else "no-unique-binding",
         })
@@ -169,12 +226,20 @@ def _residuals(ops, uses, levels, bound):
 
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
+    gaps.extend({"operation": op["id"], "reason": "possible-arithmetic-trap", "traps": op["traps"]}
+                for op in ops if op.get("traps"))
+    gaps.extend({"operation": op["id"], "reason": "result-requires-nonzero-source"}
+                for op in ops if op.get("result_requires_nonzero"))
+    gaps.extend({"operation": op["id"], "reason": "dynamic-string-access-range"} for op in ops if op.get("repeat"))
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
     if not (host.get("frame") or {}).get("complete"):
         gaps.append({"reason": "missing-or-incomplete-go-frame"})
     for store in row["sinks"]["state_writes"]:
-        if store["through_param"] is None:
+        if not has_write_origin(store):
             gaps.append({"operation": store["instruction"], "reason": "unknown-write-origin"})
+        elif store["through_param"] is None:
+            # 已定位全局写，但参数写回契约不能证明整核替换也会更新这个符号。
+            gaps.append({"operation": store["instruction"], "reason": "global-write-requires-contract"})
     return gaps
 
 
@@ -215,14 +280,22 @@ class Report:
                           else not accesses or accesses.intersection(f["operations"]))]
             site["patterns"] = sorted({f["kind"] for f in linked})
             site["pattern_ids"] = sorted({f["id"] for f in linked})
-            if any(op_id in uncertain for op_id in evidence):
+            if site["anchor"] in uncertain or any(op_id in uncertain for op_id in evidence):
                 site["certainty"] = "unknown"
         row["observable"]["analysis_gap_count"] = len(gaps)
-        return ops, edges, facts, gaps, trace
+        by_id = {op["id"]: op for op in ops}
+        uses = defaultdict(set)
+        for op in ops:
+            for value in op.get("used_by_caller", ()):
+                uses[value].add("@caller")
+            for choices in op["reads"].values():
+                for value in choices:
+                    uses[value].add(op["id"])
+        row["binding_facts"] = _binding_facts(fn, facts, self.specs, by_id, uses)
+        return ops, edges, facts, gaps, trace, by_id, uses
 
     def write(self, fn, host, row, registry, detail, sinks):
-        ops, edges, facts, gaps, trace = detail
-        by_id = {op["id"]: op for op in ops}
+        ops, edges, facts, gaps, trace, by_id, uses = detail
         for site in row["operations"]:
             ids = list(dict.fromkeys([site["anchor"], *site["evidence"]]))
             facts.append({
@@ -231,13 +304,8 @@ class Report:
                 "certainty": "unknown" if any(by_id[i]["gaps"] for i in ids) else "observed",
                 "attributes": {k: v for k, v in site.items() if k not in ("slice", "site_id", "evidence", "operation")},
             })
-        uses = defaultdict(set)
-        for op in ops:
-            for choices in op["reads"].values():
-                for value in choices:
-                    uses[value].add(op["id"])
-        matches, assignments = _matches(row, facts, registry, self.specs, by_id, gaps, uses)
-        coverage, levels, bound = _coverage(ops, facts, assignments)
+        matches, assignments = _matches(row, facts, registry, by_id, gaps)
+        coverage, levels, bound = _coverage(ops, facts, assignments, row["binding_conflicts"])
         remaining = _residuals(ops, uses, levels, bound)
         output = self.path / sha256(fn["id"].encode()).hexdigest()[:20]
         output.mkdir()
@@ -248,6 +316,7 @@ class Report:
             "build_context": self.graph.get("build_context"), "coverage": coverage,
             "facts": dict(Counter(item["kind"] for item in facts)),
             "bound_assets": sorted({asset for oid in bound for asset in assignments[oid]}),
+            "manual_candidates": row["manual_candidates"],
             "applicability": dict(Counter(m["applicability"] for m in matches)),
             "recognition": dict(Counter(m["recognition"] for m in matches if "recognition" in m)),
             "relation_work": trace["spent"],
@@ -257,6 +326,8 @@ class Report:
         }
         function = {k: row[k] for k in ("function_id", "symbol", "file", "line", "go_host", "fingerprints",
                                         "gc_pointer_writes", "sinks", "observable", "call_status")}
+        if fn.get("source_file"):
+            function["source_file"] = summary["source_file"] = fn["source_file"]
         function.update(frame=host.get("frame"), symbol_info=fn.get("symbol"), text_frame=fn.get("frame"),
                         data_reads=sinks.get("data_reads", []), stack_writes=sinks.get("stack_writes", []),
                         text_flags=fn.get("text_flags", []),
@@ -286,8 +357,13 @@ class Report:
             "function_count": len(self.entries), "functions": self.entries, "inactive": doc["inactive"],
             "assets_sha256": self.digest, "source_sha256": self.graph["source_sha256"],
             "go_source_sha256": self.graph.get("go_source_sha256", {}),
+            "include_sha256": self.graph.get("include_sha256", {}),
+            "builtin_include_sha256": self.graph.get("builtin_include_sha256", {}),
+            "generated_include_sha256": self.graph.get("generated_include_sha256", {}),
+            "missing_include_paths": self.graph.get("missing_include_paths", {}),
             "build_context": self.graph.get("build_context"), "parser": self.graph.get("parser"),
             "diagnostics": self.graph.get("diagnostics", []), "host_diagnostics": self.graph.get("host_diagnostics", []),
+            "inactive_diagnostics": self.graph.get("inactive_diagnostics", []),
         }
 
 

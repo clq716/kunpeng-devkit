@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "vector-xor-gf2p8-affine-pair",
+  "emits": "vector-xor-gf2p8-affine-pair",
+  "match": {"mix": "packed-xor", "pair": "vector-gf2p8-affine-pair"},
+  "where": [
+    ["eq", "$mix.width", "$mix.write_width"],
+    ["ne", "$mix.lhs", "$mix.rhs"],
+    ["eq", "$mix.result", "$pair.x"],
+    ["eq", "$mix.width", "$pair.width"],
+    ["precedes", "$mix.event", "$pair.start", "block"]
+  ],
+  "emit": {
+    "a": "$mix.lhs",
+    "b": "$mix.rhs",
+    "input_matrix": "$pair.input_matrix",
+    "input_bias": "$pair.input_bias",
+    "output_matrix": "$pair.output_matrix",
+    "output_bias": "$pair.output_bias",
+    "width": "$pair.width",
+    "result": "$pair.result",
+    "event": "$pair.event"
+  }
+}

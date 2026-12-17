@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "vector-add-xor-rotate",
+  "emits": "vector-add-xor-rotate",
+  "match": {"mix": "vector-add-xor", "rotate": "vector-rotate-left"},
+  "where": [
+    ["eq", "$mix.result", "$rotate.x"],
+    ["eq", "$mix.width", "$rotate.width"],
+    ["eq", "$mix.lane_bits", "$rotate.lane_bits"],
+    ["precedes", "$mix.event", "$rotate.start", "block"],
+    ["precedes", "$mix.event", "$rotate.right_event", "block"]
+  ],
+  "emit": {
+    "a": "$mix.a",
+    "b": "$mix.b",
+    "c": "$mix.c",
+    "distance": "$rotate.distance",
+    "lane_bits": "$mix.lane_bits",
+    "width": "$mix.width",
+    "result": "$rotate.result",
+    "event": "$rotate.event"
+  }
+}

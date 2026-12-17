@@ -33,6 +33,16 @@ static inline uint32_t kp_rotr32_scalar(uint32_t v, uint32_t r) {
     return (v >> r) | (v << ((32u - r) & 31u));
 }
 
+static inline uint64_t kp_rotl64_scalar(uint64_t v, uint32_t r) {
+    r &= 63u;
+    return (v << r) | (v >> ((64u - r) & 63u));
+}
+
+static inline uint64_t kp_rotr64_scalar(uint64_t v, uint32_t r) {
+    r &= 63u;
+    return (v >> r) | (v << ((64u - r) & 63u));
+}
+
 #if defined(__ARM_FEATURE_CRC32)
 static inline uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask) {
     return __crc32cw(0u, v) & mask;

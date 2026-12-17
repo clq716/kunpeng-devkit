@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "vector-dot-u8-i8",
+  "emits": "vector-dot-u8-i8",
+  "match": {"dot": "dot-product"},
+  "where": [
+    ["in", "$dot.width", [128, 256, 512]],
+    ["eq", "$dot.write_width", "$dot.width"],
+    ["eq", "$dot.lane_bits", 32]
+  ],
+  "emit": {
+    "acc": "$dot.old",
+    "unsigned_bytes": "$dot.src2",
+    "signed_bytes": "$dot.src",
+    "width": "$dot.width",
+    "lane_bits": "$dot.lane_bits",
+    "result": "$dot.result",
+    "event": "$dot.event"
+  }
+}

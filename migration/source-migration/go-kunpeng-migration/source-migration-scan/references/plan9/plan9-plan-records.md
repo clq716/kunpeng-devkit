@@ -1,6 +1,6 @@
 # 实现计划、受控生成与生成记录
 
-当入口不能由内核整核替换、多个源符号要归并成一个 ARM64 入口，或需要写 `plan.json`、读生成记录、按源符号登记时读取。摘要读法与编译命令见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
+写 `plan.json`、读生成记录或按源符号登记时读取。摘要与编译见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
 
 ## 1. 数据落点
 
@@ -17,18 +17,18 @@
 
 ## 2. plan.json
 
-一个入口由一个 C 函数生成，可以认领多个源函数；一个输出文件可以容纳多个入口。区域是源函数里的一段循环或一个操作切片。
+一个 C 函数生成一个入口，可认领多个源函数。原语的 `id` 对应 C 中的 `/* @kp-call hash */`。
 
 ```json
 {
-  "schema_version": 1, "package": "<包>", "briefs": "reports/<slug>_briefs.json", "cpg": "cpg/<slug>/cpg.json",
+  "schema_version": 2, "package": "<包>", "briefs": "reports/<slug>_briefs.json", "cpg": "cpg/<slug>/cpg.json",
   "include_dirs": ["build/layout"],
   "entries": [{
-    "target": {"symbol": "<入口>", "asm_file": "<包>/x_arm64.s", "go_sig": "func(...)", "march": "armv8-a+crc+simd"},
-    "sources": ["<function_id>"], "c_file": "build/csrc/<包>/x.c", "c_func": "x_impl", "defines": {"KP_HASH_BITS": 12},
+    "target": {"symbol": "hash", "asm_file": "<包>/x_arm64.s", "go_sig": "func hash(v uint32) uint32", "march": "armv8-a+crc+simd"},
+    "sources": ["<function_id>"], "c_file": "build/csrc/<包>/x.c", "c_func": "x_impl",
     "regions": [{
-      "region": "slice-hash-table-index", "source": "primitive", "asset": "hash_ops.kp_hash4_crc32c",
-      "operation": "hash-table-index", "evidence": ["b003/i2", "b003/i3", "b003/i4", "b005/i2"],
+      "id": "hash", "region": "slice-hash-table-index@b003/i3", "source": "primitive", "asset": "hash_ops.kp_hash4_crc32c",
+      "bindings": {"v": "word", "mask": "mask"}, "evidence": ["b003/i3", "b003/i4"],
       "result": "bucket", "consumer": "history_index"
     }, {
       "region": "loop-b004", "source": "self-written", "evidence": ["b003/i3"],
@@ -45,12 +45,12 @@
 | `target.go_sig` | 与每个源函数的 Go 签名兼容；经 Go 包装层适配时另写 `wrapper: {file, function}` |
 | `target.asm_file` | 直接位于 `package` 目录下 |
 | `regions[].source` | `kernel`、`skeleton`、`primitive`、`project-reference`、`self-written` |
-| `regions[].evidence` | 摘要或 `brief.py --function --region` 列出的指令 ID，如 `b003/i3`；库实现的证据必须落在该操作的数据流切片内 |
+| `regions[].evidence` | 切片证据须含所选站点锚点且在切片内。多站点用 `site_id` 区分 |
 | `result`、`consumer` | 绑定原语或骨架时必填，写明结果流向 |
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`；循环区域有循环携带值时还要写 `carried` |
-| `override` | 摘要里已有 `partial` 或 `full` 的资产却不绑定时必填：资产、依据与证据指令 |
+| `override` | 放弃本区域和目标 ISA 适用的资产时必填资产、依据和指令 |
 
-一个入口的区域要么全部绑定同一个内核，要么都不绑定内核。`kernel` 要求该内核在摘要里的适用性为 `full`，`skeleton` 要求为 `partial` 或 `full`。
+整核须为 `full` 且独占入口。骨架须为 `partial` 或 `full`。有 `analysis_binding` 的原语须命中本站点的 `bindings`。
 
 ## 3. 校验与生成
 

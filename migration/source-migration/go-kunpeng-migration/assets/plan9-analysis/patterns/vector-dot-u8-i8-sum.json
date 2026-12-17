@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "vector-dot-u8-i8-sum",
+  "emits": "vector-dot-u8-i8-sum",
+  "match": {"sum": "packed-add", "left": "vector-dot-u8-i8", "right": "vector-dot-u8-i8"},
+  "where": [
+    ["eq", "$sum.lane_bits", 32],
+    ["eq", "$sum.width", "$sum.write_width"],
+    ["eq", "$left.result", "$sum.lhs"],
+    ["eq", "$right.result", "$sum.rhs"],
+    ["ne", "$left.result", "$right.result"],
+    ["eq", "$left.width", "$sum.width"],
+    ["eq", "$right.width", "$sum.width"],
+    ["precedes", "$left.event", "$sum.event", "block"],
+    ["precedes", "$right.event", "$sum.event", "block"]
+  ],
+  "emit": {
+    "left": "$left.result",
+    "right": "$right.result",
+    "width": "$sum.width",
+    "lane_bits": "$sum.lane_bits",
+    "result": "$sum.result",
+    "event": "$sum.event"
+  }
+}

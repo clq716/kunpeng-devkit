@@ -16,6 +16,22 @@ _COMPARE = {name: getattr(operator, name) for name in COMPARISONS if name != "in
 _COMPARE["in"] = lambda value, options: value in options
 
 
+def _check_binding(key, spec, fields):
+    """单一结果直接返回值 ID。结构体按同名成员绑定，字段均须是可区分的值。"""
+    if not isinstance(spec, dict) or set(spec) - {"site_parameters", "input_load_bits"} != {"pattern", "parameters", "result"}:
+        raise ValueError(f"invalid analysis_binding: {key}")
+    result = spec["result"]
+    outputs = [result] if isinstance(result, str) else result
+    params, kind = spec["parameters"], spec["pattern"]
+    if (not isinstance(params, list) or not params or not isinstance(outputs, list)
+            or isinstance(result, list) and not 2 <= len(result) <= 8
+            or not all(isinstance(x, str) for x in [*params, *outputs, kind])
+            or len(set(params + outputs)) != len(params) + len(outputs)
+            or any(fields.get(kind, {}).get(p) != "value" for p in outputs)
+            or any(fields[kind].get(p) not in ("value", "number") for p in params)):
+        raise ValueError(f"invalid analysis_binding or unknown pattern output: {key}")
+
+
 def analysis_bindings(program, registry):
     """校验算子引用和原语参数与模式输出的对应关系。"""
     fields = {rule.kind: dict(rule.types) for rule in program}
@@ -30,14 +46,18 @@ def analysis_bindings(program, registry):
                 continue
             key = name + "." + entry["name"]
             spec = entry["analysis_binding"]
-            if (not isinstance(spec, dict) or set(spec) != {"pattern", "parameters", "result"}
-                    or not isinstance(spec["parameters"], list) or not spec["parameters"]
-                    or not all(isinstance(x, str) for x in [*spec["parameters"], spec["result"], spec["pattern"]])
-                    or len(set(spec["parameters"])) != len(spec["parameters"])
-                    or spec["result"] in spec["parameters"]
-                    or fields.get(spec["pattern"], {}).get(spec["result"]) != "value"
-                    or any(fields[spec["pattern"]].get(p) not in ("value", "number") for p in spec["parameters"])):
-                raise ValueError(f"invalid analysis_binding or unknown pattern output: {key}")
+            _check_binding(key, spec, fields)
+            site_parameters = spec.get("site_parameters", {})
+            numbers = {p for p in spec["parameters"] if fields[spec["pattern"]][p] == "number"}
+            if (not isinstance(site_parameters, dict) or not site_parameters.keys() <= set(spec["parameters"])
+                    or (spec["pattern"] not in entry.get("operations", ()) and numbers != site_parameters.keys())
+                    or any(not isinstance(field, str) or field not in entry.get("requires", {}) for field in site_parameters.values())):
+                raise ValueError(f"invalid analysis_binding site_parameters: {key}")
+            loads = spec.get("input_load_bits", {})
+            if (not isinstance(loads, dict) or not loads.keys() <= set(spec["parameters"])
+                    or any(fields[spec["pattern"]][p] != "value" or type(bits) is not int
+                           or bits not in (8, 16, 32, 64, 128, 256, 512) for p, bits in loads.items())):
+                raise ValueError(f"invalid analysis_binding input_load_bits: {key}")
             bindings[key] = spec
     return bindings
 
@@ -185,6 +205,9 @@ class _Matcher:
         op, (alias, field), other, *args = check
         left = chosen[alias].values[field]
         right = chosen[other[0]].values[other[1]] if isinstance(other, tuple) else other
+        if op == "sum_eq":
+            target, key = args[0]
+            return left + right == chosen[target].values[key]
         if op in _COMPARE:
             return _COMPARE[op](left, right)
         if op == "uniform_source":

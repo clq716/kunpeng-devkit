@@ -174,6 +174,28 @@ static inline void kp_ghash_update_4x_pmull(uint8_t state[16], const uint8_t h_k
 }
 #endif
 
+/* Register-only operations on the low 128 bits, with wrapping arithmetic. */
+#if defined(__ARM_NEON) && defined(__aarch64__)
+static inline uint64x2_t kp_rotl64_32_neon(uint64x2_t x) {
+    return vreinterpretq_u64_u32(vrev64q_u32(vreinterpretq_u32_u64(x)));
+}
+
+static inline uint64x2_t kp_rotl64_1_neon(uint64x2_t x) {
+    return vorrq_u64(vshlq_n_u64(x, 1), vshrq_n_u64(x, 63));
+}
+
+static inline uint64x2_t kp_madd_even_u32_neon(uint64x2_t acc, uint32x4_t a, uint32x4_t b) {
+    /* PMULUDQ uses unsigned elements 0 and 2 of each source. */
+    uint32x4_t even = vuzp1q_u32(a, b);
+    return vmlal_u32(acc, vget_low_u32(even), vget_high_u32(even));
+}
+
+static inline uint8x16_t kp_xor_shuffle_bytes_neon(uint8x16_t a, uint8x16_t b, uint8x16_t index) {
+    /* PSHUFB ignores bits 4..6 and zeros the output byte when bit 7 is set. */
+    return vqtbl1q_u8(veorq_u8(a, b), vandq_u8(index, vdupq_n_u8(0x8f)));
+}
+#endif
+
 /* ---- 4-way vertical NEON ARX (ChaCha20 RFC 8439, zero cross-lane shuffle inside rounds) ---- */
 #if defined(__ARM_NEON)
 static inline uint32x4_t kp_rotl32_16_neon(uint32x4_t x) {
@@ -346,6 +368,18 @@ static inline void kp_u64_mul_wide(uint64_t a, uint64_t b, uint64_t *lo, uint64_
     *lo = ((mid & 0xffffffffULL) << 32) | (p00 & 0xffffffffULL);
     *hi = (uint64_t)a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
 #endif
+}
+
+/* A single return value keeps both halves available to the calling expression. */
+typedef struct {
+    uint64_t lo;
+    uint64_t hi;
+} kp_u64_pair_t;
+
+static inline kp_u64_pair_t kp_u64_product(uint64_t a, uint64_t b) {
+    kp_u64_pair_t p;
+    kp_u64_mul_wide(a, b, &p.lo, &p.hi);
+    return p;
 }
 
 static inline uint64_t kp_bigint_addmul_carry_u64(uint64_t *z, const uint64_t *x, int64_t n, uint64_t y) {

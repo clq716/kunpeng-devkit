@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "vector-gf2p8-affine-pair",
+  "emits": "vector-gf2p8-affine-pair",
+  "match": {"before": "gf2p8-affine", "after": "gf2p8-inverse-affine"},
+  "where": [
+    ["in", "$before.width", [128, 256, 512]],
+    ["eq", "$before.width", "$before.write_width"],
+    ["eq", "$before.result", "$after.src3"],
+    ["eq", "$before.width", "$after.width"],
+    ["eq", "$after.width", "$after.write_width"],
+    ["precedes", "$before.event", "$after.event", "block"]
+  ],
+  "emit": {
+    "x": "$before.src3",
+    "input_matrix": "$before.src2",
+    "input_bias": "$before.constant",
+    "output_matrix": "$after.src2",
+    "output_bias": "$after.constant",
+    "width": "$before.width",
+    "result": "$after.result",
+    "start": "$before.event",
+    "event": "$after.event"
+  }
+}

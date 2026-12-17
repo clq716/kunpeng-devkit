@@ -7,6 +7,8 @@
     ["eq", "$crc.width", 32],
     ["eq", "$crc.old_constant", 0],
     ["eq", "$mask.width", 32],
+    ["ge", "$mask.constant", -2147483648],
+    ["le", "$mask.constant", 4294967295],
     ["eq", "$crc.result", "$mask.old"],
     ["precedes", "$crc.event", "$mask.event", "iteration"]
   ],

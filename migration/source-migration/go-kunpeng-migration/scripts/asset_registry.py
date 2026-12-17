@@ -2,6 +2,7 @@
 """Plan 9 ARM64 三库资产（原子库 / 算子库 / 优化库）的数据驱动注册、校验与匹配器。"""
 
 import argparse
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
@@ -1098,7 +1099,7 @@ def primitive_applicability(
             result["recognition"] = "matched"
         if not requires and not pattern:
             site["unchecked"].append("applicability: missing primitive site conditions")
-        if pattern and "patterns" in fact and pattern not in (fact.get("patterns") or []):
+        if pattern and pattern not in (fact.get("patterns") or []):
             site["unchecked"].append(f"pattern:{pattern}")
         for key, expected in (requires if isinstance(requires, dict) else {}).items():
             if not _known(fact.get(key)):
@@ -1169,6 +1170,107 @@ def _recall_primitives(
     return recalled
 
 
+def _binding_for_site(site, fid, fact, spec):
+    """模式、指令、值绑定和切片外使用都须来自同一个站点。旧摘要缺项时仅保留候选。"""
+    ids = fact.get("operations")
+    values = fact.get("bindings")
+    live, writes = fact.get("live_out"), fact.get("writes")
+    if (fact.get("kind") != spec["pattern"] or not isinstance(ids, list) or not ids
+            or not isinstance(values, dict) or not isinstance(live, list) or not isinstance(writes, list)
+            or not all(isinstance(v, str) and _known(v) for v in (*ids, *live, *writes))
+            or ids[0] != site.get("anchor") or not set(ids) <= set(site["evidence"])
+            or not set(live) <= set(writes) or not {v.partition(":")[0] for v in writes} <= set(ids)):
+        return None
+    result = spec["result"]
+    names = [result] if isinstance(result, str) else result
+    outputs = {name: values.get(name) for name in names}
+    params = {k: values.get(k) for k in spec["parameters"]}
+    if site["site_id"] == fid and (site["evidence"] != ids or any(
+            k not in site or type(site[k]) is not type(v) or site[k] != v for k, v in values.items())):
+        return None
+    # 区域引用的模式没有同名站点可直接比对。数值须与区域一致，值引用必须来自实际读取。
+    if site["site_id"] != fid and any(
+            (type(value) is not int if key in spec.get("site_parameters", {}) else not isinstance(value, str))
+            for key, value in params.items()):
+        return None
+    if (not outputs or any(not isinstance(v, str) or v not in writes for v in outputs.values())
+            or len(set(outputs.values())) != len(names)
+            or any(type(v) not in (str, int) or not _known(v) for v in params.values())
+            or any(not _value_matches(site.get(field), params[key])
+                   for key, field in spec.get("site_parameters", {}).items())):
+        return None
+    binding = {"site_id": site["site_id"], "fact": fid, "operations": ids}
+    # 参数引用被替换指令自身的加载值时，必须由契约明确保留原位置、原宽度的读。
+    loads = fact.get("loads", {})
+    inputs = fact.get("inputs")
+    if not isinstance(inputs, list) or not all(isinstance(v, str) and _known(v) for v in inputs):
+        return None
+    required = {}
+    for key, value in params.items():
+        if isinstance(value, str) and value.partition(":")[0] in ids:
+            bits = spec.get("input_load_bits", {}).get(key)
+            if (not value.endswith(":memory") or type(bits) is not int or not isinstance(loads, dict)
+                    or type(loads.get(value)) is not int or loads[value] != bits):
+                return dict(binding, reason="unavailable-input", values=[value])
+            required[key] = {"value": value, "width_bits": bits, "operation": value.partition(":")[0]}
+        elif isinstance(value, str) and value not in inputs:
+            return None
+    if loads != {load["value"]: load["width_bits"] for load in required.values()}:
+        return None
+    if required:
+        binding["required_loads"] = required
+    shared = sorted(set(live) - set(outputs.values()))
+    if shared:
+        return dict(binding, reason="shared-output", values=shared)
+    if isinstance(result, str):
+        return dict(binding, parameters=params, result=outputs[result])
+    return dict(binding, parameters=params, results=outputs,
+                live_results=[name for name, value in outputs.items() if value in live])
+
+
+def resolve_bindings(primitives, facts, evidence, registry):
+    """同一计算供多处查表使用时只计一次。不同替换共享指令时整组保留，避免切断数据流。"""
+    sites = {}
+    for fact in facts:
+        sid = fact.get("site_id")
+        if sid:
+            sites[sid] = fact if sid not in sites else None
+    claims, owners = {}, defaultdict(list)
+    for item in primitives:
+        item["bindings"] = []
+        header, _, name = item["id"].partition(".")
+        functions = registry["atoms"]["primitives"][header]["functions"]
+        spec = next((f.get("analysis_binding") for f in functions if f["name"] == name), None)
+        if not spec or item["applicability"] != "partial":
+            continue
+        for verdict in item["sites"]:
+            site = sites.get(verdict["site_id"])
+            if not site or verdict["applicability"] != "partial":
+                continue
+            for fid in dict.fromkeys(site.get("pattern_ids") or ()):
+                binding = _binding_for_site(site, fid, evidence.get(fid, {}), spec)
+                if not binding:
+                    continue
+                if "reason" in binding:
+                    item.setdefault("pending_bindings", []).append(binding)
+                    continue
+                key = item["id"], fid
+                if key in claims:
+                    previous = claims[key][1]
+                    previous.setdefault("site_ids", [previous["site_id"]]).append(site["site_id"])
+                    continue
+                claims[key] = item, binding
+                for oid in binding["operations"]:
+                    owners[oid].append(item["id"])
+    conflicts = {oid: keys for oid, keys in owners.items() if len(keys) > 1}
+    for item, binding in claims.values():
+        if any(oid in conflicts for oid in binding["operations"]):
+            item.setdefault("pending_bindings", []).append(dict(binding, reason="overlap"))
+        else:
+            item["bindings"].append(binding)
+    return conflicts
+
+
 def _select_migration_route(
     kernels: List[Dict[str, Any]],
     skeletons: List[Dict[str, Any]],
@@ -1194,26 +1296,16 @@ def _select_migration_route(
         return "upstream-c", f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
     if short_scalar:
         return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); direct Plan 9 ARM64 or c2plan9 scalar C"
+    bindable = [item["id"] for item in primitives or [] if item.get("bindings")]
+    if bindable:
+        return "c2plan9-primitive", (
+            f"Use {bindable} only for the operations listed in their bindings. Preserve all remaining operations. "
+            + (f"the Go reference `{fallback.get('file', '')}` only explains the remaining behavior" if fallback else "no Go reference is available for the remaining behavior")
+        )
     usable = [item for item in skeletons if item["applicability"] in ("partial", "full")]
     if usable:
         return "c2plan9-skeleton", (
-            f"Skeleton `{usable[0]['id']}` applies only to the regions it covers; bind those regions and list the remaining logic"
-        )
-    bindable = [item["id"] for item in primitives or [] if item["applicability"] == "partial"]
-    if bindable:
-        covered = {
-            str(reason).split(":", 1)[1]
-            for item in primitives or [] if item["applicability"] == "partial"
-            for reason in item.get("recall") or [] if str(reason).startswith("operation:")
-        }
-        remaining = [
-            region["region_id"] for region in fn_info.get("regions") or []
-            if (region.get("state_writes") or region.get("abi_returns") or region.get("operations"))
-            and not covered & set(region.get("operations") or [])
-        ]
-        return "c2plan9-primitive", (
-            f"Bind primitives {bindable} to their sites; remaining regions {remaining[:6]} need a local implementation; "
-            + (f"the Go reference `{fallback.get('file', '')}` only explains the remaining behavior" if fallback else "no Go reference is available for the remaining behavior")
+            f"Check the region and parameters for skeleton `{usable[0]['id']}` before binding it in the plan."
         )
     if fallback:
         return "go-pure-fallback", f"Translate Go reference `{fallback.get('file', '')}` to freestanding C using atoms and compile via c2plan9.py"
@@ -1246,12 +1338,13 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "has_early_exit": fp.get("has_early_exit") or False,
         "mem_pattern": pattern,
         "memory_widths": fp.get("memory_widths") or [],
-        "indexed_memory": "indexed" in pattern,
+        "indexed_memory": fp.get("indexed_memory") is True or "indexed" in pattern,
         "gc_pointer_writes": row.get("gc_pointer_writes") or [],
         "upstream_c_source": row.get("upstream_c_source"),
         "pure_go_fallback": row.get("pure_go_fallback"),
         "facts": [*(row.get("operations") or []), *(row.get("pattern_sites") or [])],
         "pattern_kinds": row.get("pattern_kinds") or [],
+        "binding_facts": row.get("binding_facts") or {},
         "observable": row.get("observable") or {},
         "regions": [
             {"region_id": region.get("region_id"), "operations": region.get("operations") or [],
@@ -1367,16 +1460,15 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
             matched_atoms.append(item["header"])
 
     short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not fn_info.get("has_calls")
-    # 可绑定的局部实现：局部适用的原语与骨架，每个都对应摘要里可查询的站点。
-    bindable = sorted(
-        item["id"] for item in kernel_items + skeleton_items + primitives
-        if item["kind"] in ("primitive", "skeleton") and item["applicability"] == "partial"
-    )
+    conflicts = {} if fast_path else resolve_bindings(primitives, facts, fn_info.get("binding_facts") or {}, registry)
+    bindable = sorted(item["id"] for item in primitives if item.get("bindings"))
+    manual = sorted(item["id"] for item in skeleton_items + primitives
+                    if not fast_path and item["applicability"] == "partial" and not item.get("bindings"))
     routes: List[str] = [f"standard-kernel:{item['id']}" for item in full]
     routes += [
         f"skeleton:{item['id']}" for item in skeleton_items if item["applicability"] in ("partial", "full", "insufficient")
     ]
-    routes += [f"primitive:{item['id']}" for item in primitives if item["applicability"] == "partial"]
+    routes += [f"primitive:{name}" for name in bindable]
     routes += [f"playbook:{pid}" for pid in pb_hits]
     routes += [f"contract:{item['id']}" for item in contract_items[:3]]
     if not routes:
@@ -1396,6 +1488,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "standard_kernel_sources": std_sources if fast_path else None,
         "selected_kernel": selected_kernel,
         "bindable": bindable,
+        "manual_candidates": manual,
+        "binding_conflicts": conflicts,
         "matched_skeletons": [item["id"] for item in skeleton_items],
         "matched_playbooks": pb_hits,
         "matched_backlog": [item["id"] for item in contract_items[:3]],
