@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "hash-table-distance-update",
+  "emits": "hash-table-distance-update",
+  "match": {"slot": "hash-table-update", "delta": "history-distance"},
+  "where": [
+    ["eq", "$slot.base", "$delta.base"],
+    ["eq", "$slot.index", "$delta.index"],
+    ["eq", "$slot.width", "$delta.width"],
+    ["eq", "$slot.loaded", "$delta.position"],
+    ["in", "$slot.width", [16, 32, 64]],
+    ["precedes", "$delta.event", "$slot.update", "iteration"]
+  ],
+  "emit": {
+    "table": "$slot.base",
+    "index": "$slot.index",
+    "width": "$slot.width",
+    "position": "$slot.loaded",
+    "current": "$delta.current",
+    "distance": "$delta.distance",
+    "store": "$slot.store",
+    "lookup": "$slot.event",
+    "subtract": "$delta.event",
+    "event": "$slot.update"
+  }
+}

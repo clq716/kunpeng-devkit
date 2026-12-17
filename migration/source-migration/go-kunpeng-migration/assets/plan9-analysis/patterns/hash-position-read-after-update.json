@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "hash-position-read-after-update",
+  "emits": "hash-position-read-after-update",
+  "match": {"read": "hash-table-position-read"},
+  "where": [
+    ["precedes", "$read.update", "$read.event", "iteration"]
+  ],
+  "emit": {
+    "table": "$read.table",
+    "position": "$read.position",
+    "base": "$read.base",
+    "offset": "$read.offset",
+    "width": "$read.width",
+    "loaded": "$read.loaded",
+    "lookup": "$read.lookup",
+    "update": "$read.update",
+    "event": "$read.event"
+  }
+}

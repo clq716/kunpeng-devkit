@@ -1,0 +1,36 @@
+{
+  "schema_version": 2,
+  "id": "hash-table-position-read",
+  "emits": "hash-table-position-read",
+  "match": {"slot": "hash-table-update", "load": "copy", "data": "indexed-read"},
+  "where": [
+    ["eq", "$slot.width", 32],
+    ["eq", "$slot.event", "$load.event"],
+    ["eq", "$slot.result", "$load.result"],
+    ["eq", "$slot.loaded", "$load.loaded"],
+    ["eq", "$load.memory", "read"],
+    ["eq", "$slot.width", "$load.width"],
+    ["eq", "$slot.width", "$load.write_width"],
+    ["eq", "$slot.index", "$load.index"],
+    ["eq", "$slot.base", "$load.base"],
+    ["eq", "$load.scale", 4],
+    ["eq", "$slot.result", "$data.index"],
+    ["eq", "$data.scale", 1],
+    ["precedes", "$slot.event", "$data.event", "iteration"]
+  ],
+  "emit": {
+    "table": "$slot.base",
+    "index": "$slot.index",
+    "table_offset": "$load.offset",
+    "table_width": "$slot.width",
+    "position": "$slot.result",
+    "store": "$slot.store",
+    "base": "$data.base",
+    "offset": "$data.offset",
+    "width": "$data.width",
+    "loaded": "$data.loaded",
+    "lookup": "$slot.event",
+    "update": "$slot.update",
+    "event": "$data.event"
+  }
+}

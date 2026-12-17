@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "id": "limb-sub-chain4",
+  "emits": "limb-sub-chain4",
+  "match": {"chain": "limb-sub-chain", "lo": "limb-sub-pair", "hi": "limb-borrow-pair"},
+  "where": [
+    ["in", "$chain.width", [32, 64]],
+    ["eq", "$chain.start", "$lo.start"],
+    ["eq", "$chain.lo_result", "$lo.lo_result"],
+    ["eq", "$chain.mid_result", "$lo.hi_result"],
+    ["eq", "$chain.width", "$lo.width"],
+    ["eq", "$chain.event", "$hi.start"],
+    ["eq", "$chain.hi_result", "$hi.lo_result"],
+    ["eq", "$chain.flag_out", "$hi.flag_link"],
+    ["eq", "$chain.width", "$hi.width"],
+    ["eq", "$lo.flag_out", "$hi.flag_in"],
+    ["precedes", "$lo.start", "$lo.event", "block"],
+    ["precedes", "$lo.event", "$hi.start", "block"],
+    ["precedes", "$hi.start", "$hi.event", "block"],
+    ["ne", "$hi.hi_lhs", "$lo.lo_result"],
+    ["ne", "$hi.hi_rhs", "$lo.lo_result"],
+    ["ne", "$hi.hi_lhs", "$lo.hi_result"],
+    ["ne", "$hi.hi_rhs", "$lo.hi_result"]
+  ],
+  "emit": {
+    "lhs0": "$lo.lo_lhs", "rhs0": "$lo.lo_rhs", "result0": "$lo.lo_result",
+    "lhs1": "$lo.hi_lhs", "rhs1": "$lo.hi_rhs", "result1": "$lo.hi_result",
+    "lhs2": "$hi.lo_lhs", "rhs2": "$hi.lo_rhs", "result2": "$hi.lo_result",
+    "lhs3": "$hi.hi_lhs", "rhs3": "$hi.hi_rhs", "result3": "$hi.hi_result",
+    "flag0": "$lo.flag_link",
+    "flag1": "$lo.flag_out",
+    "flag2": "$hi.flag_link",
+    "flag_out": "$hi.flag_out",
+    "width": "$chain.width",
+    "start": "$lo.start",
+    "event1": "$lo.event",
+    "event2": "$hi.start",
+    "event": "$hi.event"
+  }
+}
