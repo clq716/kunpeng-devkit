@@ -3,6 +3,7 @@
 from itertools import product
 import json
 import math
+import re
 from pathlib import Path
 import struct
 from typing import NamedTuple
@@ -47,9 +48,21 @@ _VECTORS = {
 }
 _MASKS = frozenset(f"K{i}" for i in range(8))
 _ALIASES.update({name: _ARCH["vector_unit"] + name[1:] for name in _VECTORS})
-_CONDITIONS = _unique(
-    (code, tuple(row["reads"])) for row in _ARCH["conditions"] for code in row["codes"]
-)
+
+
+def _condition(row):
+    """校验用于显示的条件式和指令实际读取的有序标志。条件式不执行。"""
+    text = row.get("predicate")
+    atom = r"[A-Z]{2}(?:==|!=)(?:[01]|[A-Z]{2})"
+    if not isinstance(text, str) or not re.fullmatch(rf"{atom}(?:[&|]{atom})?", text):
+        raise ValueError(f"无效条件式 {text!r}")
+    flags = re.findall(r"[A-Z]{2}", text)
+    if flags != row.get("reads") or not set(flags) <= set(FLAGS) or len(set(flags)) != len(flags):
+        raise ValueError(f"条件式与标志读取不一致 {text}")
+    return text, tuple(flags)
+
+
+CONDITIONS = _unique((code, _condition(row)) for row in _ARCH["conditions"] for code in row["codes"])
 _GROUPS = {
     "flags": FLAGS,
     "low-vectors": tuple(_ARCH["vector_unit"] + str(n) for n in range(_ARCH["legacy_vector_count"])),
@@ -193,9 +206,9 @@ def _compile(data):
         undefined = tuple(family.get("undefined", ()))
         if set(undefined) - set(writes).intersection(FLAGS):
             raise ValueError(f"未定义标志必须包含在写入标志中 {family['operations']}")
-        conditions = _CONDITIONS if family.get("conditional") else {"": ()}
+        conditions = CONDITIONS if family.get("conditional") else {"": ("", ())}
         sizes = family.get("sizes", [""])
-        for (stem, operation), size, (code, flags) in product(
+        for (stem, operation), size, (code, (_, flags)) in product(
             family["operations"].items(), sizes, conditions.items()
         ):
             op = stem + size + code

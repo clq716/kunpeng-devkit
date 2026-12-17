@@ -10,11 +10,10 @@ from collections import defaultdict
 import json
 import re
 
-from plan9_isa import VECTOR_WIDTHS
+from plan9_isa import CONDITIONS, FLAGS, VECTOR_WIDTHS
 
 
 LIST_LIMIT = 16
-FLAGS = ("CF", "OF", "SF", "ZF", "AF", "PF")
 _ROLE_POSITION = {"src": 0, "src2": 1, "src3": 2}
 # 中缀运算：结果 := 旧值 <符号> 右操作数。键是引擎的规范操作名。
 _INFIX = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "mul": "*"}
@@ -35,20 +34,6 @@ _COMPARE = {"compare", "test", "float-compare", "float-unordered-compare", "ktes
 # ZF 等于“结果为零”的运算。位扫描类指令的 ZF 表示源为零，不在此列，不能套用同一种含义。
 _ZF_IS_RESULT = {"add", "sub", "and", "or", "xor", "not", "neg", "inc", "dec", "adc", "sbb",
                  "shl", "shr", "sar", "shld", "shrd", "andn"}
-# 条件码的取值。引擎的指令表只给出每个条件码读哪些标志；标志集合与操作实际读取不一致时退回只列标志。
-_PREDICATE = {
-    "EQ": "ZF==1", "E": "ZF==1", "Z": "ZF==1", "NE": "ZF==0", "NZ": "ZF==0",
-    "LT": "SF!=OF", "L": "SF!=OF", "NGE": "SF!=OF", "GE": "SF==OF", "NL": "SF==OF",
-    "LE": "ZF==1|SF!=OF", "NG": "ZF==1|SF!=OF", "GT": "ZF==0&SF==OF", "G": "ZF==0&SF==OF", "NLE": "ZF==0&SF==OF",
-    "CS": "CF==1", "LO": "CF==1", "B": "CF==1", "C": "CF==1", "NAE": "CF==1",
-    "CC": "CF==0", "HS": "CF==0", "AE": "CF==0", "NB": "CF==0", "NC": "CF==0",
-    "HI": "CF==0&ZF==0", "A": "CF==0&ZF==0", "NBE": "CF==0&ZF==0",
-    "LS": "CF==1|ZF==1", "BE": "CF==1|ZF==1", "NA": "CF==1|ZF==1",
-    "MI": "SF==1", "S": "SF==1", "PL": "SF==0", "NS": "SF==0",
-    "OS": "OF==1", "O": "OF==1", "VS": "OF==1", "OC": "OF==0", "NO": "OF==0", "VC": "OF==0",
-    "PS": "PF==1", "P": "PF==1", "PE": "PF==1", "PC": "PF==0", "NP": "PF==0", "PO": "PF==0",
-}
-_FLAG = re.compile(r"[A-Z]{2}")
 _UNIT = re.compile(r"b(\d+)(?:/i(\d+)|:in)?:(.+)")
 _CALL_KEYS = {"callee", "inputs", "may_write", "memory_accesses", "return_definitions", "via",
               "unknown_inputs", "restores_frame_base"}
@@ -305,38 +290,39 @@ class _Projector:
         opcode = op["opcode"]
         code = opcode[5:] if opcode.startswith("CMOV") else opcode[3:] if opcode.startswith("SET") else opcode[1:]
         flags = [flag for flag in FLAGS if flag in op["reads"]]
-        text = _PREDICATE.get(code)
-        used = _FLAG.findall(text or "")
-        if text is None or not set(used) <= set(flags):
+        text, used = CONDITIONS.get(code, (None, ()))
+        if text is None or set(used) != set(flags):
             return ("on " + ",".join(flags)) if flags else code or "?"
         groups = {}
         for flag in used:
             choices = op["reads"].get(flag) or []
-            groups.setdefault(choices[0].rsplit(":", 1)[0] if len(choices) == 1 else None, []).append(flag)
+            # 合流时每个标志都可能来自不同路径，不得共用首个标志的来源。
+            origin = choices[0].rsplit(":", 1)[0] if len(choices) == 1 else self._flag_in(op, flag)
+            groups.setdefault(origin, []).append(flag)
         parts = []
         for origin, group in groups.items():
-            parts.append(",".join(group) + "<=" + (self._flag_in(op, group[0]) if origin is None else self._origin(op, origin, group, used, text)))
+            parts.append(",".join(group) + "<=" + self._origin(origin, used, text))
         return text + " [" + "; ".join(parts) + "]"
 
-    def _origin(self, op, origin, group, used, text):
+    def _origin(self, origin, used, text):
         """标志定义语句的简写。来源是单一定义的整数测试、比较或有数据结果的运算时，说明判别含义。"""
         definition = self.by_id.get(origin)
         if not definition:
             return origin
         meaning = ""
-        for flag in group:
-            want = "1" if f"{flag}==1" in text else "0"
-            equal = "==" if want == "1" else "!="
+        # 复合条件只展示完整判别式，单个标志的解释不能代表整个分支。
+        if len(used) == 1 and not definition.get("gaps") and used[0] not in definition.get("preserved_flags", ()):
+            flag = used[0]
+            want_set = text in (f"{flag}==1", f"{flag}!=0")
+            equal = "==" if want_set else "!="
             left, right = self._qualified(definition, "src"), self._qualified(definition, "src2")
             if definition["kind"] in ("test", "compare") and flag == "ZF":
-                operand = right if definition["kind"] == "compare" else "0" if definition.get("src") == definition.get("src2") else None
+                operand = right if definition["kind"] == "compare" else "0" if left == right and "?" not in left else None
                 meaning = f"{left} {equal} {operand}" if operand is not None else f"({left} & {right}) {equal} 0"
             elif definition["kind"] == "compare" and flag == "CF":
-                meaning = f"{left} <u {right}" if want == "1" else f"{left} >=u {right}"
+                meaning = f"{left} <u {right}" if want_set else f"{left} >=u {right}"
             elif flag == "ZF" and definition["kind"] in _ZF_IS_RESULT and definition.get("result"):
                 meaning = f"{definition['result']} {equal} 0"
-            if meaning:
-                break
         arguments = [self._qualified(definition, role) for role in ("src", "src2") if role in definition]
         return (f"{origin} {definition['opcode']}" + (f"({','.join(arguments)})" if arguments else "")
                 + (f" => {meaning}" if meaning else ""))
@@ -371,7 +357,7 @@ class _Projector:
         elif kind in _CARRY:
             symbol, flag = _CARRY[kind]
             flag_reads.add(flag)
-            rhs = f"{old} {symbol} {src} + {self._flag_in(op, flag)}"
+            rhs = f"{old} {symbol} {src} {symbol} {self._flag_in(op, flag)}"
         elif kind in _SHIFT:
             rhs = f"{old} {_SHIFT[kind]} {src}"
         elif kind in ("rol", "ror"):

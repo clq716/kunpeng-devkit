@@ -256,7 +256,11 @@ def _unproven_outputs(op):
         return None
     # 压栈、出栈后的 SP 由栈变化决定，是已证输出。
     proven = {"SP"} if any("stack_delta" in access for access in op.get("accesses", ())) else set()
-    return set(op["writes"]) - proven
+    outputs = set(op["writes"]) - proven
+    # 公式未证的读改写也产生未知内存值。只沿已有的可能别名边传播。
+    if any("write" in access["access"] for access in op.get("accesses", ())):
+        outputs.add("memory")
+    return outputs
 
 
 def uncertainty_graph(by_id, edges):

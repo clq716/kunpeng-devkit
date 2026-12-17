@@ -378,7 +378,7 @@ def _position_hash_fact(flow, site, path, accesses):
 def _frame_slot(frame, group, address):
     """按偏移判断某次 FP 相对访存落在哪个参数或返回值槽位。只看宿主给出的偏移，不看汇编里的名字。"""
     symbol = address.get("symbol") or {}
-    if not frame or symbol.get("pseudo") != "FP":
+    if not frame or symbol.get("pseudo") != "FP" or not simple_address(address):
         return None
     offset = address_offset(address)
     for slot in frame.get(group) or []:
