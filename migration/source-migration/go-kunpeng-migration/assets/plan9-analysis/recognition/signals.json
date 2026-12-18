@@ -16,7 +16,7 @@
     },
     "AVX2": {"prefixes": ["V"]},
     "SSE": {
-      "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA", "MOVUPS", "MOVUPD", "MOVAPS", "MOVAPD", "PXOR", "PAND", "PANDN", "POR", "PSHUFB", "PSHUFD", "PSHUFL", "PSHUFW", "PMOVMSKB"],
+      "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA", "MOVUPS", "MOVUPD", "MOVAPS", "MOVAPD", "PABSD", "PXOR", "PAND", "PANDN", "POR", "PSHUFB", "PSHUFD", "PSHUFL", "PSHUFW", "PMOVMSKB"],
       "families": [
         [["PCMPEQ", "PCMPGT", "PADD", "PSUB"], ["B", "W", "D", "Q"]],
         [["ADD", "SUB", "MUL", "DIV", "SQRT", "HADD", "DP", "MAX", "MIN"], ["SS", "SD", "PS", "PD"]]

@@ -10,8 +10,8 @@ from plan9_calls import (
     direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import FLAGS, VECTOR_UNITS, track_mxcsr
-from plan9_vnni import raw_vnni
+from plan9_isa import FLAGS, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
+from plan9_vnni import decode_raw
 from effects import effects, repeat_pairs
 
 
@@ -312,53 +312,73 @@ def region(
     }
 
 
-def decode_vex_bytes(function):
-    """在确认无中间跳入目标的前提下，将连续 BYTE/LONG 硬编码还原为 VPDPBUSD 并保留原指令证据。"""
-    if function["goarch"] != "amd64":
-        return
-    if any(e.get("unresolved_reason") not in (None, "opaque-control-flow") for e in function["edges"]):
-        return  # 存在未解析跳转时可能跳入编码字节序列中间，禁止合并。
+def _consecutive(parts):
+    """提取器仅为连续的伪指令提供前驱。标签和对齐填充都会中断这条链。"""
+    return all(part.get("raw_prev_id") == prev["id"] for prev, part in zip(parts, parts[1:]))
+
+
+def _asm_text(ins):
+    return ins["op"] + (" " + ", ".join(ins["args"]) if ins["args"] else "")
+
+
+def _decode_raw_blocks(function):
+    """只在函数内全部不透明边都能还原时提交拼接。未知前缀或跳转可能改变其余指令的边界。"""
     blocks = function["blocks"]
     by_source = defaultdict(list)
-    targets = {e["to"] for e in function["edges"] if e.get("to")}
-    for e in function["edges"]:
-        by_source[e["from"]].append(e)
-    normalized = []
-    new_edges = []
+    targets = {function["entry"]}
+    opaque = set()
+    for edge in function["edges"]:
+        if edge.get("to"):
+            targets.add(edge["to"])
+        if edge.get("unresolved_reason") == "opaque-control-flow":
+            if edge["kind"] != "unresolved" or edge.get("opcode") not in {"BYTE", "LONG"} or edge.get("to"):
+                return
+            opaque.add(edge["from"])
+        elif (edge.get("unresolved_reason") or edge["kind"] == "unresolved"
+              or edge.get("target_kind") in {"indirect", "pc-relative"}):
+            return
+        by_source[edge["from"]].append(edge)
+    if not opaque or function.get("macro_incomplete"):
+        return
+
+    normalized, new_edges = [], []
     i = 0
     while i < len(blocks):
         first = blocks[i]
-        normalized.append(first)
-        parts = [first["instructions"][-1]]
-        decoded = None
-        j = i
-        if parts[0]["op"] in {"BYTE", "LONG"}:
-            # 每条数据伪指令都是基本块终结符，后续无标签单指令块才可归入同一编码。
-            for j in range(i + 1, min(i + 5, len(blocks))):
-                child = blocks[j]
-                if child["labels"] or child["id"] in targets or len(child["instructions"]) != 1:
-                    break
-                raw = child["instructions"][0]
-                if raw["op"] not in {"BYTE", "LONG"}:
-                    break
-                parts.append(raw)
-                decoded = raw_vnni(parts)
-                if decoded:
-                    break
-        if not decoded:
+        if first["id"] not in opaque:
+            if first["instructions"][-1]["op"] in {"BYTE", "LONG", "WORD", "DWORD", "QUAD"}:
+                return
+            normalized.append(first)
             new_edges.extend(by_source[first["id"]])
             i += 1
             continue
+        parts = []
+        for j in range(i, min(i + MAX_RAW_BYTES, len(blocks))):
+            child = blocks[j]
+            if j > i and (child["labels"] or child["id"] in targets or len(child["instructions"]) != 1):
+                return
+            raw = child["instructions"][-1]
+            outgoing = by_source[child["id"]]
+            if (child["id"] not in opaque or len(outgoing) != 1 or outgoing[0]["opcode"] != raw["op"]
+                    or not raw.get("operands")):
+                return
+            parts.append(raw)
+            decoded = decode_raw(parts)
+            if decoded:
+                if not _consecutive(parts):
+                    return
+                break
+        else:
+            return
         original = parts[0]
         instruction = {
-            **original,
-            **decoded,
-            "operands": [{"raw": s, "kind": "register", "register": s} for s in decoded["args"]],
-            "text": decoded["op"] + " " + ", ".join(decoded["args"]),
+            **original, **decoded,
+            "text": _asm_text(decoded),
             "encoding_evidence": parts,
         }
-        first["instructions"][-1] = instruction
-        first["end_line"] = blocks[j]["end_line"]
+        instruction.pop("raw_prev_id", None)
+        normalized.append({**first, "end_line": blocks[j]["end_line"],
+                           "instructions": [*first["instructions"][:-1], instruction]})
         continuation = {"kind": "next", "from": first["id"], "to": "", "line": original["line"]}
         if j + 1 < len(blocks):
             continuation.update(to=blocks[j + 1]["id"], target_line=blocks[j + 1]["start_line"])
@@ -369,12 +389,46 @@ def decode_vex_bytes(function):
     function["blocks"], function["edges"] = normalized, new_edges
 
 
+def _raw_exclusions(functions, data_refs):
+    """TEXT 的 SB 偏移可能指向函数内部。DATA 只有符号名，无法排除内部引用。"""
+    offsets = set(data_refs)
+    for fn in functions:
+        for block in fn["blocks"]:
+            for ins in block["instructions"]:
+                for arg in ins.get("operands") or []:
+                    sym = arg.get("symbol") or {}
+                    if sym.get("pseudo") == "SB" and (arg.get("offset") or sym.get("offset")):
+                        offsets.add(sym.get("name"))
+    return {fn["id"] for fn in functions
+            if ((fn.get("symbol") or {}).get("name") or fn["name"].lstrip("·")) in offsets}
+
+
+def _decode_raw_functions(functions, data_refs=()):
+    candidates = [f for f in functions if f["goarch"] == "amd64"
+                  and any(e.get("unresolved_reason") == "opaque-control-flow" for e in f["edges"])]
+    if candidates:
+        excluded = _raw_exclusions(functions, data_refs)
+        for fn in candidates:
+            if fn["id"] not in excluded:
+                _decode_raw_blocks(fn)
+
+
 def _location(function, item):
     """file 标记构建入口，模板中的行号由 source_file 定位。"""
     loc = {"file": function["file"], "line": item["line"]}
     if item.get("source_file"):
         loc["source_file"] = item["source_file"]
     return loc
+
+
+def _emit_encoding(function, ins, nodes, edges):
+    for part in ins["encoding_evidence"]:
+        raw_id = part["id"] + "/encoding"
+        nodes.append({
+            "id": raw_id, "kind": "encoding", **_location(function, part),
+            "column": part.get("column", 0), "op": part["op"], "args": list(part["args"]),
+        })
+        edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
 
 
 def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
@@ -398,14 +452,8 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
-            for part in ins.get("encoding_evidence", []):
-                raw_id = part["id"] + "/encoding"
-                nodes.append({
-                    "id": raw_id, "kind": "encoding", **_location(function, part),
-                    "column": part.get("column", 0),
-                    "op": part["op"], "args": part["args"],
-                })
-                edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
+            if "encoding_evidence" in ins:
+                _emit_encoding(function, ins, nodes, edges)
             nodes.append({
                 "kind": "instruction", "id": ins["id"], **_location(function, ins),
                 "column": ins.get("column", 0), "op": ins["op"],
@@ -474,7 +522,6 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
 
 def _prepare_function(function, graph, inactive):
     """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
-    decode_vex_bytes(function)
     function.pop("caller_live_out", None)
     nodes, edges = graph["nodes"], graph["edges"]
     base = function["id"]
@@ -744,24 +791,55 @@ def _call_summaries(linked, returns, edges, functions):
                 effect["dependency_budget_exhausted"] = True
 
 
+def _verified_encoding(fn, ins):
+    """已拼接的图不再保留全部原始块。字节链和指令必须能逐项复现。"""
+    parts = ins["encoding_evidence"]
+    decoded = decode_raw(parts)
+    if (not decoded or any(ins.get(key) != value for key, value in decoded.items())
+            or ins.get("text") != _asm_text(decoded) or parts[0].get("id") != ins["id"]
+            or parts[0].get("line") != ins.get("line") or fn.get("macro_incomplete")
+            or any(e.get("unresolved_reason") not in (None, "no-in-function-successor")
+                   or e.get("target_kind") in {"indirect", "pc-relative"} for e in fn["edges"])):
+        return False
+    for p in parts:
+        if (not isinstance(p.get("id"), str) or not p["id"] or not p.get("line")
+                or not p.get("operands") or not p.get("args") or p.get("text") != _asm_text(p)
+                or p["operands"][0].get("raw") != p["args"][0]):
+            return False
+    return _consecutive(parts)
+
+
 def graph_for_analysis(graph, *, consume=False):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
             or not all(isinstance(graph.get(k), list) for k in ("functions", "go_hosts", "edges"))
             or "status" not in graph or "go_source_sha256" not in graph):
         return None
+    nodes, edges, encoded = [], [], set()
     for fn in graph["functions"]:
-        if fn["goarch"] != "amd64" or fn.get("build_active") is False:
+        if fn["goarch"] != "amd64":
             continue
-        if (not fn.get("entry") or not fn.get("blocks") or "edges" not in fn
-                or not fn.get("reachable_blocks") or not fn.get("regions")):
+        active = fn.get("build_active") is not False
+        if active and (not fn.get("entry") or not fn.get("blocks") or "edges" not in fn
+                       or not fn.get("reachable_blocks") or not fn.get("regions")):
             return None
         for block in fn["blocks"]:
-            if not block.get("instructions"):
+            if active and not block.get("instructions"):
                 return None
             for ins in block["instructions"]:
                 if not ins.get("id") or not isinstance(ins.get("operands"), list):
                     return None
+                if "encoding_evidence" in ins:
+                    if not _verified_encoding(fn, ins):
+                        return None
+                    encoded.add(fn["id"])
+                    _emit_encoding(fn, ins, nodes, edges)
+    # 原始证据丢失时绝不能把 VEX 当成直接助记符的 EVEX 再分析。
+    if (nodes != [n for n in graph.get("nodes", []) if n.get("kind") == "encoding"]
+            or edges != [e for e in graph["edges"] if e.get("kind") == "encoded_by"]
+            or len({n["id"] for n in nodes}) != len(nodes)
+            or encoded and encoded & _raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ())):
+        return None
 
     # CLI 独占刚读入的图，可先释放旧节点和边。库调用只复制建图会改写的函数。
     if consume:
@@ -805,6 +883,7 @@ def build_cpg(cfg):
         "package_name_references": hosts.get("package_name_references") or [],
     }
     inactive = set(hosts.get("inactive_assembly", []))
+    _decode_raw_functions(graph["functions"], graph.get("data_symbol_references") or ())
     prepared = [_prepare_function(f, graph, f["id"] in inactive) for f in graph["functions"]]
     linked = connect_calls(graph)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}

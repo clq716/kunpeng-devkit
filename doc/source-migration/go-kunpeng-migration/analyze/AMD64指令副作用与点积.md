@@ -20,6 +20,14 @@
 
 `undefined_flag_inputs` 记录到达使用点的未定义标志。调用的保守读取集合还需与叶摘要的实际输入求交。查看[调用与访问边界](AMD64调用与访问边界.md)了解跨函数限制。
 
+## 从原始字节恢复指令
+
+`instructions/amd64.json` 的 `raw_encodings` 按形态登记固定位，可变位填零。按小端拼接完整 `BYTE`、`LONG`，复用助记符形态校验。续接须有提取器的 `raw_prev_id`，不得越过对齐或标签。DATA 引用的函数不拼接。重放时核对 `encoding_evidence` 与节点和边，缺证据须重新提取。
+
+- 无 REX 的 `PABSD`、`PMINUD`、`PSRLL` 只认 X0 至 X7，保留 XMM 以上旧值。四个 32 位通道取绝对值时保留最小负数位模式，取最小值按无符号比较。移位接受 0 至 127，计数 ≥32 时结果为零。
+- `0f 01 d0` 只恢复 `XGETBV` 读写，保留公式缺口，禁止查询豁免。
+- `66 0f 72 d2 0c` 可还原为 `PSRLL $12, X2`。有内存形态、跳入中段或未知字节时保留整函数原始控制流，严禁猜解后缀。
+
 ## 从点积到绑定
 
 对于无掩码寄存器形式 `VPDPBUSD X1, X2, X3`，每个 32 位通道执行以下运算。输入为有符号字节向量 S、无符号字节向量 U 和旧累加器 A。
@@ -44,7 +52,7 @@ new(X3)[j] = (A[j] + sum(U[4*j+k] * S[4*j+k], k=0..3)) mod 2^32
 
 ```bash
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-python3 -B -m pytest -q -p no:cacheprovider "$T"/testcases/test_scripts/test_analysis_{simd_dot,dot_assets,divide,shift_flags,conditional_values,push_inputs,call_memory,call_liveness,abi_forwarding,inactive_diagnostics}.py
+python3 -B -m pytest -q -p no:cacheprovider "$T"/testcases/test_scripts/test_analysis_{raw_encodings,simd_dot,dot_assets,divide,shift_flags,conditional_values,push_inputs,call_memory,call_liveness,abi_forwarding,inactive_diagnostics}.py
 ```
 
 维护规则参见[资产维护](AMD64静态分析资产维护.md)。修改后仍须按[测试步骤](AMD64静态分析工具测试.md)运行全量回归和固定语料对比。交叉编译与常量折叠不证明目标机运行等价。

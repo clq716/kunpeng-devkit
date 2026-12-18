@@ -75,6 +75,8 @@ def _asm_leaf_evidence(fn, frame):
         evidence["instructions"].append({k: ins.get(k) for k in (
             "line", "op", "operation", "operands", "reads", "writes", "width_bits", "gaps")})
         where = f"line {ins['line']}: "
+        if "encoding_evidence" in ins:
+            reasons.append(where + "encoded bytes are not eligible for CPU query exemption")
         query = plan9_isa.CPU_QUERIES.get(op)
         allowed_gap = (["unmodelled-instruction-formula:" + op]
                        if query and operation == plan9_isa.FORMULA_UNKNOWN else [])

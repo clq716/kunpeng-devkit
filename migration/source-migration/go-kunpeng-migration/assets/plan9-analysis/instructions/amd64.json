@@ -11,6 +11,13 @@
     "idiv": ["divide-by-zero", "quotient-overflow"]
   },
   "cpu_queries": ["CPUID", "XGETBV"],
+  "raw_encodings": {
+    "VPDPBUSD": {"form": "vex-nds", "pattern": "c4 02 01 50 c0"},
+    "PABSD": {"form": "xmm", "pattern": "66 0f 38 1e c0"},
+    "PMINUD": {"form": "xmm", "pattern": "66 0f 38 3b c0"},
+    "PSRLL": {"form": "xmm-imm8", "pattern": "66 0f 72 d0 00"},
+    "XGETBV": {"form": "implicit", "pattern": "0f 01 d0"}
+  },
   "vector_layouts": {
     "move": {"VMOVDQU": 8, "VMOVDQU8": 8, "VMOVDQU16": 16, "VMOVDQU32": 32, "VMOVDQU64": 64},
     "aligned-move": {"VMOVDQA": 8, "VMOVDQA32": 32, "VMOVDQA64": 64},
@@ -153,6 +160,8 @@
     "avx-scalar-load": {"shapes": [["mem", "xmm"]], "roles": ["read", "write"]},
     "sse-half-load": {"legacy_vectors": true, "shapes": [["mem", "xmm"]], "roles": ["read", "read-write"]},
     "sse-store": {"shapes": [["xmm", "mem"]], "roles": ["read", "write"]},
+    "sse-register-unary": {"legacy_vectors": true, "shapes": [["xmm", "xmm"]], "roles": ["read", "write"]},
+    "sse-register-binary": {"legacy_vectors": true, "shapes": [["xmm", "xmm"]], "roles": ["read", "read-write"]},
     "sse-unary": {"legacy_vectors": true, "shapes": [["xmm-mem", "xmm"]], "roles": ["read", "write"]},
     "sse-from-integer": {"legacy_vectors": true, "shapes": [["native-reg-mem", "xmm"]], "roles": ["read", "write"]},
     "sse-to-integer": {"legacy_vectors": true, "shapes": [["xmm-mem", "native-reg"]], "roles": ["read", "write"]},
@@ -369,6 +378,8 @@
     {"operations": {"PADDUSW": "packed-add-unsigned-saturate", "PADDSW": "packed-add-signed-saturate", "PAVGW": "packed-average-unsigned"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 16},
     {"operations": {"VPADDUSB": "packed-add-unsigned-saturate", "VPADDSB": "packed-add-signed-saturate", "VPAVGB": "packed-average-unsigned"}, "form": "avx-binary", "vector_width": true, "lane_bits": 8},
     {"operations": {"VPADDUSW": "packed-add-unsigned-saturate", "VPADDSW": "packed-add-signed-saturate", "VPAVGW": "packed-average-unsigned"}, "form": "avx-binary", "vector_width": true, "lane_bits": 16},
+    {"operations": {"PABSD": "packed-abs"}, "form": "sse-register-unary", "width_bits": 128, "lane_bits": 32},
+    {"operations": {"PMINUD": "packed-min-unsigned"}, "form": "sse-register-binary", "width_bits": 128, "lane_bits": 32},
     {"operations": {"PMAXSB": "packed-max-signed", "PMINSB": "packed-min-signed", "PMAXUB": "packed-max-unsigned", "PMINUB": "packed-min-unsigned"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 8},
     {"operations": {"PMAXSW": "packed-max-signed", "PMINSW": "packed-min-signed", "PMAXUW": "packed-max-unsigned", "PMINUW": "packed-min-unsigned"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 16},
     {"operations": {"VPOPCNTB": "packed-popcount"}, "form": "avx-unary", "vector_width": true, "lane_bits": 8},

@@ -37,7 +37,8 @@ void RasterCoverageAccumNEON(uint8_t *dst, int64_t dlen, const int32_t *src, int
         /* narrow lanes and store exactly 4 bytes */
         uint16x4_t t16 = vmovn_u32(y);
         uint8x8_t t8 = vmovn_u16(vcombine_u16(t16, t16));
-        vst1_lane_u32((uint32_t *)(dst + i), vreinterpret_u32_u8(t8), 0);
+        uint32_t packed = vget_lane_u32(vreinterpret_u32_u8(t8), 0);
+        __builtin_memcpy(dst + i, &packed, sizeof(packed));
         /* broadcast last lane as the next running total */
         voffset = vdupq_laneq_s32(x, 3);
     }

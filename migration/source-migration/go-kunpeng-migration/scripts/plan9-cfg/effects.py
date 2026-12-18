@@ -192,18 +192,19 @@ def effects(ins, arch, flow, pair=None):
                     "stack_immediate", "undefined_flag_inputs", "result_requires_nonzero"):
             ins.pop(key, None)
         # AVX/EVEX 的掩码、离散索引与通道布局依赖多个操作数，继续使用专用模型。
-        if pair:
+        evidence = (ins["encoding_evidence"] or ()) if "encoding_evidence" in ins else None
+        if pair and evidence is None:
             roles, operation = [], "repeat-prefix"
             if pair[0] == "transfer":
                 operation, width = _repeat(ins, pair[1], read, write, memory)
-        elif op.startswith(("V", "K")) and (effect := avx_effect(op, operands)):
+        elif evidence is None and op.startswith(("V", "K")) and (effect := avx_effect(op, operands)):
             roles, width, lane = effect
             operation = lane["operation"]
             if operation in {"ktest", "kortest", "test"}:
                 write.update(isa.FLAGS)
             if lane["output"] is not None:
                 write_width = lane["lane_bits"] * lane["lanes"]
-        elif rule := isa.lookup(op, operands, ins.get("encoding_evidence")):
+        elif rule := isa.lookup(op, operands, evidence):
             roles, operation = list(rule.roles), rule.operation
             lane = isa.lanes(rule, operands)
             width, write_width = rule.width_bits, rule.write_width_bits

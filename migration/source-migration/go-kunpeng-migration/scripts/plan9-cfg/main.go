@@ -89,7 +89,8 @@ type instruction struct {
 	Column     int          `json:"column"`
 	Operands   []asmOperand `json:"operands"`
 
-	MacroID string `json:"macro_id,omitempty"`
+	MacroID   string `json:"macro_id,omitempty"`
+	RawPrevID string `json:"raw_prev_id,omitempty"`
 }
 
 type edge struct {
@@ -358,12 +359,22 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 
 	var ins []*ast.Instr
 	labels := map[int][]label{}
+	rawContinuation := map[int]bool{}
+	prevRaw := false
 	for _, stmt := range text.Body {
 		switch s := stmt.(type) {
 		case *ast.Label:
+			prevRaw = false
 			labels[len(ins)] = append(labels[len(ins)], label{s.Name.Text, s.Pos().Line})
 		case *ast.Instr:
-			switch strings.ToUpper(s.Mnemonic.Text) {
+			// 必须在过滤对齐等伪指令之前判断相邻性，不能从分块或源码行号推断字节连续。
+			op := strings.ToUpper(s.Mnemonic.Text)
+			raw := goarch == "amd64" && (op == "BYTE" || op == "LONG")
+			if raw && prevRaw {
+				rawContinuation[len(ins)] = true
+			}
+			prevRaw = raw
+			switch op {
 			case "FUNCDATA", "PCDATA", "PCALIGN", "PCALIGNMAX":
 				continue
 			}
@@ -378,6 +389,15 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	starts, targets, err := partitionBlocks(&f, goarch, ins, labels)
 	if err != nil {
 		return f, err
+	}
+	// 每条数据伪指令都结束一个基本块，相邻的下一条从新块开始。
+	if len(rawContinuation) > 0 {
+		for i := 1; i < len(f.Blocks); i++ {
+			if rawContinuation[starts[i]] {
+				prev := f.Blocks[i-1].Instructions
+				f.Blocks[i].Instructions[0].RawPrevID = prev[len(prev)-1].ID
+			}
+		}
 	}
 	f.Entry = f.Blocks[0].ID
 	buildBlockEdges(&f, goarch, ins, starts, targets)

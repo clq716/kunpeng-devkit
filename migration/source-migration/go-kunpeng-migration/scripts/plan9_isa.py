@@ -411,9 +411,44 @@ def _cpu_queries(names, rules):
     return queries
 
 
+def _raw_encodings(entries, rules):
+    """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位及立即数。"""
+    forms = {
+        "implicit": ((), "ff ff ff"),
+        "xmm": (("X", "X"), "ff ff ff ff c0"),
+        "xmm-imm8": (("immediate", "X"), "ff ff ff f8 00"),
+        "vex-nds": (("X", "X", "X"), "ff 1f 83 ff c0"),
+    }
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError("缺少原始指令编码表")
+    compiled = {}
+    for op, spec in entries.items():
+        if (not isinstance(spec, dict) or set(spec) != {"form", "pattern"}
+                or not isinstance(spec["form"], str) or spec["form"] not in forms
+                or not isinstance(spec["pattern"], str)):
+            raise ValueError(f"无效原始指令编码 {op}")
+        form = spec["form"]
+        shape, fixed = forms[form]
+        mask, pattern = bytes.fromhex(fixed), bytes.fromhex(spec["pattern"])
+        rule = rules.get((op, shape))
+        if (not rule or len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask))
+                or form.startswith("xmm") and (not rule.legacy_vectors or rule.width_bits != 128)
+                or form == "vex-nds" and not rule.encoding
+                or form == "implicit" and rule.operation != FORMULA_UNKNOWN
+                or shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3):
+            raise ValueError(f"编码与寄存器形态不匹配 {op}")
+        for other, (_, old, bits) in compiled.items():
+            if not any((p ^ q) & m & n for p, q, m, n in zip(pattern, old, mask, bits)):
+                raise ValueError(f"原始指令编码重叠 {op} {other}")
+        compiled[op] = form, pattern, mask
+    return compiled
+
+
 _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
+    RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
+    MAX_RAW_BYTES = max(len(pattern) for _, pattern, _ in RAW_ENCODINGS.values())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
@@ -587,13 +622,33 @@ def lookup(op, operands, encoding_evidence=None):
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
     if not rule:
         return None
-    if rule.encoding and encoding_evidence is not None:
-        # Go 直接助记符走 EVEX。BYTE/LONG 路径另按 VEX 解码，须逐个寄存器匹配。
-        from plan9_vnni import raw_vnni
+    if op in RAW_ENCODINGS:
+        for arg in operands:
+            if arg["kind"] == "register":
+                if (arg.keys() - {"kind", "register", "register_class", "raw"}
+                        or arg.get("raw", arg["register"]) != arg["register"]):
+                    return None
+            elif arg["kind"] == "immediate":
+                literal = literal_immediate(arg.get("raw"))
+                if literal is not None and literal != integer_immediate(arg):
+                    return None
+    if encoding_evidence is not None:
+        from plan9_vnni import decode_raw
 
-        if raw_vnni(encoding_evidence) != {"op": op, "args": [arg.get("register") for arg in operands]}:
+        # 原始指令必须重解后与类型化操作数逐项一致。legacy SSE 保留高位，不能标成 VEX。
+        decoded = decode_raw(encoding_evidence)
+        if not decoded or decoded["op"] != op or len(decoded["operands"]) != len(operands):
             return None
-        rule = rule._replace(encoding="vex")
+        for actual, expected in zip(operands, decoded["operands"]):
+            if actual["kind"] != expected["kind"]:
+                return None
+            if expected["kind"] == "immediate":
+                if integer_immediate(actual) != expected["value"]:
+                    return None
+            elif actual["register"] != expected["register"]:
+                return None
+        if rule.encoding:
+            rule = rule._replace(encoding="vex")
     if operands and (rule.operation in TRAPS or rule.stack_delta or rule.operation == "nop"):
         arg = operands[0]
         if rule.stack_delta and arg.get("register") == "SP":
