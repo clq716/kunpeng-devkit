@@ -462,6 +462,13 @@ def _raw_encodings(entries, rules):
         form = spec["form"]
         shape, fixed = forms[form]
         mask, pattern = bytes.fromhex(fixed), bytes.fromhex(spec["pattern"])
+        if form == "xmm":
+            # 强制前缀 + 0F 或 0F 38 指令表 + 操作码 + 寄存器 ModR/M。
+            if (pattern[:1] not in (b"\x66", b"\xf2", b"\xf3") or pattern[1:2] != b"\x0f"
+                    or len(pattern) < 3 or pattern[2] == 0x3A):
+                raise ValueError(f"不支持的 XMM 编码 {op}")
+            if pattern[2] != 0x38:
+                mask = mask[1:]
         rule = rules.get((op, shape))
         if (not rule or len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask))
                 or form.startswith("xmm") and (not rule.legacy_vectors or rule.width_bits != 128)

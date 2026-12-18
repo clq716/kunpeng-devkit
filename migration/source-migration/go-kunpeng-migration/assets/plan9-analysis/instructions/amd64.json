@@ -22,6 +22,8 @@
   ],
   "raw_encodings": {
     "VPDPBUSD": {"form": "vex-nds", "pattern": "c4 02 01 50 c0"},
+    "HADDPS": {"form": "xmm", "pattern": "f2 0f 7c c0"},
+    "HADDPD": {"form": "xmm", "pattern": "66 0f 7c c0"},
     "PABSD": {"form": "xmm", "pattern": "66 0f 38 1e c0"},
     "PMINUD": {"form": "xmm", "pattern": "66 0f 38 3b c0"},
     "PSRLL": {"form": "xmm-imm8", "pattern": "66 0f 72 d0 00"},
