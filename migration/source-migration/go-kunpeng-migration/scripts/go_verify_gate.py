@@ -30,6 +30,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from go_toolchain import select_compat_go  # noqa: E402
+import go_vet_baseline  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (  # noqa: E402
     KILL_GRACE_SEC,
@@ -419,8 +420,13 @@ def run_step(
     env: Dict[str, str],
     timeout_sec: int,
     tail_chars: int = 1500,
+    keep_full_output: bool = False,
 ) -> Dict[str, Any]:
-    """以独立进程组执行单条 Go 门禁命令，超时强杀整组并自动标记被 OOM 杀死的包。"""
+    """以独立进程组执行单条 Go 门禁命令，超时强杀整组并自动标记被 OOM 杀死的包。
+
+    `keep_full_output` 时在步骤字典附带 `full_output`（本次完整输出），供基线 vet 对比
+    复用第一次输出；调用方须在写回执前弹出该键，普通回执不保存冗余输出。
+    """
     started = time.monotonic()
     rc, full_out, _, timed_out = run_process_group(
         cmd, cwd=cwd, env=env, timeout=timeout_sec, merge_stderr=True, kill_grace=KILL_GRACE_SEC
@@ -431,6 +437,8 @@ def run_step(
         oom_pkgs = detect_oom_killed_packages(full_out)
         if oom_pkgs:
             step["oom_killed_pkgs"] = oom_pkgs
+    if keep_full_output:
+        step["full_output"] = full_out
     return step
 
 
@@ -831,6 +839,53 @@ def check_diff_manifest_doc(
     return not problems, f"{counted}" + (" | " + "; ".join(problems) if problems else "")
 
 
+def _pkg_build_records(args: argparse.Namespace, project_root: Path, pkg_spec: str) -> List[Dict[str, Any]]:
+    """把本次指定的生成记录与同包待验汇编逐一对应，不扫描可能残留的旧记录。"""
+    paths = getattr(args, "build_record", None) or []
+    if not paths:
+        return []
+    from state_manager import verify_generation_record
+
+    expected = {(project_root / p).resolve() for p in args.asm_file}
+    package = (project_root / pkg_spec).resolve()
+    records = {}
+    for path in paths:
+        path = path.resolve()
+        doc = load_json_dict(path)
+        output = doc.get("output")
+        entries = doc.get("entries")
+        if not isinstance(output, dict) or not output.get("asm") or not isinstance(entries, list) or not entries:
+            raise ValueError(f"invalid --build-record: {path}")
+        asm = (project_root / output["asm"]).resolve()
+        if asm not in expected or asm.parent != package or not asm.is_relative_to(project_root):
+            raise ValueError(f"--build-record {path} does not match a package --asm-file: {asm}")
+        key = asm.relative_to(project_root).as_posix()
+        if key in records:
+            raise ValueError(f"multiple build records for {key}")
+        if any(not isinstance(e, dict) or not e.get("go_name") for e in entries):
+            raise ValueError(f"invalid entry in --build-record: {path}")
+        symbols = sorted({e["go_name"] for e in entries})
+        # 共用登记时的整份记录核验。各入口的来源与资产在登记时再独立核对。
+        info = verify_generation_record(path, asm, symbols[0])
+        records[key] = {"path": str(path), "sha256": info["sha256"], "asm_file": key, "symbols": symbols}
+    return [records[key] for key in sorted(records)]
+
+
+def _check_record_coverage(records: List[Dict[str, Any]], results: Dict[str, Any]) -> None:
+    """有记录时只为本次实际核验的生成文件和符号签发回执。"""
+    if not records:
+        return
+    generated = {key for key, result in results.items() if result["c2plan9_generated"]}
+    if generated != {r["asm_file"] for r in records}:
+        raise ValueError("supply exactly one --build-record for each verified c2plan9 --asm-file")
+    for record in records:
+        checked = set(results[record["asm_file"]]["checked_symbols"])
+        if not checked or not checked.issubset(record["symbols"]):
+            raise ValueError(f"checked symbols do not match --build-record {record['path']}")
+        if hash_file_sha256(Path(record["path"])) != record["sha256"]:
+            raise ValueError(f"--build-record changed during verification: {record['path']}")
+
+
 def _try_reuse_receipt(
     reuse_from: Path,
     args: argparse.Namespace,
@@ -841,6 +896,7 @@ def _try_reuse_receipt(
     source: Dict[str, Any],
     diff_step: Optional[Dict[str, Any]],
     out_path: Path,
+    records: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """检查同包历史回执的阶段、源码摘要、标签、文件新鲜度与符号覆盖；全匹配则返回复用回执。"""
     reuse_p = Path(reuse_from)
@@ -878,6 +934,8 @@ def _try_reuse_receipt(
         reason = "pkg mismatch"
     elif old.get("source_digest") != source["digest"]:
         reason = "package sources changed since the receipt"
+    elif (old.get("build_records") or []) != (records or []):
+        reason = "build records changed since the receipt"
     elif stale_asm:
         reason = "asm file newer than receipt"
     elif old.get("neg_tags") != neg_tags:
@@ -953,10 +1011,12 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             print(json.dumps(receipt, ensure_ascii=False, indent=2))
             return 1
 
+    records = _pkg_build_records(args, project_root, pkg_spec)
     reuse_from = getattr(args, "reuse_receipt", None)
     if reuse_from:
-        reused = _try_reuse_receipt(reuse_from, args, project_root, pkg_spec, stage, neg_tags, source, diff_step, out_path)
+        reused = _try_reuse_receipt(reuse_from, args, project_root, pkg_spec, stage, neg_tags, source, diff_step, out_path, records)
         if reused is not None:
+            _check_record_coverage(records, reused["asm_results"])
             out_path.write_text(json.dumps(reused, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
             print(json.dumps(reused, ensure_ascii=False, indent=2))
             return 0
@@ -986,8 +1046,11 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         if not nm_info["step"]["passed"]:
             all_ok = False
 
+    if all_ok:
+        _check_record_coverage(records, asm_results)
     receipt = {
         "schema_version": 1, "mode": "pkg", "stage": stage, "pkg": pkg_spec, "passed": all_ok,
+        "build_records": records if all_ok else [],
         "total_elapsed_s": round(time.monotonic() - started, 3),
         "abi0_verified": abi0_verified, "dual_tags_ok": dual_tags_ok,
         "c2plan9_generated": c2plan9_generated, "asm2arm_generated": asm2arm_generated,
@@ -1001,7 +1064,11 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
 
 def cmd_repo(args: argparse.Namespace) -> int:
-    """执行 `repo` 子命令：运行阶段 5 全仓回归、OOM `-p 1` 自动重试并写出 `repo_gate_receipt.json`。"""
+    """执行 `repo` 子命令：运行阶段 5 全仓回归、OOM `-p 1` 自动重试并写出 `repo_gate_receipt.json`。
+
+    `--compare-baseline-vet`（仅 repo 阶段）在 vet 步骤实际失败时复跑原始源树做多重集对比；
+    命中遗留问题也不改判，继续跑完其余步骤并在回执 `baseline_vet` 中单列证据。
+    """
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
@@ -1018,6 +1085,10 @@ def cmd_repo(args: argparse.Namespace) -> int:
         all_neg_tests=bool(getattr(args, "all_neg_tests", False)),
     )
 
+    if getattr(args, "race_subbuilds", False):
+        for item in plan:
+            if item["cmd"][1] == "test" and "-race" in item["cmd"]:
+                item["race_subbuilds"] = True
     out_path = args.out or (work_dir / "reports" / "repo_gate_receipt.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if args.dry_run:
@@ -1034,10 +1105,19 @@ def cmd_repo(args: argparse.Namespace) -> int:
     steps: List[Dict[str, Any]] = []
     all_ok = True
     oom_recovered = False
+    compare_vet = bool(getattr(args, "compare_baseline_vet", False))
+    baseline_compared: List[Dict[str, Any]] = []
     for item in plan:
         env = build_go_env(work_dir, item["goos"], item["goarch"], strip_goroot=bool(item.get("strip_goroot")))
-        res = run_step(item["name"], item["cmd"], project_root, env, item["timeout"])
+        # Plugins loaded into a race binary must use the same runtime instrumentation.
+        if item.get("race_subbuilds"):
+            env["GOFLAGS"] = (env.get("GOFLAGS", "") + " -race").strip()
+        res = run_step(item["name"], item["cmd"], project_root, env, item["timeout"],
+                       keep_full_output=compare_vet and item["cmd"][1] == "vet")
+        if item.get("race_subbuilds"):
+            res["race_subbuilds"] = True
         steps.append(res)
+        full_output = res.pop("full_output", "")
         if not res["passed"]:
             oom_pkgs = res.get("oom_killed_pkgs") or []
             retry_cmd = _build_oom_retry_cmd(item["cmd"], oom_pkgs) if (not res["timed_out"] and oom_pkgs) else None
@@ -1049,8 +1129,16 @@ def cmd_repo(args: argparse.Namespace) -> int:
                     res["passed"] = True
                     oom_recovered = True
                     continue
+            if not go_vet_baseline.eligible(item, res, compare_vet):
+                all_ok = False
+                break
+            # vet 步骤真实失败：即使判定为基线遗留问题也不得改判，仅继续收集其余步骤证据。
+            comparison = go_vet_baseline.compare_baseline_vet_step(item, res, full_output, project_root, work_dir, env)
+            baseline_compared.append(comparison)
             all_ok = False
-            break
+            if comparison["status"] != "matched":
+                break
+            continue
 
     receipt = {
         "schema_version": 1, "mode": "repo", "started_at": started_at, "finished_at": now_iso(),
@@ -1059,6 +1147,8 @@ def cmd_repo(args: argparse.Namespace) -> int:
         "passed": all_ok, "total_elapsed_s": round(time.monotonic() - started, 3),
         "receipt_path": str(out_path), "steps": steps,
     }
+    if baseline_compared:
+        receipt["baseline_vet"] = go_vet_baseline.summarize_baseline_vet(baseline_compared, steps)
     out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return 0 if all_ok else 1
@@ -1586,6 +1676,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pkg.add_argument("--test-run", help="Optional -run regex for Go test step")
     p_pkg.add_argument("--preflight", type=Path, help="Optional preflight.json to auto-detect negative tags")
     p_pkg.add_argument("--neg-tag", action="append", default=[], help="Additional negative fallback tag (repeatable)")
+    p_pkg.add_argument("--build-record", action="append", default=[], type=Path,
+                       help="c2plan9 batch record for entry registration (one per generated --asm-file)")
     p_pkg.add_argument("--asm-file", action="append", default=[], type=Path, help="Generated *_arm64.s to inspect dual build tags & nm symbols (repeatable)")
     p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
     p_pkg.add_argument("--go", default="go")
@@ -1609,6 +1701,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_repo.add_argument("--no-compat-go", action="store_true", help="Disable auto-detected compat_go step")
     p_repo.add_argument("--parallel", type=int, help="Override memory-safe go test -p concurrency")
     p_repo.add_argument("--timeout-sec", type=int, default=900)
+    p_repo.add_argument("--race-subbuilds", action="store_true",
+                        help="Propagate -race through GOFLAGS to nested Go builds only during the repo race test")
+    p_repo.add_argument("--compare-baseline-vet", action="store_true",
+                        help="Only for repo stage: when a go vet step genuinely fails (rc=1, no timeout/anomaly), re-run the "
+                             "same command on the original tree from reports/source_baseline.json under the identical "
+                             "environment; continue only if normalized diagnostics match as a multiset. The gate still "
+                             "fails and legacy issues are recorded in receipt field baseline_vet")
     p_repo.add_argument("--out", type=Path, help="Receipt JSON output path")
     p_repo.add_argument("--dry-run", action="store_true")
 

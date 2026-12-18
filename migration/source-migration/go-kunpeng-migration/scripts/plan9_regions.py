@@ -1543,14 +1543,27 @@ def _in_blocks(flow, short_id, members):
     return flow.block_of.get(ident) in members
 
 
-def slice_of(flow, fact):
-    """把一条操作事实整理成切片：证据指令、其前驱定义、输出与切片外的消费者。"""
+def select_site(sites, wanted, site_id=None):
+    """把 `slice-<wanted>` 解析到唯一站点：先按站点 ID，再按操作名。
+
+    一个操作名对应多个站点且未给出站点 ID 时不选择，由调用方列出全部候选；`brief.py` 的区域查询与
+    `plan9_plan.py` 的计划校验共用这一条匹配规则。
+    """
+    candidates = [fact for fact in sites if wanted in (fact.get("site_id"), fact["operation"])
+                  and (not site_id or fact.get("site_id") == site_id)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def slice_extent(flow, fact):
+    """切片的完整范围：证据指令加它们读取值的到达定义、所在块、输入值和切片外的消费者，均不截断。
+
+    `slice_of` 的摘要展示和 `brief.py --region` 的按需回查共用这份计算，保证两者对切片范围的理解一致。
+    """
     evidence = [f"{flow.function['id']}/{short}" for short in fact.get("evidence", []) if f"{flow.function['id']}/{short}" in flow.position]
     body = set(evidence)
     for ident in evidence:
         for value in flow.code[ident]["reads"]:
-            for definition in flow.defs(ident, value):
-                body.add(definition)
+            body.update(flow.defs(ident, value))
     inputs, consumers = set(), set()
     for ident in body:
         for value in flow.code[ident]["reads"]:
@@ -1560,15 +1573,30 @@ def slice_of(flow, fact):
         for value in flow.code[ident]["writes"]:
             consumers.update(use for use in flow.uses(ident, value) if use not in body)
     return {
+        "instructions": sorted(body, key=flow.position.get),
+        "blocks": sorted({flow.block_of[ident] for ident in body}),
+        "inputs": sorted(value for value in inputs if flow.is_register(value)),
+        "consumers": sorted(consumers, key=flow.position.get),
+        "source": _source_range(flow, body),
+    }
+
+
+def slice_of(flow, fact):
+    """把一条操作事实整理成切片：证据指令、其前驱定义、输出与切片外的消费者。
+
+    摘要展示只保留前 24 条指令和前 12 个消费者；完整集合始终可由 `slice_extent` 重算，不得把截断当作全集。
+    """
+    extent = slice_extent(flow, fact)
+    return {
         "id": "slice-" + fact["site_id"],
         "kind": "slice",
         "operation": fact["operation"],
         "site_id": fact["site_id"],
-        "blocks": sorted({flow.block_of[ident] for ident in body}),
-        "instructions": [flow.short(ident) for ident in sorted(body, key=flow.position.get)][:24],
-        "inputs": sorted(value for value in inputs if flow.is_register(value)),
-        "consumers": [flow.short(ident) for ident in sorted(consumers, key=flow.position.get)][:12],
-        "source": _source_range(flow, body),
+        "blocks": extent["blocks"],
+        "instructions": [flow.short(ident) for ident in extent["instructions"]][:24],
+        "inputs": extent["inputs"],
+        "consumers": [flow.short(ident) for ident in extent["consumers"]][:12],
+        "source": extent["source"],
     }
 
 
@@ -1577,11 +1605,19 @@ def _source_range(flow, idents):
     return {"file": flow.function["file"], "first_line": min(lines), "last_line": max(lines)} if lines else None
 
 
+def applicable_frame(function, frame):
+    """宿主帧按 ABI0 的 FP 布局给出，只对 ABI0 入口成立；寄存器 ABI 的入口不借用参数名和结果槽。
+
+    消费宿主帧的入口统一经过这里，避免非 ABI0 入口把 ABI0 布局当作槽位证据。
+    """
+    if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
+        return None
+    return frame
+
+
 def analyze(function, flow, frame=None):
     """对一个汇编函数求操作事实、关键区域、可观察写入与出口返回；非 amd64、没有可达指令或构建下不生效时只返回空结果。"""
-    if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
-        # 宿主帧按 ABI0 的 FP 布局给出，只对 ABI0 入口成立；寄存器 ABI 的入口不借用参数名和结果槽。
-        frame = None
+    frame = applicable_frame(function, frame)
     empty = {"results": [], "frame_complete": bool(frame) and bool(frame.get("complete", True)), "exits": [], "tail_exits": [],
              "all_exits_return": None, "oversized": [], "result_values": {}}
     if function.get("goarch") != "amd64" or not function.get("reachable_blocks") or function.get("build_active") is False:

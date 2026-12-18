@@ -46,11 +46,11 @@
 
 | 谓词与参数 | 成立条件 |
 |---|---|
-| `value_flow(v,w,mode[,n])` | 从 w 的全部定义反向追溯至 v。identity 接受同一值和整宽复制。zero_extended、sign_extended 要求相应扩展。low_bits 保留低 n 位，1 ≤ n ≤ 64。address_offset 表示单基址加固定 n 字节 |
+| `value_flow(v,w,mode[,n])` | 从 w 的全部定义反向追溯至 v。identity 接受同一值和整宽复制。zero_extended、sign_extended 要求相应扩展。low_bits 保留低 n 位，1 ≤ n ≤ 64。address_offset 表示单基址加固定 n 字节，立即数按 imm32 符号扩展 |
 | `uniform_source(v,kind,result,keys)` | 所有可达来源组成非空集合，每个来源都有 kind 事实的 result 与之相等。所有匹配行投影到 keys 后只有一个元组。入口来源未决、缺口或无初始化的环不能通过 |
 | `precedes(a,b,scope)` | block 为块内严格在前。function 要求严格支配。iteration 还要求同层且无需跨回边。carried 要求能证明跨相邻轮次，所有相关回边均经过起点 |
 | `guarded_by(a,b,outcome)` | 分支 b 的 taken 或 fallthrough 边支配 a。两侧都可到达的汇合点不能通过 |
-| `memory_relation(a,b,mode)` | 对同一符号基址、变址和比例比较半开字节区间。equal 相等，contains 左含右，overlap 交集非空，disjoint 交集为空。不同基址无法证明不相交 |
+| `memory_relation(a,b,mode)` | 基址和变址在本块内沿整宽复制、取址和 imm32 符号扩展的常量加减归约后比较半开字节区间，按模 2^64，跨回绕点同样适用。equal 相等，contains 左含右，overlap 交集非空，disjoint 交集为空。合流值与跨块定义不归约，各自作为独立符号。根、索引或比例不同只得 unknown |
 | `memory_stable(a,b)` | 同轮 a 严格先于 b，所有路径上的中间写入均与 a 不相交。起点为读改写时，读后的写入也会阻断。不能代替端点同址判断 |
 
 ## 代价与证据

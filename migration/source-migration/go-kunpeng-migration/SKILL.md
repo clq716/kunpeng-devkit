@@ -172,10 +172,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
    - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出并同样留存生成记录。
      `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。
-   - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
+   - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ... --build-record <生成记录>`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
      差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成并在调用入口前执行 `hitCount`，`pkg` 传入 `--diff-manifest` 后每个 `--expect-symbol` 至少命中一次才通过。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；源文件的每个符号都有已完成入口后才算迁移完成），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；源文件的每个符号都有已完成入口后才算迁移完成），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
@@ -222,7 +222,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 3. 闭合阶段 6 并刷新报告（缺报告或补丁时该命令报错；导出过 C 源归档的任务还会核对清单引用的输入、包含目录与依赖是否齐全且摘要一致）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 6 --event end
-   python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" --allow-late-render
    ```
 4. 按 `migration-summary/SKILL.md` 的固定结构向用户输出交付回复（状态与耗时、产物路径、修改统计、必须执行、建议关注、本次迁移产出）。
 

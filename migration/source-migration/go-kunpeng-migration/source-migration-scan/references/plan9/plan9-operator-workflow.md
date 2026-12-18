@@ -29,8 +29,8 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 ## 2. 实现计划与编译
 
-1. 把每个 ARM64 入口写进 `$WORK_DIR/build/csrc/<包>/plan.json`：认领的源函数、各区域的实现来源与证据指令。`FAST PATH` 内核、多源符号归并、骨架或原语的局部复用、自写区域都走这一步。
-2. 依次运行 `plan9_plan.py validate`、`plan9_plan.py materialize`，再用带 `--build-record` 的 `c2plan9.py --batch` 生成，命令与核对项见 [plan9-plan-records.md](plan9-plan-records.md)。`validate` 不通过时按列出的入口与区域修正计划。
+1. 所有 ARM64 入口都写入 `$WORK_DIR/build/csrc/<包>/plan.json`，列明源函数、区域实现来源及证据指令。
+2. 依次执行 `plan9_plan.py validate`、`materialize` 和 `c2plan9.py --batch`，命令见 [生成记录](plan9-plan-records.md)。校验失败按入口和区域修正计划。
 3. `<= 45` 行无循环短叶可参照 `atoms/abi-patterns/` 写出，或用 `c2plan9.py` 标量编译并同样传 `--build-record`。
 
 | 内核类型 | `-march` 选型 | 说明 |
@@ -47,9 +47,12 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 1. 单包快速校验（默认 `--stage quick`：检查 `arm64`/`amd64` 编译、`-short` 单测、双标签与 `.abi0` 导出符号）：
    ```bash
+   PKG_RECEIPT="$WORK_DIR/build/verify/${TEST_NAME}_pkg.json"
    python3 -B "$S/go_verify_gate.py" pkg \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --pkg "$PKG_REL" \
      --stage quick --asm-file "$PKG_REL/${SYMBOL}_arm64.s" --expect-symbol "$SYMBOL" --go "$PROJECT_GO" \
+     --build-record "$WORK_DIR/reports/plan9/$PKG_REL/${SYMBOL}_arm64.build.json" \
+     --out "$PKG_RECEIPT" \
      --diff-manifest "$WORK_DIR/build/verify/${TEST_NAME}_diff_manifest.json"
    ```
    差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成，调用候选入口前执行 `hitCount(t, hits, "<符号>")`，运行时设置 `KP_DIFF_MANIFEST`；每个 `--expect-symbol` 至少命中一次才通过。缺微基准或保护页测试时按需运行 `render-bench` / `render-guard`。
@@ -61,5 +64,5 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
      --metric "size=<输出中压缩后字节数的正则>" --max-regression-pct 0.5
    ```
    回执默认写 `$WORK_DIR/reports/dual_build_diff.json`，退出码 2 表示未通过。
-3. 校验通过后登记入口并提交工作副本 git 检查点。登记必须带生成器溯源、`--operator-id`（无匹配算子时填 `none`）、`--abi0-verified`、`--dual-tags-ok`，`fixes` 为空时还要 `--fix-note`；按源符号登记时另带 `--source-symbol` 与 `--build-record`，命令见 [plan9-plan-records.md](plan9-plan-records.md)。缺项时 `entry` 直接报错，阶段 5 门禁复核同一组字段。
+3. 按 [登记命令](plan9-plan-records.md) 逐入口登记并提交工作副本。必须提供生成器溯源、`--operator-id`（无匹配填 `none`）、`--abi0-verified`、`--dual-tags-ok`。`fixes` 为空时须加 `--fix-note`。按源符号登记还须传 `--source-symbol`、同一份 `--build-record` 和 `--gate-receipt "$PKG_RECEIPT"`。阶段 5 复核。
    工具能力边界：`c2plan9.py` 的 Go 包装层最多直接返回 2 个 GPR 或 2 个 FPR 标量，slice 返回要改成双字段 C struct 或 out-pointer；`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型，命名标量类型必须从 `--types` 去掉。

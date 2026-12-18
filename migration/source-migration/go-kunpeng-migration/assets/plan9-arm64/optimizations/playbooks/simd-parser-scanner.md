@@ -9,7 +9,7 @@
 
 ## 2. 鲲鹏 / ARM64 优化要点
 
-1. 替代 x86 `PMOVMSKB`：使用 `simd_scan_ops.h` 的 `kp_movemask_neon`（`vshrn_n_u16` 取每字节高 4 位压进 64 位 GPR），再用 `__builtin_ctzll(m) >> 2` 提取命中偏移（仅 `vshrn` + `fmov` 两条向量微操作）。
+1. 替代 x86 `PMOVMSKB`：使用 `simd_scan_ops.h` 的 `kp_movemask_neon`（`vshrn_n_u16` 将全零或全一的比较结果按每字节 4 位打包），再用 `__builtin_ctzll(m) >> 2` 提取命中偏移（仅 `vshrn` + `fmov` 两条向量微操作）。
 2. 多字符集合分类：使用 `kp_classify_nibble_tbl_neon` 双半字节 `vqtbl1q_u8` 查表一次判断多类结构符（空白、引号、转义、逗号），替代多轮 `vceqq` 拼接。
 3. 计数与位图统计：`CountByte` 用 255 轮分块 8 位累加后一次水平求和（`kp_count_byte_neon`），`Popcount` 用 64B 展开 `vcntq_u8`（`kp_popcount_neon`）或 SVE VLA 归约。
 4. SVE 适用性：阶段 4 优先按算子先验直出 `neon` 等默认档位；高吞吐计数、查找、多字节比较与列式过滤若在阶段 5 ABBA 实测未占优，再补测 `sve` 档对比；短输入（`< 64B`）通过 Go 侧内联/标量快路径规避调用开销。
@@ -17,5 +17,14 @@
 ## 3. 差分验证与基准验收
 
 - 独立 Oracle：与纯 Go 扫描逐偏移、逐返回掩码差分，覆盖长度 `0..131` 全部对齐偏移、`len == VL ± 1` 与 `>= 1MiB` 梯级，并强制运行 `PROT_NONE` 尾保护页测试。
-- 正例（Good）：使用 `kp_classify_nibble_tbl_neon` + `kp_movemask_neon`，避免热循环内 NEON/GPR 跨域搬运与栈溢出（核对 `stack_usage` 与 `-Rpass` 诊断）。
+- 正例（Good）：将 `kp_classify_nibble_tbl_neon` 选定的类别位规范化后交给 `kp_movemask_neon`，避免热循环内 NEON/GPR 跨域搬运与栈溢出（核对 `stack_usage` 与 `-Rpass` 诊断）。
 - 反例（Bad）：热循环里逐元素写 `u8x16` 回栈再标量遍历，或未作保护页检查直接对齐 16/64B 向前越界读。
+
+## 4. 首个停止位置与前缀状态
+
+当停止条件是两个定值之一或低于无符号字节阈值，且调用方还要判断停止位置之前是否存在高位字节时，可用 `simd-mask-scan-loop/skeleton.h` 的 `kp_mask_scan_first2_or_lt_neon`。它读取 `[p, p+n)`，要求 `n >= 0`，无命中返回 `n`。第二个结果为 0 或 1。若上游要求位图、计数或其他哨兵，必须单独证明转换正确。
+
+- 先合并两组比较判断当前块是否命中。命中后按原序定位，首个命中及其后字节不得影响前缀标志。短尾可与已知无命中的区域重叠，因为按位或满足幂等性。加法计数不得沿用这种尾处理。
+- `kp_movemask_neon` 要求每个字节为 `00` 或 `ff`。分类表输出多个类别位时先选择目标位，再用 `vtstq_u8` 或非零比较规范化。直接把类别位交给 `SHRN` 会漏掉部分奇偶位置。`kp_movemask_first_idx` 和 `kp_movemask_next` 只接受非零掩码。
+- 正例为停止字节位于第二个向量，之前有高位字节，返回绝对位置和 1。反例为只在停止位置之后出现高位字节，却按整块最大值返回 1。测试每个落点、两个向量交界、无命中、非对齐首址和保护页两端。
+- 在业务调用点比较完整分发成本。若 Go 前缀逐字开销显著，可成对检查完整机器字，发现命中后回到第一字精确定位。短输入、切换阈值两侧和长输入分别报告，确认实际进入了哪条路径。不得把只返回哨兵的函数作为性能对照。

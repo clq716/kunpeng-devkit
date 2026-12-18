@@ -22,7 +22,7 @@
 
 ## 按层扩展
 
-1. L1 复用 `forms` 中的角色和操作数形态，用 `families` 关联操作、位宽、隐式读写和标志。`lane_attributes` 放固定属性。`vector_layouts` 和 `vector_forms` 约束动态布局、位宽和编码。通道布局计算、条件写和数据流由引擎执行。未登记的缺口原因一律按结构未知处理，寄存器改写范围与访存范围视为未知；只有公式缺口、传播缺口和排序缺口不扩大读写范围。
+1. L1 复用 `forms` 中的角色和操作数形态，用 `families` 关联操作、位宽、隐式读写和标志。`lane_attributes` 放固定属性。`vector_layouts` 和 `vector_forms` 约束动态布局、位宽和编码。通道布局计算、条件写和数据流由引擎执行。未登记的缺口原因一律按结构未知处理，寄存器改写范围与访存范围视为未知；只有公式缺口（`unmodelled-instruction-formula`，在 `gaps.json` 归入 L1/G6/P1）、传播缺口和排序缺口不扩大读写范围。
 2. L2 提取稳定的计算。比如 `word-rotate-right` 与 `word-rotate-right-separate` 共用输出类型，分别从 `old` 和 `src2` 取输入。两者对标志位的影响仍以 L1 为准。
 3. L3 连接已证事实，参考[关系规范](AMD64语义关系与资产.md)。例如先以 `memory_relation` 和 `memory_stable` 确定同址读后写，再用 `uniform_source` 要求各分支产生的索引均有一致掩码。中间可能存在别名写时仅保留独立访存。
 4. L4 算子声明 `requires_operations` 与 `requires_patterns`。直接消费模式时两处写同一输出类型。原语声明 `analysis_binding`，列出输入、结果和站点约束。已有实现不满足位宽或副作用时保留候选。

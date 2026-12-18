@@ -729,9 +729,12 @@ def _call_summaries(linked, returns, edges, functions):
         definite = record.get("definite")
         if effect.get("callee"):
             effect["memory_accesses"] = ins["callee_summary"]["memory_accesses"]
+            if record:
+                # 无寄存器返回的叶也发布入口摘要：调用写入的地址、数据和控制条件经 inputs
+                # 连接调用点的未决输入，否则 unknown_memory_writes 漏标，后续读回被误证。
+                effect["inputs"] = ins["callee_summary"]["inputs"]
             if definite:
-                effect.update(return_definitions=definite, inputs=ins["callee_summary"]["inputs"],
-                              return_dependencies=record["dependencies"])
+                effect.update(return_definitions=definite, return_dependencies=record["dependencies"])
             # 被调方内部的未定义标志或条件结果、内存写入的地址/数据/控制依赖，对所有调用点相同。
             if "unproven" in record:
                 effect["unproven_returns"] = record["unproven"]

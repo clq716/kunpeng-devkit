@@ -224,7 +224,9 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
     """提取单个 amd64 汇编函数的 ISA、访存模式、循环控制、GC 指针写、魔数与 SIMD 惯用法特征。
 
     ABI 参数与返回槽的读写属于调用约定流量，不计入函数的业务访存模式。
+    宿主帧只对 ABI0 入口适用；寄存器 ABI 的入口不按 ABI0 布局过滤访存。
     """
+    frame = plan9_regions.applicable_frame(fn, frame)
     blocks = [b for b in fn.get("blocks", []) if b.get("reachable", True)]
     insns = [ins for b in blocks for ins in b.get("instructions", [])]
 
@@ -491,18 +493,33 @@ def _reference_roles(relations: List[str]) -> List[str]:
     return sorted(roles, key=_ROLE_ORDER.index)
 
 
+def _same_line_implementations(hosts: List[Dict[str, Any]]) -> Set[Tuple[str, int]]:
+    """找出整个 CPG 里被不同实现共享的 `file:line`，供参考键区分同一行的多个声明。"""
+    locations: Dict[Tuple[str, int], Set[Tuple[str, str]]] = {}
+    for host in hosts:
+        for reference in (host.get("go_references") or []) + (host.get("other_build_implementations") or []):
+            names = locations.setdefault((reference["file"], reference["line"]), set())
+            names.add((reference.get("receiver", ""), reference["function"]))
+    return {location for location, names in locations.items() if len(names) > 1}
+
+
 def _go_references(
     host: Dict[str, Any], references: Dict[str, Dict[str, Any]], project_root: Optional[Path], source_checked: bool = False,
+    same_line: Set[Tuple[str, int]] = frozenset(),
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]:
     """整理该汇编入口可达的 Go 参考，按来源去重并保留每个站点，再判定入口基线。
 
-    参考列表按角色、函数名和位置排序，与声明顺序无关。`pure_go_fallback` 只取入口基线，并要求实现唯一、
-    基线构建排除原入口、实现不转发到汇编、签名与入口声明兼容；任一条件不满足就留空并列出原因。
-    续写和互补分支里的函数是调用点前后的逻辑，不是入口的纯 Go 对照。
+    参考列表按角色、函数名和位置排序，与声明顺序无关；同一行有多个声明时，键带上接收者与函数名，
+    与提取器的合并口径一致，不丢掉同行的不同实现。`pure_go_fallback` 只取入口基线，并要求候选唯一、
+    解析出的实现与宿主记录的基线位置一致、基线构建排除原入口、实现不转发到汇编、签名与入口声明兼容；
+    任一条件不满足就留空并列出原因。续写和互补分支里的函数是调用点前后的逻辑，不是入口的纯 Go 对照。
     """
     def record(reference: Dict[str, Any]) -> str:
         file, line = reference["file"], reference["line"]
         key = f"{file}:{line}"
+        if (file, line) in same_line:
+            receiver = reference.get("receiver", "")
+            key = f"{key}:{receiver}.{reference['function']}" if receiver else f"{key}:{reference['function']}"
         if key not in references:
             references[key] = {
                 "file": file, "func": reference["function"], "receiver": reference.get("receiver", ""),
@@ -541,17 +558,31 @@ def _go_references(
     elif host["baseline_state"] != "located":
         reasons.append(_BASELINE_REASONS.get(host["baseline_state"], f"baseline-{host['baseline_state']}"))
     candidates = [item for item in out if "entry-baseline" in item["roles"]]
+    if not reasons and len(candidates) > 1:
+        # 多条入口基线候选无法唯一择一，谁都不能充当回退。
+        reasons.append("ambiguous-entry-baseline")
     if not reasons and not candidates:
         reasons.append("no-baseline-implementation")
     fallback: Optional[Dict[str, Any]] = None
     if not reasons:
         verdict = compare_go_signatures(candidates[0]["signature"], host.get("signature"))["verdict"]
         if verdict == "compatible":
+            # located 只说明提取时实现唯一；这里另核对参考解析出的实现与宿主记录的基线位置一致，
+            # 防止旧图、手改图或同行折叠把另一个函数当作入口基线。
             entry = references[candidates[0]["ref"]]
-            fallback = {
-                "file": entry["file"], "func": entry["func"], "lines": list(entry["lines"]),
-                "relation": candidates[0]["relation"], "signature_verdict": verdict,
-            }
+            counterpart = host.get("baseline_counterpart") or {}
+            located = (
+                (entry["func"], entry["receiver"]) == (host.get("name"), host.get("receiver", ""))
+                and (entry["file"], tuple(entry["lines"])) == (
+                    counterpart.get("file"), (counterpart.get("line"), counterpart.get("end_line")))
+            )
+            if located:
+                fallback = {
+                    "file": entry["file"], "func": entry["func"], "lines": list(entry["lines"]),
+                    "relation": candidates[0]["relation"], "signature_verdict": verdict,
+                }
+            else:
+                reasons.append("entry-baseline-unresolved")
         else:
             reasons.append("signature-incompatible" if verdict == "incompatible" else "signature-unknown")
     status = {
@@ -574,6 +605,7 @@ def _build_single_brief(
     package_value_uses: List[Dict[str, Any]],
     report=None,
     source_checked: bool = False,
+    same_line: Set[Tuple[str, int]] = frozenset(),
 ) -> Dict[str, Any]:
     """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。"""
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
@@ -589,7 +621,8 @@ def _build_single_brief(
         {"file": use.get("file", ""), "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
         for use in package_value_uses if use.get("target") == fn["id"]
     )
-    go_references, fallback, fallback_status, other_build = _go_references(host, references, project_root, source_checked)
+    go_references, fallback, fallback_status, other_build = _go_references(
+        host, references, project_root, source_checked, same_line)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。
     body = next((region for region in fn.get("regions") or [] if region.get("kind") == "function"), {})
     gaps = body.get("gaps") or []
@@ -669,6 +702,8 @@ def _build_single_brief(
             "unattributed_state_writes": sum(1 for item in sinks["state_writes"] if not plan9_regions.has_write_origin(item)),
             "stack_write_count": len(sinks.get("stack_writes") or []),
             "indexed_access_count": len(sinks["indexed_accesses"]),
+            # 跨槽越界的写回指令逐条保留，供缺口分类与计划校验核对。
+            "slot_overflows": sinks.get("slot_overflows") or [],
         },
         "observable": {
             **analysis["exits"],
@@ -757,6 +792,8 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
     flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
     references: Dict[str, Dict[str, Any]] = {}
     sniff_cache: Dict[str, Dict[str, Any]] = {}
+    # 先按全部宿主找出同行多声明，再逐函数建摘要：参考键与输入处理顺序无关。
+    same_line = _same_line_implementations(hosts)
     briefs: List[Dict[str, Any]] = []
     inactive: List[Dict[str, Any]] = []
     for fn in cpg.get("functions", []):
@@ -767,7 +804,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
             continue
         briefs.append(_build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
-            flow, hosts, references, package_value_uses, report, source_checked,
+            flow, hosts, references, package_value_uses, report, source_checked, same_line,
         ))
 
     annotate_variant_families(briefs)
@@ -1133,6 +1170,52 @@ def _resolve_function(cpg: Dict[str, Any], name: str) -> Dict[str, Any]:
     return matches[0]
 
 
+def _macro_lookup(fn: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """函数的宏调用与模板索引；无宏输入返回两个空表。"""
+    return ({call["id"]: call for call in fn.get("macro_calls") or ()},
+            {item["id"]: item for item in fn.get("macro_templates") or ()})
+
+
+def _macro_origin(macro: Tuple[Dict[str, Any], Dict[str, Any]], ins: Dict[str, Any]) -> Dict[str, Any]:
+    """一条指令的宏来源回查位置：所属调用、模板定义版本与调用位置。
+
+    调用记录缺失时显式标 `origin_missing`，不把带 `macro_id` 的指令静默当作普通指令。
+    """
+    calls, templates = macro
+    call = calls.get(ins["macro_id"])
+    template = templates.get(call.get("template")) if call else None
+    origin: Dict[str, Any] = {"call": ins["macro_id"], "origin_missing": call is None}
+    if template:
+        origin["template"] = {"name": template.get("name", ""), "file": template.get("file", ""),
+                              "line": template.get("line", 0), "version": template.get("version")}
+    if call:
+        origin["site"] = {"file": call.get("file", ""), "line": call.get("line", 0),
+                          "instance": call.get("instance", 0), "attribution": call.get("attribution", "")}
+    return origin
+
+
+def _slice_members(ff: plan9_regions.FunctionFlow, site: Dict[str, Any], region: str):
+    """切片的完整成员与完整消费者，按摘要展示的截断核对。
+
+    摘要里的 `slice` 只保存前 24 条指令和前 12 个消费者；这里按 `plan9_regions.slice_extent` 的同一定义从原始
+    数据重算，并核对已保存的列表确实是完整集合的前缀；对不上时报告不一致，不返回残缺的集合。
+    """
+    extent = plan9_regions.slice_extent(ff, site)
+    saved = site["slice"]["instructions"]
+    ordered = [ident for ident in extent["instructions"] if ident in ff.position]
+    if [ff.short(ident) for ident in ordered[:len(saved)]] != saved or extent["blocks"] != sorted(site["slice"]["blocks"]):
+        raise QueryError(
+            "slice-inconsistent", f"slice {site['site_id']} no longer matches the membership saved in the brief",
+            region=region, saved=len(saved), recomputed=len(ordered),
+        )
+    truncation = {
+        "instructions": len(ordered), "instructions_saved": len(saved),
+        "consumers": len(extent["consumers"]), "consumers_saved": len(site["slice"]["consumers"]),
+        "truncated": len(ordered) > len(saved) or len(extent["consumers"]) > len(site["slice"]["consumers"]),
+    }
+    return ordered, [ff.short(ident) for ident in extent["consumers"]], truncation, extent["source"]
+
+
 def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str]) -> Dict[str, Any]:
     """按函数与区域查询指令、每条指令的前驱定义与后继使用，以及区域外的定义和区域出口。
 
@@ -1158,11 +1241,17 @@ def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str])
         return document
     if region.startswith("slice-"):
         wanted = region[len("slice-"):]
-        sites = [fact for fact in analysis["facts"] if fact["site_id"] == wanted]
-        if not sites:
-            sites = [fact for fact in analysis["facts"] if fact["operation"] == wanted]
-        if not sites:
-            raise QueryError("region-not-found", f"region not found: {region}", region=region, available=document["sites"])
+        site = plan9_regions.select_site(analysis["facts"], wanted)
+        if site is None:
+            named = [fact for fact in analysis["facts"] if wanted in (fact["site_id"], fact["operation"])]
+            if not named:
+                raise QueryError("region-not-found", f"region not found: {region}", region=region, available=document["sites"])
+            # 一个操作名对应多个站点时不合并各站点，列出全部精确站点 ID 供下次查询选择。
+            raise QueryError(
+                "ambiguous-site", f"{len(named)} slices are named `{wanted}`; pass one precise site id as the region",
+                region=region, candidates=sorted(fact["site_id"] for fact in named),
+            )
+        sites = [site]
     elif region == "body":
         record = None
     else:
@@ -1174,9 +1263,10 @@ def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str])
         raise QueryError("empty-region", f"region has no reachable instructions: {region}", region=region)
     document["region"] = region
     sections = []
+    macro = _macro_lookup(fn)
     for site in sites if region.startswith("slice-") else [None]:
         if site:
-            inside = {ff.long(ident) for ident in site["slice"]["instructions"] if ff.long(ident) in ff.position}
+            inside, consumers, truncation, slice_source = _slice_members(ff, site, region)
             members = set(site["slice"]["blocks"])
         elif record is not None:
             inside = {ident for ident in record["instruction_ids"] if ident in ff.position}
@@ -1185,6 +1275,7 @@ def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str])
             inside, members = set(ff.order), set(ff.reachable)
         outside = {}
         rows = []
+        complete = []
         for ident in sorted(inside, key=ff.position.get):
             ins = ff.code[ident]
             defined = ", ".join(
@@ -1200,6 +1291,15 @@ def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str])
                         outside.setdefault(definition, set()).add(ff.short(ident))
             gap = f"  ! {', '.join(ins['gaps'])}" if ins["gaps"] else ""
             rows.append(f"{ff.short(ident):10s} L{ins['line']:<5d} {ins['text'][:44]:44s} {defined[:90]:90s} {used[:70]}{gap}")
+            # 上面的行只是局部证据：每个值最多列 3 个定义和使用，文本截到 44 字符。切片的完整集合在 `flow`。
+            if site:
+                complete.append({
+                    "instruction": ff.short(ident), "line": ins["line"], "column": ins.get("column", 0), "text": ins["text"],
+                    **({"source_file": ins["source_file"]} if ins.get("source_file") else {}),
+                    **({"macro": _macro_origin(macro, ins)} if ins.get("macro_id") else {}),
+                    "reads": {value: [ff.short(d) for d in ff.defs(ident, value)] for value in ins["reads"]},
+                    "writes": {value: [ff.short(u) for u in ff.uses(ident, value)] for value in ins["writes"]},
+                })
         evidence = site["evidence"] if site else sorted({
             evidence for fact in analysis["facts"] for evidence in fact["evidence"]
             if ff.block_of.get(ff.long(fact["anchor"])) in members
@@ -1207,7 +1307,8 @@ def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str])
         section = {"site": site["site_id"] if site else None, "members": sorted(members), "evidence": evidence, "rows": rows,
                    "outside": {ff.short(d): sorted(uses) for d, uses in outside.items()}}
         if site:
-            section["consumers"] = site["slice"]["consumers"]
+            # 切片查询返回完整集合：全部成员与消费者、行级来源回查，以及摘要截断的核对结果。
+            section.update(consumers=consumers, truncation=truncation, source=slice_source, flow=complete)
         elif record is not None:
             section.update(exits=[f"{item['from']}:{item['kind']}" for item in record["exits"]],
                            exit_conditions=record["exit_conditions"], loop_carried=record["loop_carried"], header=record["header"])
@@ -1238,13 +1339,21 @@ def render_query(document: Dict[str, Any]) -> str:
             lines.append(f"loop-carried={section['loop_carried']}")
         lines.append("evidence " + " ".join(section["evidence"]))
         if "consumers" in section:
+            # 完整的消费者；摘要里保存的切片只保留前 12 个。
             lines.append("consumers " + " ".join(section["consumers"]))
+            cut = section["truncation"]
+            if cut["truncated"]:
+                lines.append(f"slice was cut for display: {cut['instructions_saved']} of {cut['instructions']} instructions, "
+                             f"{cut['consumers_saved']} of {cut['consumers']} consumers; this query lists the complete sets")
         lines.append(f"{'instruction':10s} {'line':6s} {'text':44s} {'definitions of reads':44s} {'uses of writes'}")
         lines.extend(section["rows"])
         # 区域外的定义指令：可顺着前驱追到区外，标明它所在的块与被本区哪些指令读取。
         for definition, uses in sorted(section["outside"].items(), key=lambda item: [int(part[1:]) for part in item[0].split("/")]):
             block = definition.split("/")[0]
             lines.append(f"outside {definition} in {block} read by {','.join(uses)}")
+        if "flow" in section:
+            lines.append("rows are local evidence: at most 3 definitions and uses per value, text cut to 44 characters; "
+                         "the JSON `flow` holds the complete sets with source line, raw text and macro origin per instruction")
     return "\n".join(lines)
 
 
@@ -1262,7 +1371,8 @@ def main() -> int:
     ap.add_argument("--output-md", type=Path, help="Write concise Markdown briefs here")
     ap.add_argument("--analysis-dir", type=Path, help="输出逐函数计算语义、匹配证据、剩余区域和缺口")
     ap.add_argument("--function", help="Query one function by name or ID instead of building briefs")
-    ap.add_argument("--region", help="Region or `slice-<site id>` to list with predecessor definitions (requires --function)")
+    ap.add_argument("--region", help="A loop id, `body` or `slice-<site id>` to list instructions, complete consumers and "
+                        "source look-back (an operation name with several sites is refused with the candidate ids; requires --function)")
     ap.add_argument("--json", action="store_true", help="Print the query result or diagnostic as JSON")
     args = ap.parse_args()
 

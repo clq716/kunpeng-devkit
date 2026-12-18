@@ -33,6 +33,13 @@ EXIT_EVIDENCE = "exits: per-exit return writes were not analyzed"
 # 原语在匹配中的角色只来自声明：managed-region 参与自动绑定和冲突裁决，advisory-inline 只提示已核对的站点。
 MANAGED_REGION, ADVISORY_INLINE = "managed-region", "advisory-inline"
 BINDING_ROLES = (MANAGED_REGION, ADVISORY_INLINE)
+# 切片外的值使用者里，这个记号表示调用方经返回值观察到该值。
+OBSERVED_BY_CALLER = "@caller"
+# 静态 IR 把向量寄存器及其别名归并为 Z<序号> 单元；标量寄存器、标志和内存值没有这个前缀。
+_VECTOR_UNIT = re.compile(r"Z\d+")
+# 向量写入的位段状态。written 由本操作确定，其余三种在仍被观察时阻断绑定。
+_VECTOR_STATES = ("written", "preserve", "zero", "unknown")
+_VECTOR_REASONS = {"preserve": "upper-bits-live", "zero": "zeroed-upper-live", "unknown": "vector-write-unknown"}
 
 
 def default_assets_dir() -> Path:
@@ -1188,7 +1195,100 @@ def _recall_primitives(
     return recalled
 
 
-def _binding_for_site(site, fid, fact, spec):
+def _shared_causes(fact, shared):
+    """挂起的共享值在切片之外由谁使用、是否沿回边携带。旧摘要没有消费者记录时只保留值。"""
+    rows = fact.get("outputs")
+    if not isinstance(rows, dict) or any(
+            not isinstance(rows.get(value), dict) or not isinstance(rows[value].get("consumers"), dict)
+            for value in shared):
+        return {}
+    return {"consumers": {value: rows[value]["consumers"] for value in shared},
+            "carried": sorted(value for value in shared if rows[value].get("carried"))}
+
+
+def _vector_check(fact, ids, writes, live, width):
+    """核对站点内向量写入的位段证明：返回 "pass"、"invalid"，或挂起记录的附加字段。
+
+    站点写了向量单元就必须带证明，每个被写单元记录确定写入的位宽、三个位段的状态，以及仍被
+    观察的位段和读者。旧摘要没有证明时不放行。读到比写入更宽的直接消费者和调用方观察必须出现
+    在同一单元的被观察列表里；删去观察、消费者或整段证明都按无效证据处理。
+    """
+    values = [value for value in writes if _VECTOR_UNIT.fullmatch(value.rpartition(":")[2])]
+    if not values:
+        return "pass" if "vector" not in fact else "invalid"
+    if fact.get("vector") is None:
+        return {"reason": "vector-unproven", "values": values}
+    from plan9_isa import VECTOR_SEGMENTS
+    proof, rows = fact["vector"], fact.get("outputs") or {}
+    remaining = set(values)
+    if (not isinstance(proof, list) or not proof or not isinstance(rows, dict) or set(rows) != set(live)
+            or any(not isinstance(row, dict) or not isinstance(row.get("consumers"), dict)
+                   or type(row.get("carried")) is not bool
+                   or any(not _known(c) or bits is not None and (type(bits) is not int or bits <= 0)
+                          for c, bits in row["consumers"].items())
+                   for row in rows.values())):
+        return "invalid"
+    pending = []
+    for row in proof:
+        if (not isinstance(row, dict)
+                or set(row) != {"operation", "unit", "write_bits", "segments", "reads", "observed", "unobserved"}
+                or row["operation"] not in ids
+                or not isinstance(row["unit"], str) or not _VECTOR_UNIT.fullmatch(row["unit"])
+                or row["operation"] + ":" + row["unit"] not in remaining
+                or type(row["write_bits"]) is not int or row["write_bits"] <= 0
+                or width is not None and row["write_bits"] > width
+                or not isinstance(row["segments"], list) or len(row["segments"]) != len(VECTOR_SEGMENTS)
+                or any(state not in _VECTOR_STATES for state in row["segments"])
+                or not isinstance(row["reads"], dict)
+                or any(not isinstance(u, str) or not _VECTOR_UNIT.fullmatch(u) or type(bits) is not int or bits <= 0
+                       for u, bits in row["reads"].items())
+                or not isinstance(row["observed"], list)):
+            return "invalid"
+        remaining.remove(row["operation"] + ":" + row["unit"])
+        # 每个未写满的位段必须明确说明仍被观察或已证明无观察者。
+        # 缺记录无法证明死值，间接读取也可能跨越一次保留高位的窄写。
+        states = row["segments"]
+        if (row["write_bits"] not in VECTOR_SEGMENTS
+                or any((state == "written") != (top <= row["write_bits"])
+                       for state, top in zip(states, VECTOR_SEGMENTS) if state != "unknown")):
+            return "invalid"
+        seen = set()
+        for item in row["observed"]:
+            if (not isinstance(item, dict) or set(item) != {"segment", "bits", "consumers"}
+                    or type(item["segment"]) is not int or not 0 <= item["segment"] < len(row["segments"])
+                    or row["segments"][item["segment"]] not in _VECTOR_REASONS or item["segment"] in seen
+                    or not isinstance(item["bits"], list) or len(item["bits"]) != 2
+                    or any(type(bits) is not int for bits in item["bits"])
+                    or item["bits"] != [((0,) + VECTOR_SEGMENTS)[item["segment"]], VECTOR_SEGMENTS[item["segment"]]]
+                    or not item["consumers"]
+                    or not isinstance(item["consumers"], dict)
+                    or any(not _known(c) or type(bits) is not int or bits <= 0
+                           for c, bits in item["consumers"].items())):
+                return "invalid"
+            seen.add(item["segment"])
+            pending.append(dict(item, operation=row["operation"], unit=row["unit"],
+                                state=row["segments"][item["segment"]]))
+        dead = [i for i, state in enumerate(states) if state != "written" and i not in seen]
+        if row["unobserved"] != dead or any(states[i] == "unknown" for i in dead):
+            return "invalid"
+        readers = {c for item in row["observed"] for c in item["consumers"]}
+        consumers = rows.get(row["operation"] + ":" + row["unit"], {}).get("consumers", {})
+        for consumer, bits in consumers.items():
+            by_caller = consumer == OBSERVED_BY_CALLER
+            if by_caller and not seen or not by_caller and (bits or 0) > row["write_bits"] and consumer not in readers:
+                return "invalid"
+    if remaining:
+        return "invalid"
+    if not pending:
+        return "pass"
+    reason = _VECTOR_REASONS[pending[0]["state"]]
+    for item in pending:
+        del item["state"]
+    return {"reason": reason, "values": sorted({f"{item['operation']}:{item['unit']}" for item in pending}),
+            "observed": pending}
+
+
+def _binding_for_site(site, fid, fact, spec, width=None):
     """模式、指令、值绑定和切片外使用都须来自同一个站点。旧摘要缺项时仅保留候选。"""
     ids = fact.get("operations")
     values = fact.get("bindings")
@@ -1239,7 +1339,12 @@ def _binding_for_site(site, fid, fact, spec):
         binding["required_loads"] = required
     shared = sorted(set(live) - set(outputs.values()))
     if shared:
-        return dict(binding, reason="shared-output", values=shared)
+        return dict(binding, reason="shared-output", values=shared, **_shared_causes(fact, shared))
+    vector = _vector_check(fact, ids, writes, live, width)
+    if vector == "invalid":
+        return None
+    if vector != "pass":
+        return dict(binding, **vector)
     if isinstance(result, str):
         return dict(binding, parameters=params, result=outputs[result])
     return dict(binding, parameters=params, results=outputs,
@@ -1265,12 +1370,14 @@ def resolve_bindings(primitives, facts, evidence, registry):
         if not spec or item["applicability"] != "partial":
             continue
         advisory = binding_role(entry) == ADVISORY_INLINE
+        # 契约声明的结果位宽：站点内向量写入不得比它宽，实际 256 位计算不能落到 128 位原语。
+        width = (entry.get("requires") or {}).get("width")
         for verdict in item["sites"]:
             site = sites.get(verdict["site_id"])
             if not site or verdict["applicability"] != "partial":
                 continue
             for fid in dict.fromkeys(site.get("pattern_ids") or ()):
-                binding = _binding_for_site(site, fid, evidence.get(fid, {}), spec)
+                binding = _binding_for_site(site, fid, evidence.get(fid, {}), spec, width if type(width) is int else None)
                 if not binding:
                     continue
                 if "reason" in binding:

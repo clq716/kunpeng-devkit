@@ -1,10 +1,10 @@
 # 实现计划、受控生成与生成记录
 
-写 `plan.json`、读生成记录或按源符号登记时读取。摘要与编译见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
+摘要与编译见 [算子工作流](plan9-operator-workflow.md)。
 
 ## 1. 数据落点
 
-路径相对 `$WORK_DIR`。模型只写计划与 C 源，清单、生成记录与登记状态都由脚本计算。
+路径相对 `$WORK_DIR`。模型只写计划与 C 源。
 
 | 数据 | 位置 | 写入方 |
 | :--- | :--- | :--- |
@@ -50,7 +50,9 @@
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`；循环区域有循环携带值时还要写 `carried` |
 | `override` | 放弃本区域和目标 ISA 适用的资产时必填资产、依据和指令 |
 
-整核须为 `full` 且独占入口。骨架须为 `partial` 或 `full`。受管原语须命中本站点的 `bindings`，可选原语须命中 `validate` 用当前资产复算出的 `advisory_sites`，挂起或未列出的站点不能绑定；同一站点只能由一个库区域绑定，自写区域不必为它写 `override`。
+整核须为 `full` 且独占入口，骨架须为 `partial` 或 `full`。受管原语须命中本站点 `bindings`，可选原语须命中复算的 `advisory_sites`，放弃时免写 `override`。挂起或未列出站点不得绑定，每站点最多绑定一个库区域。
+
+`validate` 按当前资产从 CPG 重建依赖。摘要遗漏宽读、保留旧绑定或与图不符时重新提取并生成摘要，不得删改消费者。
 
 ## 3. 校验与生成
 
@@ -65,24 +67,26 @@ python3 -B "$S/c2plan9.py" --batch "$WORK_DIR/build/csrc/<包>/<包名>__<输出
 
 | 步骤 | 核对内容 | 不通过时 |
 | :--- | :--- | :--- |
-| `validate` | 每个待迁移源函数都有入口认领；签名、包路径、区域与证据指令存在；资产适用性与 `-march` 特性；可选原语的提示站点；自写区域的读写、检查与绕过依据 | 退出码 1 并按入口与区域列出预期与实测；退出码 2 表示计划读不出来 |
-| `materialize` | 用 Clang AST 核对绑定的原语结果是否被消费、骨架是否被包含并调用；内核区域改用库里的 C 源 | 退出码 1，不写出清单 |
-| `--build-record` | 记录入口的 Go 签名与变体、宏、包含目录、工具链版本、实际读取的源与头文件及其摘要、计划摘要 | 编译失败时不落盘 |
+| `validate` | 源函数认领、签名、包路径、区域与证据、资产适用性、`-march`、原语站点、自写区域的读写和检查 | 1 列出差异，2 无法读取计划 |
+| `materialize` | Clang AST 确认原语结果被消费、骨架被包含和调用。整核用库内 C 源 | 1 不写清单 |
+| `--build-record` | 入口签名与变体、宏、包含目录、工具链、源与头文件摘要、计划摘要 | 失败不写记录 |
 
 ## 4. 登记与归档
+
+按算子工作流第 3 节检查。每个生成文件各传一次 `--asm-file` 和 `--build-record`，同包共用 `--out` 回执 `$PKG_RECEIPT`。记录变化必须重验。
 
 ```bash
 python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
   --pkg "<包>" --symbol <入口> --route c2plan9 --c2plan9-generated --operator-id "<候选或 none>" \
   --selected-isa "<tier>" --status done --asm-file "<包>/x_arm64.s" --abi0-verified --dual-tags-ok \
   --source-symbol <源符号> [--source-symbol <源符号> ...] --build-record "$WORK_DIR/reports/plan9/<包>/x.build.json" \
-  --fix-note "<说明>"
+  --gate-receipt "$PKG_RECEIPT" --fix-note "<说明>"
 ```
 
-- 源文件列出的每个符号都有 `done` 入口后，该文件才变为 `migrated`。重复登记同一入口会合并来源并保留已有的生成记录与计划摘要。
-- 安全边界后缀（如 `safe` 与 `unsafe`）不同的源符号不得登记到同一入口。
-- 阶段 5 的 `gate` 核对生成记录：存在、输出与当前 `*_arm64.s` 一致、计划摘要齐全、C 源在生成后未改动。
-- 阶段 6 导出时递归登记批次清单，把布局头等依赖归档到 `reports/csrc/_deps/`；闭合前核对这些输入与依赖都在归档里且摘要一致。
+- 所有源符号都有 `done` 入口后才标记文件为 `migrated`。重复登记合并来源，保留记录与计划摘要。
+- 安全边界后缀不同的符号（如 `safe` 与 `unsafe`）不得合并。
+- 阶段 5 核对记录、输出汇编、计划摘要与 C 源是否一致。
+- 阶段 6 递归归档清单和依赖到 `reports/csrc/`，核对完整性与摘要。
 
 - 正例（Good）：入口签名与三个源函数一致；区域引用摘要里存在的指令；自写循环列出写入点、循环携带值与独立检查。
 - 反例（Bad）：只 `#include "hash_ops.h"` 或调用后丢弃结果就声称复用了原语；生成后又改了 C 源却沿用旧的 `.build.json` 登记；同一站点由两个区域绑定。

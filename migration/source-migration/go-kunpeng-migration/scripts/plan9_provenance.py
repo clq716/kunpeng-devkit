@@ -2,13 +2,26 @@
 
 from collections import defaultdict
 
+_MASK = 1 << 64
+_ROOT, _FAIL = "root", "fail"
+
 
 def _value(name):
     return isinstance(name, str) and name not in ("", "unknown") and not name.startswith("entry:")
 
 
+def _symbol(name):
+    """可作地址符号的值 ID。入口值只作同一符号的比较基准，不猜测其数值。"""
+    return isinstance(name, str) and name not in ("", "unknown")
+
+
 def _blocked(op):
     return op.get("gaps") or op.get("kind") in (None, "opaque", "call")
+
+
+def _imm32(value):
+    """按 x64 立即数语义折叠到有符号 32 位：ADD/SUB/INC/DEC 与地址位移都按 imm32 符号扩展。"""
+    return ((value + 0x80000000) & 0xFFFFFFFF) - 0x80000000
 
 
 def _whole_copy(op):
@@ -24,10 +37,56 @@ def _offset(op):
         if op.get("index") is not None or any(a.get("index") or a.get("symbol") for a in op.get("operands", ())):
             return None
         if type(op.get("offset")) is int:
-            return op.get("base"), op["offset"]
+            return op.get("base"), _imm32(op["offset"])
     if op["kind"] in ("add", "sub") and op.get("width") == 64 and type(op.get("constant")) is int:
-        return op.get("old"), op["constant"] if op["kind"] == "add" else -op["constant"]
+        constant = _imm32(op["constant"])
+        return op.get("old"), constant if op["kind"] == "add" else -constant
+    if op["kind"] in ("inc", "dec") and op.get("width") == 64:
+        return op.get("old"), 1 if op["kind"] == "inc" else -1
     return None
+
+
+def _indexed(op):
+    """带变址的取址：结果 = 基址 + 变址×比例 + 位移。字段须完整，并与原始操作数一致。"""
+    if (op["kind"] != "address" or op.get("write_width") != 64 or op.get("memory") or op.get("accesses")
+            or not _symbol(op.get("base")) or not _symbol(op.get("index"))
+            or type(op.get("scale")) is not int or op["scale"] not in (1, 2, 4, 8)
+            or type(op.get("offset")) is not int):
+        return None
+    for arg in op.get("operands", ()):
+        if arg.get("kind") == "memory" and (arg.get("symbol") or arg.get("shift")):
+            return None
+    return op["base"], op["index"], op["scale"], _imm32(op["offset"])
+
+
+def _address_step(op, name, index, scale, offset, ambiguous, block):
+    """从 name 在本块内反向推一步。返回上一状态，_ROOT 表示 name 自身是根，_FAIL 表示定义有歧义。
+
+    只穿过本块内的 64 位整宽复制、取址和 imm32 常量加减。定义在其他块、合流值、解引用、截断、
+    扩展、带缺口或未建模的定义以及入口值都在此停住，name 自身作为根。
+    """
+    if op is None or name != op.get("result") or _blocked(op) or op.get("block") != block:
+        return _ROOT
+    if ambiguous:
+        return _FAIL
+    if _whole_copy(op) and not op.get("memory") and not op.get("accesses"):
+        return op.get("src"), index, scale, offset
+    delta = _offset(op)
+    if delta is not None:
+        return delta[0], index, scale, (offset + delta[1]) % _MASK
+    terms = _indexed(op)
+    if terms is None:
+        return _ROOT
+    # 一个地址只容许一个变址分量；已累计变址再遇到带变址的取址时不能归约。
+    return _FAIL if index is not None else (*terms[:3], (offset + terms[3]) % _MASK)
+
+
+def _compose(form, index, scale, offset):
+    """已归约形式加上 索引×比例 + 偏移。未知形式或两个变址分量不能合成。"""
+    if form is None or form[1] is not None and index is not None:
+        return None
+    root, inner, factor, displacement = form
+    return root, inner if inner is not None else index, factor if inner is not None else scale, (displacement + offset) % _MASK
 
 
 def _transfer(op, mode, arg):
@@ -66,42 +125,66 @@ def _transfer(op, mode, arg):
 class Provenance:
     """按需索引同一函数，缓存查询结果。预算异常由调用方统一处理。"""
 
-    def __init__(self, ops, charge):
+    def __init__(self, ops, charge, collect=False):
         self.ops = ops
         self.charge = charge
         self.definitions = None
         self.cache = {}
+        self.forms = {}      # (值 ID, 块) → 地址的仿射形式；归约只在本块内进行
+        self.collected = ({}, []) if collect else None
+
+    def collect(self, op):
+        """登记一个操作的定义和合流。与 _index 的扫描登记等价，只是省去第二次遍历。"""
+        defined, merges = self.collected
+        for name in (op.get("result"), op.get("loaded")):
+            defined.setdefault(name, []).append(op)
+        merges.extend(op.get("merged", {}).items())
 
     def _index(self):
         if self.definitions is not None:
             return
-        definitions, merged, invalid = {}, {}, set()
-        for op in self.ops:
+        definitions, merged = {}, {}
+        invalid, ambiguous = set(), set()
+
+        def define(name, op):
+            if not _value(name):
+                return
+            if name in definitions:
+                ambiguous.add(name)
+            if name in definitions or _blocked(op):
+                invalid.add(name)
+            definitions[name] = op
+
+        def merge(name, choices):
             self.charge()
-            for name in (op.get("result"), op.get("loaded")):
-                if not _value(name):
-                    continue
-                if name in definitions or _blocked(op):
-                    invalid.add(name)
-                definitions[name] = op
-            for name, choices in op.get("merged", {}).items():
+            if not _value(name):
+                return
+            if not isinstance(choices, (list, tuple)) or not choices:
+                invalid.add(name)
+                return
+            for parent in choices:
                 self.charge()
-                if not _value(name):
-                    continue
-                if not isinstance(choices, (list, tuple)) or not choices:
+                if not _value(parent):
                     invalid.add(name)
-                    continue
-                incoming = set()
-                for parent in choices:
-                    self.charge()
-                    if not _value(parent):
-                        invalid.add(name)
-                    else:
-                        incoming.add(parent)
-                choices = tuple(sorted(incoming))
-                if merged.setdefault(name, choices) != choices:
-                    invalid.add(name)
-        self.invalid = invalid | (definitions.keys() & merged.keys())
+            choices = tuple(sorted({parent for parent in choices if _value(parent)}))
+            if merged.setdefault(name, choices) != choices:
+                invalid.add(name)
+
+        if self.collected is None:
+            for op in self.ops:
+                self.charge()
+                for name in (op.get("result"), op.get("loaded")):
+                    define(name, op)
+                for name, choices in op.get("merged", {}).items():
+                    merge(name, choices)
+        else:
+            for name, found in self.collected[0].items():
+                for op in found:
+                    define(name, op)
+            for name, choices in self.collected[1]:
+                merge(name, choices)
+        self.ambiguous = ambiguous | (definitions.keys() & merged.keys())
+        self.invalid = invalid | self.ambiguous
         self.merged = merged
         self.definitions = definitions
 
@@ -231,3 +314,37 @@ class Provenance:
                 return answer
         self.cache[key] = ("unknown", ())
         return self.cache[key]
+
+    def form(self, value, block):
+        """地址值的仿射形式 (根值 ID, 索引值 ID 或 None, 比例或 None, 字节偏移)，不能归约时返回 None。
+
+        归约只在本块内进行：沿本块的整宽复制、取址和 imm32 常量加减回溯，定义在其他块、
+        合流值、截断或未知定义都在此停住，值自身作为根。结果按 (值, 块) 缓存并逐个扣费。
+        """
+        self._index()
+        key = (value, block)
+        if key in self.forms:
+            return self.forms[key]
+        result = self._walk_form(value, block) if _symbol(value) else None
+        self.forms[key] = result
+        return result
+
+    def _walk_form(self, value, block):
+        name, index, scale, offset = value, None, None, 0
+        seen = set()
+        while True:
+            state = (name, index, scale, offset)
+            if state in seen:
+                return None
+            seen.add(state)
+            self.charge()
+            cached = self.forms.get((name, block))
+            if cached is not None:
+                return _compose(cached, index, scale, offset)
+            previous = _address_step(self.definitions.get(name), name, index, scale, offset,
+                                     name in self.ambiguous, block)
+            if previous == _ROOT:
+                return state
+            if previous == _FAIL or not _symbol(previous[0]):
+                return None
+            name, index, scale, offset = previous

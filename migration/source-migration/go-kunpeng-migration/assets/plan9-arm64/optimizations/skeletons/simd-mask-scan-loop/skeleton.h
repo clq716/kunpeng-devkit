@@ -8,7 +8,59 @@
 #include <stdint.h>
 #include "simd_scan_ops.h"
 
-/* Find first byte < hi_excl (e.g. control bytes < 0x20 or quote/backslash match). */
+#if defined(__ARM_NEON)
+/* First match of (byte == a || byte == b || byte < limit), or n.
+ * high is 1 iff a byte strictly before that position has its high bit set.
+ * Requires n >= 0 and an exact readable span of n bytes. */
+typedef struct {
+    int64_t index;
+    uint64_t high;
+} kp_scan_prefix_result;
+
+static inline kp_scan_prefix_result kp_mask_scan_first2_or_lt_neon(
+    const uint8_t *p, int64_t n, uint8_t a, uint8_t b, uint8_t limit
+) {
+    if (n < 32) {
+        uint8_t seen = 0;
+        int64_t i = 0;
+        for (; i < n; ++i) {
+            uint8_t c = p[i];
+            if (c == a || c == b || c < limit) break;
+            seen |= c;
+        }
+        return (kp_scan_prefix_result){i, seen >> 7};
+    }
+    uint8x16_t seen = vdupq_n_u8(0);
+    const int64_t last = n - 32;
+    for (int64_t off = 0; ; ) {
+        uint8x16_t x = vld1q_u8(p + off);
+        uint8x16_t y = vld1q_u8(p + off + 16);
+        uint8x16_t mx = vorrq_u8(vcltq_u8(x, vdupq_n_u8(limit)),
+            vorrq_u8(vceqq_u8(x, vdupq_n_u8(a)), vceqq_u8(x, vdupq_n_u8(b))));
+        uint8x16_t my = vorrq_u8(vcltq_u8(y, vdupq_n_u8(limit)),
+            vorrq_u8(vceqq_u8(y, vdupq_n_u8(a)), vceqq_u8(y, vdupq_n_u8(b))));
+        if (vmaxvq_u8(vorrq_u8(mx, my))) {
+            uint64_t hits = kp_nibble_mask_neon(mx);
+            if (!hits) {
+                hits = kp_nibble_mask_neon(my);
+                seen = vorrq_u8(seen, x);
+                x = y;
+                off += 16;
+            }
+            int lane = kp_movemask_first_idx(hits);
+            uint64_t high = kp_nibble_mask_neon(vcgeq_u8(x, vdupq_n_u8(128)));
+            uint64_t before = (UINT64_C(1) << (lane * 4)) - 1;
+            return (kp_scan_prefix_result){off + lane, (vmaxvq_u8(seen) >> 7) | !!(high & before)};
+        }
+        seen = vorrq_u8(seen, vorrq_u8(x, y));
+        if (off == last) return (kp_scan_prefix_result){n, vmaxvq_u8(seen) >> 7};
+        /* Overlap only a previously checked, match-free prefix. OR is idempotent. */
+        off = off + 32 < last ? off + 32 : last;
+    }
+}
+#endif
+
+/* Find first byte strictly below hi_excl (e.g. control bytes < 0x20). */
 static inline int64_t kp_mask_scan_first_lt(const uint8_t *p, int64_t n, uint8_t hi_excl) {
     if (n <= 0) return -1;
 #if defined(__ARM_FEATURE_SVE)

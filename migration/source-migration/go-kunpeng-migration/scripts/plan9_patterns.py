@@ -112,6 +112,8 @@ class _Matcher:
 
     def add_operations(self, operations):
         self.ops = []
+        # 定义和合流随操作逐个登记，来源索引不必为地址归约再扫描一遍。
+        self.provenance = Provenance(self.ops, self.charge, collect=True)
         for pos, op in enumerate(operations):
             self.charge()
             if not isinstance(op, dict) or not all(isinstance(op.get(k), str) and op[k] for k in ("id", "kind", "block")):
@@ -134,7 +136,7 @@ class _Matcher:
                 for event in op["events"] if "events" in op else memory_events(op):
                     self.rows["memory-access"].append(_Row((pos,), dict(event, event=ident)))
             self.ops.append(op)
-        self.provenance = Provenance(self.ops, self.charge)
+            self.provenance.collect(op)
 
     def add_inputs(self, schemas, facts):
         """独立验收仅接收已声明的前置事实，无法绕过类型、证据和预算检查。"""
@@ -173,12 +175,13 @@ class _Matcher:
 
     def graph(self):
         if self.relations is None:
-            self.relations = Relations(self.ops, self.function, self.charge)
+            self.relations = Relations(self.ops, self.function, self.charge, self.provenance)
         return self.relations
 
     def key(self, value, typ):
+        # 等址索引与 memory_relation 共用同一归约结果；建索引和查找都经过这里。
         if typ == "interval":
-            return self.graph().ranges[self.positions[value]]
+            return self.graph().range(self.positions[value])
         return value
 
     def index(self, step):

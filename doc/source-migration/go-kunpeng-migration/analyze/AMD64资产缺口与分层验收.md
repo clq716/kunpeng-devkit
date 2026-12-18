@@ -45,7 +45,9 @@ python3 -B "$T/analysis_asset_report.py" --run-dir "$RUN_DIR" --audit > "$OUT/re
 
 分类和建议优先级由 `assets/plan9-analysis/maintenance/gaps.json` 维护。P0 先查正确性和分析中断，P1 补共用资产，P2 补局部变体，P3 记录低频需求。每条建议需复核。未配置的 gap 和待绑定原因另列 `unclassified`。未命中不自动判为 G1、G4 或 G7。
 
-读写结构已证、计算公式未建模的操作带 `unmodelled-instruction-formula:<助记符>`，属于 L1 的值级缺口，只沿该指令的输出传播。它目前没有在 `gaps.json` 配置，审计把它列在 `unclassified`。
+读写结构已证、计算公式未建模的操作带 `unmodelled-instruction-formula:<助记符>`，属于 L1 的值级缺口，只沿该指令的输出传播。它在 `gaps.json` 归入 L1/G6/P1：保持保守，不为这些指令补造公式。
+
+宿主帧的槽位证据只对 ABI0 入口适用；寄存器 ABI 的入口不借用 ABI0 布局，按 `missing-or-incomplete-go-frame` 保留缺口。槽位缺口单列两类：写回越过声明槽末端（含宽度未知的参数槽写）按写回指令记 `abi-slot-overflow`（L0/G5/P1）；正常出口没有写全结果槽按出口记 `incomplete-exit-result`（L0/G5/P0），`missing` 列出未写全的槽。多次窄写累计覆盖同一槽不产生缺口，覆盖口径由出口位图给出。
 
 `propagation` 依照导出的定义使用边区分唯一来源、多源和未定位，调用处只追到可见边界。谓词样例截断时剩余计数不分配规则。`unobserved_rules` 只说明本批未观察到规则产出。
 

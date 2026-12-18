@@ -1305,35 +1305,58 @@ def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _load_abba_receipt(path: str, mode: str) -> Dict[str, Any]:
+    """登记、自动索引和交付复查共用同一份逐入口结果，拒绝模式不符或键重复。"""
+    doc = load_json_dict(Path(path))
+    entries = doc.get("entries")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"ABBA receipt {path!r} has no entries")
+    if mode not in ("screen", "final") or doc.get("mode") != mode:
+        raise ValueError(f"ABBA receipt {path!r} declares mode {doc.get('mode') or '<missing>'!r}, not {mode!r}")
+    summaries = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("entry"):
+            raise ValueError(f"ABBA receipt {path!r} has an invalid entry")
+        row = _abba_entry_summary(entry)
+        key = (row["package_dir"], row["entry"])
+        if key in summaries:
+            raise ValueError(f"ABBA receipt {path!r} has duplicate entries for {key[0]}/{key[1]}")
+        summaries[key] = {
+            **row, "receipt": str(path), "mode": mode,
+            "rounds": int(entry.get("rounds_run") or doc.get("rounds") or 0),
+            "elapsed_s": float(entry.get("elapsed_s") or 0.0),
+        }
+    total = sum(item["rounds"] for item in summaries.values())
+    return {
+        "receipt": str(path), "mode": mode, "rounds": total, "rounds_total": total,
+        "rounds_per_entry": doc.get("rounds"), "spec_sha256": doc.get("spec_sha256"),
+        "elapsed_s": round(sum(item["elapsed_s"] for item in summaries.values()), 1),
+        "merged": bool(doc.get("merged")), "entries": list(summaries.values()),
+    }
+
+
+def _abba_entry_evidence(summary: Dict[str, Any], pkg: str, name: str) -> Optional[Dict[str, Any]]:
+    return next((e for e in summary["entries"] if e["entry"] == name and e["package_dir"] == pkg), None)
+
+
 def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]]:
-    """解析可重复的 `--abba-receipt <mode>=<results.json>` 参数为按模式索引的摘要字典。"""
+    """解析可重复的 `--abba-receipt <mode>=<results.json>` 参数为按模式索引的摘要字典。
+
+    同一 mode 绑定两份回执属于矛盾回执，直接报错而非静默取末项。
+    """
     out: Dict[str, Dict[str, Any]] = {}
     for raw in values or []:
         mode, _, path = str(raw).partition("=")
         if not path:
             raise ValueError(f"--abba-receipt expects '<mode>=<results.json>', got {raw!r}")
-        doc = json.loads(Path(path.strip()).read_text(encoding="utf-8"))
-        entries = doc.get("entries") or []
-        if not entries:
-            raise ValueError(f"--abba-receipt {path!r} has no entries")
-        rounds_total = 0
-        elapsed_total = 0.0
-        summaries: List[Dict[str, Any]] = []
-        for e in entries:
-            rounds_total += int(e.get("rounds_run") or 0)
-            elapsed_total += float(e.get("elapsed_s") or 0.0)
-            summaries.append(_abba_entry_summary(e))
-        out[mode.strip()] = {
-            "receipt": path.strip(),
-            "rounds": rounds_total,
-            "rounds_total": rounds_total,
-            "rounds_per_entry": doc.get("rounds"),
-            "elapsed_s": round(elapsed_total, 1),
-            "mode": doc.get("mode") or mode.strip(),
-            "spec_sha256": doc.get("spec_sha256"),
-            "merged": bool(doc.get("merged")),
-            "entries": summaries,
-        }
+        mode = mode.strip()
+        path = path.strip()
+        if mode in out:
+            raise ValueError(
+                f"duplicate --abba-receipt mode {mode!r}: {out[mode]['receipt']!r} and {path!r} conflict; "
+                "bind one receipt per mode"
+            )
+        out[mode] = _load_abba_receipt(str(Path(path).resolve()), mode)
     return out
 
 
@@ -1590,13 +1613,13 @@ def cmd_entry(args: argparse.Namespace) -> int:
     abba_for_target: Dict[str, Dict[str, Any]] = {}
     want_pkg = _norm_pkg(args.pkg)
     for mode, summary in abba.items():
-        matched = [e for e in summary["entries"] if e["entry"] == args.symbol and e["package_dir"] == want_pkg]
-        if not matched:
+        evidence = _abba_entry_evidence(summary, want_pkg, args.symbol)
+        if evidence is None:
             available = ", ".join(f"{e['package_dir']}/{e['entry']}" for e in summary["entries"])
             raise ValueError(
                 f"--abba-receipt {mode}={summary['receipt']} has no entry {want_pkg}/{args.symbol} (has: {available})"
             )
-        abba_for_target[mode] = {k: v for k, v in summary.items() if k != "entries"} | matched[0]
+        abba_for_target[mode] = evidence
 
     entries: List[Dict[str, Any]] = doc["entries"]
     for i, e in enumerate(entries):
@@ -2357,27 +2380,59 @@ def _check_repo_receipt(work_dir: Path, targets: List[Dict[str, Any]], failures:
     return False
 
 
-def _index_final_abba(work_dir: Path) -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
-    """自动索引 build/verify/abba/final/results.json，便于门禁在未传 --abba-receipt 时核验。"""
-    final_abba_path = work_dir / "build" / "verify" / "abba" / "final" / "results.json"
-    final_abba_doc = load_json_dict(final_abba_path)
-    abba_by_pkg_entry: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    abba_by_pkg: Dict[str, List[Dict[str, Any]]] = {}
-    if final_abba_doc:
-        mode_str = str(final_abba_doc.get("mode") or "final")
-        for e in final_abba_doc.get("entries") or []:
-            if not isinstance(e, dict) or not e.get("entry"):
-                continue
-            item = {
-                "receipt": str(final_abba_path),
-                "mode": mode_str,
-                "rounds": int(e.get("rounds_run") or final_abba_doc.get("rounds") or 0),
-                "elapsed_s": float(e.get("elapsed_s") or 0.0),
-            } | _abba_entry_summary(e)
-            pdir = item["package_dir"]
-            abba_by_pkg_entry[(pdir, item["entry"])] = item
-            abba_by_pkg.setdefault(pdir, []).append(item)
-    return abba_by_pkg_entry, abba_by_pkg
+def _index_final_abba(work_dir: Path) -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], List[str]]:
+    """读取自动放置的 final 回执，与显式指定的回执执行相同的校验。"""
+    path = work_dir / "build/verify/abba/final/results.json"
+    if not path.exists():
+        return {}, []
+    try:
+        summary = _load_abba_receipt(str(path), "final")
+    except (OSError, ValueError, TypeError) as exc:
+        return {}, [str(exc)]
+    return {(e["package_dir"], e["entry"]): e for e in summary["entries"]}, []
+
+
+def _delivered_abba_names(t: Dict[str, Any]) -> List[str]:
+    """目标须逐项实测的交付入口名：symbol_map 的已完成交付入口优先，旧式登记回退源符号与目标 ID。
+
+    多源合并为一个交付入口时只需一份实测；改名后的入口以登记名为准。
+    """
+    mapping = t.get("symbol_map") or {}
+    names = sorted({str(k) for k, v in mapping.items() if str(v.get("status") or "") == "done" and k})
+    if names:
+        return names
+    names = [str(s).lstrip("·") for s in (t.get("symbols") or []) if s]
+    if names:
+        return names
+    tid = str(t.get("id") or "")
+    return [tid] if tid else []
+
+
+def _bound_final_abba(
+    t: Dict[str, Any], work_dir: Path, failures: List[str]
+) -> Optional[Dict[str, Any]]:
+    """显式登记也必须重读原始结果，不沿用状态中的历史成功结论。"""
+    bound = (t.get("abba") or {}).get("final")
+    if not bound:
+        return None
+    tid = t.get("id", "<unknown>")
+    if bound.get("mode") != "final":
+        failures.append(f"Target {tid} bound final ABBA evidence declares mode {bound.get('mode')!r}")
+        return None
+    path = work_dir / str(bound.get("receipt") or "")
+    if not path.is_file():
+        failures.append(f"Target {tid} bound final ABBA receipt missing: {path}")
+        return None
+    try:
+        summary = _load_abba_receipt(str(path), "final")
+    except (OSError, ValueError, TypeError) as exc:
+        failures.append(f"Target {tid} invalid final ABBA receipt: {exc}")
+        return None
+    pkg, name = bound.get("package_dir"), bound.get("entry")
+    evidence = _abba_entry_evidence(summary, pkg, name)
+    if not evidence:
+        failures.append(f"Target {tid} bound final ABBA receipt {path} no longer contains {pkg}/{name}")
+    return evidence
 
 
 def _check_targets_abba_and_freshness(
@@ -2390,7 +2445,8 @@ def _check_targets_abba_and_freshness(
 ) -> None:
     """逐项核验强制迁移目标的汇编产物、双标签、溯源、源码新鲜度、ABBA 与路线锁。"""
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
-    abba_by_pkg_entry, abba_by_pkg = _index_final_abba(work_dir)
+    abba_by_pkg_entry, abba_problems = _index_final_abba(work_dir)
+    failures.extend(abba_problems)
     skill_builtin = _is_skill_builtin_locked(doc)
 
     for t in targets:
@@ -2425,16 +2481,41 @@ def _check_targets_abba_and_freshness(
         _check_target_provenance(t, doc, failures, warnings)
         _check_target_freshness(t, proj, failures, warnings)
         if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
-            t_eval = t
-            if not ((t.get("abba") or {}).get("final")):
-                pkg_norm = _norm_pkg(t.get("package"))
-                sym_cands = [str(s) for s in (t.get("symbols") or []) if s] + [str(tid)]
-                matched_auto = next((abba_by_pkg_entry[(pkg_norm, sc)] for sc in sym_cands if (pkg_norm, sc) in abba_by_pkg_entry), None)
-                if matched_auto is None and len(abba_by_pkg.get(pkg_norm, [])) == 1:
-                    matched_auto = abba_by_pkg[pkg_norm][0]
-                if matched_auto is not None:
-                    t_eval = {**t, "abba": {**(t.get("abba") or {}), "final": matched_auto}}
-            _check_target_abba(t_eval, failures, warnings)
+            pkg_norm = _norm_pkg(t.get("package"))
+            bound = _bound_final_abba(t, work_dir, failures)
+            names = _delivered_abba_names(t)
+            missing: List[str] = []
+            for name in names:
+                if bound and str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm:
+                    evidence = bound
+                else:
+                    evidence = abba_by_pkg_entry.get((pkg_norm, name))
+                if evidence is None:
+                    missing.append(name)
+                    continue
+                # 逐入口结果各自判定并保留：多入口目标的失败消息必须指明是哪个交付入口。
+                label = tid if len(names) == 1 else f"{tid} entry {name}"
+                t_eval = {**t, "id": label, "abba": {**(t.get("abba") or {}), "final": evidence}}
+                _check_target_abba(t_eval, failures, warnings)
+            if missing:
+                listing = ", ".join(missing)
+                if t.get("has_benchmarks") is False:
+                    warnings.append(
+                        f"Target {tid} has no benchmarks; ABBA performance evidence was not produced (missing: {listing})"
+                    )
+                else:
+                    failures.append(
+                        f"Target {tid} has no final ABBA evidence for delivered entry(es) {listing} "
+                        "(run plan9_verify_entries.py run --mode final, then state_manager.py entry --abba-receipt final=<results.json>)"
+                    )
+            if bound and not any(
+                str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm
+                for name in names
+            ):
+                warnings.append(
+                    f"Target {tid} bound final ABBA evidence is for {bound.get('package_dir')}/{bound.get('entry')}, "
+                    "which is not a delivered entry of this target; check the registered entry name"
+                )
 
         route_str = str(t.get("route") or "")
         exempt_str = str(t.get("exempt_reason") or "")
@@ -2722,6 +2803,9 @@ def _avo_targets(doc: Dict[str, Any]) -> List[str]:
 
 def _abba_cell(t: Dict[str, Any]) -> str:
     """将目标的 final ABBA 证据格式化为目标清单表格中的单行单元格文本。"""
+    override = str(t.get("abba_cell_text") or "")
+    if override:
+        return override
     evidence = (t.get("abba") or {}).get("final")
     if not evidence:
         return "未实测"
@@ -2732,6 +2816,42 @@ def _abba_cell(t: Dict[str, Any]) -> str:
     reason = str(evidence.get("selection_reason") or "-")
     ratio = evidence.get("geomean_ratio")
     return f"{reason} {ratio}" if isinstance(ratio, (int, float)) else reason
+
+
+def _resolve_target_abba_view(
+    t: Dict[str, Any],
+    abba_index: Dict[Tuple[str, str], Dict[str, Any]],
+    work_dir: Path,
+) -> Dict[str, Any]:
+    """报告视角的目标 ABBA 视图：与门禁同源补齐自动索引证据并保留逐入口结果。
+
+    已迁移的非 hw-probe 目标按交付入口逐项解析；单入口目标把证据补进 `abba.final`，
+    多入口目标生成逐入口单元格文本与 `abba_per_entry` 列表，使报告与门禁结论一致。
+    """
+    if t.get("kernel_kind") == "hw-probe" or t.get("status") != "migrated":
+        return t
+    pkg_norm = _norm_pkg(t.get("package"))
+    bound = _bound_final_abba(t, work_dir, [])
+    names = _delivered_abba_names(t)
+    if not names:
+        return t
+    per: List[Tuple[str, Optional[Dict[str, Any]]]] = []
+    for name in names:
+        if bound and str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm:
+            per.append((name, bound))
+        else:
+            per.append((name, abba_index.get((pkg_norm, name))))
+    if not any(ev is not None for _, ev in per):
+        return {**t, "abba": {k: v for k, v in (t.get("abba") or {}).items() if k != "final"}}
+    if len(per) == 1:
+        name, ev = per[0]
+        if ev is None:
+            return t
+        return {**t, "abba": {**(t.get("abba") or {}), "final": ev}}
+    cell = "; ".join(
+        f"{name}:{_abba_cell({'abba': {'final': ev}}) if ev else '未实测'}" for name, ev in per
+    )
+    return {**t, "abba_cell_text": cell, "abba_per_entry": per}
 
 
 def _collect_summary_facts(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Dict[str, Any]:
@@ -2761,6 +2881,9 @@ def _collect_summary_facts(doc: Dict[str, Any], work_dir: Path, proj: Optional[P
     caps = host.get("capabilities") or {}
     vl_b = caps.get("sve_vl_bytes")
     vl_desc = f"{vl_b}B ({int(vl_b) * 8}-bit, {caps.get('sve_vl_source') or 'unknown'})" if vl_b else ("不支持 SVE" if not caps.get("sve") else "未知")
+    # 报告与门禁读同一份自动索引并按交付入口逐项解析，避免“门禁已过、报告仍称缺证据”。
+    abba_index, _ = _index_final_abba(work_dir)
+    resolved_targets = [_resolve_target_abba_view(t, abba_index, work_dir) for t in targets]
     return {
         "changed": changed,
         "inputs": inputs,
@@ -2770,7 +2893,7 @@ def _collect_summary_facts(doc: Dict[str, Any], work_dir: Path, proj: Optional[P
         "repo_steps": repo_receipt.get("steps") or [],
         "gate": gate,
         "delivery": delivery,
-        "targets": targets,
+        "targets": resolved_targets,
         "switch_items": switch_items,
         "host_arch": host_arch,
         "build_sys": build_sys,
@@ -2924,14 +3047,17 @@ def _render_pending_and_decisions(doc: Dict[str, Any], facts: Dict[str, Any]) ->
     for t in facts["targets"]:
         if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
             continue
-        evidence = (t.get("abba") or {}).get("final")
         tid = t.get("id", "")
-        if not evidence or not evidence.get("perf_compared"):
-            pending.append(f"目标 {tid} 缺少 final ABBA 性能证据")
-        elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
-            pending.append(f"目标 {tid} 的 ABBA 入选的是纯 Go 基线（候选落选）")
-        elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
-            pending.append(f"目标 {tid} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
+        per = t.get("abba_per_entry")
+        rows = per if per is not None else [(None, (t.get("abba") or {}).get("final"))]
+        for name, evidence in rows:
+            label = f"{tid}（入口 {name}）" if name else tid
+            if not evidence or not evidence.get("perf_compared"):
+                pending.append(f"目标 {label} 缺少 final ABBA 性能证据")
+            elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+                pending.append(f"目标 {label} 的 ABBA 入选的是纯 Go 基线（候选落选）")
+            elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
+                pending.append(f"目标 {label} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
     pending.extend(f"ABBA 待验证：{item}" for item in facts["abba_pending"])
     pending.extend(f"ABBA 功能失败：{item}" for item in facts["abba_failed"])
     pending.extend(f"依赖 {name} 的 ARM 兼容性未知待验证" for name in facts["unknown_mods"])

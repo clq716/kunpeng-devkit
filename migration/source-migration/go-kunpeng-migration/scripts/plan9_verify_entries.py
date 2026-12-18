@@ -220,15 +220,30 @@ def _pkg_source_digest(package_dir):
     return h.hexdigest()
 
 
-def compile_test_binary(go, variant, flags, out_bin, log_path, extra_env=None, gocache=None, compiled_cache=None):
-    """编译单个变体的 `go test -c` 测试二进制并按 `(包目录, flags)` 缓存复用。"""
-    key = (str(Path(variant["package"]).resolve()), tuple(flags))
+def _functional_cache_key(variant, pkg_digest, flags, tname):
+    """按结构编码，避免 flags、路径或测试名含分隔符时串用缓存。"""
+    return json.dumps([variant["id"], str(Path(variant["package"]).resolve()), pkg_digest, flags, tname])
+
+
+def compile_test_binary(go, variant, flags, bin_dir, log_path, extra_env=None, gocache=None, compiled_cache=None, src_digest=None):
+    """编译单个变体的 `go test -c` 测试二进制，并按完整身份（包路径、源码、flags）缓存复用。
+
+    输出文件名由本函数按完整身份派生，功能测试与基准测量共用：同 ID 同 flags 的
+    不同树或不同源码内容得到不同文件，缓存命中方不会拿到他人二进制。
+    """
+    pkg = str(Path(variant["package"]).resolve())
+    if src_digest is None:
+        src_digest = _pkg_source_digest(variant["package"])
+    key = (pkg, src_digest, tuple(flags))
     if compiled_cache is not None and key in compiled_cache:
         cached = compiled_cache[key]
         if Path(cached).is_file():
             return cached
-    out_bin = Path(out_bin)
+    tag = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
+    out_bin = Path(bin_dir) / f"{_slug(variant['id'])}_{tag}.test"
     out_bin.parent.mkdir(parents=True, exist_ok=True)
+    # 先清除同路径旧产物：构建失败时不遗留可复用二进制。
+    out_bin.unlink(missing_ok=True)
     argv = [go, "test", *flags, "-c", "-o", str(out_bin), "."]
     env = _build_env(extra_env=extra_env, gocache=gocache)
     result = subprocess.run(argv, cwd=variant["package"], env=env, capture_output=True, text=True)
@@ -280,7 +295,7 @@ def _run_single_functional_test(variant, flags, bin_path, tname, idx, directory,
     )
     item["status"] = "passed"
     if test_cache is not None:
-        ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
+        ck = _functional_cache_key(variant, pkg_digest, flags, tname)
         test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
 
 
@@ -292,7 +307,7 @@ def _run_flag_functional_group(
     flags = list(ftuple)
     uncached = []
     for name in flag_names:
-        ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{name}"
+        ck = _functional_cache_key(variant, pkg_digest, flags, name)
         if test_cache is not None and isinstance(test_cache.get(ck), dict) and test_cache[ck].get("status") == "passed":
             records.append({
                 "test": name,
@@ -310,10 +325,8 @@ def _run_flag_functional_group(
     compile_log = directory / f"{variant['id']}-compile-{test_idx}.log"
     bin_base = Path(bin_dir) if bin_dir else directory
     bin_path = compile_test_binary(
-        go, variant, flags,
-        bin_base / f"{_slug(variant['id'])}_{abs(hash(ftuple)) & 0xffffffff}.test",
-        compile_log,
-        extra_env=extra_env, gocache=gocache, compiled_cache=compiled_cache,
+        go, variant, flags, bin_base, compile_log,
+        extra_env=extra_env, gocache=gocache, compiled_cache=compiled_cache, src_digest=pkg_digest,
     )
     top_level = [n for n in uncached if "/" not in n]
     subtests = [n for n in uncached if "/" in n]
@@ -340,7 +353,7 @@ def _run_flag_functional_group(
                             "status": "passed",
                         })
                         if test_cache is not None:
-                            ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
+                            ck = _functional_cache_key(variant, pkg_digest, flags, tname)
                             test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
             except ValueError:
                 pass
@@ -378,7 +391,7 @@ def functional(
         if task not in tasks:
             tasks.append(task)
 
-    pkg_digest = _pkg_source_digest(variant["package"]) if test_cache is not None else ""
+    pkg_digest = _pkg_source_digest(variant["package"])
     by_flags = defaultdict(list)
     for name, flags in tasks:
         by_flags[tuple(flags)].append(name)
@@ -856,10 +869,8 @@ def verify(
     bin_base = Path(bin_dir) if bin_dir else directory
     test_bins = {}
     for v in active:
-        ft = tuple(v["flags"])
         test_bins[v["id"]] = compile_test_binary(
-            go, v, v["flags"],
-            bin_base / f"{_slug(v['id'])}_{abs(hash(ft)) & 0xffffffff}.test",
+            go, v, v["flags"], bin_base,
             directory / f"{v['id']}-bench-compile.log",
             extra_env=extra_env, gocache=gocache, compiled_cache=compiled_cache,
         )

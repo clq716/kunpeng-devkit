@@ -91,6 +91,7 @@ PY
 | 结果槽只写了一部分，或写入从槽中间越过末端 | `function.json` 的 `observable.exits[].missing` 列出未写全的槽，`partial_writes` 给出对应的写回指令与槽内区间，`oversized` 列出越界的写回 |
 | 仅识别到 L1、L2 或 L3 | `residuals.json` 仍包含这些操作。检查 `matches.json` 的不适用条件、证据站点和参数，避免用候选数量代替覆盖率 |
 | 汇编使用参数宏或重复宏 | `cpg.json` 的函数带 `macro_templates`、`macro_calls`，展开出的指令带 `macro_id`。按[宏来源字段](AMD64宏来源字段.md)核对归属，无宏的函数没有这些字段 |
+| 读经 `LEAQ 8(AX), BX` 后访问 `(BX)`，写用 `8(AX)`；或索引经 `INCQ` 步进、比例不变 | 两者按本块归约后的同一地址或相邻区间比较：`relations.json` 的 `memory_relation` 为 proven，中间只写相邻字节时 `memory_stable` 为 proven。归约只在本块内进行，合流值与跨块定义各自作为独立符号，跨块的同轮同址保持未决；跨轮的稳定性仍是否证或未决，见[关系规范](AMD64语义关系与资产.md) |
 
 ## 4. 复测与定位
 已有阶段 4 的 CPG 时，运行 `python3 -B "$A" --cpg "$CPG" --work-dir "$WORK_DIR" --tag replay`。加 `--project-root "$PROJECT_ROOT"` 后先核对构建配置与本次 `--go-version`、`--tags`、`--amd64-level`、`--cgo`、`--baseline-tag` 一致，再核对项目头文件、入口汇编、主构建与基线构建读取过的 Go 源码摘要，以及含生效汇编的包目录当前的 Go 文件集。任一不符即报错并要求重新提取。

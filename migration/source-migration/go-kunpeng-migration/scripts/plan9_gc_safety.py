@@ -22,10 +22,13 @@ def simple_address(address, *, allow_immediate=False):
 
 
 def parameter_slots(host):
-    """按 `(参数名, FP 偏移)` 分组索引 Go 宿主函数的 GC 指针槽位元数据。"""
+    """按 `FP 偏移` 分组索引 Go 宿主函数的 GC 指针槽位元数据。
+
+    槽位由 ABI0 帧布局决定，与汇编操作数里的参数名无关，与宿主帧 `frame.params` 同按偏移定位。
+    """
     slots = defaultdict(list)
     for slot in host.get("gc_pointer_slots", []):
-        slots[slot["param"], slot["param_fp_offset"]].append(slot)
+        slots[slot["param_fp_offset"]].append(slot)
     return slots
 
 
@@ -34,9 +37,8 @@ def argument_load(ins, register, move, slots):
     if ins["op"] != move or len(ins["operands"]) != 2:
         return
     source, destination = ins["operands"]
-    pseudo = source.get("symbol", {})
-    if destination.get("register") == register and simple_address(source) and pseudo.get("pseudo") == "FP":
-        key = pseudo.get("name"), offset(source)
+    if destination.get("register") == register and simple_address(source) and source.get("symbol", {}).get("pseudo") == "FP":
+        key = offset(source)
         if key in slots:
             return key
 
@@ -56,7 +58,8 @@ def origins(ins, register, arch, code, flow, slots, seeds, seen):
             for key in seeds.get(register, ()):
                 yield key, 0, "possible"
             continue
-        if key := argument_load(parent, register, MOVE[arch], slots):
+        key = argument_load(parent, register, MOVE[arch], slots)
+        if key is not None:
             yield key, 0, "typed"
             continue
         args = parent["operands"]
@@ -96,6 +99,9 @@ def annotate_gc_pointer_writes(graph, flow=None):
         arch = function["goarch"]
         if arch not in MOVE or function["id"] not in hosts:
             continue
+        if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
+            # 槽位元数据按 ABI0 的 FP 布局给出；寄存器 ABI 的入口不套用，避免把 FP 相对访问错归到参数槽。
+            continue
         code = {
             ins["id"]: ins
             for block in function["blocks"]
@@ -107,7 +113,8 @@ def annotate_gc_pointer_writes(graph, flow=None):
             for ins in code.values():
                 args = ins["operands"]
                 dest = args[-1].get("register") if args else None
-                if dest and (key := argument_load(ins, dest, MOVE[arch], slots)):
+                key = argument_load(ins, dest, MOVE[arch], slots) if dest else None
+                if key is not None:
                     seeds[dest].add(key)
             for store in code.values():
                 for effect in store["memory"]:

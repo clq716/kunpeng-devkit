@@ -418,6 +418,7 @@ VECTOR_OPERATIONS = _ARCH["vector_operations"]
 if not set(VECTOR_OPERATIONS.values()) <= OPERATIONS:
     raise ValueError("向量操作映射引用了未声明的操作")
 VECTOR_WIDTHS = {name: _ARCH["vector_widths"][kind] for name, kind in _VECTORS.items()}
+VECTOR_SEGMENTS = tuple(sorted(set(VECTOR_WIDTHS.values())))
 ZEROING = frozenset(_TABLE["zeroing"])
 REGISTER_WRITEMASKS = frozenset(_TABLE["register_writemasks"])
 if REGISTER_WRITEMASKS - _OPERATIONS.keys():

@@ -175,11 +175,16 @@ def _verify_package_files(project, package):
 
 
 def _verify_package_digests(project, package):
-    """核对包记录里带摘要的 Go 文件内容未变，覆盖主构建、基线构建与两种构建都不生效的文件。"""
-    name, _, _ = _package_directory(project, package)
+    """核对包记录里带摘要的 Go 文件内容未变；返回是否每个登记的文件都带摘要可供核对。
+
+    提取时读取失败的文件没有摘要，重放无法核实其内容，返回 False 让调用方保持未核实状态。
+    """
+    name, _, recorded = _package_directory(project, package)
     digests = _recorded_digests(package)
+    complete = bool(recorded) and all(isinstance(entry, dict) and entry.get("sha256") for entry in recorded.values())
     if digest_inputs({("go", key): project / key for key in digests}) != digests:
         raise ValueError(f"Go source of package {name} changed; extract the CPG again")
+    return complete
 
 
 def verify_replay_build(cpg, requested):
@@ -191,11 +196,13 @@ def verify_replay_build(cpg, requested):
 
 
 def verify_replay_sources(project, cpg):
-    """带源码重放前核对源码输入，全部通过才允许读取源码片段；返回是否核对了包文件集。
+    """带源码重放前核对源码输入，全部通过才允许读取源码片段；返回是否核对了全部包文件与摘要。
 
     依次核对含生效汇编的包目录当前的 Go 文件名集合、项目头文件、入口汇编、主构建与基线构建读取过的 Go 源码摘要，
-    最后核对包内其余带摘要的文件。新增同名实现会改变哪些文件生效，只比对已记录的摘要发现不了，所以文件集本身也要一致。
-    旧图没有包文件集记录时无法完成这项核对，配置了基线标签就必须重新提取。
+    最后核对包内其余带摘要的文件。新增同名实现会改变哪些文件生效，只比对已记录的摘要发现不了，所以文件集本身也要一致；
+    排除构建、禁用 cgo 或解析失败的文件同样改变候选与互补实现，提取时读取成功的都带摘要并在重放时逐个核对。
+    旧图没有包文件集记录时无法完成这项核对，配置了基线标签就必须重新提取；包内有文件缺摘要时返回 False，
+    调用方保持未核实状态，不得当作已核对。
     """
     # 先核对候选文件集的名字：新增或删除的文件在这里报出；内容摘要随后再比，报错文案与旧版一致。
     packages = cpg.get("go_host_packages")
@@ -217,9 +224,10 @@ def verify_replay_sources(project, cpg):
             raise ValueError(f"{field} changed; a recorded source cannot be read ({error}); extract the CPG again") from error
         if changed:
             raise ValueError(f"{field} changed; extract the CPG again")
+    verified = packages is not None
     for package in packages or []:
-        _verify_package_digests(project, package)
-    return packages is not None
+        verified = _verify_package_digests(project, package) and verified
+    return verified
 
 
 def validate_result(graph, selected, checksums, expected=None):

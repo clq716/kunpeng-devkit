@@ -31,6 +31,10 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（严禁叠加 `-race`）；
 5. 用满足 `go.mod` 最低版本的旧版 `compat_go`（来自 `preflight.json`，也可用 `--compat-go` 指定或 `--no-compat-go` 关闭）执行 `env -u GOROOT` 兼容构建，并写出 `$WORK_DIR/reports/repo_gate_receipt.json`。
 
+若要区分新增和原有的 `go vet` 诊断，在首次回归加 `--compare-baseline-vet`，见[基线对比](references/vet-baseline.md)。原有失败仍阻止交付。
+
+测试会自行构建并加载 Go 插件时，按[插件构建](references/build-error-quickfix.md#插件构建)判断是否需要在全仓命令追加 `--race-subbuilds`。
+
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
 1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径，再按 [kunpeng-confirmed-write.md](../dependency-analysis/references/kunpeng-confirmed-write.md) 的 `state_manager.py switch` 流程切换，不要直接改 `go.mod`。

@@ -1289,8 +1289,13 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 	var slots []gcPointerSlot
 	for i, param := range params {
 		ptr, ok := param.Type().Underlying().(*types.Pointer)
-		if !ok || param.Name() == "" || param.Name() == "_" || offsets[i] < 0 {
+		if !ok || offsets[i] < 0 {
 			continue
+		}
+		// 无名指针参数与宿主帧一致按 argN 命名，避免漏发槽位；匹配仍按 FP 偏移进行。
+		name := param.Name()
+		if name == "" || name == "_" {
+			name = fmt.Sprintf("arg%d", i+1)
 		}
 		// 仅展开值嵌入结构体，不解引用嵌套指针或展开定长数组。
 		var visit func(types.Type, token.Pos, string, int64)
@@ -1301,7 +1306,7 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 			record := func(suffix string, offset int64) {
 				position := set.Position(pos)
 				slots = append(slots, gcPointerSlot{
-					Param: param.Name(), ParamFPOffset: offsets[i], Offset: offset, Size: word,
+					Param: name, ParamFPOffset: offsets[i], Offset: offset, Size: word,
 					Field: strings.TrimPrefix(field+suffix, "."), File: position.Filename, Line: position.Line,
 				})
 			}
@@ -1499,6 +1504,8 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			continue
 		}
 		sum := fmt.Sprintf("%x", sha256.Sum256(data))
+		// 字节已读入：无论随后 cgo 检查或解析结果如何都登记摘要，重放时才能发现这些文件的变化。
+		source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 		var mode parser.Mode
 		if role == roleExcluded {
 			mode |= parser.ParseComments
@@ -1519,7 +1526,6 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		}
 		pkg := tree.Name.Name
 		if role == roleExcluded {
-			source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 			if source.otherBuild[pkg] == nil {
 				source.otherBuild[pkg] = map[string][]otherBuildFunc{}
 			}
@@ -1546,7 +1552,6 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		}
 		// 主构建与基线构建实际读取的文件都进入摘要，重放时才能发现基线源码的变化。
 		h.Files[name] = sum
-		source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 		if isBaseline {
 			if source.baseline[pkg] == nil {
 				source.baseline[pkg], source.baselineAssigns[pkg] = map[string][]baselineFunc{}, map[string][]goAssign{}

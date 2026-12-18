@@ -15,7 +15,8 @@
 
 #if defined(__ARM_NEON)
 /* Extract a 4-bit-per-lane bitmask from a 16-byte compare result (replacement for x86 PMOVMSKB).
- * Lane k is non-zero when mask[k] has MSB set; first set byte index = __builtin_ctzll(m) >> 2.
+ * Requires 0x00/0xff bytes. SHRN packs the high nibble of even lanes and low nibble of odd lanes.
+ * Normalize raw data or classification bits before packing. Only call first_idx/next with m != 0.
  */
 static inline uint64_t kp_movemask_neon(uint8x16_t mask) {
     uint8x8_t nibbles = vshrn_n_u16(vreinterpretq_u16_u8(mask), 4);

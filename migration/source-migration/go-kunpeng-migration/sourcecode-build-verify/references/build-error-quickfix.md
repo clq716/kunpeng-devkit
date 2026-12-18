@@ -2,10 +2,15 @@
 
 > 从 `$WORK_DIR/logs/build_<N>.log` 提取关键字匹配下表（第 1 级）；未命中则按类别查第 2 级案例索引：[通用适配](migration-cases/generic-kunpeng-migration-index.md)、[版本兼容](migration-cases/version-compatibility-index.md)、[项目构建与环境](migration-cases/project-specific-index.md)。
 
+## 插件构建
+
+插件报 `different version of package`，用 `go version -m` 核对。仅当测试子构建缺少竞争检测时给 `repo` 加 `--race-subbuilds`，只在该步传递 `-race`，不改变回退测试。
+
 ## Go 汇编错误
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
+| `asmdecl: unknown variable … offset … is …(FP)` | 栈槽标签可能与声明不一致 | 核对[栈槽与宏](fp-slot-names.md)。不得只按名字替换 |
 | `asm: unknown instruction` | 使用了 x86 专属指令 | 按 [plan9-operator-workflow.md](../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 生成 ARM64 候选；缺 SVE 助记符时发经核验的 `WORD` |
 | `asm: bad assembly` | 汇编语法与 arm64 不兼容 | 替换为 arm64 指令或重写对应 `_arm64.s` |
 | `asm: instruction doesn't use operand` | 操作数数量或顺序有误 | 对照 ARM64 手册修正操作数 |

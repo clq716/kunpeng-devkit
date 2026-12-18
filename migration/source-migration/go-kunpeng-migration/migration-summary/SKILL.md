@@ -42,10 +42,10 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch --source "$SOURCE_R
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 6 --event end
-python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
+python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" --allow-late-render
 ```
 
-`phase --phase 6 --event end` 会校验 `migration_summary_report.md` 与 `migration.patch` 已存在，缺一即报错；闭合后再 `render` 一次，把阶段 6 实际耗时写进报告。
+`phase --phase 6 --event end` 会校验 `migration_summary_report.md` 与 `migration.patch` 已存在，缺一即报错；闭合后用 `render --allow-late-render` 写入实际耗时，刷新时间记入 `delivery.late_render`。
 
 ## 4. 报告结构（脚本渲染，禁止手写）
 

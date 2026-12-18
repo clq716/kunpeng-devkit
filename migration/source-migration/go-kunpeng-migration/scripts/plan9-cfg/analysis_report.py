@@ -13,13 +13,15 @@ import lift
 import run
 import static_ir
 import plan9_patterns
-from asset_registry import _covered_operations, default_assets_dir
+from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_assets_dir
 from cpg import live_sets
-from plan9_isa import VECTOR_LAYOUTS, VECTOR_UNITS, VECTOR_WIDTHS
-from plan9_regions import has_write_origin
+from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
+from plan9_regions import applicable_frame, has_write_origin
 
 
 ROOT = default_assets_dir().parent / "plan9-analysis"
+# 调用、返回、转移和没有操作数的隐式读取没有逐位使用范围，按整个物理寄存器观察。
+WHOLE_REGISTER = len(SEGMENT_BITS)
 
 
 def write_json(path, data):
@@ -75,76 +77,201 @@ def _boundary(items, ids, written, uses):
     return carried, sorted(outputs)
 
 
-def _cross_call_vectors(fn, by_id):
-    """追踪调用两侧可能观察的高位。窄写即使覆盖了低位的到达定义，也可能保留旧高位。"""
-    returned = VECTOR_UNITS.intersection(fn.get("caller_live_out", ()))
+def _segment_bits(index):
+    """位段下标对应的左闭右开位区间。"""
+    return (SEGMENT_BITS[index - 1] if index else 0), SEGMENT_BITS[index]
+
+
+def _read_segments(name):
+    """寄存器名实际读取的位段数：XMM 只有低段，YMM 两段，ZMM 三段。"""
+    return sum(VECTOR_WIDTHS.get(name, 0) > _segment_bits(i)[0] for i in range(len(SEGMENT_BITS)))
+
+
+def _vector_reads(op, returned, transfers):
+    """返回操作数与隐式读取可能读到的位段 {单元: 位段数}，以及在调用、返回、转移处观察的单元。
+
+    只按操作数角色、真实位宽和隐式读写计算。传统 SSE 写入目的寄存器时对旧值的依赖是保留，
+    不是读取，不计入。没有对应操作数的隐式读取没有逐位使用范围，按整个物理寄存器读取。
+    """
+    reads = {}
+    for operand, role in zip(op["operands"], op["roles"]):
+        for key in ("register", "index"):
+            name = operand.get(key)
+            if name and (key == "index" and role != "ignore" or key == "register"
+                         and role in ("read", "read-write", "target", "unknown")) and unit(name) in VECTOR_UNITS:
+                reads[unit(name)] = max(reads.get(unit(name), 0), _read_segments(name))
+    for name in set(VECTOR_UNITS.intersection(op["reads"])) - set(reads) - set(op["writes"]):
+        reads[name] = WHOLE_REGISTER
+    boundary = set(transfers.get(op["id"], ()))
+    if op["kind"] == "call":
+        boundary |= VECTOR_UNITS.intersection(op["reads"])
+    elif op["kind"] == "return":
+        boundary |= returned
+    return reads, boundary
+
+
+def _vector_write(op):
+    """op 写入的每个向量单元的三个位段状态。written 的整段都是本操作的数据结果，preserve 保留旧值，
+    zero 由 VEX/EVEX 编码或不足 128 位的写入清零，unknown 无法精确表示（掩码合并、部分写、结构或编码不明）。
+    """
+    units = VECTOR_UNITS.intersection(op["writes"])
+    if not units:
+        return {}
+    lane = op.get("lane_effect") or {}
+    if op["gaps"] or (lane.get("mask") or {}).get("inactive") == "merge":
+        return dict.fromkeys(units, ("unknown",) * len(SEGMENT_BITS))
+    # Plan 9 的 V 前缀助记符只有 VEX/EVEX 编码；通道效果里的编码字段是同一结论的另一种证据。
+    encoded = op["opcode"].startswith("V") or bool(
+        lane.get("encoding") or lane.get("zero_upper") or lane.get("above_xmm") == "zero")
+    above = "zero" if encoded else "preserve"
+    if op["write_width"] >= SEGMENT_BITS[0]:
+        # 128 的整数倍写入覆盖整段，只有没写到的位段才谈清零或保留。
+        full = sum(upper <= op["write_width"] for upper in SEGMENT_BITS)
+        return dict.fromkeys(units, ("written",) * full + (above,) * (len(SEGMENT_BITS) - full))
+    if lane.get("xmm_upper") == "preserve":
+        low = "preserve"
+    elif lane.get("xmm_upper") in ("zero", "copy") or lane.get("zero_upper"):
+        low = "zero"
+    else:
+        low = "preserve" if not encoded else "unknown"
+    return dict.fromkeys(units, (low, above, above))
+
+
+def _vector_liveness(fn, by_id):
+    """按（物理寄存器, 位段）计算每个写向量的操作之后仍被观察的位段及其读者。每个函数只算一次。
+
+    先按块求先读和确定覆盖，再用 cpg.live_sets 沿全部后继求并集迭代到稳定，最后块内逆序回溯：
+    先取写后的活跃集合，再移除确定覆盖的位段，最后加入本操作的读取。保留与未知的位段不被移除。
+    调用、返回和转移观察整个寄存器；观察的是本操作写入之后的状态，所以本操作保留的高位也算被观察。
+    不涉及向量单元、调用、返回和转移的操作不影响位段活性，其所在块只作为透传节点。
+    """
+    returned = frozenset(VECTOR_UNITS.intersection(fn.get("caller_live_out", ())))
     transfers = fn.get("transfer_live_in", {})
-    if not returned and not transfers and not any(op["kind"] == "call" for op in by_id.values()):
-        return set()
-    blocks, succ = defaultdict(list), defaultdict(set)
-    uses, defs = defaultdict(set), defaultdict(set)
+    order, touched, writes = list(dict.fromkeys(op["block"] for op in by_id.values())), {}, {}
     for op in by_id.values():
-        block = op["block"]
-        reads = returned if op["kind"] == "return" else set()
-        if op["kind"] == "call":
-            reads = VECTOR_UNITS.intersection(op["reads"])
-        if op["id"] in transfers:
-            reads = reads.union(transfers[op["id"]])
-        writes = VECTOR_UNITS.intersection(op["writes"])
-        # 动态布局表只接受 VEX/EVEX 指令。其他窄写缺少上部覆盖证据时继续追溯。
-        full = (writes and not op["gaps"] and op["opcode"] in VECTOR_LAYOUTS
-                and op["write_width"] >= 128 and not op.get("lane_effect", {}).get("mask"))
-        uses[block].update(reads - defs[block])
-        if full:
-            defs[block].update(writes)
-        blocks[block].append((op["id"], reads, writes, full))
+        if (op["kind"] in ("call", "return") or op["id"] in transfers
+                or VECTOR_UNITS.intersection(op["reads"]) or VECTOR_UNITS.intersection(op["writes"])):
+            touched[op["id"]] = op
+            if effect := _vector_write(op):
+                writes[op["id"]] = effect
+    if not writes:
+        return {"writes": {}, "after": {}, "reads": {}, "widths": {}}
+    reachable = set(order)
+    blocks, succ = defaultdict(list), defaultdict(set)
+    uses, defs, reads, widths, produced, boundaries = defaultdict(set), defaultdict(set), {}, {}, {}, {}
+    for op in touched.values():
+        oid, block = op["id"], op["block"]
+        blocks[block].append(op)
+        reads[oid], boundaries[oid] = _vector_reads(op, returned, transfers)
+        widths[oid] = {**reads[oid], **dict.fromkeys(boundaries[oid], WHOLE_REGISTER)}
+        produced[oid] = {(unit, i) for unit, status in writes.get(oid, {}).items()
+                         for i, state in enumerate(status) if state in ("written", "zero")}
+        own = boundaries[oid] & writes.get(oid, {}).keys()
+        exposed = {(unit, i) for unit, count in widths[oid].items() if unit not in own for i in range(count)}
+        # 被观察的本操作写入单元：写入之后仍保留的位段来自更早的定义。
+        exposed |= {(unit, i) for unit in own for i in range(WHOLE_REGISTER)} - produced[oid]
+        uses[block].update(exposed - defs[block])
+        defs[block].update(produced[oid])
     for edge in fn.get("edges", ()):
-        if edge.get("to") in blocks:
+        if edge.get("to") in reachable:
             succ[edge["from"]].add(edge["to"])
-    _, outgoing = live_sets(list(blocks), succ, uses, defs)
-    protected = set()
-    for block, items in blocks.items():
-        live = outgoing[block]
-        for oid, reads, writes, full in reversed(items):
-            if writes & live or oid in transfers and writes & reads:
-                protected.add(oid)
-            if full:
-                live.difference_update(writes)
-            live.update(reads)
-    return protected
+    live_in, _ = live_sets(order, succ, uses, defs)
+    after, readers = {}, {block: {} for block in order}
+    changed = True
+    while changed:
+        changed = False
+        for block in reversed(order):
+            live = {}
+            for target in succ[block]:
+                for segment, who in readers[target].items():
+                    live[segment] = live.get(segment, frozenset()) | who
+            for op in reversed(blocks[block]):
+                oid = op["id"]
+                for unit in boundaries[oid]:
+                    for i in range(WHOLE_REGISTER):
+                        live[unit, i] = frozenset((oid,))
+                if oid in writes:
+                    after[oid] = {
+                        (name, i): {reader: SEGMENT_BITS[widths[reader][name] - 1] for reader in who}
+                        for (name, i), who in live.items() if name in writes[oid]}
+                for segment in produced[oid]:
+                    live.pop(segment, None)
+                for unit, count in reads[oid].items():
+                    for i in range(count):
+                        live[unit, i] = frozenset((oid,))
+            before = {segment: who for segment, who in live.items() if segment in live_in[block]}
+            if before != readers[block]:
+                readers[block] = before
+                changed = True
+    return {"writes": writes, "after": after, "reads": reads, "widths": widths}
 
 
-def _binding_facts(fn, facts, specs, by_id, uses):
-    """只保留有原语契约的计算。摘要复算也需核对输入、结果和切片之外仍活跃的值。"""
+def _external_uses(value, ids, uses, widths):
+    """切片之外使用某个值的消费者及其读取的位宽；调用方观察记为 @caller，标量值没有位宽。"""
+    unit = value.rpartition(":")[2]
+    consumers = {}
+    for consumer in sorted(uses.get(value, set()) - ids):
+        count = widths.get(consumer, {}).get(unit)
+        consumers[consumer] = SEGMENT_BITS[count - 1] if count else None
+    return consumers
+
+
+def _vector_proof(items, liveness):
+    """站点内每个写向量单元的操作：确定写入的位宽、三个位段的状态、读宽和仍被观察的位段及读者。"""
+    proof = []
+    for op in items:
+        for unit, status in sorted(liveness["writes"].get(op["id"], {}).items()):
+            live = liveness["after"].get(op["id"], {})
+            proof.append({
+                "operation": op["id"], "unit": unit, "write_bits": op["write_width"], "segments": list(status),
+                "reads": {u: SEGMENT_BITS[count - 1] for u, count in sorted(liveness["reads"][op["id"]].items())},
+                "unobserved": [i for i, state in enumerate(status) if state != "written" and (unit, i) not in live],
+                "observed": [{"segment": i, "bits": list(_segment_bits(i)), "consumers": live[unit, i]}
+                             for i, state in enumerate(status) if state != "written" and (unit, i) in live],
+            })
+    return proof
+
+
+def _binding_facts(fn, facts, specs, by_id, uses, liveness=None):
+    """只保留有原语契约的计算。摘要复算也需核对输入、结果和切片之外仍活跃的值。
+
+    向量写入不再按全函数最大宽度拦截。位段活性每个函数只算一次，站点带位段证明，
+    由注册表按同一契约核对后决定放行还是挂起。
+    """
     kinds = {spec["pattern"] for spec in specs.values()}
-    widest = max((VECTOR_WIDTHS.get(a.get("register"), 0)
-                  for op in by_id.values() for a in op["operands"]), default=0)
-    protected = _cross_call_vectors(fn, by_id) if widest else set()
     evidence = {}
     for fact in facts:
         if fact["kind"] not in kinds or fact["certainty"] != "observed":
             continue
         ids = fact["operations"]
-        # SSE 保留高位，VEX 会清零。混用时须另证高位活性，暂只报告行为。
-        if protected.intersection(ids) or any(
-                ("lhs" in by_id[i] or "lane_bits" in by_id[i]) and by_id[i]["write_width"] < widest for i in ids):
-            continue
         items = [by_id[i] for i in ids]
         # 修改机器栈指针的副作用不能作为普通整数结果交给局部原语。
         if any("SP" in op["writes"] or op.get("traps") or op.get("result_requires_nonzero") for op in items):
             continue
         written = {v for op in items for v in op["writes"].values()}
-        _, outputs = _boundary(items, set(ids), written, uses)
+        carried, outputs = _boundary(items, set(ids), written, uses)
         accesses = [op for op in items if op.get("accesses")]
         if any(op.get("memory") != "read" or not op.get("loaded") for op in accesses):
             continue
+        if liveness is None:
+            liveness = _vector_liveness(fn, by_id)
         inputs = {choices[0] for op in items for choices in op["reads"].values() if len(choices) == 1}
         inputs.update(value for op in items for value in op.get("merged", ()))
-        evidence[fact["id"]] = {
+        entry = {
             "kind": fact["kind"], "operations": ids, "bindings": fact["bindings"],
             "inputs": sorted(inputs - written), "writes": sorted(written), "live_out": outputs,
             "loads": {op["loaded"]: op["accesses"][0]["width_bits"] for op in accesses},
         }
+        # 切片之外仍活跃的值列出消费者和跨界原因；回边携带的值即使下一轮仍由同一操作使用也列出。
+        if outputs:
+            entry["outputs"] = {
+                value: {"consumers": _external_uses(value, set(ids), uses, liveness["widths"]),
+                        "carried": value in carried}
+                for value in outputs}
+        proof = _vector_proof(items, liveness)
+        if proof:
+            entry["vector"] = proof
+        evidence[fact["id"]] = entry
     return evidence
 
 
@@ -235,8 +362,17 @@ def _gaps(fn, host, row, ops):
                 for op in ops if op.get("result_requires_nonzero"))
     gaps.extend({"operation": op["id"], "reason": "dynamic-string-access-range"} for op in ops if op.get("repeat"))
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
-    if not (host.get("frame") or {}).get("complete"):
+    if not (applicable_frame(fn, host.get("frame")) or {}).get("complete"):
         gaps.append({"reason": "missing-or-incomplete-go-frame"})
+    # 槽位证据来自 plan9_regions 的原有分析：跨槽越界按写回指令单列，出口缺失按出口列出未写全的槽。
+    # 多次窄写累计覆盖同一槽不在此列，覆盖口径由 _exit_returns 的位图给出。
+    for item in row["sinks"].get("slot_overflows") or ():
+        gaps.append({"operation": item["instruction"], "reason": "abi-slot-overflow", "slot": item["slot"],
+                     "group": item["group"], "width_bits": item["width_bits"], "slot_bits": item["slot_bits"]})
+    for exit_ in (row.get("observable") or {}).get("exits") or ():
+        if exit_["missing"]:
+            gaps.append({"operation": exit_["instruction"], "reason": "incomplete-exit-result",
+                         "missing": exit_["missing"]})
     for store in row["sinks"]["state_writes"]:
         if not has_write_origin(store):
             gaps.append({"operation": store["instruction"], "reason": "unknown-write-origin"})
@@ -244,6 +380,32 @@ def _gaps(fn, host, row, ops):
             # 已定位全局写，但参数写回契约不能证明整核替换也会更新这个符号。
             gaps.append({"operation": store["instruction"], "reason": "global-write-requires-contract"})
     return gaps
+
+
+def binding_mismatches(graph, rows, registry):
+    """按当前规则从 AST 重建依赖，标出缺失或与摘要不符的绑定输入。"""
+    from cpg import graph_for_analysis
+    from plan9_flow import ValueFlow
+
+    current = graph_for_analysis(graph)
+    pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")}
+    if current is not None:
+        report, flow = Report(None, current), ValueFlow(current)
+        for fn in current["functions"]:
+            if fn.get("goarch") != "amd64" or fn.get("build_active") is False:
+                continue
+            fid = fn["id"]
+            if fid not in rows:
+                yield fid, "missing function"
+                continue
+            pending.discard(fid)
+            fresh = {}
+            report.match_sites(fn, fresh, flow, registry)
+            for key, empty in (("pattern_sites", []), ("binding_facts", {})):
+                if rows[fid].get(key, empty) != fresh[key]:
+                    yield fid, key
+    for fid in sorted(pending):
+        yield fid, "missing or incomplete graph"
 
 
 class Report:
@@ -258,17 +420,31 @@ class Report:
         self.entries = []
         self.digest = assets_digest()
 
-    def analyze(self, fn, host, row, flow, registry):
+    def match_sites(self, fn, row, flow, registry):
+        """从指令图生成站点和跨边界证据，导出与计划复算共用。"""
         if self.specs is None:
             self.specs = plan9_patterns.analysis_bindings(self.program, registry)
             self.declared_sites = _declared_sites(registry)
         ops, edges = static_ir.lower(fn, flow, self.edges[fn["id"]])
         trace = {}
         facts, diagnostics = plan9_patterns.match(self.program, ops, function=fn, trace=trace)
-        gaps = _gaps(fn, host, row, ops)
-        gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         row["pattern_kinds"] = sorted({f["kind"] for f in facts})
         row["pattern_sites"] = [_pattern_site(f) for f in facts if f["kind"] in self.declared_sites]
+        by_id = {op["id"]: op for op in ops}
+        uses = defaultdict(set)
+        for op in ops:
+            for value in op.get("used_by_caller", ()):
+                uses[value].add(OBSERVED_BY_CALLER)
+            for choices in op["reads"].values():
+                for value in choices:
+                    uses[value].add(op["id"])
+        row["binding_facts"] = _binding_facts(fn, facts, self.specs, by_id, uses)
+        return ops, edges, facts, diagnostics, trace, by_id, uses
+
+    def analyze(self, fn, host, row, flow, registry):
+        ops, edges, facts, diagnostics, trace, by_id, uses = self.match_sites(fn, row, flow, registry)
+        gaps = _gaps(fn, host, row, ops)
+        gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         uncertain = {op["id"] for op in ops if op["gaps"]}
         by_anchor = defaultdict(list)
         for fact in facts:
@@ -286,15 +462,6 @@ class Report:
             if site["anchor"] in uncertain or any(op_id in uncertain for op_id in evidence):
                 site["certainty"] = "unknown"
         row["observable"]["analysis_gap_count"] = len(gaps)
-        by_id = {op["id"]: op for op in ops}
-        uses = defaultdict(set)
-        for op in ops:
-            for value in op.get("used_by_caller", ()):
-                uses[value].add("@caller")
-            for choices in op["reads"].values():
-                for value in choices:
-                    uses[value].add(op["id"])
-        row["binding_facts"] = _binding_facts(fn, facts, self.specs, by_id, uses)
         return ops, edges, facts, gaps, trace, by_id, uses
 
     def write(self, fn, host, row, registry, detail, sinks):
@@ -331,7 +498,7 @@ class Report:
                                         "gc_pointer_writes", "sinks", "observable", "call_status")}
         if fn.get("source_file"):
             function["source_file"] = summary["source_file"] = fn["source_file"]
-        function.update(frame=host.get("frame"), symbol_info=fn.get("symbol"), text_frame=fn.get("frame"),
+        function.update(frame=applicable_frame(fn, host.get("frame")), symbol_info=fn.get("symbol"), text_frame=fn.get("frame"),
                         data_reads=sinks.get("data_reads", []), stack_writes=sinks.get("stack_writes", []),
                         text_flags=fn.get("text_flags", []),
                         entry=fn["entry"], cfg=fn["edges"], reachable_blocks=fn["reachable_blocks"])

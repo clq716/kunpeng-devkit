@@ -45,6 +45,7 @@ from asset_registry import (  # noqa: E402
     parse_go_signature,
     primitive_applicability,
 )
+import plan9_regions  # noqa: E402
 
 SCHEMA_VERSION = 2
 SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written")
@@ -164,10 +165,7 @@ def _sites_of(row: Dict[str, Any], operation: str) -> List[Dict[str, Any]]:
 
 def _resolve_slice(row: Dict[str, Any], region_id: str, site_id: Optional[str]) -> Optional[Dict[str, Any]]:
     """把 `slice-<站点 ID>` 或 `slice-<操作>` 解析到一个站点；一个操作有多个站点时必须给 site_id。"""
-    wanted = region_id[len("slice-"):]
-    candidates = [site for site in _sites(row) if wanted in (site.get("site_id"), site["operation"])
-                  and (not site_id or site.get("site_id") == site_id)]
-    return candidates[0] if len(candidates) == 1 else None
+    return plan9_regions.select_site(_sites(row), region_id[len("slice-"):], site_id)
 
 
 def _primitive(registry: Dict[str, Any], asset: str) -> Tuple[str, Optional[Dict[str, Any]], Path, Optional[Path]]:
@@ -595,6 +593,15 @@ class _Validator:
                 row["candidates"].extend(item for item in verified["candidates"] if item["kind"] == "primitive")
         for entry in self.plan["entries"]:
             self.check_entry(entry, rows, functions, inactive)
+
+        # 仅用摘要重算原语会漏掉被删掉的间接消费者。在放行前从原始指令图独立核对。
+        cfg_dir = str(_SCRIPT_DIR / "plan9-cfg")
+        if cfg_dir not in sys.path:
+            sys.path.insert(0, cfg_dir)
+        from analysis_report import binding_mismatches
+        for fid, missing in binding_mismatches(cpg, rows, self.registry):
+            self.fail("-", "-", fid, "binding evidence consistent with the current CPG",
+                      f"{missing}; regenerate briefs from the current extraction")
 
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}

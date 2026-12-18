@@ -2,12 +2,16 @@
 
 沿前驱反向检查是否有绕过起点的路径。循环使用 CPG 已标出的自然循环与回边，
 不会从块编号推断执行顺序。值 ID 不同只表示地址关系未知，不能证明内存独立。
+
+访存地址先在本块内归约为 根值 + 索引×比例 + 字节偏移（见 plan9_provenance.Provenance.form），
+关系判断和等址索引共用这一结果。区间按模 2^64 比较，地址回绕不改变结论。
 """
 
 from bisect import bisect_right
 from collections import defaultdict
 
 from plan9_calls import memory_barrier
+from plan9_provenance import Provenance, _MASK, _compose, _symbol
 
 
 def _verdict(condition):
@@ -61,40 +65,41 @@ def memory_events(op):
 
 
 def _interval(op):
-    """只接收无缺口、非符号寻址的连续访存。"""
+    """只接收无缺口、非符号寻址的连续访存。返回原始的基址、变址、比例、位移和实际访问字节数。"""
     width = _access_width(op)
     if width is None or op.get("gaps") or op["kind"] in ("opaque", "call"):
         return None
     base, index = op.get("base"), op.get("index")
     offset, scale = op.get("offset"), op.get("scale")
-    if not isinstance(base, str) or base in ("", "unknown"):
+    if not _symbol(base):
         return None
-    if index is not None and (not isinstance(index, str) or index in ("", "unknown")
-                              or type(scale) is not int or scale not in (1, 2, 4, 8)):
+    if index is not None and (not _symbol(index) or type(scale) is not int or scale not in (1, 2, 4, 8)):
         return None
     if type(offset) is not int:
         return None
     for arg in op.get("operands", ()):
         if arg.get("kind") == "memory" and (arg.get("symbol") or (arg.get("index") and not index)):
             return None
-    return (base, index, scale if index else None), offset, offset + width // 8
+    return base, index, scale if index else None, offset, width // 8
 
 
 class Relations:
     """整数下标均指向同一份操作序列。charge 的异常直接交给调用者处理。"""
 
-    def __init__(self, ops, function, charge):
+    def __init__(self, ops, function, charge, provenance=None):
         self.ops, self.charge = ops, charge
         self.last = {}
         self.writes = defaultdict(list)
-        self.ranges = []
+        self.raw = []
         for pos, op in enumerate(ops):
             charge()
             block = op["block"]
             self.last[block] = pos
             if _possible_write(op):
                 self.writes[block].append(pos)
-            self.ranges.append(_interval(op))
+            self.raw.append(_interval(op))
+        self.reduced = [False] * len(self.raw)
+        self.origin = provenance
 
         self.entry = (function or {}).get("entry")
         self.pred = defaultdict(list)
@@ -107,6 +112,40 @@ class Relations:
         self.structured = False
         if self.complete:
             self._graph(function)
+
+    def provenance(self):
+        if self.origin is None:
+            self.origin = Provenance(self.ops, self.charge)
+        return self.origin
+
+    def range(self, pos):
+        """访存 pos 的半开字节区间 ((根, 索引, 比例), 起, 止)，相对 根 + 索引×比例，按模 2^64。
+
+        基址与变址在本块内分别归约，变址的常量位移乘以访问比例；长度取实际访问位宽。
+        两次访问的根、索引和比例相同才可以比较。访问形态未知（掩码、多地址、符号寻址等）时为 None。
+        """
+        if self.reduced[pos] is False:
+            self.reduced[pos] = None if self.raw[pos] is None else self._reduce(pos)
+        return self.reduced[pos]
+
+    def _reduce(self, pos):
+        # 归约只在本块内进行；新增的工作是 form 走过的每个定义，由 form 逐个扣费。
+        base, index, scale, offset, size = self.raw[pos]
+        block = self.ops[pos]["block"]
+        form = self.provenance().form(base, block)
+        if form is not None:
+            if index is None:
+                reduced = _compose(form, None, None, offset)
+            else:
+                # 变址的常量位移乘以访问比例；变址值自身带变址分量时两个分量不能合并。
+                inner = self.provenance().form(index, block)
+                reduced = _compose(form, inner[0], scale, offset + inner[3] * scale) if inner and inner[1] is None else None
+            if reduced is not None:
+                return reduced[:3], reduced[3], reduced[3] + size
+        # 不能归约的访问以原始寻址字段作符号，未改写的地址保留原有可证的关系。
+        # 终点不取模：跨回绕点的区间由 memory_relation 旋转后比较，equal 与 disjoint 不得同时成立。
+        start = offset % _MASK
+        return (base, index, scale), start, start + size
 
     def _graph(self, function):
         for edge in function.get("edges", ()):
@@ -287,19 +326,26 @@ class Relations:
                     yield self.ops[self.last[src]]["id"]
 
     def memory_relation(self, a, b, expect):
-        """比较符号地址的半开字节区间。contains 表示 a 完整包含 b，包含相等情形。"""
+        """比较同一符号地址上的半开字节区间。contains 表示 a 完整包含 b，包含相等情形。
+
+        终点允许越过 2^64，两个区间先旋转到同一原点再比较：跨回绕点的区间与相邻、
+        包含和相交按同一套半开区间规则判定，equal 与 disjoint 不得同时成立。
+        根、索引或比例不同只得到 unknown，不能证明相离。
+        """
         self.charge()
         if expect not in ("equal", "contains", "overlap", "disjoint"):
             raise ValueError(f"unknown memory relation {expect!r}")
-        left, right = self.ranges[a], self.ranges[b]
+        left, right = self.range(a), self.range(b)
         if not left or not right or left[0] != right[0]:
             return "unknown"
         (_, lo, hi), (_, start, stop) = left, right
+        width, size, delta = hi - lo, stop - start, (start - lo) % _MASK
         if expect == "equal":
-            return _verdict(lo == start and hi == stop)
+            return _verdict(delta == 0 and width == size)
         if expect == "contains":
-            return _verdict(lo <= start and hi >= stop)
-        overlap = lo < stop and start < hi
+            # 旋转后 a 恒为 [0, width)；回绕的 b 头段落在 a 之外，包含仍只有单条件。
+            return _verdict(delta + size <= width)
+        overlap = delta < width or delta + size > _MASK
         return _verdict(overlap if expect == "overlap" else not overlap)
 
     def memory_stable(self, a, b):
@@ -307,7 +353,7 @@ class Relations:
         ordered = self.precedes(a, b, "iteration")
         if ordered != "proven":
             return ordered
-        if not self.ranges[a]:
+        if not self.range(a):
             return "unknown"
         if self.ops[a].get("memory") == "read-write":
             return "disproven"
