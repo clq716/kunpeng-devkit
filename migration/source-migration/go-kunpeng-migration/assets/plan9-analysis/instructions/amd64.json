@@ -10,6 +10,7 @@
     "div": ["divide-by-zero", "quotient-overflow"],
     "idiv": ["divide-by-zero", "quotient-overflow"]
   },
+  "cpu_queries": ["CPUID", "XGETBV"],
   "vector_layouts": {
     "move": {"VMOVDQU": 8, "VMOVDQU8": 8, "VMOVDQU16": 16, "VMOVDQU32": 32, "VMOVDQU64": 64},
     "aligned-move": {"VMOVDQA": 8, "VMOVDQA32": 32, "VMOVDQA64": 64},

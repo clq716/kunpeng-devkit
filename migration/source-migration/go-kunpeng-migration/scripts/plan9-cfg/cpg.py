@@ -783,6 +783,8 @@ def graph_for_analysis(graph, *, consume=False):
         "diagnostics": graph.get("host_diagnostics", []),
         "inactive_assembly": [fn["id"] for fn in graph["functions"] if fn.get("build_active") is False],
         "package_function_value_uses": graph.get("package_function_value_uses", []),
+        "package_var_init_calls": graph.get("package_var_init_calls", []),
+        "package_name_references": graph.get("package_name_references", []),
     }
     return build_cpg(cfg)
 
@@ -799,6 +801,8 @@ def build_cpg(cfg):
         "go_source_sha256": hosts["source_sha256"],
         "host_diagnostics": hosts["diagnostics"],
         "package_function_value_uses": hosts.get("package_function_value_uses") or [],
+        "package_var_init_calls": hosts.get("package_var_init_calls") or [],
+        "package_name_references": hosts.get("package_name_references") or [],
     }
     inactive = set(hosts.get("inactive_assembly", []))
     prepared = [_prepare_function(f, graph, f["id"] in inactive) for f in graph["functions"]]

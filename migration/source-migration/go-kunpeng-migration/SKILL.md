@@ -175,7 +175,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ... --build-record <生成记录>`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
      差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成并在调用入口前执行 `hitCount`，`pkg` 传入 `--diff-manifest` 后每个 `--expect-symbol` 至少命中一次才通过。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；源文件的每个符号都有已完成入口后才算迁移完成），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；所有源符号须有已完成的交付或下述已核实的查询记录），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+   - 同文件含计算入口与 CPU 查询函数时，按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 逐个用 `entry --route na` 核实查询。证据不足不得豁免，计算入口必须实际交付。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
@@ -203,7 +204,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多包/多批可分目录产出后用 `plan9_verify_entries.py merge` 汇总到 `$WORK_DIR/build/verify/abba/final/results.json`。
-3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`，按源符号登记的入口还要有与当前 `*_arm64.s` 和 C 源一致的生成记录）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
+3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`，按源符号登记的入口还要有与当前 `*_arm64.s` 和 C 源一致的生成记录）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。混合文件的真实交付与已重验查询必须互斥且覆盖全部源符号，只对真实交付逐入口核验 ABBA 实测。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
    通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 5 结束、阶段 6 开始写入 `phases`；`gate` 不生成交付报告。
 
 ### 阶段 6：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）

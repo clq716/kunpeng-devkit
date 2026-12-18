@@ -465,6 +465,8 @@ def _load_passed_receipt(receipt_path: Path) -> Dict[str, Any]:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"--gate-receipt 无法解析：{receipt_path}: {exc}") from exc
+    if not isinstance(receipt, dict):
+        raise ValueError(f"pkg gate receipt must be a JSON object: {receipt_path}")
     if receipt.get("dry_run"):
         raise ValueError(f"pkg gate receipt 是 dry-run 计划，不是实测证据：{receipt_path}")
     if not receipt.get("passed"):
@@ -474,7 +476,7 @@ def _load_passed_receipt(receipt_path: Path) -> Dict[str, Any]:
 
 def _receipt_problem(
     receipt_path: Path, symbol: str, package: str, asm_file: str, record: Dict[str, Any],
-    project_root: Optional[Path] = None,
+    project_root: Optional[Path] = None, *, source_digest: Optional[str] = None,
 ) -> Optional[str]:
     """单包回执要能证明这个入口：可用、同包、有该汇编文件的结果、覆盖入口符号、引用这份构建记录。返回不满足的原因。"""
     try:
@@ -484,12 +486,30 @@ def _receipt_problem(
     owner = str(receipt.get("pkg") or "")
     if _norm_pkg(owner) != _norm_pkg(package):
         return f"gate receipt {receipt_path} belongs to package {owner!r}, not {package!r}"
-    result = _receipt_asm_result(receipt, asm_file, project_root)
-    checked = {str(item) for item in (result or {}).get("checked_symbols") or []}
-    if symbol not in checked:
+    if source_digest is not None:
+        steps = {s.get("name") for s in receipt.get("steps") or [] if isinstance(s, dict) and s.get("passed") is True}
+        if (not owner or receipt.get("mode") != "pkg" or receipt.get("passed") is not True
+                or not {"arm64_build", "nm_abi0"} <= steps):
+            return f"gate receipt {receipt_path} lacks passed pkg build/nm checks"
+        if not source_digest or receipt.get("source_digest") != source_digest:
+            return f"package sources changed since registration or gate receipt has no digest: {receipt_path}"
+        # 单包验证器保存项目相对路径。混合文件不能借用别的目录里的同名文件结果。
+        results = receipt.get("asm_results")
+        result = results.get(asm_file) if isinstance(results, dict) else None
+        if (not isinstance(result, dict) or result.get("abi0_verified") is not True or result.get("dual_tags_ok") is not True
+                or result.get("missing_symbols")):
+            return f"gate receipt {receipt_path} lacks ABI0 or dual tags for {asm_file}"
+        if result.get("c2plan9_generated") and not record:
+            return f"entry {symbol} requires --build-record for c2plan9 assembly"
+    else:
+        result = _receipt_asm_result(receipt, asm_file, project_root)
+    checked = (result or {}).get("checked_symbols")
+    if not isinstance(checked, list) or symbol not in checked:
         return f"gate receipt {receipt_path} has no result for entry {symbol} in {asm_file or '<no asm file>'}"
+    if not record:
+        return None
     wanted = str(record.get("sha256") or "")
-    if not any(str(item.get("sha256")) == wanted for item in receipt.get("build_records") or []):
+    if not any(isinstance(item, dict) and str(item.get("sha256")) == wanted for item in receipt.get("build_records") or []):
         return (
             f"gate receipt {receipt_path} was produced for another build: it does not reference build record "
             f"{record.get('path')} (recorded {wanted[:12]}); rerun go_verify_gate.py pkg with the current build records"
@@ -561,6 +581,9 @@ def _record_symbol_mapping(
         "target_key": {"package": args.pkg, "asm_file": str(args.asm_file), "symbol": args.symbol},
         "updated_at": now_iso(),
     }
+    if args.gate_receipt:
+        item["gate_receipt"] = str(Path(args.gate_receipt).resolve())
+        item["gate_receipt_sha256"] = _sha256_cached(args.gate_receipt)
     if record_info is not None:
         variant = str(next((key.get("variant") for key in record_info.get("source_keys") or [] if key.get("variant")), ""))
         item.update({
@@ -569,8 +592,6 @@ def _record_symbol_mapping(
             "plan_digest": record_info["plan_digest"],
             "materialize_record": record_info.get("materialize_record"),
             "batch_manifest": record_info.get("batch_manifest"),
-            "gate_receipt": str(args.gate_receipt) if args.gate_receipt else previous.get("gate_receipt"),
-            "gate_receipt_sha256": _sha256_cached(args.gate_receipt) if args.gate_receipt else previous.get("gate_receipt_sha256"),
             "source_keys": record_info.get("source_keys") or [],
             "assets_used": record_info.get("assets_used") or [],
         })
@@ -578,25 +599,14 @@ def _record_symbol_mapping(
     mapping[args.symbol] = item
 
 
-def _refresh_target_status(t: Dict[str, Any], project_root: Optional[Path] = None) -> None:
-    """按符号映射刷新文件级状态：只有仍有效的入口映射所覆盖的源符号才计入完成。
-
-    带构建记录的映射要通过记录链核验；同路径被覆盖、少入口或依赖变化的记录不计入。
-    """
-    mapping = t.get("symbol_map") or {}
-    if not mapping or t.get("status") in ("na", "pending"):
+def _refresh_target_status(
+    t: Dict[str, Any], project_root: Optional[Path] = None, *, covered: Optional[set] = None,
+) -> None:
+    """混合包传入同轮核验的交付与处置并集，普通目标沿用记录链校验。"""
+    if t.get("status") in ("na", "pending") or not (t.get("symbol_map") or t.get("source_dispositions")):
         return
-    covered: set = set()
-    for symbol, item in mapping.items():
-        if item.get("status") != "done":
-            continue
-        if item.get("build_record"):
-            _, problems = _generation_record_link(
-                Path(str(item["build_record"])), _mapping_asm_path(item, t, project_root), symbol
-            )
-            if problems:
-                continue
-        covered |= _mapping_sources(item)
+    if covered is None:
+        covered = _verified_delivery_sources(t, project_root, [])
     remaining = [symbol for symbol in t.get("symbols") or [] if str(symbol).lstrip("·") not in covered]
     if remaining:
         t["status"] = "in_progress"
@@ -960,9 +970,10 @@ def _rebuild_required_targets(
             selected_isa = "na"
             exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP" + evidence_suffix
         # 续跑保留仍有效的关联和证据：来源已不在文件里的映射丢掉，其余按记录链重新判定完成状态。
+        required = {str(x).lstrip("·") for x in f.get("text_symbols") or []}
         kept = {
             symbol: item for symbol, item in (prev.get("symbol_map") or {}).items()
-            if _mapping_sources(item) & {str(x).lstrip("·") for x in f.get("text_symbols") or []}
+            if _mapping_sources(item) & required
         }
         if prev.get("symbol_map") and not kept and status != "na":
             # 文件里的符号全换了：旧映射一条都不剩，整个文件回到待处理。
@@ -1003,8 +1014,17 @@ def _rebuild_required_targets(
         for key in ("symbol_map", "pkg_receipt", "pkg_source_digest", "pkg_gate_elapsed_s", "abba", "fix_note"):
             if prev.get(key):
                 targets[-1][key] = prev[key] if key != "symbol_map" else kept
-        if kept:
+        dispositions = {
+            symbol: dict(rec) for symbol, rec in (prev.get("source_dispositions") or {}).items()
+            if symbol in required
+        }
+        if dispositions:
+            targets[-1]["source_dispositions"] = dispositions
+        elif kept:
             _refresh_target_status(targets[-1], _state_project_root(doc))
+    if any(t.get("source_dispositions") for t in targets):
+        work = Path(doc["work_dir"])
+        _review_dispositions({**doc, "required_targets": targets}, work, default_project_root(work))
     return targets
 
 
@@ -1468,6 +1488,15 @@ def _sync_entry_ledger(
     record_info: Optional[Dict[str, Any]] = None
     if sources:
         record_info = _verify_registration(args, sources, targets)
+        claimed = sources | _mapping_sources(record_info or {}) | {args.symbol}
+        for other in targets:
+            if _norm_pkg(other.get("package")) != want_pkg or not other.get("source_dispositions"):
+                continue
+            overlap = claimed.intersection(other["source_dispositions"])
+            if overlap:
+                raise ValueError(f"delivery and source dispositions are mutually exclusive: {sorted(overlap)}")
+            if args.status == "done" and not (args.asm_file and args.gate_receipt):
+                raise ValueError("a mixed package delivery requires --asm-file and --gate-receipt")
         by_source = [
             position for position, target in enumerate(targets)
             if _norm_pkg(target.get("package")) == want_pkg
@@ -1641,21 +1670,161 @@ def _apply_target_updates(
     t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
     if abba_for_target:
         t.setdefault("abba", {}).update(abba_for_target)
-    asm_path: Optional[Path] = None
-    if args.asm_file:
-        asm_path = Path(args.asm_file)
-        if not asm_path.is_absolute() and args.project_root:
-            asm_path = args.project_root / asm_path
-    elif t.get("arm64_file"):
-        asm_path = Path(t["arm64_file"])
-        if not asm_path.is_absolute() and args.project_root:
-            asm_path = args.project_root / asm_path
     _record_symbol_mapping(t, args, record_info, sources or [])
-    _refresh_target_status(t, args.project_root)
+    if not t.get("source_dispositions"):
+        _refresh_target_status(t, args.project_root)
+
+
+def _is_na_route(route: str) -> bool:
+    """route=na 表示该源符号没有 ARM64 交付，属于源端处置而不是入口映射。"""
+    return (route or "").strip().lower() == "na"
+
+
+def _verify_dispositions_evidence(
+    doc: Dict[str, Any], targets: List[Dict[str, Any]], project_root: Path, work_dir: Path,
+    args: Optional[argparse.Namespace],
+) -> Dict[str, Any]:
+    """按包复用一次提取。构建参数取自本次确认与最新预检，不从旧处置复原。"""
+    from go_verify_gate import detect_negative_tags
+    from plan9_source_disposition import verify_dispositions
+
+    preflight = work_dir / "reports" / "preflight.json"
+    plan9 = (load_json_dict(preflight).get("project") or {}).get("plan9_asm") or {}
+    ctx = doc.get("asm_judgment_context") or {}
+    if not ctx.get("classified") or ctx != plan9.get("constraint_context"):
+        raise ValueError("missing or changed preflight constraint_context; rerun preflight and confirm")
+    tags = detect_negative_tags(preflight)
+    go = ctx.get("go_bin")
+    context = {
+        "build_go": go, "go_version": ctx.get("go_version") or "", "tags": ctx.get("tags") or "",
+        "amd64_level": ctx.get("amd64_level") or 1, "cgo": bool(ctx.get("cgo")),
+        "baseline_tag": ctx.get("baseline_tag") or (tags[0] if tags else "noasmtest"),
+    }
+    if args and _is_na_route(args.route):
+        if args.cgo and args.no_cgo:
+            raise ValueError("--cgo and --no-cgo cannot be combined")
+        for key, expected in context.items():
+            value = getattr(args, key, None)
+            if key == "cgo" and not (args.cgo or args.no_cgo):
+                continue
+            if value is not None and value != expected:
+                raise ValueError(f"--{key.replace('_', '-')} contradicts confirmed context ({expected!r})")
+    files = [t["asm_file"] for t in targets if t.get("source_dispositions")]
+    symbols = [s for t in targets for s in t.get("source_dispositions") or {}]
+    if len(symbols) != len(set(symbols)):
+        raise ValueError("duplicate source dispositions in the same package")
+    return verify_dispositions(project_root, work_dir, files, sorted(symbols), project_go=go, **context)
+
+
+def _disposition_target(doc: Dict[str, Any], args: argparse.Namespace, symbol: str) -> Dict[str, Any]:
+    """定位 route=na 登记的目标：本包内列出该源符号的目标必须唯一，多命中时用 --target-id 消歧。"""
+    targets = doc.get("required_targets") or []
+    candidates = [t for t in targets
+                  if _norm_pkg(t.get("package")) == _norm_pkg(args.pkg)
+                  and symbol in {str(s).lstrip("·") for s in t.get("symbols") or []}]
+    if len(candidates) > 1:
+        if args.target_id:
+            candidates = [t for t in candidates if t.get("id") == args.target_id]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"source symbol {symbol!r} matches targets "
+                f"{[t.get('id') for t in candidates]}; pass --target-id to disambiguate"
+            )
+    elif args.target_id and candidates and candidates[0].get("id") != args.target_id:
+        raise ValueError(
+            f"--target-id {args.target_id!r} does not own source symbol {symbol!r} in {args.pkg!r}"
+        )
+    if not candidates:
+        raise ValueError(
+            f"no target in package {args.pkg!r} lists source symbol {symbol!r}; register the disposition "
+            "on the target that owns the amd64 assembly file"
+        )
+    return candidates[0]
+
+
+def _cmd_source_disposition(args: argparse.Namespace) -> int:
+    """route=na 的登记分流：把无 ARM64 交付的源端处置记入 t.source_dispositions。
+
+    处置不进 doc.entries 或 symbol_map，不产生实际交付名或 ARM64 产物路径；证据直接按
+    当前源码验证生成，不接受外部判决文件。计算入口尚未登记交付时记为待验证（pending），
+    不得导致目标提前 migrated；交付登记后会重新确认同包待验证处置。
+    """
+    for option in ("asm_file", "gate_receipt", "abba_receipt", "build_record", "target_status",
+                   "operator_id", "abi0_verified", "dual_tags_ok", "c2plan9_generated", "selected_isa",
+                   "asm2arm_generated", "cutoff_applied", "metrics_json", "exempt_reason"):
+        if option == "operator_id" and getattr(args, option, None) == "none":
+            continue
+        if getattr(args, option, None):
+            raise ValueError(
+                f"--{option.replace('_', '-')} does not apply to a source disposition: route=na has "
+                "no ARM64 delivery, receipts or metrics"
+            )
+    sources = [str(s).strip().lstrip("·") for s in (getattr(args, "source_symbol", None) or [])]
+    symbol = str(args.symbol).strip().lstrip("·")
+    if len(sources) != 1 or sources[0] != symbol:
+        raise ValueError(
+            "a source disposition registers exactly one symbol: pass --source-symbol S together with "
+            "--symbol S (one na registration per query TEXT)"
+        )
+    if args.status != "done":
+        raise ValueError(
+            "source dispositions register with --status done; evidence that cannot be proved fails the "
+            "registration instead of recording a half state"
+        )
+    if not args.project_root:
+        raise ValueError("source dispositions verify current sources: pass --project-root")
+    doc = load_state(args.work_dir)
+    t = _disposition_target(doc, args, symbol)
+    if t.get("kernel_kind") == "hw-probe":
+        raise ValueError(
+            f"target {t.get('id')} is already exempt as hw-probe; the file-level na exemption needs no "
+            "per-symbol disposition"
+        )
+    for other in doc.get("required_targets") or []:
+        if _norm_pkg(other.get("package")) != _norm_pkg(args.pkg):
+            continue
+        for name, mapping in (other.get("symbol_map") or {}).items():
+            if name != symbol and symbol not in _mapping_sources(mapping):
+                continue
+            key = mapping.get("target_key") or {}
+            if not _is_na_route(mapping.get("route") or ""):
+                raise ValueError(f"real delivery coverage and source dispositions are mutually exclusive: {symbol}")
+            if (other is not t or name != symbol or _mapping_sources(mapping) != {symbol}
+                    or key.get("symbol", symbol) != symbol
+                    or _norm_pkg(key.get("package", args.pkg)) != _norm_pkg(args.pkg)
+                    or str(key.get("asm_file") or mapping.get("asm_file") or "") not in ("", "None")
+                    or mapping.get("build_record") or mapping.get("gate_receipt")):
+                raise ValueError(f"ambiguous legacy route na mapping for {symbol}; resolve it before registration")
+    # 旧版会把无产物的查询写成入口。只在同一包、同一符号且无歧义时替换，核验失败不保存。
+    entries = [e for e in doc["entries"] if _norm_pkg(e.get("package")) == _norm_pkg(args.pkg)
+               and e.get("symbol") == symbol]
+    if len(entries) > 1 or any(
+        not _is_na_route(e.get("route") or "") or e.get("build_record") or e.get("build_records")
+        or set(e.get("source_symbols") or [symbol]) != {symbol} for e in entries
+    ):
+        raise ValueError(f"ambiguous legacy entry for {symbol}; resolve it before registration")
+    if entries:
+        doc["entries"].remove(entries[0])
+    (t.get("symbol_map") or {}).pop(symbol, None)
+    dispositions = t.setdefault("source_dispositions", {})
+    dispositions[symbol] = {
+        "route": "na", "registered_at": (dispositions.get(symbol) or {}).get("registered_at") or now_iso(),
+        "note": str(args.note or ""),
+    }
+    _review_dispositions(doc, args.work_dir, args.project_root, args=args, registering=(t["id"], symbol))
+    record = dispositions[symbol]
+    save_state(args.work_dir, doc)
+    print(json.dumps({
+        "target": t["id"], "symbol": symbol, "status": record["status"],
+        "compute_sources": record["evidence"]["symbols"][symbol]["compute_sources"],
+    }, ensure_ascii=False))
+    return 0
 
 
 def cmd_entry(args: argparse.Namespace) -> int:
     """登记单条 Plan 9 入口迁移与性能证据，并同步更新 required_targets 台账。"""
+    if _is_na_route(args.route):
+        return _cmd_source_disposition(args)
     if args.gate_receipt:
         _load_passed_receipt(args.gate_receipt)
     _require_registration_evidence(args)
@@ -1706,15 +1875,18 @@ def cmd_entry(args: argparse.Namespace) -> int:
         })
 
     _sync_entry_ledger(doc, args, metrics, abba_for_target, new_note, replace_note)
+    _review_dispositions(doc, args.work_dir, args.project_root or default_project_root(args.work_dir), args=args)
     save_state(args.work_dir, doc)
     return 0
 
 
-def _check_target_abba(t: Dict[str, Any], failures: List[str], warnings: List[str]) -> None:
+def _check_target_abba(
+    t: Dict[str, Any], failures: List[str], warnings: List[str], *, require_measurements: bool = False,
+) -> None:
     """校验已迁移目标是否携带合规的 final ABBA 实测证据、胜出档位与小输入退化处置。"""
     tid = t.get("id", "<unknown>")
     evidence = (t.get("abba") or {}).get("final")
-    no_bench = t.get("has_benchmarks") is False
+    no_bench = t.get("has_benchmarks") is False and not require_measurements
     if not evidence:
         if no_bench:
             warnings.append(f"Target {tid} has no benchmarks; ABBA performance evidence was not produced")
@@ -1723,6 +1895,10 @@ def _check_target_abba(t: Dict[str, Any], failures: List[str], warnings: List[st
                 f"Target {tid} has no final ABBA evidence "
                 "(run plan9_verify_entries.py run --mode final, then state_manager.py entry --abba-receipt final=<results.json>)"
             )
+        return
+    if require_measurements and (evidence.get("functional") not in (True, "passed")
+                                 or not evidence.get("workloads") or evidence.get("rounds", 0) <= 0):
+        failures.append(f"Target {tid} final ABBA requires passing functional checks and measured workloads")
         return
     if not evidence.get("perf_compared"):
         if no_bench:
@@ -1797,57 +1973,72 @@ def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], 
         )
 
 
-def _check_generation_records(
-    t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]
-) -> None:
-    """核对入口映射的记录链、回执与覆盖。
-
-    每个已登记入口的构建记录、物化记录、C、头文件和回执都要与登记时一致；记录被同路径覆盖后
-    不再覆盖的入口、没有任何有效记录的源符号都逐个报失败。旧式登记（c2plan9 完成但没有来源映射）
-    同样是失败：必须补齐后重新登记，不能只告警。
-    """
-    tid = t.get("id", "<unknown>")
-    mapping = t.get("symbol_map") or {}
+def _verified_delivery_sources(
+    t: Dict[str, Any], proj: Optional[Path], failures: List[str], *,
+    fresh: Optional[Dict[str, Any]] = None, source_digest: Optional[str] = None,
+    registering: Optional[str] = None,
+) -> set:
+    """入口逐一核验。混合包还须绑定生效的 ARM64 TEXT 与本包实测回执。"""
     covered: set = set()
-    for symbol, item in sorted(mapping.items()):
+    pkg = _norm_pkg(t.get("package"))
+    for symbol, item in sorted((t.get("symbol_map") or {}).items()):
+        label = f"Target {t.get('id')} entry {symbol}"
+        if _is_na_route(item.get("route") or ""):
+            if t.get("kernel_kind") != "hw-probe":
+                failures.append(f"{label} has route na; re-register it as a source disposition")
+            continue
         if item.get("status") != "done":
             continue
-        if not item.get("build_record"):
-            # 其他路线只按来源登记，沿用各自的凭据检查。
-            covered |= _mapping_sources(item)
-            continue
-        asm_path = _mapping_asm_path(item, t, proj)
-        info, problems = _generation_record_link(Path(str(item["build_record"])), asm_path, symbol)
-        recorded = str(item.get("build_record_sha256") or "")
-        if info.get("sha256") and recorded and info["sha256"] != recorded:
-            problems.insert(0, (
-                f"generation record {item['build_record']} changed after registration "
-                f"(recorded {recorded[:12]}, actual {info['sha256'][:12]}); re-register with --build-record and --gate-receipt"
-            ))
-        if not problems and item.get("gate_receipt"):
-            receipt = Path(str(item["gate_receipt"]))
-            if not receipt.is_file():
-                problems.append(f"gate receipt missing: {receipt}; rerun go_verify_gate.py pkg and re-register")
-            elif _sha256_cached(receipt) != item.get("gate_receipt_sha256"):
-                # 回执被重跑覆盖：当前回执仍须覆盖这个入口和这份构建记录。
-                key = item.get("target_key") or {}
-                reason = _receipt_problem(receipt, symbol, str(key.get("package") or t.get("package") or ""),
-                                          str(key.get("asm_file") or ""), info, proj)
+        key = item.get("target_key") or {}
+        asm = str(key.get("asm_file") or item.get("asm_file") or "")
+        path = _mapping_asm_path(item, t, proj)
+        record = item.get("build_record")
+        info: Dict[str, Any] = {}
+        problems: List[str] = []
+        if record:
+            info, problems = _generation_record_link(Path(record), path, symbol)
+            recorded = str(item.get("build_record_sha256") or "")
+            if info.get("sha256") and info["sha256"] != recorded:
+                problems.append(f"generation record {record} changed after registration; re-register with --build-record")
+            if not problems and not _mapping_sources(item) <= _mapping_sources(info):
+                problems.append("source symbols do not match the generation record")
+        elif _is_c2plan9_route(item.get("route") or ""):
+            problems.append("missing generation record; re-register with --build-record")
+        if fresh is not None:
+            if (not asm or path is None or not path.is_file() or path.suffix != ".s"
+                    or path.is_symlink() or path.resolve().parent != (proj.resolve() / pkg)
+                    or key.get("symbol") != symbol or _norm_pkg(key.get("package")) != pkg):
+                problems.append("missing or mismatched ARM64 assembly path, package or entry")
+            else:
+                asm = path.resolve().relative_to(proj.resolve()).as_posix()
+                active = ((fresh.get("activity") or {}).get(asm) or {}).get("active") or {}
+                header = inspect_asm_header(path.read_text(encoding="utf-8", errors="ignore"))
+                if active.get("arm64") is not True or symbol not in header["text_symbols"] or not header["dual_tags_ok"]:
+                    problems.append(f"{asm} has no active dual-tagged ARM64 TEXT for {symbol}")
+                if header["c2plan9_generated"] and not record:
+                    problems.append("c2plan9 artifact requires --build-record")
+        if not problems and (record or fresh is not None):
+            receipt = item.get("gate_receipt")
+            if not receipt:
+                problems.append("missing gate receipt; re-register with --gate-receipt")
+            else:
+                reason = _receipt_problem(Path(receipt), symbol, pkg, asm, info, proj, source_digest=source_digest)
                 if reason:
-                    problems.append(f"gate receipt {receipt} changed after registration and {reason}")
+                    problems.append(reason)
+        sources = _mapping_sources(item)
+        if fresh is not None:
+            # 跨文件时只在本文件计入显式来源，生成记录中的来源也须与本文件的登记一致。
+            required = {str(s).lstrip("·") for s in t.get("symbols") or []}
+            sources = {str(s).lstrip("·") for s in item.get("sources") or []}
+            if not sources or not sources <= required or (record and sources != _mapping_sources(info) & required):
+                problems.append("missing or unrelated source symbols")
         if problems:
-            failures.extend(f"Target {tid} entry {symbol}: {problem}" for problem in problems)
-            continue
-        covered |= _mapping_sources(item)
-    if mapping:
-        for symbol in t.get("symbols") or []:
-            if str(symbol).lstrip("·") not in covered:
-                failures.append(f"Target {tid}: no valid generation record covers source symbol {str(symbol).lstrip('·')}")
-    if not mapping and t.get("c2plan9_generated") and t.get("status") == "migrated":
-        failures.append(
-            f"Target {tid} was registered without source symbols and a generation record; re-register each entry with "
-            "--source-symbol, --build-record and --gate-receipt so asset reuse can be audited"
-        )
+            if registering == symbol:
+                raise ValueError(f"{label}: " + "; ".join(problems))
+            failures.extend(f"{label}: {problem}" for problem in problems)
+        else:
+            covered |= sources
+    return covered
 
 
 def _check_target_provenance(
@@ -2449,13 +2640,16 @@ def _index_final_abba(work_dir: Path) -> Tuple[Dict[Tuple[str, str], Dict[str, A
 
 
 def _delivered_abba_names(t: Dict[str, Any]) -> List[str]:
-    """目标须逐项实测的交付入口名：symbol_map 的已完成交付入口优先，旧式登记回退源符号与目标 ID。
+    """目标须逐项实测的交付入口名：完成交付映射优先，旧式登记回退源符号与目标 ID。
 
-    多源合并为一个交付入口时只需一份实测；改名后的入口以登记名为准。
+    多源合并为一个交付入口时只需一份实测；改名后的入口以登记名为准。route=na 的源端处置
+    没有 ARM64 产物，从来不是交付：它们记在 source_dispositions 并由 gate 单独重验，
+    不进入逐交付 ABBA 清单。
     """
     mapping = t.get("symbol_map") or {}
-    names = sorted({str(k) for k, v in mapping.items() if str(v.get("status") or "") == "done" and k})
-    if names:
+    names = sorted(str(k) for k, v in mapping.items()
+                   if v.get("status") == "done" and k and not _is_na_route(v.get("route") or ""))
+    if names or t.get("source_dispositions"):
         return names
     names = [str(s).lstrip("·") for s in (t.get("symbols") or []) if s]
     if names:
@@ -2491,6 +2685,103 @@ def _bound_final_abba(
     return evidence
 
 
+def _review_dispositions(
+    doc: Dict[str, Any], work_dir: Path, proj: Path, *, args: Optional[argparse.Namespace] = None,
+    registering: Optional[Tuple[str, str]] = None, failures: Optional[List[str]] = None,
+) -> set:
+    """登记、重新确认与验收按包重查一次。验收只报告问题，不覆盖已登记的证据。"""
+    targets = doc.get("required_targets") or []
+    packages = {_norm_pkg(t.get("package")) for t in targets if t.get("source_dispositions")}
+    if args:
+        packages.intersection_update({_norm_pkg(args.pkg)})
+    if not packages:
+        return packages
+    from go_verify_gate import package_source_digest
+    from plan9_source_disposition import compare_evidence, evidence_for_symbol
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {pkg: [] for pkg in packages}
+    for t in targets:
+        pkg = _norm_pkg(t.get("package"))
+        if pkg in grouped and t.get("kernel_kind") != "hw-probe":
+            grouped[pkg].append(t)
+    for pkg, group in grouped.items():
+        try:
+            fresh = _verify_dispositions_evidence(doc, group, proj, work_dir, args)
+            digest = package_source_digest(proj, pkg)["digest"]
+        except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            reason = f"source disposition verification failed for {pkg}: {exc}"
+            if registering:
+                raise ValueError(reason) from exc
+            if failures is not None:
+                failures.append(reason)
+                continue
+            for t in group:
+                for rec in (t.get("source_dispositions") or {}).values():
+                    rec.update(status="pending", pending_reason=reason)
+                if t.get("source_dispositions"):
+                    _refresh_target_status(t, covered=set())
+            continue
+
+        problems: List[str] = []
+        entry = args.symbol if args and not registering and args.source_symbol else None
+        delivered = {
+            t["id"]: _verified_delivery_sources(t, proj, problems, fresh=fresh, source_digest=digest, registering=entry)
+            for t in group
+        }
+        package_delivery = set().union(*delivered.values())
+        for t in group:
+            tid = t["id"]
+            dispositions = t.get("source_dispositions") or {}
+            required = {str(s).lstrip("·") for s in t.get("symbols") or []}
+            source = proj / t["asm_file"]
+            actual = set(inspect_asm_header(source.read_text(encoding="utf-8", errors="ignore"))["text_symbols"]) \
+                if source.is_file() else set()
+            if actual != required or not required:
+                problems.append(f"Target {tid} source TEXT symbols differ from confirm; rerun preflight and confirm")
+            covered = set(delivered[tid])
+            for symbol, rec in sorted(dispositions.items()):
+                label = f"Target {tid} source disposition {symbol}"
+                item = (fresh.get("symbols") or {}).get(symbol) or {}
+                compute = set(item.get("compute_sources") or [])
+                issues = []
+                if rec.get("route") != "na" or symbol not in required or (item.get("asm") or {}).get("file") != t["asm_file"]:
+                    issues.append("wrong route, target file or source symbol")
+                if item.get("verdict") != "qualified" or not compute:
+                    issues.extend(item.get("reasons") or ["no qualified query with compute sources"])
+                if symbol in package_delivery:
+                    issues.append("delivery coverage and source dispositions are mutually exclusive")
+                if registering == (tid, symbol):
+                    if issues:
+                        raise ValueError(f"{label} is not a provable pure platform query: " + "; ".join(issues))
+                    rec["evidence"] = evidence_for_symbol(fresh, symbol)
+                else:
+                    issues.extend(compare_evidence(rec.get("evidence") or {}, fresh, symbol=symbol))
+                if not compute <= package_delivery:
+                    issues.append(f"dispatch sources {sorted(compute - package_delivery)} have no registered delivery")
+                if failures is not None:
+                    if rec.get("status") != "done":
+                        issues.append(f"status is {rec.get('status')!r}; re-register the disposition or delivery")
+                else:
+                    rec["status"] = "pending" if issues else "done"
+                    if issues:
+                        rec["pending_reason"] = "; ".join(issues)
+                    else:
+                        rec.pop("pending_reason", None)
+                if issues:
+                    problems.append(f"{label}: " + "; ".join(issues))
+                else:
+                    covered.add(symbol)
+            if failures is not None:
+                if not delivered[tid] or covered != required:
+                    problems.append(f"Target {tid} needs real delivery and complete source coverage; "
+                                    f"uncovered symbols: {sorted(required - covered)}")
+            else:
+                _refresh_target_status(t, covered=covered if actual == required and delivered[tid] else set())
+        if failures is not None:
+            failures.extend(problems)
+    return packages
+
+
 def _check_targets_abba_and_freshness(
     doc: Dict[str, Any],
     work_dir: Path,
@@ -2504,6 +2795,7 @@ def _check_targets_abba_and_freshness(
     abba_by_pkg_entry, abba_problems = _index_final_abba(work_dir)
     failures.extend(abba_problems)
     skill_builtin = _is_skill_builtin_locked(doc)
+    mixed_packages = _review_dispositions(doc, work_dir, proj, failures=failures)
 
     for t in targets:
         tid = t.get("id", "<unknown>")
@@ -2515,7 +2807,17 @@ def _check_targets_abba_and_freshness(
                 f"(got status={t.get('status')!r}; pure-Go fallback / na is forbidden)"
             )
         # 记录链与覆盖对未完成的文件同样核对：剩余源符号要能定位到缺哪条有效记录。
-        _check_generation_records(t, proj, failures, warnings)
+        mixed = _norm_pkg(t.get("package")) in mixed_packages
+        if not mixed:
+            covered = _verified_delivery_sources(t, proj, failures)
+            if t.get("symbol_map"):
+                for symbol in t.get("symbols") or []:
+                    name = str(symbol).lstrip("·")
+                    if name not in covered:
+                        failures.append(f"Target {tid}: no valid generation record covers source symbol {name}")
+            elif t.get("c2plan9_generated") and t.get("status") == "migrated":
+                failures.append(f"Target {tid} was registered without source symbols and a generation record; "
+                                "re-register with --source-symbol, --build-record and --gate-receipt")
         if t.get("status") != "migrated":
             continue
         insp: Optional[Dict[str, bool]] = None
@@ -2535,8 +2837,9 @@ def _check_targets_abba_and_freshness(
         if not has_dual:
             failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
         _check_target_provenance(t, doc, failures, warnings)
-        _check_target_freshness(t, proj, failures, warnings)
-        if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
+        if not mixed:
+            _check_target_freshness(t, proj, failures, warnings)
+        if t.get("kernel_kind") != "hw-probe" and (mixed or doc.get("track") in ("perf-kernel", "generator")):
             pkg_norm = _norm_pkg(t.get("package"))
             bound = _bound_final_abba(t, work_dir, failures)
             names = _delivered_abba_names(t)
@@ -2552,10 +2855,10 @@ def _check_targets_abba_and_freshness(
                 # 逐入口结果各自判定并保留：多入口目标的失败消息必须指明是哪个交付入口。
                 label = tid if len(names) == 1 else f"{tid} entry {name}"
                 t_eval = {**t, "id": label, "abba": {**(t.get("abba") or {}), "final": evidence}}
-                _check_target_abba(t_eval, failures, warnings)
+                _check_target_abba(t_eval, failures, warnings, require_measurements=mixed)
             if missing:
                 listing = ", ".join(missing)
-                if t.get("has_benchmarks") is False:
+                if t.get("has_benchmarks") is False and not mixed:
                     warnings.append(
                         f"Target {tid} has no benchmarks; ABBA performance evidence was not produced (missing: {listing})"
                     )
@@ -3164,6 +3467,28 @@ def _render_targets_and_entries(doc: Dict[str, Any], targets: List[Dict[str, Any
                 f"{'Y' if t.get('dual_tags_ok') else '-'} | "
                 f"{t.get('status')} | {_abba_cell(t)} | {t.get('exempt_reason') or t.get('note') or ''} |"
             )
+        disposition_rows = []
+        for t in targets:
+            for symbol, rec in sorted((t.get("source_dispositions") or {}).items()):
+                item = ((rec.get("evidence") or {}).get("symbols") or {}).get(symbol) or {}
+                query = (item.get("asm") or {}).get("query") or {}
+                callers = item.get("callers") or []
+                disposition_rows.append((
+                    t["id"], symbol, str(query.get("op") or "-"), str(rec.get("status")),
+                    ", ".join(sorted({str(c.get("function")) for c in callers})) or "-",
+                    ", ".join(item.get("compute_sources") or []) or "-",
+                ))
+        if disposition_rows:
+            lines += [
+                "",
+                "### 源端处置（无 ARM64 交付）",
+                "",
+                "| 目标 ID | 源符号 | 查询指令 | 状态 | 调用方 | 分派计算源 |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+            for row in disposition_rows:
+                lines.append("| " + " | ".join(f"`{cell}`" if idx < 2 else str(cell)
+                                               for idx, cell in enumerate(row)) + " |")
 
     lines += [
         "",
@@ -3682,6 +4007,15 @@ def _add_execution_subparsers(sub: Any) -> None:
     )
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
+    p_ent.add_argument("--build-go", help="route=na only: Go >= 1.23 launcher for source disposition verification")
+    p_ent.add_argument("--go-version", help="route=na only: effective project Go version for verification")
+    p_ent.add_argument("--tags", help="route=na only: effective project build tags for verification")
+    p_ent.add_argument("--amd64-level", type=int, choices=range(1, 5),
+                       help="route=na only: GOAMD64 level for verification (default: preflight context)")
+    p_ent.add_argument("--cgo", action="store_true", help="route=na only: enable the cgo build tag in verification")
+    p_ent.add_argument("--no-cgo", action="store_true", help="route=na only: disable the cgo build tag in verification")
+    p_ent.add_argument("--baseline-tag", help="route=na only: check the first negative tag detected by preflight "
+                                              "(fallback: noasmtest); verification flags must match the confirmed context")
 
     p_fix = sub.add_parser("fix")
     p_fix.add_argument("--work-dir", required=True, type=Path)

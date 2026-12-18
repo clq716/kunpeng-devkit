@@ -394,11 +394,29 @@ def _traps(spec, rules):
     return spec
 
 
+def _cpu_queries(names, rules):
+    """只归类无显式操作数的查询，沿用已有的寄存器约束和公式诊断。"""
+    if not isinstance(names, list) or not names:
+        raise ValueError("CPU 查询类别表缺失")
+    queries = {}
+    for name in names:
+        if not isinstance(name, str) or name in queries:
+            raise ValueError(f"无效或重复的 CPU 查询指令 {name}")
+        rule = rules.get((name, ()))
+        if (not rule or rule.width_bits != 32 or rule.write_width_bits != 32
+                or not rule.reads or not rule.writes
+                or any(shape for op, shape in rules if op == name)):
+            raise ValueError(f"CPU 查询必须只有一种隐式读写 32 位寄存器的形态 {name}")
+        queries[name] = {"reads": rule.reads, "writes": rule.writes}
+    return queries
+
+
 _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
+    CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
     VECTOR_FORMS = _TABLE["vector_forms"]
     VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
     REPEAT = _TABLE["repeat"]

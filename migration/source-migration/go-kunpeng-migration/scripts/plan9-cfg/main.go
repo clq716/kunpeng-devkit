@@ -20,7 +20,8 @@ import (
 const parserVersion = "gasm-sdk v0.38.0 (bounded source preprocessing)"
 
 type result struct {
-	InactiveDiagnostics []diagnostic `json:"inactive_diagnostics,omitempty"`
+	DataSymbolReferences []string     `json:"data_symbol_references,omitempty"`
+	InactiveDiagnostics  []diagnostic `json:"inactive_diagnostics,omitempty"`
 
 	generated   map[hostScope]*generatedHeader
 	Derived     map[string]string `json:"generated_include_sha256,omitempty"`
@@ -63,6 +64,7 @@ type function struct {
 	Symbol     asmSymbol `json:"symbol"`
 	Flags      []string  `json:"text_flags,omitempty"`
 	Frame      string    `json:"frame,omitempty"`
+	ArgsSize   *int64    `json:"args_size,omitempty"`
 
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
@@ -350,6 +352,9 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	if text.Frame != nil {
 		f.Frame = text.Frame.Raw
 	}
+	if text.Args != nil && text.Args.Imm.HasVal {
+		f.ArgsSize = &text.Args.Imm.Val
+	}
 
 	var ins []*ast.Instr
 	labels := map[int][]label{}
@@ -451,6 +456,12 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	}
 	seen := map[string]bool{}
 	for idx, decl := range tree.Decls {
+		// DATA 中保存的函数或变量地址不进入 TEXT 指令表，源端处置需要单独排查。
+		if d, ok := decl.(*ast.Data); ok && active && d.Value != nil {
+			if sym := operandFacts(d.Value, goarch, "DATA").Symbol; sym != nil && sym.Pseudo == "SB" {
+				out.DataSymbolReferences = append(out.DataSymbolReferences, sym.Name)
+			}
+		}
 		text, ok := decl.(*ast.Text)
 		if !ok {
 			continue

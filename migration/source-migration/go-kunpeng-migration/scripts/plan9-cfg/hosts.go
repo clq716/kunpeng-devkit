@@ -450,6 +450,28 @@ type goValueUse struct {
 	Column   int    `json:"column"`
 }
 
+// goVarInit 记录包级初始化 `var V = C()` 及其局部布尔判断所用的汇编调用。
+type goVarInit struct {
+	Variable string   `json:"variable"`
+	Function string   `json:"function"`
+	File     string   `json:"file"`
+	Line     int      `json:"line"`
+	Exported bool     `json:"exported"`
+	Type     string   `json:"type"`
+	Queries  []string `json:"queries"`
+}
+
+// goNameReference 记录实际使用位置，精确区分查询、初始化、分派和其他用法。
+type goNameReference struct {
+	Name    string   `json:"name"`
+	File    string   `json:"file"`
+	Line    int      `json:"line"`
+	Column  int      `json:"column"`
+	Kind    string   `json:"kind"`
+	Owner   string   `json:"owner,omitempty"`
+	Targets []string `json:"targets,omitempty"`
+}
+
 // goAssign 是对包级变量的函数值赋值，Value 为函数名或闭包占位。
 type goAssign struct {
 	Variable string `json:"variable"`
@@ -601,6 +623,11 @@ type hostFacts struct {
 	Inactive    []string          `json:"inactive_assembly,omitempty"`
 	// PackageValueUses 记录包级变量初始化时把汇编函数当值使用的位置，这类入口的调用路径无法静态确定。
 	PackageValueUses []goValueUse `json:"package_function_value_uses,omitempty"`
+	// VarInits 记录以单个包级函数调用为初值的包级变量：`var V = C()`。
+	VarInits []goVarInit `json:"package_var_init_calls,omitempty"`
+	// NameReferences 记录无体汇编声明名与这类初值变量、初始化函数在全包的每个引用点，
+	// 引用完整性用于核对查询结果没有被分派之外的路径观察。
+	NameReferences []goNameReference `json:"package_name_references,omitempty"`
 	// Packages 记录每个含生效汇编的包目录在主构建与基线构建下的 Go 文件集，供重放核对候选文件集。
 	Packages []goPackage `json:"packages,omitempty"`
 }
@@ -1703,6 +1730,254 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 	}
 }
 
+// probeCalls 只接受无参函数中由汇编查询、局部常量和比较组成的布尔判断。
+// 记录精确调用节点，调用目标是否都是合法查询叶由汇编验证器逐一核对。
+func probeCalls(f *ast.FuncDecl, declared map[string][]string, info *types.Info) []*ast.Ident {
+	if f.Body == nil || f.Recv != nil || f.Type.TypeParams != nil || f.Type.Params.NumFields() != 0 ||
+		f.Type.Results.NumFields() != 1 || len(f.Body.List) == 0 {
+		return nil
+	}
+	if _, ok := f.Body.List[len(f.Body.List)-1].(*ast.ReturnStmt); !ok {
+		return nil
+	}
+	obj, ok := info.Defs[f.Name].(*types.Func)
+	if !ok || obj.Pkg() == nil {
+		return nil
+	}
+	sig, ok := obj.Type().(*types.Signature)
+	if !ok || sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool]) {
+		return nil
+	}
+	var calls []*ast.Ident
+	local := map[*ast.Object]bool{}
+	valid := true
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		if !valid || n == nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if x.Tok != token.DEFINE || len(x.Rhs) != 1 {
+				valid = false
+				return false
+			}
+			call, ok := x.Rhs[0].(*ast.CallExpr)
+			if !ok || call.Ellipsis.IsValid() {
+				valid = false
+				return false
+			}
+			id, ok := call.Fun.(*ast.Ident)
+			if !ok || id.Obj == nil || len(declared[id.Name]) != 1 {
+				valid = false
+				return false
+			}
+			target, ok := id.Obj.Decl.(*ast.FuncDecl)
+			if !ok || target.Body != nil || target.Type.Params.NumFields() != len(call.Args) ||
+				target.Type.Results.NumFields() != len(x.Lhs) {
+				valid = false
+				return false
+			}
+			for _, arg := range call.Args {
+				if lit, ok := arg.(*ast.BasicLit); !ok || lit.Kind != token.INT {
+					valid = false
+					return false
+				}
+			}
+			for _, lhs := range x.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				if !ok || id.Name != "_" && (id.Obj == nil || id.Obj.Decl != x) {
+					valid = false
+					return false
+				}
+				if id.Obj != nil {
+					local[id.Obj] = true
+				}
+			}
+			calls = append(calls, id)
+			return false
+		case *ast.GenDecl:
+			valid = x.Tok == token.CONST
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				if id.Obj != nil {
+					local[id.Obj] = true
+				}
+			}
+		case *ast.Ident:
+			valid = local[x.Obj] || x.Obj == nil && obj.Pkg().Scope().Lookup(x.Name) == nil &&
+				(x.Name == "true" || x.Name == "false")
+		case *ast.BasicLit:
+			valid = x.Kind == token.INT
+		case *ast.BinaryExpr:
+			// 除法和动态移位可能抛出异常。
+			switch x.Op {
+			case token.QUO, token.REM:
+				valid = false
+			case token.SHL, token.SHR:
+				_, valid = x.Y.(*ast.BasicLit)
+			}
+		case *ast.ReturnStmt:
+			valid = len(x.Results) == 1
+		case *ast.BlockStmt, *ast.DeclStmt, *ast.IfStmt, *ast.ParenExpr:
+		default:
+			valid = false
+		}
+		return valid
+	})
+	if !valid {
+		return nil
+	}
+	return calls
+}
+
+// dispatchCall 只接受分支中唯一的直接调用，参数必须按原顺序转发宿主形参。
+func dispatchCall(block *ast.BlockStmt, params []*ast.Object, declared map[string][]string, info *types.Info, owner *ast.Ident) string {
+	if block == nil || len(block.List) != 1 {
+		return ""
+	}
+	stmt, ok := block.List[0].(*ast.ExprStmt)
+	if !ok {
+		return ""
+	}
+	call, ok := stmt.X.(*ast.CallExpr)
+	if !ok || call.Ellipsis.IsValid() || len(call.Args) != len(params) {
+		return ""
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok || id.Obj == nil || !packageLevel(id) || len(declared[id.Name]) != 1 {
+		return ""
+	}
+	target, ok := id.Obj.Decl.(*ast.FuncDecl)
+	if !ok || target.Body != nil {
+		return ""
+	}
+	a, b := info.Defs[owner], info.Defs[target.Name]
+	if a == nil || b == nil || !types.Identical(a.Type(), b.Type()) {
+		return ""
+	}
+	for i, arg := range call.Args {
+		if a, ok := arg.(*ast.Ident); !ok || a.Obj == nil || a.Obj != params[i] {
+			return ""
+		}
+	}
+	return id.Name
+}
+
+// packageVarInitReferences 标记精确的调用、初值与分派条件节点；其余包级引用一律保留为 value。
+// 局部同名对象不计，跨文件未绑定标识符按潜在包级引用保守处理。
+func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *types.Info, declared map[string][]string) ([]goVarInit, []goNameReference) {
+	if len(declared) == 0 {
+		return nil, nil
+	}
+	watched := map[string]*ast.Ident{}
+	marks := map[*ast.Ident]goNameReference{}
+	var inits []goVarInit
+	for _, p := range files {
+		for _, decl := range p.ast.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv != nil || d.Type.TypeParams != nil {
+					continue
+				}
+				if d.Body == nil {
+					if len(declared[d.Name.Name]) > 0 {
+						watched[d.Name.Name] = d.Name
+					}
+					continue
+				}
+				if len(d.Body.List) != 1 || d.Type.Results.NumFields() != 0 {
+					continue
+				}
+				branch, ok := d.Body.List[0].(*ast.IfStmt)
+				if !ok || branch.Init != nil {
+					continue
+				}
+				guard, ok := branch.Cond.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				var params []*ast.Object
+				for _, field := range d.Type.Params.List {
+					for _, arg := range field.Names {
+						params = append(params, arg.Obj)
+					}
+				}
+				other, _ := branch.Else.(*ast.BlockStmt)
+				a := dispatchCall(branch.Body, params, declared, info, d.Name)
+				b := dispatchCall(other, params, declared, info, d.Name)
+				if a != "" && b != "" && a != b && len(params) == d.Type.Params.NumFields() {
+					marks[guard] = goNameReference{Kind: "guard", Owner: d.Name.Name, Targets: []string{a, b}}
+				}
+			case *ast.GenDecl:
+				if d.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range d.Specs {
+					v := spec.(*ast.ValueSpec)
+					if len(v.Names) != 1 || len(v.Values) != 1 {
+						continue
+					}
+					call, ok := v.Values[0].(*ast.CallExpr)
+					if !ok || len(call.Args) != 0 {
+						continue
+					}
+					id, ok := call.Fun.(*ast.Ident)
+					if !ok || id.Obj == nil {
+						continue
+					}
+					fn, ok := id.Obj.Decl.(*ast.FuncDecl)
+					if !ok {
+						continue
+					}
+					queries := probeCalls(fn, declared, info)
+					if len(queries) == 0 {
+						continue
+					}
+					name := v.Names[0]
+					watched[name.Name], watched[id.Name] = name, fn.Name
+					marks[id] = goNameReference{Kind: "init"}
+					init := goVarInit{Variable: name.Name, Function: id.Name, File: p.file,
+						Line: set.PositionFor(v.Pos(), false).Line, Exported: name.IsExported()}
+					if obj, ok := info.Defs[name].(*types.Var); ok {
+						init.Type = obj.Type().String()
+					}
+					for _, q := range queries {
+						marks[q] = goNameReference{Kind: "query", Owner: id.Name}
+						init.Queries = append(init.Queries, q.Name)
+					}
+					init.Queries = sortedUnique(init.Queries)
+					inits = append(inits, init)
+				}
+			}
+		}
+	}
+	if len(inits) == 0 {
+		return nil, nil
+	}
+	var refs []goNameReference
+	for _, p := range files {
+		ast.Inspect(p.ast, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			def := watched[id.Name]
+			if def == nil || def == id || id.Obj != nil && id.Obj != def.Obj {
+				return true
+			}
+			ref := marks[id]
+			if ref.Kind == "" {
+				ref.Kind = "value"
+			}
+			pos := set.PositionFor(id.Pos(), false)
+			ref.Name, ref.File, ref.Line, ref.Column = id.Name, p.file, pos.Line, pos.Column
+			refs = append(refs, ref)
+			return true
+		})
+	}
+	return inits, refs
+}
+
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
 func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, info *types.Info, source packageSource, h *hostFacts) {
 	targets := map[string][]string{}
@@ -1790,6 +2065,12 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			items = append(items, item)
 		}
 	}
+	// 包级变量以单个包级函数调用作初值的证据，以及被关注名字的引用完整性：关注集合为
+	// 无体汇编声明名与这些初值涉及的变量和函数。测试文件不参与解析，其引用由两端全仓构建覆盖。
+	varInits, nameRefs := packageVarInitReferences(set, files, info, source.declared[pkg])
+	h.VarInits = append(h.VarInits, varInits...)
+	h.NameReferences = append(h.NameReferences, nameRefs...)
+
 	// dispatch 把包级函数变量映射到它可能持有的汇编入口：直接赋值（含包级初始化），或调用汇编的闭包被赋给该变量。
 	dispatch := map[string][]string{}
 	for variable, values := range assignedValues {

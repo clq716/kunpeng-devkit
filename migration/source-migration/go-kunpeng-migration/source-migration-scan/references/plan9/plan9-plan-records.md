@@ -87,6 +87,7 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$P
 - 安全边界后缀不同的符号（如 `safe` 与 `unsafe`）不得合并。
 - 阶段 5 核对记录、输出汇编、计划摘要与 C 源是否一致。
 - 阶段 6 递归归档清单和依赖到 `reports/csrc/`，核对完整性与摘要。
+- 同文件含计算与 CPU 查询函数时，按 [查询函数登记条件](plan9-source-disposition.md) 核实查询并单独登记。无法证明仅用于平台分派时，不得跳过。
 
 - 正例（Good）：入口签名与三个源函数一致；区域引用摘要里存在的指令；自写循环列出写入点、循环携带值与独立检查。
 - 反例（Bad）：只 `#include "hash_ops.h"` 或调用后丢弃结果就声称复用了原语；生成后又改了 C 源却沿用旧的 `.build.json` 登记；同一站点由两个区域绑定。
