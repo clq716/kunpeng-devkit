@@ -5,7 +5,7 @@
 - `pkg`：阶段 4 单包快验/全验（双架构 build+vet、`-short` 单测、负向标签构建、`.abi0` 符号核验）；
 - `repo`：阶段 5 全仓单次正交回归（按内存分级 `-p`、OOM 自动 `-p 1` 重试、可选旧版 `compat_go` 兼容构建）；
 - `profile`：阶段 4 覆盖式基准采样与 pprof 热点映射；
-- `render-guard` / `render-bench` / `render-diff` / `render-float-diff`：生成保护页越界、分档基准与差分测试。
+- `render-guard` / `render-bench` / `render-diff` / `render-float-diff`：生成保护页越界、分档基准与差分测试（每个驱动独立成文件）。
 
 纯标准库，Python 3.9+。
 """
@@ -51,6 +51,7 @@ DIFF_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "differential_t
 WRITABLE_STATES_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "writable_states.go.tmpl"
 WRITABLE_CALLS_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "writable_calls.go.tmpl"
 CASES_JSON = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "cases.json"
+DIFF_HELPERS_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "differential_helpers_test.go.tmpl"
 GUARD_DEFAULT_LENGTHS = (0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096)
 PAGE_BOUNDARY_LENGTHS = (4095, 4096, 4097)
 DEFAULT_DIFF_SIZES = (16, 64, 1024, 65536, 262144, 1048576)
@@ -767,29 +768,82 @@ def validate_diff_manifest(
     return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
 
 
+def _is_manifest_count(value: Any) -> bool:
+    """JSON 计数只接受非负整数，排除布尔、浮点、显式 null 和字符串。"""
+    return type(value) is int and value >= 0
+
+
+def _entry_hit_problems(doc: Dict[str, Any], expected_symbols: Optional[List[str]]) -> List[str]:
+    """核对 entries 结构与每个期望符号的唯一有效命中；对所有差分模式统一生效。
+
+    每个符号只能有一条记录且 hits 为非负整数；期望符号的命中必须严格为正。
+    布尔、字符串、数组、小数、负数、重复条目、空条目与非对象条目一律不得转成有效命中。
+    """
+    problems: List[str] = []
+    if "entries" not in doc:
+        if expected_symbols:
+            problems.append("manifest has no per-entry hit record; declare it with render-diff --entry or render-float-diff --entry")
+        return problems
+    entries = doc["entries"]
+    if not isinstance(entries, list):
+        problems.append(f"entries must be a list of symbol/hit objects, got {type(entries).__name__}")
+        return problems
+    seen: Dict[str, int] = {}
+    for idx, item in enumerate(entries):
+        if not isinstance(item, dict):
+            problems.append(f"entries[{idx}] must be an object with symbol and hits, got {item!r}")
+            continue
+        symbol = item.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            problems.append(f"entries[{idx}].symbol must be a non-empty string, got {symbol!r}")
+            continue
+        hits = item.get("hits")
+        if not _is_manifest_count(hits):
+            problems.append(f"entry {symbol}: hits must be a non-negative integer count, got {hits!r}")
+            continue
+        if symbol in seen:
+            problems.append(f"entry {symbol} is declared more than once; keep exactly one record per symbol")
+            continue
+        seen[symbol] = hits
+    for symbol in expected_symbols or []:
+        if symbol not in seen:
+            problems.append(f"entry {symbol} is missing from the manifest")
+        elif seen[symbol] <= 0:
+            problems.append(f"entry {symbol} was never executed")
+    return problems
+
+
 def check_diff_manifest_doc(
     doc: Dict[str, Any], diff_mode: str = "stream", expected_symbols: Optional[List[str]] = None
 ) -> Tuple[bool, str]:
-    """按指定差分模式对已加载的清单对象执行校验。
+    """按指定差分模式对已加载的清单对象执行统一校验。
 
-    有效用例、未执行用例、空输出误判与入口命中对所有模式生效；尺寸阶梯只看去重后的正尺寸，
-    零长度保留为边界样本，不计入阶梯也不导致拒绝。
+    三种模式共用同一套入口命中验收：每个 `--expect-symbol` 必须对应清单里唯一的有效符号条目，
+    且命中次数为严格正整数。有效用例、未执行用例、空输出误判对所有模式生效；尺寸阶梯只看去重
+    后的正尺寸，零长度保留为边界样本，不计入阶梯也不导致拒绝。float-ulp 的旧 schema 1 清单
+    不强加字节输出与未执行字段，相关计数字段缺省按 0 处理；非法 JSON 结构与计数返回可读失败。
     """
+    if not isinstance(doc, dict):
+        return False, "diff manifest must be a JSON object with string keys"
+    problems = _entry_hit_problems(doc, expected_symbols)
+    counts: Dict[str, int] = {}
+    for field in ("cases_passed", "cases_failed", "cases_not_executed", "empty_output_mismatches", "nonempty_outputs"):
+        value = doc.get(field, 0)
+        if not _is_manifest_count(value):
+            return False, f"invalid diff manifest counter: {field} must be a non-negative integer count, got {value!r}"
+        counts[field] = value
     sizes = doc.get("sizes")
-    if not isinstance(sizes, list) or not all(
-        isinstance(s, int) and not isinstance(s, bool) and s >= 0 for s in sizes
-    ):
+    if not isinstance(sizes, list) or not all(_is_manifest_count(s) for s in sizes):
         return False, "sizes must be a list of non-negative integers"
     unique = sorted(set(sizes))
     boundary = [s for s in unique if s == 0]
     positive = [s for s in unique if s > 0]
-    cases_passed = int(doc.get("cases_passed") or 0)
-    cases_failed = int(doc.get("cases_failed") or 0)
-    not_executed = int(doc.get("cases_not_executed") or 0)
-    empty_mismatches = int(doc.get("empty_output_mismatches") or 0)
-    nonempty_outputs = int(doc.get("nonempty_outputs") or 0)
-    problems: List[str] = []
-    if not doc.get("passed"):
+    cases_passed = counts["cases_passed"]
+    cases_failed = counts["cases_failed"]
+    not_executed = counts["cases_not_executed"]
+    empty_mismatches = counts["empty_output_mismatches"]
+    nonempty_outputs = counts["nonempty_outputs"]
+    if doc.get("passed") is not True:
         problems.append("passed is not true")
     if cases_failed:
         problems.append(f"{cases_failed} failed case(s)")
@@ -818,25 +872,16 @@ def check_diff_manifest_doc(
     if diff_mode == "float-ulp":
         ulp_tol = doc.get("ulp_tolerance")
         max_ulp = doc.get("max_observed_ulp")
-        has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
-        if not (has_ulp and max_ulp <= ulp_tol and ladder):
+        ulp_ok = True
+        for field, value in (("ulp_tolerance", ulp_tol), ("max_observed_ulp", max_ulp)):
+            if not _is_manifest_count(value):
+                problems.append(f"{field} must be a non-negative integer count, got {value!r}")
+                ulp_ok = False
+        if not ulp_ok or max_ulp > ulp_tol or not ladder:
             problems.append("float-ulp requires max_observed_ulp<=ulp_tolerance and a full size ladder")
         return not problems, f"float-ulp cases {counted}, ulp={max_ulp}/{ulp_tol}" + (" | " + "; ".join(problems) if problems else "")
     if not ladder:
         problems.append("stream ladder must cover >=5 distinct positive sizes with min<=64B, mid [64KB,1MiB), max>=1MiB")
-    entries = doc.get("entries")
-    for symbol in expected_symbols or []:
-        if not isinstance(entries, list):
-            problems.append(f"entry {symbol}: manifest has no per-entry hit record; declare it with render-diff --entry")
-            break
-        hits = {
-            str(item.get("symbol")): int(item.get("hits") or 0)
-            for item in entries if isinstance(item, dict)
-        }
-        if symbol not in hits:
-            problems.append(f"entry {symbol} is missing from the manifest")
-        elif hits[symbol] <= 0:
-            problems.append(f"entry {symbol} was never executed")
     return not problems, f"{counted}" + (" | " + "; ".join(problems) if problems else "")
 
 
@@ -1232,6 +1277,21 @@ def cmd_render_bench(args: argparse.Namespace) -> int:
     return _emit_rendered(render_bench_source(args.package, args.bench_name, args.prepare, sizes), args.out)
 
 
+def _diff_helpers(test_name: str, entries: Sequence[str], cases: str) -> str:
+    """将驱动共用的命中计数和清单写入逻辑嵌入测试函数，避免同包重名。"""
+    if any(not isinstance(symbol, str) or not symbol.strip() for symbol in entries):
+        raise ValueError("--entry must be a non-empty symbol")
+    return _render_template(
+        DIFF_HELPERS_TEMPLATE,
+        {
+            "TEST_NAME": test_name.strip(),
+            "CASES": cases,
+            "ENTRIES": ", ".join(json.dumps(symbol, ensure_ascii=False) for symbol in dict.fromkeys(entries)),
+        },
+        "Differential helpers",
+    ).rstrip()
+
+
 def render_float_diff_source(
     package: str,
     test_name: str,
@@ -1240,18 +1300,19 @@ def render_float_diff_source(
     ulp_tolerance: int = 8,
     storage_imports: str = "",
     pass_marker: str = "",
+    entries: Sequence[str] = (),
 ) -> str:
     """渲染带 ULP 容差检查的浮点差分 Go 测试源码。"""
-    if ulp_tolerance < 0:
-        raise ValueError("ulp_tolerance must be non-negative")
+    if not _is_manifest_count(ulp_tolerance):
+        raise ValueError("ulp_tolerance must be a non-negative integer")
     return _render_template(
         FLOAT_DIFF_TEMPLATE,
         {
             "PACKAGE": package.strip(),
             "STORAGE_IMPORTS": storage_imports,
             "TEST_NAME": test_name.strip(),
-            "ULP_TOLERANCE": str(int(ulp_tolerance)),
-            "CASES": cases_code,
+            "ULP_TOLERANCE": str(ulp_tolerance),
+            "DIFF_HELPERS": _diff_helpers(test_name, entries, cases_code),
             "CALLS": calls_code,
             "PASS_MARKER": pass_marker,
         },
@@ -1275,6 +1336,7 @@ def cmd_render_float_diff(args: argparse.Namespace) -> int:
         ulp_tolerance=args.ulp_tolerance,
         storage_imports=_trailing_newline(args.storage_imports),
         pass_marker=_trailing_newline(args.pass_marker),
+        entries=args.entry,
     )
     return _emit_rendered(rendered, args.out)
 
@@ -1343,10 +1405,9 @@ def render_diff_source(
             "PACKAGE": package.strip(),
             "STORAGE_IMPORTS": storage_imports,
             "TEST_NAME": test_name.strip(),
-            "CASES": "\r\n".join(case_lines),
+            "DIFF_HELPERS": _diff_helpers(test_name, entries, "\r\n".join(case_lines)),
             "CALLS": calls_code,
             "PASS_MARKER": pass_marker,
-            "ENTRIES": ", ".join(json.dumps(str(symbol)) for symbol in entries),
         },
         "Differential template",
     )
@@ -1386,7 +1447,7 @@ def cmd_render_diff(args: argparse.Namespace) -> int:
         raise ValueError("Pass --reference and --actual with --storage-mode, or pass --calls")
     rendered = render_diff_source(
         args.package, args.test_name, rows, calls_code, storage_imports, _trailing_newline(args.pass_marker), args.seeds,
-        tuple(dict.fromkeys(args.entry)),
+        args.entry,
     )
     manifest = f"$WORK_DIR/build/verify/{args.test_name}_diff_manifest.json"
     sys.stderr.write(f"go_verify_gate: diff rows {len(rows)}, sizes {recorded}\r\n")
@@ -1651,6 +1712,8 @@ def _add_render_subparsers(sub: Any) -> None:
     p_fdiff.add_argument("--calls", default="\t\t\tcaseULP, ok = kpWithinULP32(0, 0, ulpTol)")
     p_fdiff.add_argument("--storage-imports", help='Extra import lines before the fixed block, e.g. \'\\t"reflect"\\r\n\'')
     p_fdiff.add_argument("--pass-marker", help="Go statements appended after a passing case (must end with a newline)")
+    p_fdiff.add_argument("--entry", action="append", default=[], metavar="SYMBOL",
+                         help="Candidate assembly entry the driver must execute (repeatable); the manifest records hit counts per entry")
     p_fdiff.add_argument("--out", type=Path)
 
     p_diff = sub.add_parser("render-diff", help="Render integer differential Go test rows from a cases.json suite")
@@ -1696,7 +1759,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pkg.add_argument("--timeout-sec", type=int, default=180)
     p_pkg.add_argument("--diff-manifest", type=Path,
                        help="Differential manifest (written via KP_DIFF_MANIFEST); zero lengths count as boundary samples and every "
-                            "--expect-symbol must be hit at least once")
+                            "--expect-symbol must map to exactly one entry with at least one hit in every --diff-mode")
     p_pkg.add_argument("--diff-mode", choices=["stream", "fixed-size", "float-ulp"], default="stream", help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases; float-ulp verifies ULP tolerance")
     p_pkg.add_argument("--reuse-receipt", type=Path, help="Reuse a passed same-package gate receipt when it matches pkg, freshness, and covers all --asm-file entries")
     p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")

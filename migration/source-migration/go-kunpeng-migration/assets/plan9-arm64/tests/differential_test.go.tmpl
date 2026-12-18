@@ -8,46 +8,24 @@ import (
 	"testing"
 )
 
-// outputLength returns the element count of slice, string, array and map results; scalars report -1.
-func outputLength(value interface{}) int {
-	switch v := reflect.ValueOf(value); v.Kind() {
-	case reflect.Slice, reflect.String, reflect.Array, reflect.Map:
-		return v.Len()
-	}
-	return -1
-}
-
-// hitCount records that a candidate assembly entry was called; every entry must be declared with --entry.
-func hitCount(t *testing.T, hits map[string]int, symbol string) {
-	if _, declared := hits[symbol]; !declared {
-		t.Fatalf("entry %q was not declared with --entry; declare every candidate entry the driver calls", symbol)
-	}
-	hits[symbol]++
-}
-
 func {{TEST_NAME}}(t *testing.T) {
-	// Candidate assembly entries this driver must execute; the gate rejects a manifest where any of them is never hit.
-	hits := map[string]int{}
-	for _, symbol := range []string{{{ENTRIES}}} {
-		hits[symbol] = 0
+{{DIFF_HELPERS}}
+
+	// outputLength returns the element count of slice, string, array and map results; scalars report -1.
+	outputLength := func(value interface{}) int {
+		switch v := reflect.ValueOf(value); v.Kind() {
+		case reflect.Slice, reflect.String, reflect.Array, reflect.Map:
+			return v.Len()
+		}
+		return -1
 	}
-	cases := []struct {
-		name     string
-		scenario string
-		length   int
-		seed     int64
-	}{
-{{CASES}}
-	}
-	sizeSet := map[int]bool{}
-	passedCount, failedCount := 0, 0
+
 	emptyMismatches, nonEmptyOutputs := 0, 0
 	for _, tt := range cases {
 		tt := tt
 		sizeSet[tt.length] = true
 		t.Run(tt.name, func(t *testing.T) {
 {{CALLS}}
-			// A driver that counts a hit must name a declared entry.
 			if reference := outputLength(want); reference > 0 {
 				nonEmptyOutputs++
 				if outputLength(got) == 0 {
@@ -63,46 +41,17 @@ func {{TEST_NAME}}(t *testing.T) {
 				t.Errorf("scenario=%s length=%d seed=%d: got %#v; want %#v", tt.scenario, tt.length, tt.seed, got, want)
 				return
 			}
-			passedCount++
-{{PASS_MARKER}}		})
-	}
-	if path := os.Getenv("KP_DIFF_MANIFEST"); path != "" {
-		sizes := make([]int, 0, len(sizeSet))
-		boundary := make([]int, 0, 1)
-		for s := range sizeSet {
-			sizes = append(sizes, s)
-			if s == 0 {
-				boundary = append(boundary, s)
-			}
-		}
-		sort.Ints(sizes)
-		entries := make([]map[string]interface{}, 0, len(hits))
-		for symbol, count := range hits {
-			entries = append(entries, map[string]interface{}{"symbol": symbol, "hits": count})
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			return entries[i]["symbol"].(string) < entries[j]["symbol"].(string)
+{{PASS_MARKER}}			passedCount++
 		})
-		manifest := map[string]interface{}{
-			"schema_version":         2,
-			"family":                 "{{TEST_NAME}}",
-			"sizes":                  sizes,
-			"size_count":             len(sizes),
-			"boundary_sizes":         boundary,
-			"cases_passed":           passedCount,
-			"cases_failed":           failedCount,
-			"cases_not_executed":     len(cases) - passedCount - failedCount,
-			"empty_output_mismatches": emptyMismatches,
-			"nonempty_outputs":       nonEmptyOutputs,
-			"entries":                entries,
-			"passed":                 failedCount == 0,
-		}
-		if len(sizes) > 0 {
-			manifest["min_size"] = sizes[0]
-			manifest["max_size"] = sizes[len(sizes)-1]
-		}
-		if data, err := json.Marshal(manifest); err == nil {
-			_ = os.WriteFile(path, data, 0o644)
-		}
 	}
+	boundary := []int{}
+	if sizeSet[0] {
+		boundary = append(boundary, 0)
+	}
+	writeDiffManifest(emptyMismatches == 0, map[string]interface{}{
+		"schema_version":          2,
+		"boundary_sizes":          boundary,
+		"empty_output_mismatches": emptyMismatches,
+		"nonempty_outputs":        nonEmptyOutputs,
+	})
 }

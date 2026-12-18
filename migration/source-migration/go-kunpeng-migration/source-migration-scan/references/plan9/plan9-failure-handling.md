@@ -20,11 +20,20 @@
 | `state_manager.py entry` 报 `needs --build-record`、`stale generation record` 或 `has no entry` | 汇编或 C 源在生成记录之后改动，或入口不是经记录的流程生成：重新 `materialize` 并用带 `--build-record` 的 `c2plan9.py` 生成 | 不得手改生成记录里的摘要 |
 | `entry` 报 `not listed on target` | `--source-symbol` 不在该目标文件的符号表里，用 `state_manager.py next-batch` 的输出核对符号名 | 修正后重新登记 |
 | `entry` 报 `safety boundaries` | 安全边界后缀不同的源符号不能共用一个入口，按边界拆成两个入口 | 重新登记 |
-| 差分清单报 `no valid case passed`、`no case compared a non-empty reference output` 或 `were skipped or aborted` | 驱动没有真实用例、只比较了空输出或有未执行的用例；补齐用例，子测试里提前退出的用例要给出结论 | 重跑差分 |
-| 差分清单报 `entry ... was never executed` 或 `no per-entry hit record` | 驱动没有调用该入口，或没有用 `render-diff --entry` 声明；在调用每个候选入口前执行 `hitCount` | 未命中不得计为通过 |
+| 差分清单报 `no valid case passed`、`no case compared a non-empty reference output` 或 `were skipped or aborted` | 补齐真实用例与非空输出，移除子测试过滤、跳过或比较前返回的路径 | 重跑差分 |
+| 差分清单报 `passed is not true` 或 `invalid diff manifest counter` | `passed` 必须为 JSON 布尔值 `true`，计数必须是非负整数。字符串 `"false"`、显式 `null`、布尔计数均无效 | 排查驱动后重跑，禁止直接改清单 |
+| 差分清单报 `entry ... was never executed`、`no per-entry hit record`、`is missing from the manifest`、`is declared more than once` 或 `hits must be a non-negative integer count` | 驱动没有调用该入口，或清单缺条目、重复、计数非法（布尔、字符串、数组、小数、负数都无效）；用 `render-diff --entry` 或 `render-float-diff --entry` 声明，并在真正调用每个候选入口前执行 `hitCount`；stream、fixed-size、float-ulp 三种模式按同一规则验收 | 未命中或伪造计数不得计为通过 |
 | 差分清单报 `returned empty output where the reference produced output` | 候选在参考有输出的用例上返回空结果，按首个失败样本定位区域 | 修复后重跑，不得放宽判据 |
 | `gate` 报 `assembly changed after generation record` 或 `C source ... changed after generation` | 生成记录与当前产物不一致，重新生成、重新验证并重新登记 | 门禁放行前不得导出补丁 |
 | 阶段 6 闭合报 `the C source archive cannot rebuild the kernels` | 归档缺少批次清单引用的输入、包含目录或生成记录里的依赖：确认 `build/csrc` 与 `build/layout` 完整后重新执行 `migration_workspace.py patch` | 核对通过后再闭合 |
 
 - 正例（Good）：`validate` 失败后用 `brief.py --function --region` 找到正确的证据指令，改计划再跑。
 - 反例（Bad）：把证据改成不存在的指令 ID；手改 `.build.json` 里的摘要；用只比较空输出的差分清单申请放行。
+
+## 差分清单与入口命中
+
+用 `go_verify_gate.py render-diff --entry <符号>` 或 `render-float-diff --entry <符号>` 生成驱动。`--out <名称>_test.go` 只写指定文件，省略时可重定向标准输出。同包驱动须使用不同的 `--test-name` 和文件名。缺微基准或保护页测试时按需运行 `render-bench` / `render-guard`。
+
+声明只初始化计数。正例是在真实候选调用前执行 `hitCount(t, hits, "<符号>")`。只声明、在参考调用前计数或在返回后补计均无效。设置 `KP_DIFF_MANIFEST` 指向本次独立清单，用 `-run` 只选该驱动并完整执行子测试。过滤子测试、跳过或提前返回会增加 `cases_not_executed`，写清单失败会让测试报错。
+
+`pkg` 的 `--diff-mode` 按驱动选择 `stream`（默认）、`fixed-size` 或 `float-ulp`。传入清单时每个 `--expect-symbol` 须对应唯一条目且命中为正整数。未指定期望符号可沿用无入口记录的有效清单。旧 schema 1 浮点清单可缺未执行和字节输出字段。未传 `--diff-manifest` 的旧调用保持兼容。

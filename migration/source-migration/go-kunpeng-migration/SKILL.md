@@ -173,7 +173,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出并同样留存生成记录。
      `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ... --build-record <生成记录>`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
-     差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成并在调用入口前执行 `hitCount`，`pkg` 传入 `--diff-manifest` 后每个 `--expect-symbol` 至少命中一次才通过。
+     用 `go_verify_gate.py render-diff --entry <符号>` 生成差分驱动，允许 ULP 容差的浮点输出用 `render-float-diff`，量化结果须精确比较。可重复声明入口。每次调用候选入口前须执行 `hitCount(t, hits, "<符号>")`。每个驱动都是独立文件，设置不同的 `--test-name` 后可同包使用。
+     `pkg` 传入 `--diff-manifest <清单> --diff-mode <stream|fixed-size|float-ulp>` 时，每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数。禁止跳过用例、提前返回或只声明不计数。旧清单兼容范围见下方工作流。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
      随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；所有源符号须有已完成的交付或下述已核实的查询记录），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
    - 同文件含计算入口与 CPU 查询函数时，按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 逐个用 `entry --route na` 核实查询。证据不足不得豁免，计算入口必须实际交付。

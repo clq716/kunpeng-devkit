@@ -1,8 +1,6 @@
-# Plan 9 汇编迁移工作流（三库驱动 + `c2plan9.py`）
+# Plan 9 汇编迁移工作流
 
-`avo` 路线见 [avo-generation.md](../avo-generation.md)；Sonic Native 专有链见 [native-loader-migration.md](../native-loader-migration.md)；实现计划与生成记录见 [plan9-plan-records.md](plan9-plan-records.md)；报错处理见 [plan9-failure-handling.md](plan9-failure-handling.md)。
-
-## 0. 基本约束
+`avo` 路线见 [avo-generation.md](../avo-generation.md)；Sonic Native 专有链见 [native-loader-migration.md](../native-loader-migration.md)；差分清单示例与兼容范围见[故障处理](plan9-failure-handling.md)。
 
 强制 ARM64 汇编、按包串行、单档位直出与验证次数见主 `SKILL.md` 基本原则 3、5、7。
 
@@ -35,7 +33,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 | 内核类型 | `-march` 选型 | 说明 |
 | :--- | :--- | :--- |
-| 标准核 / 骨架 / 向量循环 | 首选算子 `default_tier`（如 `armv8-a+simd` / `armv8-a+crc+crypto` / `armv8-a+simd+dotprod`） | 无需多档枚举试错 |
+| 标准核 / 骨架 / 向量循环 | 首选算子 `default_tier` | 无需多档枚举试错 |
 | SVE VLA 内核 | `-march armv8-a+sve` | C 代码编写 `svwhilelt` VLA 循环，编译器按谓词推进向量长度 |
 | 串行位流状态机 | `armv8-a`（标量）或 `armv8-a+simd` | 禁用 SVE，热字段驻留局部标量与 64-bit 位缓冲 |
 
@@ -45,7 +43,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 ## 3. 单包快速校验与登记
 
-1. 单包快速校验（默认 `--stage quick`：检查 `arm64`/`amd64` 编译、`-short` 单测、双标签与 `.abi0` 导出符号）：
+1. 默认 `--stage quick` 检查 `arm64`/`amd64` 编译、`-short` 单测、双标签与 `.abi0` 导出符号。
    ```bash
    PKG_RECEIPT="$WORK_DIR/build/verify/${TEST_NAME}_pkg.json"
    python3 -B "$S/go_verify_gate.py" pkg \
@@ -55,7 +53,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
      --out "$PKG_RECEIPT" \
      --diff-manifest "$WORK_DIR/build/verify/${TEST_NAME}_diff_manifest.json"
    ```
-   差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成，调用候选入口前执行 `hitCount(t, hits, "<符号>")`，运行时设置 `KP_DIFF_MANIFEST`；每个 `--expect-symbol` 至少命中一次才通过。缺微基准或保护页测试时按需运行 `render-bench` / `render-guard`。
+   用 `render-diff` 或 `render-float-diff` 的 `--entry` 声明符号。每次真实调用前执行 `hitCount(t, hits, "<符号>")`。运行时设置独立的 `KP_DIFF_MANIFEST`，每个 `--expect-symbol` 须命中。按需用 `render-bench`、`render-guard`。
 2. 语义与质量差分（候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，指标不得超出容忍度；只有仍要求逐字节一致的入口才加 `--require-identical`）：
    ```bash
    python3 -B "$S/go_dual_build_diff.py" \

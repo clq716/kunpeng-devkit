@@ -253,15 +253,17 @@ def parse_param_list(text: str, prefix: str) -> List[Tuple[str, str]]:
     return out
 
 
-def resolve_target_args(target: Optional[str] = None) -> List[str]:
-    """返回 Clang `--target` 参数；在非 arm64 宿主机未指定目标时自动交叉编译为 aarch64-linux-gnu。"""
+def _target_triple(target: Optional[str]) -> str:
+    """编译与生成记录共用目标解析。native 表示使用 Clang 默认目标。"""
     if target:
-        if target.lower() == "native":
-            return []
-        return [f"--target={target}"]
-    if platform.machine().lower() not in ("aarch64", "arm64"):
-        return ["--target=aarch64-linux-gnu"]
-    return []
+        return "native" if target.lower() == "native" else target
+    return "native" if platform.machine().lower() in ("aarch64", "arm64") else "aarch64-linux-gnu"
+
+
+def resolve_target_args(target: Optional[str] = None) -> List[str]:
+    """返回 Clang 交叉编译参数。"""
+    triple = _target_triple(target)
+    return [] if triple == "native" else [f"--target={triple}"]
 
 
 def _clang_supports_cflag(clang_path: str, target_args: Tuple[str, ...], flag: str) -> bool:
@@ -2765,6 +2767,30 @@ def _simd_tier_warnings(unit: Dict[str, Any]) -> List[Dict[str, Any]]:
     return warnings
 
 
+def _check_record_cflags(flags: List[str], march: str, opt_level: str, target: Optional[str]) -> None:
+    """按追加顺序核对直接指定的三个目标选项。auto 的每次候选编译均须与记录相符。"""
+    expected = {"march": march, "opt_level": opt_level, "target": _target_triple(target)}
+    supplied = {}
+    args = iter(flags)
+    for flag in args:
+        if flag in ("-I", "-D", "-U", "-isystem", "-iquote", "-include", "-imacros"):
+            next(args, None)  # 路径或宏值即使形似选项也不参与比较。
+        elif flag.startswith("-march="):
+            supplied["march"] = flag.partition("=")[2]
+        elif flag in ("-target", "--target"):
+            supplied["target"] = next(args, "")
+        elif flag.startswith(("-target=", "--target=")):
+            supplied["target"] = flag.partition("=")[2]
+        elif re.fullmatch(r"-O(?:[0-9]+|fast|[sgz])?", flag):
+            supplied["opt_level"] = flag[1:]
+    for key, value in supplied.items():
+        if value != expected[key]:
+            raise TranspileError(
+                f"--build-record: --cflag/cflags overrides {key}={expected[key]!r} with {value!r}. "
+                f"Remove the conflicting flag or set {key} directly."
+            )
+
+
 def _build_clang_base_cmd(
     clang_path: str,
     march: str,
@@ -2781,6 +2807,8 @@ def _build_clang_base_cmd(
 
     reserve_x30 为 None 时按「禁用本地调用即预留」推断；不支持的可选参数经探测后跳过。
     """
+    if _BUILD_TRACE is not None and extra_cflags:
+        _check_record_cflags(extra_cflags, march, opt_level, target)
     target_args = resolve_target_args(target)
     cmd = [
         clang_path,
@@ -3107,7 +3135,13 @@ def _publish_build_record(
     """把一次成功生成的来源、依赖与产物摘要写成生成记录；任一输出失败时不会走到这里。"""
     output = Path(result.get("output") or "")
     inputs: Dict[str, Any] = {}
+    # compiles 会保留 auto 的所有尝试。只有已选中的入口能代表最终汇编。
+    target = {"build_tags": result.get("build_tags", args.build_tags)}
+    for key in ("march", "opt_level", "target_triple"):
+        values = {entry[key] for entry in entries}
+        target[key] = next(iter(values)) if len(values) == 1 else "mixed"
     if mode == "batch":
+        go_decl = result["output_go"]
         inputs["batch_manifest"] = {"path": str(args.batch), "sha256": _sha256_file(Path(args.batch))}
         # 计划摘要只从核对过的物化记录取得；清单里手写的计划摘要不能进入构建记录。
         linkage = result.get("linkage") or {}
@@ -3117,6 +3151,7 @@ def _publish_build_record(
         if linkage.get("materialize_record"):
             inputs["materialize_record"] = linkage["materialize_record"]
     else:
+        go_decl = str(args.emit_go_decl) if args.emit_go_decl else None
         inputs["source"] = {"path": str(args.input), "sha256": _sha256_file(Path(args.input))}
     versions = _tool_versions(clang_path, args.go_bin)
     record = {
@@ -3126,13 +3161,10 @@ def _publish_build_record(
             "clang": versions["clang"], "clang_path": clang_path, "go": versions["go"], "objdump": objdump_path,
         },
         "mode": mode,
-        "target": {
-            "march": result.get("march") or args.march, "opt_level": args.opt_level,
-            "target_triple": args.target or "auto", "build_tags": args.build_tags,
-        },
+        "target": target,
         "output": {
             "asm": str(output), "sha256": _sha256_file(output),
-            "go_decl": str(args.emit_go_decl) if args.emit_go_decl else None,
+            "go_decl": go_decl,
         },
         "inputs": inputs,
         "entries": entries,
@@ -3961,7 +3993,7 @@ def _lower_batch_variant(
     default_local_calls: bool,
     default_jump_tables: bool,
     default_check_proto: bool,
-    default_target: Optional[str],
+    v_target: Optional[str],
     clang_path: str,
     objdump_path: str,
     mtune: str,
@@ -3979,7 +4011,6 @@ def _lower_batch_variant(
     v_local = bool(v.get("allow_local_calls", default_local_calls))
     v_jt = bool(v.get("allow_jump_tables", default_jump_tables))
     v_check_proto = bool(v.get("check_c_proto", default_check_proto))
-    v_target = v.get("target", default_target)
     vcflags = _variant_cflags(shared_cflags, v)
 
     resolved_sig, resolved_c_func, protos = _resolve_c_proto_and_go_sig(
@@ -4201,9 +4232,10 @@ def transpile_batch(
 
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
+        v_target = v.get("target", default_target)
         unit, health, chosen_opt, opt_cmp, march = _lower_batch_variant(
             idx, v, c_path, manifest, cli_opt_level, shared_cflags,
-            default_local_calls, default_jump_tables, default_check_proto, default_target,
+            default_local_calls, default_jump_tables, default_check_proto, v_target,
             clang_path, objdump_path, cli_mtune, cli_align_loops, narrow_cache,
         )
         # 同名 TEXT/GLOBL 只会在用户 `go build` 时才炸（--go 校验是可选的），这里提前硬失败。
@@ -4221,7 +4253,7 @@ def transpile_batch(
         go_decls.append(unit["signature"])
         summaries.append({
             **_build_batch_variant_summary(unit, health, chosen_opt, march, narrow_cache[c_path], opt_cmp),
-            "go_sig": unit["signature"], "c_source": str(c_path),
+            "go_sig": unit["signature"], "c_source": str(c_path), "target_triple": _target_triple(v_target),
         })
 
     go_asm_verified = _emit_batch_output(
@@ -4242,6 +4274,7 @@ def transpile_batch(
         "mode": "batch",
         "output": str(output_s),
         "output_go": str(output_go) if output_go else None,
+        "build_tags": build_tags,
         "linkage": linkage,
         "variant_count": len(variants),
         "deduped_helpers": deduped_helpers,
@@ -4321,6 +4354,7 @@ def _emit_transpile_outputs(
 
 def main() -> int:
     """CLI 入口：定位工具链并分发 batch/export-all/单文件三条路径；可诊断错误写 stderr 并返回 1。"""
+    global _BUILD_TRACE
     args = _build_parser().parse_args()
 
     try:
@@ -4335,14 +4369,13 @@ def main() -> int:
         allow_jump_tables = bool(args.allow_jump_tables)
         check_c_proto = not args.no_check_c_proto
         if args.build_record:
-            global _BUILD_TRACE
             _BUILD_TRACE = []
         publish = lambda result, mode, entries: _publish_build_record(  # noqa: E731
             args.build_record, args, result, mode, entries, clang_path, objdump_path
         ) if args.build_record else None
         batch_entries = lambda result: [  # noqa: E731
             {key: item.get(key) for key in (
-                "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "local_helpers", "word_count",
+                "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "target_triple", "local_helpers", "word_count",
             )}
             for item in result.get("variants") or []
         ]
@@ -4399,7 +4432,8 @@ def main() -> int:
                 {
                     "go_name": item.get("go_name"), "go_sig": item.get("go_sig") or item.get("signature"),
                     "c_func": item.get("c_func"), "c_source": str(args.input), "march": args.march,
-                    "opt_level": res.get("opt_level") or args.opt_level, "local_helpers": item.get("local_helpers"),
+                    "opt_level": res["opt_level"], "target_triple": _target_triple(args.target),
+                    "local_helpers": item.get("local_helpers"),
                     "word_count": item.get("word_count"),
                 }
                 for item in res.get("functions") or []
@@ -4438,7 +4472,8 @@ def main() -> int:
         summary["output"] = str(args.output)
         publish({**res, "output": str(args.output)}, "single", [{
             "go_name": res["go_name"], "go_sig": res["go_sig"], "c_func": res["c_func"], "c_source": str(args.input),
-            "march": res["march"], "opt_level": res["opt_level"], "local_helpers": res.get("local_helpers"),
+            "march": res["march"], "opt_level": res["opt_level"], "target_triple": _target_triple(args.target),
+            "local_helpers": res.get("local_helpers"),
             "word_count": res["word_count"],
         }])
         print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -4446,6 +4481,8 @@ def main() -> int:
     except (TranspileError, OSError, ValueError, struct.error, subprocess.TimeoutExpired) as exc:
         sys.stderr.write(f"c2plan9: ERROR: {exc}\n")
         return 1
+    finally:
+        _BUILD_TRACE = None
 
 
 if __name__ == "__main__":

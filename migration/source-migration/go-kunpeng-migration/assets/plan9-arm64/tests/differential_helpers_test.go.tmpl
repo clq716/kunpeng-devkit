@@ -1,0 +1,62 @@
+	hits := map[string]int{}
+	for _, symbol := range []string{{{ENTRIES}}} {
+		hits[symbol] = 0
+	}
+	cases := []struct {
+		name     string
+		scenario string
+		length   int
+		seed     int64
+	}{
+{{CASES}}
+	}
+	sizeSet := map[int]bool{}
+	passedCount, failedCount := 0, 0
+
+	// hitCount records that a candidate assembly entry was called; every entry must be declared with --entry.
+	// Call it right before each real candidate entry call; the manifest records the measured counts, not the declarations.
+	hitCount := func(t *testing.T, hits map[string]int, symbol string) {
+		if _, declared := hits[symbol]; !declared {
+			t.Fatalf("entry %q was not declared with --entry; declare every candidate entry the driver calls", symbol)
+		}
+		hits[symbol]++
+	}
+	_ = hitCount // Drivers without explicit entries need no counter calls.
+
+	writeDiffManifest := func(modeOK bool, manifest map[string]interface{}) {
+		path := os.Getenv("KP_DIFF_MANIFEST")
+		if path == "" {
+			return
+		}
+		sizes := make([]int, 0, len(sizeSet))
+		for s := range sizeSet {
+			sizes = append(sizes, s)
+		}
+		sort.Ints(sizes)
+		entries := make([]map[string]interface{}, 0, len(hits))
+		for symbol, count := range hits {
+			entries = append(entries, map[string]interface{}{"symbol": symbol, "hits": count})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i]["symbol"].(string) < entries[j]["symbol"].(string)
+		})
+		manifest["family"] = "{{TEST_NAME}}"
+		manifest["sizes"] = sizes
+		manifest["size_count"] = len(sizes)
+		if len(sizes) > 0 {
+			manifest["min_size"] = sizes[0]
+			manifest["max_size"] = sizes[len(sizes)-1]
+		}
+		manifest["entries"] = entries
+		manifest["cases_passed"] = passedCount
+		manifest["cases_failed"] = failedCount
+		manifest["cases_not_executed"] = len(cases) - passedCount - failedCount
+		manifest["passed"] = modeOK && len(cases) > 0 && passedCount == len(cases) && failedCount == 0 && !t.Failed()
+		data, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatalf("marshal diff manifest %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatalf("write diff manifest %s: %v", path, err)
+		}
+	}
