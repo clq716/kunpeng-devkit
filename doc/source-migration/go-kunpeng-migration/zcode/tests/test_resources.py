@@ -50,7 +50,54 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "host_volume", lambda: None)
     monkeypatch.setattr(guard, "sample", lambda paths: FREE)
     return argparse.Namespace(profile="local", root=tmp_path, work_dir=tmp_path, check=False, wait_lock=0,
+                              observe_seconds=None,
                               command=[sys.executable, "-B", "-c", ""])
+
+
+def test_observe_does_not_block_or_start_jobs(job, monkeypatch):
+    job.observe_seconds = 1
+    job.command = []
+    handle = os.open(job.root, os.O_RDONLY | os.O_DIRECTORY)
+    clock = iter([0, 0, 1])
+    monkeypatch.setattr(guard.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(guard.time, "sleep", lambda seconds: None)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert guard.run(job) == 0
+        assert not list(job.root.iterdir())
+    finally:
+        os.close(handle)
+
+
+@pytest.mark.parametrize("key,remaining", [("system_tmp", 1.9), ("guest", 94), ("MemAvailable", 1)])
+def test_observe_alerts_while_space_remains(job, monkeypatch, key, remaining):
+    job.observe_seconds = 2
+    job.command = []
+    readings = iter([FREE, dict(FREE, **{key: int(remaining * guard.GIB)})])
+    monkeypatch.setattr(guard, "sample", lambda paths: next(readings))
+    monkeypatch.setattr(guard.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError):
+        guard.run(job)
+
+
+def test_separate_tmp_growth_alarm(monkeypatch):
+    from types import SimpleNamespace
+    paths = {k: SimpleNamespace(stat=lambda d=d: SimpleNamespace(st_dev=d))
+             for k, d in (("guest", 1), ("system_tmp", 2))}
+    readings = iter([FREE, dict(FREE, system_tmp=FREE["system_tmp"] - guard.GIB)])
+    monkeypatch.setattr(guard, "sample", lambda paths: next(readings))
+    monkeypatch.setattr(guard.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError, match="temporary filesystem free space dropped"):
+        guard.observe(paths, LIMITS["local"], 2)
+
+
+@pytest.mark.parametrize("extra", [["0"], ["-1"], ["1", "--wait-lock", "1"], ["1", "--check"],
+                                    ["1", "--", "false"]])
+def test_observe_rejects_other_modes(tmp_path, extra):
+    result = subprocess.run([sys.executable, "-B", guard.__file__, "--root", str(tmp_path),
+                             "--work-dir", str(tmp_path), "--observe-seconds", *extra],
+                            capture_output=True)
+    assert result.returncode == 2
 
 
 def test_scratch_lock_exit(job):

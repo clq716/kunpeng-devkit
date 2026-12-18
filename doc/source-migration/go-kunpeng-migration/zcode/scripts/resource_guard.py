@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Limit Plan 9 validation jobs on WSL and Linux. Only the child started here is supervised."""
+"""Limit Plan 9 validation jobs or observe available capacity without taking a job lock."""
 import argparse
 import fcntl
 import json
@@ -85,6 +85,25 @@ def stop_group(proc):
     proc.wait()
 
 
+def observe(paths, limits, seconds):
+    """Watch shared capacity across detached sessions. Never signal an unrelated process."""
+    before = sample(paths)
+    check(before, limits)
+    deadline = time.monotonic() + seconds
+    tmp_budget = limits.get("max_tmp_growth_gib")
+    if paths["system_tmp"].stat().st_dev == paths["guest"].stat().st_dev:
+        tmp_budget = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 0
+        time.sleep(min(remaining, limits["interval_seconds"]))
+        now = sample(paths)
+        check(now, limits, before)
+        if tmp_budget and before["system_tmp"] - now["system_tmp"] >= tmp_budget * GIB:
+            raise RuntimeError(f"system temporary filesystem free space dropped by at least {tmp_budget} GiB")
+
+
 def run(args):
     limits = json.loads(POLICY.read_text(encoding="utf-8"))[args.profile]
     root = args.root.resolve(strict=True)
@@ -99,6 +118,8 @@ def run(args):
         if args.profile != "local":
             raise ValueError("a WSL job requires the local profile")
         paths["host"] = host
+    if args.observe_seconds:
+        return observe(paths, limits, args.observe_seconds)
     lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:
@@ -149,15 +170,20 @@ def main():
     parser.add_argument("--work-dir", required=True, type=Path, help="existing task output directory")
     parser.add_argument("--wait-lock", type=int, default=0, metavar="SECONDS",
                         help="wait only for a busy job lock, never retry a failed check or command (default: 0)")
-    parser.add_argument("--check", action="store_true", help="check capacity without starting a job")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="check capacity without starting a job")
+    mode.add_argument("--observe-seconds", type=int, metavar="N",
+                      help="observe capacity for N seconds without a command or lock; exit 75 on pressure")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...]")
     args = parser.parse_args()
     if args.wait_lock < 0:
         parser.error("--wait-lock must be nonnegative")
     if args.command[:1] == ["--"]:
         args.command.pop(0)
-    if bool(args.command) == args.check:
-        parser.error("provide either --check or a command after --")
+    if args.observe_seconds is not None and (args.observe_seconds <= 0 or args.wait_lock):
+        parser.error("--observe-seconds must be positive and cannot wait for the job lock")
+    if bool(args.command) == bool(args.check or args.observe_seconds):
+        parser.error("provide exactly one of --check, --observe-seconds or a command after --")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
