@@ -12,3 +12,9 @@
 - Sonic Native 作用域（`/native/`、`/loader/` 目录与 `native_amd64` 产物，即预检 `cgo.sonic_native_c_files` 与 `plan9_asm.sonic_native_asm_files`）的实现与生成物排除出 CPG、brief、三库算子与优先级排序流程；严禁读取、移植其 amd64 汇编或机器码。
 - `build --input` 的 C 源码优先取项目自带 native C 源码；缺失时按项目纯 Go 实现语义与 `atoms/primitives/` 合成，严禁参考 amd64 汇编、机器码或反汇编。
 - native C 含 x86 专属 intrinsics、头或内联汇编时（预检 `cgo.sonic_native_c_adapt_files`），按阶段 3 决策 `dep_native_c_delegation` 先委托 `cpp-kunpeng-migration` 做源码级适配，适配产物必须落回项目；不得由本 Skill 自行改写 native C。
+
+## 核实生成源
+
+- 预检与上游 C 识别共用[头文件和标识符规则](../../assets/plan9-analysis/recognition/c-x86.json)，逐层检查项目内相对路径的引号包含。需要适配的清单列出原编译单元，头文件不冒充函数入口。
+- 例如入口只调用辅助函数，而被包含的头文件使用 x86 内建函数，必须核实两者。仅因入口正文没有向量指令就判定可移植会漏判。
+- 这是静态线索。条件编译、宏展开的包含路径、额外搜索目录及未解析的头文件须核对真实编译参数和依赖。无法确定目标生效分支时保留待确认项，禁止凭空清单放行。

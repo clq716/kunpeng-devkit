@@ -32,6 +32,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from upstream_c_sniff import c_arch_signals  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
     amd64_target_state,  # noqa: E402
@@ -885,6 +886,9 @@ def _validate_confirmation_blockers(
             continue
         if choice in ABORT_CHOICES:
             gate_failures.append(f"{blocker}: 决策 {dec_id}={choice}，不得进入阶段 4")
+            continue
+        if blocker == "native_c_delegation" and choice not in ("delegate", "skip"):
+            gate_failures.append(f"{dec_id}: 仅可委托适配或明确跳过该范围，收到 {choice}")
             continue
         if blocker in DECISION_ONLY_BLOCKERS or choice in SKIP_CHOICES.get(blocker, frozenset()):
             continue
@@ -2296,11 +2300,6 @@ def changed_files_from_baseline(work_dir: Path, project_root: Optional[Path]) ->
     return rows
 
 
-_CGO_X86_INTRINSIC_RE = re.compile(
-    r"#\s*include\s*[<\"](?:x86intrin|immintrin|emmintrin|xmmintrin|pmmintrin|"
-    r"tmmintrin|smmintrin|nmmintrin|avxintrin|avx2intrin|cpuid)\.h[>\"]|"
-    r"\b(?:_mm_pause|_mm(?:128|256|512)?_[A-Za-z0-9_]+|__m(?:128|256|512)[id]?|__asm__|asm\s+volatile)\b"
-)
 _X86_MACRO = r"(?:__x86_64__|__amd64__|__i386__|_M_X64)"
 _X86_GUARD_RE = re.compile(rf"\b{_X86_MACRO}\b")
 _NEGATED_X86_GUARD_RE = re.compile(rf"#\s*ifndef\s+{_X86_MACRO}|!\s*\(?\s*defined\s*\(?\s*{_X86_MACRO}")
@@ -2352,7 +2351,9 @@ def _scan_c_lines_for_unguarded_x86(lines: List[Tuple[int, str]], rel: str) -> L
             continue
         if s.startswith("//"):
             continue
-        if _CGO_X86_INTRINSIC_RE.search(s):
+        x86, inline, _ = c_arch_signals(s)
+        # 生成源的任意内联汇编均需复核。CGO 交付沿用原指令范围，不能因 asm("yield") 拒绝 ARM。
+        if x86 or (inline and re.search(r"\b(?:__asm__|asm\s+volatile)\b", s)):
             hits.append(
                 f"Unguarded x86 CGO intrinsic/header in {rel}:{ln_no} "
                 "(wrap with #if defined(__x86_64__) or provide ARM64 branch)"
@@ -2391,7 +2392,8 @@ def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
             if "/*" in ln:
                 in_block = True
             if in_block:
-                c_lines.append((i, ln))
+                # 外层是 Go 的 CGO 序言，单行块注释内部也是真实 C 源码。
+                c_lines.append((i, ln.strip().removeprefix("/*").removesuffix("*/")))
             elif ln.strip().startswith("//") and not ln.strip().startswith(("//go:build", "// +build")):
                 c_lines.append((i, ln.strip()[2:]))
             if "*/" in ln:

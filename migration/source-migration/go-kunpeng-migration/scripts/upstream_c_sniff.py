@@ -9,7 +9,9 @@ asm2plan9s、clang/gcc -S 等来源，并将候选 C 文件归类为 portable-c�
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -36,11 +38,8 @@ _ARCH_SUFFIX_RE = re.compile(
     r"(?:_?(?:avx512\w*|avx2|avx|sse\d*|bmi2|bmi|amd64|x86_64|x64|asm))+$",
     re.I,
 )
-_X86_INTRINSIC_HDR_RE = re.compile(
-    r'#\s*include\s*[<"](?:immintrin|x86intrin|emmintrin|pmmintrin|tmmintrin|smmintrin|nmmintrin|wmmintrin|avx\w*intrin|ammintrin)\.h[>"]'
-)
-_X86_INTRINSIC_TOK_RE = re.compile(r"\b(?:_mm|_mm256|_mm512|__m128|__m256|__m512)\w*")
-_INLINE_ASM_RE = re.compile(r"\b(?:__asm__|asm\s+volatile|asm)\s*[({]")
+_INCLUDE_RE = re.compile(r'(?m)^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)')
+_INLINE_ASM_RE = re.compile(r"\b(?:__asm__|__asm|asm\s+volatile)\b|\basm\s*[({]")
 _C_FUNC_DEF_RE = re.compile(
     r"(?m)^[ \t]*((?:static\s+|inline\s+|__inline__\s+|__attribute__\s*\(\([^)]*\)\)\s*|extern\s+|const\s+|volatile\s+|unsigned\s+|signed\s+|struct\s+|enum\s+)*"
     r"[A-Za-z_][A-Za-z0-9_*\s]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{}]*)\)\s*\{"
@@ -55,7 +54,7 @@ def _strip_c_comments_keep_lines(text: str) -> str:
         """将命中的注释替换成等量换行符，字符串原样保留。"""
         tok = match.group(0)
         if tok.startswith(("//", "/*")):
-            return "\n" * tok.count("\n")
+            return " " + "\n" * tok.count("\n")
         return tok
 
     return _C_COMMENT_OR_STR_RE.sub(_repl, text)
@@ -111,16 +110,66 @@ def _has_ignore_build_tag(text: str) -> bool:
     return any("ignore" in tag for tag in extract_build_tags(text))
 
 
-def _classify_c_source(text: str) -> Tuple[str, bool, bool]:
-    """将候选 C 源码分类为 inline-asm-c / x86-intrinsic-c / portable-c。"""
-    stripped = _strip_c_comments_keep_lines(text)
-    has_inline = bool(_INLINE_ASM_RE.search(stripped))
-    has_x86 = bool(_X86_INTRINSIC_HDR_RE.search(stripped) or _X86_INTRINSIC_TOK_RE.search(stripped))
-    if has_inline:
-        return "inline-asm-c", has_x86, has_inline
-    if has_x86:
-        return "x86-intrinsic-c", has_x86, has_inline
-    return "portable-c", has_x86, has_inline
+@lru_cache(maxsize=1)
+def _x86_patterns():
+    """预检、上游 C 源匹配与 CGO 核验使用相同的头文件和标识符规则。"""
+    path = _SCRIPT_DIR.parent / "assets/plan9-analysis/recognition/c-x86.json"
+    rules = json.loads(path.read_text(encoding="utf-8"))
+    if rules.get("schema_version") != 1:
+        raise ValueError(f"Unsupported C recognition schema in {path}")
+    for key in ("headers", "header_families", "tokens"):
+        items = rules.get(key)
+        if not isinstance(items, list) or not items or not all(isinstance(x, str) and x for x in items):
+            raise ValueError(f"Invalid {key} in {path}")
+    headers = [re.escape(h) for h in rules["headers"]] + rules["header_families"]
+    return re.compile("|".join(headers), re.I), re.compile(r"\b(?:" + "|".join(rules["tokens"]) + r")\b")
+
+
+def c_arch_signals(text: str) -> Tuple[bool, bool, List[str]]:
+    """返回 x86 词法特征、内联汇编及字面量本地包含路径，不推断预处理条件。"""
+    headers, tokens = _x86_patterns()
+    source = _strip_c_comments_keep_lines(text.replace("\\\n", ""))
+    includes = _INCLUDE_RE.findall(source)
+    has_header = any(headers.fullmatch(local or system) for local, system in includes)
+    code = _C_COMMENT_OR_STR_RE.sub(" ", source)
+    return (has_header or bool(tokens.search(code)), bool(_INLINE_ASM_RE.search(code)),
+            [local for local, _ in includes if local])
+
+
+def classify_c_source(root: Path, path: Path, text: str, tracked_set: Optional[Set[str]]) -> Tuple[str, bool, bool]:
+    """沿本项目的相对引号包含查找特征。头文件不参与入口及行号匹配。"""
+    root = root.resolve()
+    entry = path.resolve()
+    seen = {entry}
+    todo = [entry]
+    has_x86 = has_inline = False
+    while todo:
+        current = todo.pop()
+        body = text if current == entry else current.read_text(encoding="utf-8", errors="ignore")
+        x86, inline, includes = c_arch_signals(body)
+        has_x86 |= x86
+        has_inline |= inline
+        if has_x86 and has_inline:
+            break
+        for name in includes:
+            if Path(name).is_absolute():
+                continue
+            header = current.parent / name
+            try:
+                resolved = header.resolve(strict=True)
+                rel = resolved.relative_to(root).as_posix()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if resolved != Path(os.path.abspath(header)) or resolved in seen:
+                continue
+            if _is_rel_skipped(rel) or not resolved.is_file():
+                continue
+            if tracked_set is not None and rel not in tracked_set:
+                continue
+            seen.add(resolved)
+            todo.append(resolved)
+    kind = "inline-asm-c" if has_inline else "x86-intrinsic-c" if has_x86 else "portable-c"
+    return kind, has_x86, has_inline
 
 
 def _extract_c_functions(text: str) -> List[Dict[str, Any]]:
@@ -328,6 +377,7 @@ def _collect_candidate_files(
 
 
 def _parse_c_candidates(
+    root: Path, tracked_set: Optional[Set[str]],
     raw_cands: Dict[str, Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
     """解析全部候选 C 文件的类型与函数列表，返回 `(候选记录列表, (候选, 函数) 查找表)`。"""
@@ -336,7 +386,7 @@ def _parse_c_candidates(
     for rel in sorted(raw_cands):
         info = raw_cands[rel]
         txt = info["path"].read_text(encoding="utf-8", errors="ignore")
-        kind, has_x86, has_inline = _classify_c_source(txt)
+        kind, has_x86, has_inline = classify_c_source(root, info["path"], txt, tracked_set)
         funcs = _extract_c_functions(txt)
         cand_rec = {
             "file": rel,
@@ -424,7 +474,7 @@ def sniff_asm_upstream_c(
     tracked_set: Optional[Set[str]] = set(tracked) if tracked is not None else None
     tool, evidence, explicit_refs = _scan_origin_clues(root, asm_path, asm_text, tracked_set=tracked_set)
     raw_cands = _collect_candidate_files(root, asm_path, explicit_refs, tracked_set=tracked_set)
-    parsed_cands, fn_lookup = _parse_c_candidates(raw_cands)
+    parsed_cands, fn_lookup = _parse_c_candidates(root, tracked_set, raw_cands)
     symbol_matches = _match_symbols_to_c(text_symbols, fn_lookup, evidence)
 
     matched_files = {m["file"] for m in symbol_matches.values()}

@@ -608,6 +608,11 @@ type goHost struct {
 	References []goReference `json:"go_references,omitempty"`
 	// DispatchVariables 列出分发到该汇编入口的包级函数变量。
 	DispatchVariables []string `json:"dispatch_variables,omitempty"`
+	// VarInitCalls 是严格资格表内的包级初值直调记录，按本构建文件集提取并附在唯一目标声明上；
+	// 另一构建未提取到的记录不会出现在该端。
+	VarInitCalls []goVarInit `json:"var_init_calls,omitempty"`
+	// InitCallCandidates 列出未达严格资格表的包级初值调用位置：保留位置供复核，不宣称直接调用资格或执行时机。
+	InitCallCandidates []goInitCallCandidate `json:"init_call_candidates,omitempty"`
 	// Baseline 指向调用汇编的宿主函数在纯 Go 基线构建下的同名实现。
 	Baseline *goLocation `json:"baseline_counterpart,omitempty"`
 	// BaselineState 只出现在汇编声明上，说明同名基线实现能否充当入口基线：located（唯一实现且基线构建
@@ -665,16 +670,14 @@ type packageSource struct {
 	files           []parsedGoFile
 	declared        map[string]map[string][]string
 	pairedTargets   map[string][]string // 仅临时对照时保留两端与活动 AMD64 TEXT 同名的包级声明和实现。
-	packageText     map[string]bool // 已核对链接作用域和零偏移的包内 TEXT ID。
-	amd64Only       bool            // 本次只提取源端，不能声称已验证目标端。
-	dualAssembly    bool            // 当前包两种架构都选中了真实汇编。
+	packageText     map[string]bool     // 已核对链接作用域和零偏移的包内 TEXT ID。
+	amd64Only       bool                // 本次只提取源端，不能声称已验证目标端。
+	dualAssembly    bool                // 当前包两种架构都选中了真实汇编。
 	baseline        map[string]map[string][]baselineFunc
 	baselineAssigns map[string]map[string][]goAssign
 	baselineOnly    []parsedGoFile // 仅在双架构分析时保留 ARM64 基线独有的声明。
 	// activeInBaseline 记录主构建下生效的文件在基线构建下是否仍生效。
 	activeInBaseline map[string]bool
-	// initializers 记录包级变量初始化时直接指向的汇编入口。
-	initializers map[string][]initializerRef
 	// otherBuild 按包与 `接收者|函数名` 索引两种构建下都不生效的同名实现。
 	otherBuild map[string]map[string][]otherBuildFunc
 	// pkg 记录目录内全部非测试 Go 文件的归属与摘要。
@@ -683,12 +686,6 @@ type packageSource struct {
 	baselineCtx build.Context
 	options     buildOptions
 	asmExcluded map[string]bool
-}
-
-// initializerRef 是以汇编函数作为初值的包级变量。
-type initializerRef struct {
-	id       string
-	variable string
 }
 
 const (
@@ -902,14 +899,121 @@ func (w *callWalker) use(ident *ast.Ident, kind, variable, text string) {
 	w.uses = append(w.uses, goValueUse{Target: w.targets[ident.Name][0], Use: kind, Variable: variable, Text: shorten(text), Line: p.Line, Column: p.Column})
 }
 
-// valueUsesIn 列出表达式里把汇编函数当值使用的标识符，用于包级变量初始化。
-func (w *callWalker) valueUsesIn(root ast.Node, variable, text string) {
-	ast.Inspect(root, func(n ast.Node) bool {
-		if ident, ok := n.(*ast.Ident); ok && w.isAsmFunction(ident) {
-			w.use(ident, "assign", variable, text)
+// goInitCallCandidate 是包级初值里未达严格资格表的调用位置：保留确切位置与目标名供复核，
+// 不宣称直接调用资格，也不宣称在包初始化时执行。
+type goInitCallCandidate struct {
+	Name     string `json:"name"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Variable string `json:"variable,omitempty"`
+	Text     string `json:"text"`
+}
+
+// 包级初值含闭包时才需要额外核实函数体内的绑定，避免把同名参数当作汇编入口。
+func hasInitClosure(files []parsedGoFile) bool {
+	for _, p := range files {
+		for _, decl := range p.ast.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.VAR {
+				for n := range ast.Preorder(gen) {
+					if _, ok := n.(*ast.FuncLit); ok {
+						return true
+					}
+				}
+			}
 		}
-		return true
-	})
+	}
+	return false
+}
+
+// packageInitEvidence 复核包级变量初值。取值只有经类型检查证明与本包唯一无体汇编声明是同一对象
+// 时才登记函数值使用和分派，一一对应的多赋值里变量各指其名；未达严格资格表的调用位置保留候选。
+// 已证明指向其他对象的标识符不生成本包记录；解析失败的未绑定名保守保留候选，不按名字归属。
+func packageInitEvidence(set *token.FileSet, files []parsedGoFile, info *types.Info, marks map[*ast.Ident]goNameReference, declared map[string][]string, packageText map[string]bool) ([]goValueUse, []goInitCallCandidate, map[string]string) {
+	names := uniquePackageNames(files)
+	target := func(id *ast.Ident) (string, bool) {
+		if localAsmDecl(id, names, info) == nil || len(declared[id.Name]) != 1 || !packageText[declared[id.Name][0]] {
+			return "", false
+		}
+		return declared[id.Name][0], true
+	}
+	// 解析到其他对象的一律不保留；解析失败时按唯一无体声明的形状保守保留候选。
+	potential := func(id *ast.Ident) bool {
+		if _, ok := target(id); ok {
+			return true
+		}
+		if info.Uses[id] != nil || !packageLevel(id) {
+			return false
+		}
+		def := names[id.Name]
+		if def == nil || def.Obj == nil {
+			return false
+		}
+		fn, ok := def.Obj.Decl.(*ast.FuncDecl)
+		return ok && fn.Body == nil && fn.Recv == nil && fn.Type.TypeParams == nil &&
+			len(declared[id.Name]) == 1 && packageText[declared[id.Name][0]]
+	}
+	var uses []goValueUse
+	var candidates []goInitCallCandidate
+	pairs := map[string]string{}
+	for _, p := range files {
+		for _, decl := range p.ast.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				value := spec.(*ast.ValueSpec)
+				joined := make([]string, 0, len(value.Names))
+				for _, name := range value.Names {
+					joined = append(joined, name.Name)
+				}
+				text := shorten(goText(set, value))
+				paired := len(value.Names) == len(value.Values)
+				for i, expr := range value.Values {
+					owner := strings.Join(joined, ",")
+					if paired {
+						owner = value.Names[i].Name
+					}
+					if id, ok := ast.Unparen(expr).(*ast.Ident); ok && paired && value.Names[i].Name != "_" {
+						variable, _ := info.Defs[value.Names[i]].(*types.Var)
+						if entry, ok := target(id); ok && variable != nil {
+							typ := variable.Type()
+							if _, callable := typ.Underlying().(*types.Signature); callable && types.AssignableTo(info.Uses[id].Type(), typ) {
+								pairs[owner] = entry
+							}
+						}
+					}
+					called := map[*ast.Ident]bool{}
+					ast.Inspect(expr, func(n ast.Node) bool {
+						if call, ok := n.(*ast.CallExpr); ok {
+							if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+								called[id] = true
+							}
+						}
+						return true
+					})
+					ast.Inspect(expr, func(n ast.Node) bool {
+						id, ok := n.(*ast.Ident)
+						if !ok {
+							return true
+						}
+						if entry, ok := target(id); ok && !called[id] {
+							pos := set.Position(id.Pos())
+							uses = append(uses, goValueUse{Target: entry, Use: "assign", Variable: owner, File: p.file, Text: text, Line: pos.Line, Column: pos.Column})
+							return true
+						}
+						if called[id] && potential(id) && marks[id].Kind != "init" {
+							pos := set.Position(id.Pos())
+							candidates = append(candidates, goInitCallCandidate{Name: id.Name, File: p.file, Line: pos.Line, Column: pos.Column, Variable: owner, Text: text})
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
+	return uses, candidates, pairs
 }
 
 // block 顺序处理语句列表，每条语句获得各层块内其后顺序执行的语句，供续写路径使用。
@@ -1537,10 +1641,10 @@ func baselineExcludedFiles(root string, k hostScope, out *result, ids []string) 
 // 基线构建下的 Go 实现及其对包级变量的函数值赋值、两种构建下都不生效的同名实现，以及目录内文件集。
 func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[string][]string, h *hostFacts, addGap func(string, error)) packageSource {
 	source := packageSource{
-		declared:         map[string]map[string][]string{},
-		baseline:         map[string]map[string][]baselineFunc{},
-		baselineAssigns:  map[string]map[string][]goAssign{},
-		initializers:     map[string][]initializerRef{},
+		declared:        map[string]map[string][]string{},
+		baseline:        map[string]map[string][]baselineFunc{},
+		baselineAssigns: map[string]map[string][]goAssign{},
+
 		activeInBaseline: map[string]bool{},
 		otherBuild:       map[string]map[string][]otherBuildFunc{},
 		pkg:              goPackage{Directory: displayPath(root, k.dir), Arch: k.arch, Sources: map[string]goPackageSource{}},
@@ -1699,33 +1803,10 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		if source.declared[pkg] == nil {
 			source.declared[pkg] = map[string][]string{}
 		}
+		// 初值的使用、分派与候选证据在 analyzePackage 里带类型信息复核。
 		for _, decl := range tree.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				if d.Recv == nil && d.Body == nil {
-					source.declared[pkg][d.Name.Name] = append(source.declared[pkg][d.Name.Name], asmTargets[d.Name.Name]...)
-				}
-			case *ast.GenDecl:
-				if d.Tok != token.VAR {
-					continue
-				}
-				for _, spec := range d.Specs {
-					value := spec.(*ast.ValueSpec)
-					w := newCallWalker(set, name, asmTargets, spans)
-					names := make([]string, 0, len(value.Names))
-					for _, ident := range value.Names {
-						names = append(names, ident.Name)
-					}
-					w.valueUsesIn(ast.Node(value), strings.Join(names, ","), shorten(goText(set, value)))
-					for i, use := range w.uses {
-						w.uses[i].File = name
-						// 只有变量名唯一时才能把该变量当作分发变量。
-						if len(value.Names) == 1 {
-							source.initializers[tree.Name.Name] = append(source.initializers[tree.Name.Name], initializerRef{id: use.Target, variable: value.Names[0].Name})
-						}
-					}
-					h.PackageValueUses = append(h.PackageValueUses, w.uses...)
-				}
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Recv == nil && d.Body == nil {
+				source.declared[pkg][d.Name.Name] = append(source.declared[pkg][d.Name.Name], asmTargets[d.Name.Name]...)
 			}
 		}
 	}
@@ -1949,19 +2030,35 @@ func uniquePackageNames(files []parsedGoFile) map[string]*ast.Ident {
 	return names
 }
 
-// directInitDecl 只绑定无参、返回单个布尔值或整数的无体汇编声明。结果类型不证明函数用途。
-func directInitDecl(id, name *ast.Ident, names map[string]*ast.Ident, info *types.Info) *ast.FuncDecl {
+// localAsmDecl 校验标识符经类型检查与本包唯一声明的无体汇编函数是同一对象：唯一声明须无函数体、
+// 无接收者、无类型参数，标识符解析到该声明的函数对象。返回该声明的 AST 节点。
+func localAsmDecl(id *ast.Ident, names map[string]*ast.Ident, info *types.Info) *ast.FuncDecl {
 	def := names[id.Name]
-	if def == nil || def.Obj == nil || name.Name == "_" || names[name.Name] != name {
+	if def == nil || def.Obj == nil {
 		return nil
 	}
 	fn, ok := def.Obj.Decl.(*ast.FuncDecl)
-	if !ok || fn.Body != nil || fn.Recv != nil || fn.Type.TypeParams != nil ||
-		fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+	if !ok || fn.Body != nil || fn.Recv != nil || fn.Type.TypeParams != nil {
 		return nil
 	}
 	target, ok := info.Uses[id].(*types.Func)
 	if !ok || target != info.Defs[def] || id.Obj != nil && id.Obj != def.Obj {
+		return nil
+	}
+	return fn
+}
+
+// directInitDecl 只绑定无参、返回单个布尔值或整数的无体汇编声明。结果类型不证明函数用途。
+func directInitDecl(id, name *ast.Ident, names map[string]*ast.Ident, info *types.Info) *ast.FuncDecl {
+	if name.Name == "_" || names[name.Name] != name {
+		return nil
+	}
+	fn := localAsmDecl(id, names, info)
+	if fn == nil || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+		return nil
+	}
+	target, ok := info.Defs[fn.Name].(*types.Func)
+	if !ok {
 		return nil
 	}
 	sig, ok := target.Type().(*types.Signature)
@@ -1979,10 +2076,10 @@ func directInitDecl(id, name *ast.Ident, names map[string]*ast.Ident, info *type
 
 // packageVarInitReferences 标记精确的调用、初值与分派条件节点；其余包级引用一律保留为 value。
 // 局部同名对象不计，跨文件未绑定标识符按潜在包级引用保守处理。
-func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *types.Info, declared map[string][]string, packageText map[string]bool) ([]goVarInit, []goNameReference, map[string]*ast.Ident) {
+func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *types.Info, declared map[string][]string, packageText map[string]bool) ([]goVarInit, []goNameReference, map[string]*ast.Ident, map[*ast.Ident]goNameReference) {
 	var names map[string]*ast.Ident
 	if len(declared) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	watched := map[string]*ast.Ident{}
 	marks := map[*ast.Ident]goNameReference{}
@@ -2083,7 +2180,7 @@ func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *ty
 		}
 	}
 	if len(inits) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	var refs []goNameReference
 	visitPackageReferences(files, info, watched, func(file string, id *ast.Ident) {
@@ -2095,7 +2192,7 @@ func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *ty
 		ref.Name, ref.File, ref.Line, ref.Column = id.Name, file, pos.Line, pos.Column
 		refs = append(refs, ref)
 	})
-	return inits, refs, names
+	return inits, refs, names, marks
 }
 
 // visitPackageReferences 两种初始化路径和分派核验共用同一套包级对象判定。
@@ -2214,7 +2311,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	}
 	// 包级变量以单个包级函数调用作初值的证据，以及被关注名字的引用完整性：关注集合为
 	// 无体汇编声明名与这些初值涉及的变量和函数。测试文件不参与解析，其引用由两端全仓构建覆盖。
-	varInits, nameRefs, names := packageVarInitReferences(set, files, info, source.declared[pkg], source.packageText)
+	varInits, nameRefs, names, initMarks := packageVarInitReferences(set, files, info, source.declared[pkg], source.packageText)
 	// AMD64 复用直接初始化时按需建立的唯一声明表。ARM64 的守卫是常量，须单独查声明。
 	if source.dualAssembly && arch == "arm64" && source.packageText != nil && names == nil {
 		names = uniquePackageNames(files)
@@ -2229,6 +2326,30 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	}
 	h.VarInits = append(h.VarInits, varInits...)
 	h.NameReferences = append(h.NameReferences, nameRefs...)
+	// 初值证据在本构建的文件集与类型信息下复核：直调记录与候选按唯一目标附在声明上，
+	// 另一构建未提取到的记录不会混入该端。
+	initInfo := info
+	if len(source.declared[pkg]) > 0 && hasInitClosure(files) {
+		initInfo = checkHostFiles(pkg, set, sizes, files, true)
+	}
+	initUses, initCandidates, initPairs := packageInitEvidence(set, files, initInfo, initMarks, source.declared[pkg], source.packageText)
+	h.PackageValueUses = append(h.PackageValueUses, initUses...)
+	initsByName := map[string][]goVarInit{}
+	for _, init := range varInits {
+		initsByName[init.Function] = append(initsByName[init.Function], init)
+	}
+	candidatesByName := map[string][]goInitCallCandidate{}
+	for _, candidate := range initCandidates {
+		candidatesByName[candidate.Name] = append(candidatesByName[candidate.Name], candidate)
+	}
+	for i := range items {
+		item := &items[i]
+		if item.Role != "declaration" || len(item.Assembly) != 1 || item.node == nil {
+			continue
+		}
+		item.VarInitCalls = initsByName[item.Name]
+		item.InitCallCandidates = candidatesByName[item.Name]
+	}
 
 	// dispatch 把包级函数变量映射到它可能持有的汇编入口：直接赋值（含包级初始化），或调用汇编的闭包被赋给该变量。
 	dispatch := map[string][]string{}
@@ -2239,8 +2360,8 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			}
 		}
 	}
-	for _, target := range source.initializers[pkg] {
-		dispatch[target.variable] = append(dispatch[target.variable], target.id)
+	for variable, id := range initPairs {
+		dispatch[variable] = append(dispatch[variable], id)
 	}
 	for _, item := range items {
 		for _, call := range item.Calls {

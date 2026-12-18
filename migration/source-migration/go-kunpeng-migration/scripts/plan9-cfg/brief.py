@@ -621,6 +621,9 @@ def _build_single_brief(
         {"file": use.get("file", ""), "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
         for use in package_value_uses if use.get("target") == fn["id"]
     )
+    # 直调初值与未定调用候选按目标 ID 从本端 host 取：两个构建各自提取，另一端的记录不会混入。
+    init_calls = host.get("var_init_calls") or []
+    init_candidates = host.get("init_call_candidates") or []
     go_references, fallback, fallback_status, other_build = _go_references(
         host, references, project_root, source_checked, same_line)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。
@@ -630,6 +633,10 @@ def _build_single_brief(
     state_params = sorted({str(item["through_param"]) for item in sinks["state_writes"] if item["through_param"]})
     if uses["callers"]:
         call_status = "direct"
+    elif init_calls:
+        call_status = "package-init-call"
+    elif init_candidates:
+        call_status = "package-init-call-candidate"
     elif uses["dispatch"]:
         call_status = "function-value-dispatch"
     elif uses["value_uses"]:
@@ -660,6 +667,8 @@ def _build_single_brief(
         "upstream_c_source": upstream_c_source,
         "callers": uses["callers"],
         "dispatch": uses["dispatch"],
+        "var_init_calls": init_calls,
+        "init_call_candidates": init_candidates,
         "call_status": call_status,
         "function_value_uses": uses["value_uses"],
         "unknown_calls": uses["unknown_calls"],
@@ -1013,6 +1022,21 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(
                 f"- **Dispatch** via variable `{item['variable']}` in `{item['function']}` L{item['line']}; "
                 f"continuation calls={item['continuation_calls'][:3]} baseline=`{item['baseline_file']}`"
+            )
+        for init in b["var_init_calls"][:3]:
+            lines.append(
+                f"- **Package init call** `var {init['variable']} = {init['function']}()` at `{init['file']}:{init['line']}` "
+                f"(declared type {init['type']}): the entry runs once at package initialization and the result "
+                "is assigned as that value, not held as a function value"
+            )
+        if b["init_call_candidates"]:
+            sites = "; ".join(
+                f"`{item['file']}:{item['line']}:{item['column']}` `{item['text']}`"
+                for item in b["init_call_candidates"][:4]
+            )
+            lines.append(
+                "- **Package init call candidates** (strict eligibility not proven; execution timing not claimed): "
+                + sites
             )
         if b["function_value_uses"]:
             uses = "; ".join(f"`{item['file']}` L{item['line']} {item['use']} {item['variable']}" for item in b["function_value_uses"][:4])

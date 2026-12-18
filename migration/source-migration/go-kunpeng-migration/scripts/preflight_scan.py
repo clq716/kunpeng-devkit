@@ -66,7 +66,7 @@ from script_common import (  # noqa: E402
     slugify,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
-from upstream_c_sniff import sniff_asm_upstream_c  # noqa: E402
+from upstream_c_sniff import classify_c_source, sniff_asm_upstream_c  # noqa: E402
 
 TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
 INSTALL_REPORT_NAME = "tool_install_report.json"
@@ -89,12 +89,6 @@ NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "nounsafe", "appengine")
 _GO_COMMENT_OR_STR_RE = re.compile(
     r'`[^`]*`|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/',
 )
-_X86_C_HEADER_RE = re.compile(
-    r"#\s*include\s*[<\"](?:immintrin|xmmintrin|emmintrin|smmintrin|tmmintrin|avxintrin|avx2intrin|wmmintrin|x86/)",
-    re.IGNORECASE,
-)
-_X86_C_INTRINSIC_RE = re.compile(r"\b(?:_mm(?:256|512)?_\w+|__m(?:128|256|512)\b)")
-_X86_C_ASM_RE = re.compile(r"\b(?:__asm__|__asm|asm\s+volatile)\b")
 
 
 def _go_entry(val: Any) -> Optional[str]:
@@ -911,15 +905,6 @@ def in_sonic_native_scope(rel: str) -> bool:
     return "native_amd64" in rel or "/native/" in f"/{rel}" or "/loader/" in f"/{rel}"
 
 
-def c_needs_arch_adaptation(text: str) -> bool:
-    """C/C++ 源码是否含 x86 专属构造（intrinsics 头、intrinsics 类型或内联汇编），需要源码级适配。"""
-    return bool(
-        _X86_C_HEADER_RE.search(text)
-        or _X86_C_INTRINSIC_RE.search(text)
-        or _X86_C_ASM_RE.search(text)
-    )
-
-
 def _scan_go_file(
     p: Path,
     rel: str,
@@ -1191,6 +1176,7 @@ def _scan_asm_targets(
 
 
 def _collect_c_and_upstream(
+    tracked_rels: Optional[Set[str]],
     project_root: Path,
     asm_files: List[Dict[str, Any]],
     raw_c_cpp_files: List[Tuple[str, str]],
@@ -1222,7 +1208,8 @@ def _collect_c_and_upstream(
             c_txt = (project_root / rel).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if c_needs_arch_adaptation(c_txt):
+        _, x86, inline = classify_c_source(project_root, project_root / rel, c_txt, tracked_rels)
+        if x86 or inline:
             sonic_native_c_adapt_files.append(rel)
 
     standalone_cpp_files = [
@@ -1484,8 +1471,9 @@ def scan_project(
             cgo_build_inactive_files.append(rel)
         else:
             cgo_files.append(entry)
+    tracked_rels = {p.relative_to(project_root).as_posix() for p in all_files} if file_scope == "git-tracked" else None
     cinfo = _collect_c_and_upstream(
-        project_root, asm_files, fs["raw_c_cpp_files"], cgo_files, fs["sonic_native"]
+        tracked_rels, project_root, asm_files, fs["raw_c_cpp_files"], cgo_files, fs["sonic_native"]
     )
     agg = _asm_aggregates(asm_files)
     has_go_or_asm = (fs["go_file_count"] > 0 or len(asm_files) > 0)
@@ -1493,7 +1481,6 @@ def scan_project(
     # Sonic Native 生成链里的 C 源同样是 C 代码：需要 AI Migration Tool 扫描，但不产生 CGO 策略决策
     ai_migration_required = has_c_code or bool(cinfo["sonic_native_c_files"])
 
-    tracked_rels = {p.relative_to(project_root).as_posix() for p in all_files} if file_scope == "git-tracked" else None
     has_root_gomod = ("go.mod" in tracked_rels) if tracked_rels is not None else (project_root / "go.mod").is_file()
     has_root_gowork = ("go.work" in tracked_rels) if tracked_rels is not None else (project_root / "go.work").is_file()
     business_gomods = [m for m in fs["all_gomods"] if Path(m).parent.as_posix() not in fs["avo_gen_dirs"]]
@@ -2284,12 +2271,11 @@ def _stage2_delegation_items(blockers: List[str], proj: Dict[str, Any]) -> List[
         items.append(_pending_item(
             "dep_native_c_delegation", "依赖分析",
             (
-                f"Sonic Native 生成链有 {len(adapt_files)} 个 C 源含 x86 专属 intrinsics、头或内联汇编，"
+                f"Sonic Native 生成链有 {len(adapt_files)} 个 C 源或其本地包含文件含 x86 特征或内联汇编，"
                 "需要先做源码级适配。是否委托 cpp-kunpeng-migration？"
             ),
             [
                 {"id": "delegate", "label": "委托 cpp-kunpeng-migration 适配后再喂 asm2arm（推荐）"},
-                {"id": "inline", "label": "不委托，由本 Skill 在工作副本内适配"},
                 {"id": "skip", "label": "本次不迁移这些 kernel"},
             ],
             (
@@ -2807,7 +2793,7 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
             f"Sonic Native C（{len(cgo.get('sonic_native_c_files') or [])}），两者不计入独立 C/C++ 委托。"
         )
         if adapt_n:
-            note += f"其中 {adapt_n} 个 Sonic Native C 源含 x86 专属构造，需先做源码级适配，见待确认项 `dep_native_c_delegation`。"
+            note += f"其中 {adapt_n} 个 Sonic Native C 源或其本地包含文件含 x86 特征或内联汇编，需核实源码级适配范围，见待确认项 `dep_native_c_delegation`。"
         lines.append(note)
 
     lines += ["", "## 三、Plan 9 汇编清单", ""]
