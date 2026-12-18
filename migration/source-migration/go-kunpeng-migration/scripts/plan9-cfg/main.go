@@ -697,6 +697,7 @@ func run() error {
 	candidates := &pathFlags{}
 	flag.Var(candidates, "classify-file", "candidate .s file classified by build constraints (repeatable)")
 	classify := flag.Bool("classify", false, "classify -classify-file candidates by real go/build contexts instead of extracting")
+	paired := flag.Bool("paired-go-hosts", false, "also inspect arm64 Go declarations matching active amd64 TEXT names")
 	root := flag.String("root", "", "absolute project root used for relative file names")
 	module := flag.String("module", "", "project module name for the report")
 	revision := flag.String("revision", "", "source revision for the report")
@@ -757,7 +758,7 @@ func run() error {
 	}
 	slices.Sort(out.Files)
 	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
-	out.Hosts = collectHosts(*root, &out)
+	out.Hosts = collectHosts(*root, &out, *paired)
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)

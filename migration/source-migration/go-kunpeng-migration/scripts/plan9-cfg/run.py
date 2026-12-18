@@ -379,6 +379,9 @@ def run(args, *, graph_only=False):
     checksums = digest_inputs(selected)
     command = [str(extractor), "-root", str(project), "-tags", args.tags,
                "-amd64-level", str(args.amd64_level)]
+    paired = graph_only and getattr(args, "paired_go_hosts", False)
+    if paired:
+        command.append("-paired-go-hosts")
     if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
         command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
     if args.go_version:
@@ -420,6 +423,8 @@ def run(args, *, graph_only=False):
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
         raise ValueError("a Go host source changed during extraction")
     for package in cpg["go_host_packages"]:
+        if paired:
+            _verify_package_files(project, package)
         digests = _recorded_digests(package)
         if digest_inputs({("go", key): project / key for key in digests}) != digests:
             raise ValueError("a Go host source changed during extraction")

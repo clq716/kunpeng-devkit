@@ -198,10 +198,7 @@ def _asm_unconfirmed_paths(proj: Dict[str, Any]) -> List[str]:
         path = row.get("path")
         if not path or amd64_target_state(row) != "unverified":
             continue
-        # 已有硬件探测豁免沿用原来的证据要求；新判定失败仍须重扫。
-        if (row.get("kernel_kind") != "hw-probe" or row.get("arch_pending") is True
-                or row.get("constraint_verdict") == "unknown"):
-            pending.add(path)
+        pending.add(path)
     return sorted(pending)
 
 
@@ -921,6 +918,26 @@ def _apply_sve_decision(combined: Dict[str, str], preflight: Dict[str, Any], pre
         atomic_write_json(preflight_path, preflight, tmp_name=f".{preflight_path.name}.tmp")
 
 
+def _probe_failures(probes, project_root, work_dir, context):
+    """按确认时的构建配置重读源码，拒绝空证明、部分匹配及旧的整文件标记。"""
+    if not probes:
+        return []
+    from plan9_source_disposition import verify_file_probes
+
+    symbols = {path: row.get("text_symbols", row.get("symbols")) or [] for path, row in probes.items()}
+    fresh = verify_file_probes(project_root, work_dir, symbols, context)
+    failures = []
+    for path, row in probes.items():
+        result = fresh[path]
+        old = row.get("non_amd64_go_impl") or []
+        error = result.get("error")
+        if not error and (old != result["implementations"] or result["inactive"] != (not old)):
+            error = "build activity or ARM64 implementations changed"
+        if error:
+            failures.append(f"hw-probe {path}: {error}; rerun preflight and confirm")
+    return failures
+
+
 def _rebuild_required_targets(
     doc: Dict[str, Any],
     asm_files: List[Dict[str, Any]],
@@ -935,7 +952,11 @@ def _rebuild_required_targets(
         isa_tags = list(f.get("isa_tags") or ["SCALAR"])
         prev = existing_by_id.get(rel, {})
 
-        kernel_kind = str(f.get("kernel_kind") or prev.get("kernel_kind") or "compute-kernel")
+        kernel_kind = str(f.get("kernel_kind") or "compute-kernel")
+        # 旧豁免不能把备注、性能与交付映射带入新目标。计算记录只有仍为计算时沿用。
+        if (kernel_kind == "hw-probe" or prev.get("kernel_kind") == "hw-probe"
+                or prev.get("status") == "na"):
+            prev = {}
         has_fallback = bool(f.get("has_go_fallback", prev.get("has_go_fallback", False)))
         has_benchmarks = bool(f.get("pkg_benchmarks") or prev.get("has_benchmarks", False))
         fb_files = list(f.get("go_fallback_files") or prev.get("go_fallback_files") or [])
@@ -956,19 +977,19 @@ def _rebuild_required_targets(
         evidence_suffix = f"; non-amd64 Go implementation: {', '.join(non_amd64_impl)}" if non_amd64_impl else ""
 
         if matched_na_reason is not None:
-            if kernel_kind != "hw-probe":
+            if kernel_kind != "hw-probe" or not matched_na_reason.strip():
                 raise ValueError(
                     f"Forbidden: cannot exempt actionable amd64 Plan 9 target {rel} via --na "
                     "(only hw-probe is exempt; Go fallback is prohibited)"
                 )
-            status = "na"
+            status = route = selected_isa = "na"
             exempt_reason = matched_na_reason + evidence_suffix
 
-        if status == "pending" and kernel_kind == "hw-probe" and has_fallback:
+        if status == "pending" and kernel_kind == "hw-probe" and non_amd64_impl:
             status = "na"
             route = "na"
             selected_isa = "na"
-            exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP" + evidence_suffix
+            exempt_reason = "empty hardware query with verified empty ARM64 implementation" + evidence_suffix
         # 续跑保留仍有效的关联和证据：来源已不在文件里的映射丢掉，其余按记录链重新判定完成状态。
         required = {str(x).lstrip("·") for x in f.get("text_symbols") or []}
         kept = {
@@ -1135,6 +1156,10 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         doc["asm_judgment_context"] = judgment_context
     else:
         doc.pop("asm_judgment_context", None)
+    probes = {f["path"]: f for f in asm_files if f.get("kernel_kind") == "hw-probe"}
+    failures = _probe_failures(probes, _state_project_root(doc), args.work_dir, judgment_context)
+    if failures:
+        raise ValueError("; ".join(failures))
     targets = _rebuild_required_targets(doc, asm_files, _parse_kv_list(args.na))
     doc["required_targets"] = targets
 
@@ -2802,6 +2827,17 @@ def _check_targets_abba_and_freshness(
     failures.extend(abba_problems)
     skill_builtin = _is_skill_builtin_locked(doc)
     mixed_packages = _review_dispositions(doc, work_dir, proj, failures=failures)
+    probes = {t.get("id") or "<unknown>": t for t in targets if t.get("kernel_kind") == "hw-probe"}
+    if probes:
+        current = (load_json_dict(work_dir / "reports" / "preflight.json").get("project") or {}).get("plan9_asm") or {}
+        context = doc.get("asm_judgment_context") or {}
+        if context != current.get("constraint_context"):
+            failures.append(f"hw-probe {sorted(probes)}: missing or changed preflight context")
+        failures.extend(_probe_failures(probes, proj, work_dir, context))
+        for path, target in probes.items():
+            if (target.get("status") != "na" or not str(target.get("exempt_reason") or "").strip()
+                    or target.get("asm_file") != path):
+                failures.append(f"hw-probe {path}: require a matching source and documented na decision")
 
     for t in targets:
         tid = t.get("id", "<unknown>")

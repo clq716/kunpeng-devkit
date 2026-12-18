@@ -42,7 +42,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码；其中含 x86 专属 intrinsics、头或内联汇编的记入 `sonic_native_c_adapt_files` 并生成 `dep_native_c_delegation`）；
    - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
    - loader 类依赖：以生成器工具链同源仓库（`https://gitcode.com/clq716/sonic.git` 的 `loader/`）为准，核对项目锁定版本、该仓库提供的版本（含预发布版本）与可用 `replace` 目标的架构覆盖；本机模块缓存只作线索；存在目标架构实现时不得据上游已发布版本判定不可行，结论与证据进阶段 3 待确认项；
-   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；`sonic_native_asm_files` 只登记路径与大小，不读内容、不进通用汇编清单；`hw-probe` 目标的 `non_amd64_go_impl` 记录同包内带 `!amd64` 标签且声明同名函数的 Go 文件，作为 `na` 的证据；
+   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；`sonic_native_asm_files` 只登记路径与大小，不读内容、不进通用汇编清单；按[平台查询登记条件](../source-migration-scan/references/plan9/plan9-source-disposition.md)逐个核对空探测及真实 ARM64 空实现，无法确认时保留待处理；
    - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
    - `tests`：`*_test.go` 用例数、引用的 testdata 路径、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。

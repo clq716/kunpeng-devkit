@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from collections import defaultdict
 from functools import lru_cache
@@ -45,7 +46,7 @@ def _rel(path, project_root: Path) -> str:
     return str(Path(path).relative_to(project_root)).replace(os.sep, "/")
 
 
-def _asm_leaf_evidence(fn, frame):
+def _asm_leaf_evidence(fn, frame, *, empty=False):
     """核对单块 ABI0 查询，指令次序限定为装入输入、查询、输出到结果槽、RET。"""
     blocks = fn.get("blocks") or []
     frame = applicable_frame(fn, frame) or {}
@@ -61,11 +62,17 @@ def _asm_leaf_evidence(fn, frame):
         return evidence, [f"TEXT has {len(blocks)} basic blocks, exactly 1 required"]
     if evidence["reachable"] != [blocks[0]["id"]] or fn.get("macro_incomplete"):
         reasons.append("incomplete single-block TEXT")
-    if not (frame.get("complete") and results and frame_bytes(fn) == 0
+    if empty:
+        if (frame_bytes(fn) != 0 or fn.get("args_size") != 0 or fn.get("args_size_omitted")
+                or set(evidence["text_flags"]) - {"NOSPLIT"}):
+            reasons.append("empty query requires an explicit ABI0 $0-0 frame and no special flags")
+    elif not (frame.get("complete") and results and frame_bytes(fn) == 0
             and fn.get("args_size") == results[-1]["offset"] + results[-1]["size"]
             and all(s["type"] == "uint32" and s["size"] == 4 for s in params + results)):
         reasons.append("TEXT requires a zero local frame and the exact declared uint32 ABI0 layout")
     instructions = blocks[0].get("instructions") or []
+    if empty and (len(instructions) != 2 or instructions[0]["op"] not in plan9_isa.CPU_QUERIES):
+        return evidence, ["expected one CPU query followed by RET, with no computation or memory access"]
     if not instructions or instructions[-1]["op"] != "RET":
         reasons.append("TEXT must end with RET")
     inputs, outputs = [], []
@@ -118,6 +125,8 @@ def _asm_leaf_evidence(fn, frame):
                 reasons.append(where + "access outside declared FP slots for this direction")
                 continue
             (inputs if loading else outputs).append((name, slot["name"]))
+    if empty:
+        return evidence, reasons
     if not evidence["query"]:
         reasons.append("TEXT has no CPU capability query")
     else:
@@ -131,7 +140,7 @@ def _asm_leaf_evidence(fn, frame):
     return evidence, reasons
 
 
-def _linkname_conflicts(project_root, import_path, watched, sources_out):
+def _linkname_conflicts(project_root, import_path, watched, sources_out, *, blocked=None):
     """扫描项目和 vendor 下的链接别名，读取失败或超预算都不得视为没有引用。"""
     def unreadable(exc):
         raise VerificationError(f"linkname scan incomplete: {exc}") from exc
@@ -159,9 +168,14 @@ def _linkname_conflicts(project_root, import_path, watched, sources_out):
                 continue
             for match in LINKNAME_DIRECTIVE.finditer(data.decode("utf-8")):
                 local, target = match.groups()
-                if len(conflicts) < 3 and (local in watched or target and
-                        (target.startswith(import_path + ".") or target.rsplit(".", 1)[-1] in watched)):
-                    conflicts.append({"file": rel, "directive": match.group(0).strip()})
+                names = watched.intersection((local, target.rsplit(".", 1)[-1] if target else ""))
+                if target and target.startswith(import_path + "."):
+                    names = watched
+                if names:
+                    if blocked is not None:
+                        blocked.update(names)
+                    if len(conflicts) < 3:
+                        conflicts.append({"file": rel, "directive": match.group(0).strip()})
     return conflicts, False
 
 
@@ -290,18 +304,10 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, **options):
     return _verify_dispositions(project_root, work_dir, asm_files, symbols, source_only=False, **options)
 
 
-def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_only, build_go=None,
-                        project_go=None, go_version="", tags="", amd64_level=1, cgo=False,
-                        baseline_tag="noasmtest", module=None, revision=None):
-    """按当前源码生成源端处置证据。返回证据字典；判定失败写入 verdict=rejected。
-
-    基础设施失败（提取器缺失、图不完整、构建上下文不一致）抛 VerificationError，
-    由调用方显式失败，不得当作“无需处置”。
-    """
-    project_root = Path(project_root).resolve(strict=True)
-    work_dir = Path(work_dir).resolve()
-    if not symbols:
-        raise VerificationError("no source symbols to verify")
+def _package_inputs(project_root, work_dir, asm_files, *, build_go=None, project_go=None,
+                    go_version="", tags="", amd64_level=1, cgo=False, baseline_tag="",
+                    module=None, revision=None, paired_go_hosts=False):
+    """按包准备同一组构建约束和提取参数。整文件复核还需区分双方均未启用的文件。"""
     package_dir = None
     for supplied in asm_files:
         path = Path(supplied)
@@ -352,13 +358,12 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
                          "reason": asm_classification["reasons"].get(rel) or ""}
         if verdict in ("amd64", "shared") and active.get("amd64") is True:
             extract_rels.append(rel)
-    if not extract_rels:
+    if not extract_rels and not paired_go_hosts:
         raise VerificationError("no package assembly file is active under the amd64 build context")
     for supplied in asm_files:
         path = (Path(supplied) if Path(supplied).is_absolute() else project_root / supplied).resolve()
-        if _rel(path, project_root) not in extract_rels:
+        if not paired_go_hosts and _rel(path, project_root) not in extract_rels:
             raise VerificationError(f"asm input {supplied} is not active in the package's amd64 build")
-    selected_rels = set(extract_rels)
 
     args = SimpleNamespace(
         extractor=Path(built["binary"]), project_root=project_root, work_dir=work_dir,
@@ -366,8 +371,149 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
         amd64=[project_root / rel for rel in sorted(extract_rels)], arm64=[],
         go_version=go_version, project_go=project_go or launcher,
         tags=tags, amd64_level=int(amd64_level), cgo=bool(cgo),
-        baseline_tag=baseline_tag or "", tag=None,
+        baseline_tag=baseline_tag or "", tag=None, paired_go_hosts=paired_go_hosts,
     )
+    return args, activity, asm_classification
+
+
+def _paired_graph(args, cpg, files):
+    """ARM64 入口可含不透明的生成指令。只验证引用、声明和输入一致性。"""
+    other = cfg_run(SimpleNamespace(**{**vars(args), "arm64": files}), graph_only=True)
+    if (other.get("diagnostics") or other.get("host_diagnostics")
+            or any(not (cpg.get(key) or {}).items() <= (other.get(key) or {}).items()
+                   for key in ("source_sha256", "go_source_sha256", "include_sha256"))):
+        raise VerificationError("inconsistent sources for shared dispatch")
+    return other
+
+
+def _assembly_references(cpg):
+    """检查直接转移、函数地址和数据表引用，防止把寄存器消费者遗漏在另一文件中。"""
+    asm_uses = set(cpg.get("data_symbol_references") or [])
+    for fn in cpg["functions"]:
+        if fn.get("build_active") is False:
+            continue
+        for block in fn["blocks"]:
+            for ins in block.get("instructions") or []:
+                for arg in ins.get("operands") or []:
+                    sym = arg.get("symbol") or {}
+                    if sym.get("pseudo") == "SB":
+                        asm_uses.add(sym["name"])
+    return asm_uses
+
+
+def _empty_probe_implementations(graph, path, symbols, references):
+    """只接受展开后每个 TEXT 均为空探测、对端每个实现均为空函数的文件。"""
+    if graph.get("diagnostics") or graph.get("host_diagnostics") or graph.get("missing_include_paths"):
+        raise VerificationError("incomplete package or host evidence")
+    data = graph.get("data_declaration_files")
+    if not isinstance(data, list) or path in data:
+        raise VerificationError("DATA/GLOBL present or declaration evidence missing")
+    functions = [fn for fn in graph["functions"] if fn.get("build_active") is True]
+    selected = [fn for fn in functions if fn["file"] == path and fn["goarch"] == "amd64"]
+    names = ["·" + fn["name"] for fn in selected]
+    if not names or sorted(names) != sorted(symbols) or len(names) != len(set(names)):
+        raise VerificationError("expanded TEXT set is missing, duplicated or changed")
+    result = set()
+    for fn in selected:
+        name = fn["name"]
+        if (not fn["id"].endswith(":·" + name + "(SB)")
+                or sum(other["name"] == name for other in functions) != 1):
+            raise VerificationError(f"{name}: expected a unique package-local assembly entry")
+        _, reasons = _asm_leaf_evidence(fn, {}, empty=True)
+        if reasons:
+            raise VerificationError(f"{name}: {reasons[0]}")
+        if (any(n["kind"] == "go_value_use" and n["target"] == fn["id"] for n in graph["nodes"])
+                or name in references
+                or any(r["name"] == name and r["kind"] == "value" for r in graph["package_name_references"])):
+            raise VerificationError(f"{name}: linkname, assembly reference or function value escapes")
+        hosts = [h for h in graph["go_hosts"] if h["name"] == name and not h.get("receiver")]
+        arm = [h for h in hosts if h["goarch"] == "arm64"]
+        amd = [h for h in hosts if h["goarch"] == "amd64"]
+        if (len(arm) != 1 or arm[0]["role"] != "implementation" or not arm[0].get("empty_body")
+                or len(amd) > 1 or (amd and amd[0]["role"] != "declaration")
+                or any(h["signature"] != "func()" or h["package"] != arm[0]["package"] for h in hosts)):
+            raise VerificationError(f"{name}: need one active ARM64 empty func() and compatible AMD64 declaration")
+        result.add(arm[0]["file"])
+    return sorted(result)
+
+
+def verify_file_probes(project_root, work_dir, candidates, context):
+    """扫描、确认及终验各按当前输入重取证。返回文件到证明或失败原因的映射。"""
+    groups = defaultdict(dict)
+    for path, symbols in candidates.items():
+        groups[Path(path).parent][path] = symbols
+    results = {}
+    watched = {sym.lstrip("·") for syms in candidates.values() for sym in syms if isinstance(sym, str)}
+
+    @lru_cache(maxsize=1)
+    def blocked_aliases(root):
+        module = _project_import_path(root)
+        blocked = set()
+        if not module or _linkname_conflicts(root, module, watched, {}, blocked=blocked)[1]:
+            raise VerificationError("missing go.mod or incomplete linkname scan")
+        return blocked
+
+    for group in groups.values():
+        try:
+            if (not project_root or not work_dir or context.get("classified") is not True
+                    or not context.get("go_bin") or not context.get("go_version")
+                    or type(context.get("cgo")) is not bool or not context.get("amd64_level")
+                    or "tags" not in context):
+                raise VerificationError("missing source or build context")
+            root = Path(project_root).resolve(strict=True)
+            args, active, _ = _package_inputs(
+                root, Path(work_dir).resolve(), group, build_go=context["go_bin"],
+                go_version=context["go_version"], tags=context["tags"],
+                amd64_level=context["amd64_level"], cgo=context["cgo"], paired_go_hosts=True,
+            )
+            for path in group:
+                status = active[path]["active"]
+                if status.get("amd64") is False and status.get("arm64") is False:
+                    results[path] = {"inactive": True, "implementations": []}
+                elif status.get("amd64") is not True or status.get("arm64") is not False:
+                    results[path] = {"error": "file not exclusive to the AMD64 build"}
+            if all(path in results for path in group):
+                continue
+            graph = cfg_run(args, graph_only=True)
+            if graph.get("status") != "complete" or graph.get("diagnostics") or graph.get("host_diagnostics"):
+                raise VerificationError("incomplete AMD64 package graph")
+            files = [root / rel for rel, row in active.items() if row["active"].get("arm64") is True]
+            if files:
+                graph = _paired_graph(args, graph, files)
+            references = _assembly_references(graph) | blocked_aliases(root)
+            for path, symbols in group.items():
+                if path not in results:
+                    try:
+                        files = _empty_probe_implementations(graph, path, symbols, references)
+                        results[path] = {"inactive": False, "implementations": files}
+                    except VerificationError as exc:
+                        results[path] = {"error": str(exc)}
+        except (OSError, ValueError, TypeError, KeyError, PreparationError, subprocess.SubprocessError) as exc:
+            for path in group:
+                results.setdefault(path, {"error": str(exc)[:400] or type(exc).__name__})
+    return results
+
+
+def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_only, build_go=None,
+                        project_go=None, go_version="", tags="", amd64_level=1, cgo=False,
+                        baseline_tag="noasmtest", module=None, revision=None):
+    """按当前源码生成源端处置证据。返回证据字典；判定失败写入 verdict=rejected。
+
+    基础设施失败（提取器缺失、图不完整、构建上下文不一致）抛 VerificationError，
+    由调用方显式失败，不得当作“无需处置”。
+    """
+    project_root = Path(project_root).resolve(strict=True)
+    work_dir = Path(work_dir).resolve()
+    if not symbols:
+        raise VerificationError("no source symbols to verify")
+    args, activity, asm_classification = _package_inputs(
+        project_root, work_dir, asm_files, build_go=build_go, project_go=project_go,
+        go_version=go_version, tags=tags, amd64_level=amd64_level, cgo=cgo,
+        baseline_tag=baseline_tag, module=module, revision=revision,
+    )
+    package_dir = args.amd64[0].parent
+    package_rels = set(activity)
+    selected_rels = {_rel(path, project_root) for path in args.amd64}
     cpg = cfg_run(args, graph_only=True)
     # 只对无参布尔查询按需检查目标声明。ARM64 生成物可能含 WORD，
     # 其语义和机器执行由生成记录与实测回执查证，不参与 AMD64 完整性判定。
@@ -382,17 +528,11 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     if cpg.get("host_diagnostics"):
         raise VerificationError("incomplete Go source evidence: " + str(cpg["host_diagnostics"][:3]))
     assembly, declarations, implementations, refs, initializers = (defaultdict(list) for _ in range(5))
-    asm_uses = set(cpg.get("data_symbol_references") or [])
+    asm_uses = _assembly_references(cpg)
     for fn in cpg["functions"]:
         if fn.get("goarch") != "amd64" or fn.get("build_active") is False:
             continue
         assembly[fn["name"]].append(fn)
-        for block in fn["blocks"]:
-            for ins in block.get("instructions") or []:
-                for arg in ins.get("operands") or []:
-                    sym = arg.get("symbol") or {}
-                    if sym.get("pseudo") == "SB":
-                        asm_uses.add(sym["name"])
     for host in cpg["go_hosts"]:
         if host.get("receiver") or host["goarch"] != "amd64":
             continue
@@ -409,12 +549,7 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
                  if info["active"].get("arm64") is True and rel in package_rels]
         if not files:
             raise VerificationError("missing active ARM64 computation")
-        other = cfg_run(SimpleNamespace(**{**vars(args), "arm64": files}), graph_only=True)
-        if (other.get("diagnostics") or other.get("host_diagnostics")
-                or any(not (cpg.get(key) or {}).items() <= (other.get(key) or {}).items()
-                       for key in ("source_sha256", "go_source_sha256", "include_sha256"))):
-            raise VerificationError("inconsistent sources for shared dispatch")
-        return other
+        return _paired_graph(args, cpg, files)
 
     def binding(name):
         if len(assembly[name]) != 1 or len(declarations[name]) != 1:
@@ -539,7 +674,7 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     check_pairs = any(c.get("dispatch_pairs") for item in verdicts.values() for c in item.get("callers", []))
     go_files = sorted((paired_graph() if check_pairs else cpg)["go_source_sha256"])
     classification = classify_constraints(
-        project_root, work_dir, launcher, go_files,
+        project_root, work_dir, build_go or args.project_go, go_files,
         tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo),
     ) if go_files else asm_classification
     for rel in go_files:

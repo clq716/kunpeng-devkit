@@ -593,6 +593,7 @@ type goHost struct {
 	Receiver  string `json:"receiver,omitempty"`
 	// Role 区分汇编声明（无函数体）与 Go 实现（有函数体），只有 Go 实现能充当语义参考。
 	Role               string                `json:"role"`
+	EmptyBody          bool                  `json:"empty_body,omitempty"`
 	Assembly           []string              `json:"assembly,omitempty"`
 	Calls              []goCall              `json:"calls,omitempty"`
 	Dispatches         []goDispatch          `json:"function_value_dispatches,omitempty"`
@@ -663,6 +664,7 @@ type packageSource struct {
 	set             *token.FileSet
 	files           []parsedGoFile
 	declared        map[string]map[string][]string
+	pairedTargets   map[string][]string // 仅临时对照时保留两端与活动 AMD64 TEXT 同名的包级声明和实现。
 	packageText     map[string]bool // 已核对链接作用域和零偏移的包内 TEXT ID。
 	amd64Only       bool            // 本次只提取源端，不能声称已验证目标端。
 	dualAssembly    bool            // 当前包两种架构都选中了真实汇编。
@@ -1445,7 +1447,7 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 }
 
 // collectActivePackages 根据构建约束筛选生效的汇编函数所属包，并登记不生效的汇编 ID。
-func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScope]map[string][]string, []hostScope, map[string]bool) {
+func collectActivePackages(root string, out *result, h *hostFacts, paired bool) (map[hostScope]map[string][]string, []hostScope, map[string]bool) {
 	packages := map[hostScope]map[string][]string{}
 	packageText := map[string]bool{}
 	for _, f := range out.Functions {
@@ -1460,6 +1462,13 @@ func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScop
 		}
 		if packages[k] == nil {
 			packages[k] = map[string][]string{}
+			// 补读目标端的 Go 文件，不引入虚构的汇编入口或影响已有的双架构选择。
+			if paired && k.arch == "amd64" {
+				other := hostScope{k.dir, "arm64"}
+				if packages[other] == nil {
+					packages[other] = map[string][]string{}
+				}
+			}
 		}
 		if !f.Symbol.Static && f.Symbol.Package == "" && (f.Symbol.ABI == "" || f.Symbol.ABI == "ABI0") {
 			packages[k][f.Name] = append(packages[k][f.Name], f.ID)
@@ -1756,6 +1765,10 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 	if len(pkgFiles) != 1 {
 		// 同一目录出现多个生效包名时，不能把汇编声明唯一归到其中一个包。
 		source.packageText = nil
+		if source.pairedTargets != nil {
+			h.Diagnostics = append(h.Diagnostics, diagnostic{Arch: k.arch, File: source.pkg.Directory,
+				Kind: "go-host", Message: "multiple active Go packages in one directory"})
+		}
 	}
 	for _, pkg := range slices.Sorted(maps.Keys(pkgFiles)) {
 		info := checkHostFiles(pkg, set, sizes, pkgFiles[pkg], false)
@@ -2518,11 +2531,28 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			}
 		}
 	}
+	if source.pairedTargets != nil {
+		if names == nil {
+			names = uniquePackageNames(files)
+		}
+		for _, name := range slices.Sorted(maps.Keys(source.pairedTargets)) {
+			if id, found := names[name]; found {
+				if _, ok := info.Defs[id].(*types.Func); !ok {
+					h.Diagnostics = append(h.Diagnostics, diagnostic{Arch: arch, File: source.pkg.Directory,
+						Kind: "go-host", Message: "ambiguous or non-function Go name: " + name})
+				}
+			}
+		}
+	}
 	for i := range items {
 		item := items[i]
 		sortReferences(&item)
+		f := item.node
+		paired := len(source.pairedTargets[item.Name]) > 0 && f.Recv == nil
+		item.EmptyBody = paired && source.packageText != nil && names[item.Name] == f.Name &&
+			f.Type.TypeParams == nil && f.Body != nil && len(f.Body.List) == 0
 		item.node, item.PlainCalls = nil, nil
-		if len(item.Assembly) == 1 || len(item.Calls) > 0 || len(item.ValueUses) > 0 || len(item.Dispatches) > 0 || len(item.Unresolved) > 0 {
+		if paired || len(item.Assembly) == 1 || len(item.Calls) > 0 || len(item.ValueUses) > 0 || len(item.Dispatches) > 0 || len(item.Unresolved) > 0 {
 			h.Functions = append(h.Functions, item)
 		}
 	}
@@ -2668,12 +2698,12 @@ func goImplementation(source packageSource, pkg, key string, implementations map
 }
 
 // collectHosts 扫描所有包含选中汇编的 Go 包，汇总宿主函数声明、调用点、源文件哈希与不生效汇编列表。
-func collectHosts(root string, out *result) hostFacts {
+func collectHosts(root string, out *result, paired bool) hostFacts {
 	h := hostFacts{Functions: []goHost{}, Files: out.Hosts.Files, Diagnostics: []diagnostic{}}
 	addGap := func(file string, err error) {
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
 	}
-	packages, keys, packageText := collectActivePackages(root, out, &h)
+	packages, keys, packageText := collectActivePackages(root, out, &h, paired)
 	active := map[hostScope]bool{}
 	if out.Arch == "amd64,arm64" {
 		for k, targets := range packages {
@@ -2689,6 +2719,9 @@ func collectHosts(root string, out *result) hostFacts {
 	for _, k := range keys {
 		before := len(h.Diagnostics)
 		source := parsePackageFiles(root, k, out, packages[k], &h, addGap)
+		if paired {
+			source.pairedTargets = packages[hostScope{k.dir, "amd64"}]
+		}
 		// 有文件未能解析时，无法证明声明唯一或引用完整。
 		if len(h.Diagnostics) == before {
 			source.packageText = packageText

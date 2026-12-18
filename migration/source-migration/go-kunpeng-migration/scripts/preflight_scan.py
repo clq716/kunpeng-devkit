@@ -50,6 +50,7 @@ from host_tool_discovery import (  # noqa: E402
     discover_objdump as _discover_objdump,
 )
 from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
+from plan9_isa import CPU_QUERIES  # noqa: E402
 from prepare import PreparationError, classify_constraints  # noqa: E402
 from script_common import (  # noqa: E402
     amd64_target_state,
@@ -80,9 +81,8 @@ ISA_PATTERNS = {
     "ATOMIC_LOCK": re.compile(r"\b(?:LOCK|XCHG[BWLQ]|CMPXCHG|MFENCE|SFENCE|LFENCE)\b"),
 }
 
-HW_PROBE_RE = re.compile(r"\b(?:CPUID|XGETBV|RDTSC|RDTSCP)\b")
-# hw-probe 的体量上限：只用于排除「大内核里顺带出现一次 CPUID」，不是语义判据。
-HW_PROBE_MAX_LINES = 400
+# 仅召回候选。活动性、展开后的所有入口和 Go 对端须独立核对。
+QUERY_HINT = re.compile(r"\b(?:" + "|".join(map(re.escape, CPU_QUERIES)) + r")\b")
 FALLBACK_SUFFIXES = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
 NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "nounsafe", "appengine")
 
@@ -131,7 +131,7 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
 
 
 def classify_asm_kernel(txt: str, line_count: int, isa_tags: List[str]) -> str:
-    """把 amd64 .s 归类为 hw-probe（硬件探测桩）、runtime-stub（运行时桩）或 compute-kernel（计算内核）。"""
+    """文本只给出计算入口的初步类型，不能据此豁免迁移。"""
     seen_labels: set = set()
     has_backward_branch = False
     for raw in txt.splitlines():
@@ -147,50 +147,30 @@ def classify_asm_kernel(txt: str, line_count: int, isa_tags: List[str]) -> str:
             has_backward_branch = True
             break
 
-    has_vec_or_hw = any(
-        t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO", "BMI") for t in isa_tags
-    )
-    # 语义条件为主（探测指令、无向量/硬件指令、无循环回跳），体量上限只用来排除
-    # 「大内核里顺带出现一次 CPUID」的情况，因此放宽到 HW_PROBE_MAX_LINES。
-    if (
-        HW_PROBE_RE.search(txt)
-        and not has_vec_or_hw
-        and not has_backward_branch
-        and line_count <= HW_PROBE_MAX_LINES
-    ):
-        return "hw-probe"
     if line_count <= 60 and isa_tags == ["SCALAR"] and not has_backward_branch:
         return "runtime-stub"
     return "compute-kernel"
 
 
-def _symbol_leaf(sym: str) -> str:
-    """取汇编符号最后一段函数名：`·pkg·func`、`pkg.func`、`·func` 都得到 `func`。"""
-    return re.split(r"[·.]", str(sym))[-1].strip()
+def _check_probe_candidates(rows, project_root, work_dir, context):
+    """复核候选。只有逐入口证明成立时才能从可迁移清单移除。"""
+    candidates = {row["path"]: row["text_symbols"] for row in rows
+                  if row.pop("_query_hint", False) and not row["has_sibling_arm64"]
+                  and amd64_target_state(row) != "unverified" and row["arm64_active"] is False}
+    if not candidates:
+        return
+    from plan9_source_disposition import verify_file_probes
 
-
-def non_amd64_go_impl(
-    project_root: Path,
-    rel: str,
-    pkg_go_info: Optional[List[Tuple[str, List[str]]]],
-    text_syms: List[str],
-) -> List[str]:
-    """同包内带 `!amd64` 标签且声明了同名函数的 Go 文件，作为 hw-probe 目标 `na` 的证据。"""
-    names = {_symbol_leaf(s) for s in text_syms if _symbol_leaf(s)}
-    if not names or not pkg_go_info:
-        return []
-    pkg_dir = (project_root / rel).parent
-    found: List[str] = []
-    for go_name, go_tags in pkg_go_info:
-        if "!amd64" not in " ".join(go_tags):
+    results = verify_file_probes(project_root, work_dir, candidates, context)
+    for row in rows:
+        if row["path"] not in results:
             continue
-        try:
-            txt = (pkg_dir / go_name).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        if any(re.search(rf"(?m)^func\s+{re.escape(name)}\s*\(", txt) for name in names):
-            found.append(go_name)
-    return sorted(set(found))
+        result = results[row["path"]]
+        if "error" in result or result["inactive"] != (row["amd64_active"] is False):
+            row["probe_review_reason"] = result.get("error") or "build activity changed; rerun preflight"
+        else:
+            row["kernel_kind"] = "hw-probe"
+            row["non_amd64_go_impl"] = result["implementations"]
 
 
 def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
@@ -866,10 +846,6 @@ def scan_asm_file(
         kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags)
     else:
         kernel_kind = "other"
-    non_amd64_impl: List[str] = []
-    if kernel_kind == "hw-probe" and project_root is not None:
-        non_amd64_impl = non_amd64_go_impl(project_root, rel, pkg_go_info, text_syms)
-
     upstream_c: Optional[Dict[str, Any]] = None
     if (arch_hint == "amd64" or constraint_verdict in ("amd64", "shared")) \
             and project_root is not None:
@@ -897,7 +873,8 @@ def scan_asm_file(
         "go_fallback_files": sorted(go_fallback_files),
         "pkg_benchmarks": sorted(set(pkg_benchmarks or [])),
         "kernel_kind": kernel_kind,
-        "non_amd64_go_impl": non_amd64_impl,
+        "non_amd64_go_impl": [],
+        "_query_hint": kernel_kind != "other" and bool(QUERY_HINT.search(txt)),
         "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
         "generated_by": generated_by,
@@ -1490,6 +1467,7 @@ def scan_project(
         fs["benchmarks_by_dir"], fs["avo_pkg_dirs"], fs["sonic_native"],
         verdicts=verdicts, active_map=active_map, failed_files=failed_files, judged=judged,
     )
+    _check_probe_candidates(asm_files, project_root, work_dir, judgment_context)
     # CGO 按目标 linux/arm64 带 cgo 的真实探针布尔过滤：不生效（ignore、!arm64、
     # 其他 GOOS 等）的 import "C" 文件不再要求 CGO 工具；探针出错或未判定保守按
     # cgo 处理。非生效文件保留在可见清单；自定义标签等配置差异由 constraint_context
