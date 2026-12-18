@@ -39,7 +39,14 @@ static inline void kp_bitbuf_refill_lsb64(
     }
 }
 
-/* LSB-first bit-buffer flush: commits 8 bytes whenever nbits >= 64 (strictly over-full variant). */
+/* LSB-first bit-buffer append (commit at >= 64 variant): commits one little-endian
+ * 8-byte word whenever cur + len >= 64, so the exactly-64 case flushes immediately
+ * and leaves a 0-bit residual. This is not the strictly-over-full contract; when the
+ * reference model keeps a 64-bit state pending, use the *_overflow variant below.
+ * Valid input: 0 <= *nbits <= 63, *bits must be zero above *nbits, 0 <= len <= 64,
+ * and code must be masked to its low len bits. Each commit is one 8-byte
+ * little-endian store, so *dst must have 8 writable bytes at that moment. After the
+ * call 0 <= *nbits <= 63 with *bits zero above *nbits, and *dst advanced by 0 or 8. */
 static inline void kp_bitbuf_append_lsb64(
     uint8_t **dst, uint64_t *bits, uint32_t *nbits, uint64_t code, uint32_t len
 ) {
@@ -55,6 +62,43 @@ static inline void kp_bitbuf_append_lsb64(
         *bits |= code << cur;
         *nbits = cur + len;
     }
+}
+
+/* Strictly-over-full LSB-first bit-buffer append: commits one little-endian 8-byte
+ * word only when cur + len > 64; the exactly-64 case keeps all 64 bits pending until
+ * a later append pushes past 64, and a zero-length append on a full state commits
+ * nothing and changes nothing. 0 <= *nbits <= 64 holds after every call. Shift
+ * counts never reach 64: a full pending state contributes no word bits and moves the
+ * whole code into the residual via explicit branches, mirroring Go semantics where a
+ * shift count >= 64 yields 0 instead of C undefined behavior. Valid input:
+ * 0 <= *nbits <= 64, *bits must be zero above *nbits, 0 <= len <= 64, and code must
+ * be masked to its low len bits. Each commit is one 8-byte little-endian store, so
+ * *dst must have 8 writable bytes at that moment. After the call *bits is zero
+ * above *nbits. */
+static inline void kp_bitbuf_append_lsb64_overflow(
+    uint8_t **dst, uint64_t *bits, uint32_t *nbits, uint64_t code, uint32_t len
+) {
+    uint32_t cur = *nbits;
+    uint32_t total = cur + len;
+    if (total > 64u) {
+        uint64_t full = *bits;
+        if (cur < 64u) {
+            full |= code << cur;      /* cur in 1..63 here, residual shift below is 1..63 */
+        }
+        kp_store_le64(*dst, full);
+        *dst += 8;
+        if (cur < 64u) {
+            *bits = code >> (64u - cur);
+        } else {
+            *bits = code;             /* residual shift width 0: whole code moves down */
+        }
+        *nbits = total - 64u;
+    } else if (cur < 64u) {
+        *bits |= code << cur;
+        *nbits = total;
+    }
+    /* total == 64 with cur == 64 means len == 0: state unchanged, matching Go's
+     * `code << 64` evaluating to 0. */
 }
 
 /* MSB-first tail-relative bitReader refill (single conditional, 32-bit stride). */

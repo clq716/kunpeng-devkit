@@ -48,6 +48,12 @@
       "guard_page_safe": true
     },
     {
+      "name": "kp_bitbuf_append_lsb64_overflow",
+      "signature": "void kp_bitbuf_append_lsb64_overflow( uint8_t **dst, uint64_t *bits, uint32_t *nbits, uint64_t code, uint32_t len )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
       "name": "kp_bitbuf_refill_tail32",
       "signature": "void kp_bitbuf_refill_tail32( const uint8_t *base, uint64_t *off, uint64_t *value, uint8_t *bits_read )",
       "tier": "generic",
