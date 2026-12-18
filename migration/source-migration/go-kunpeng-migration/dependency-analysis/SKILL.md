@@ -58,7 +58,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    `verdict` 只写「静态未见架构障碍 / 存在候选实现 / 架构不匹配 / 未知待验证」并注明证据来源；未验证不得写成通过。
    `verdict` 为「架构不匹配」的依赖必须继续查更新版本：列出模块代理可见的版本，逐版核对目标架构专属文件、构建标签与非目标架构回退分支，把候选版本、证据与影响面写入 `stage_2_pending_items.md`；本阶段只记录候选，严禁改 `go.mod`、下载依赖或试编译。
 4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++、缺失 testdata、联网测试八类；模型可按同一 YAML 格式追加条目，id 不得与脚本生成项重名（重跑预检时脚本生成项会按当前结论消失，追加项会保留）。
-5. testdata 位置由用户指定时，用 `--testdata-dir <目录>`（可重复）重跑本阶段命令：只重算 `project.tests` 并写回 `preflight.json`，已解析的路径记在 `resolved_from_provided`，仍未解析的继续留在 `dep_testdata_missing`。
+5. 用户指定了 testdata 位置，或测试明确从 `runtime.GOROOT()` 拼接路径时，核对实际目录。后者必须用本次工具链的 `go env GOROOT` 逐段还原拼接，验证目标存在。
+   用 `--testdata-dir <目录>`（可重复）重跑本阶段命令，只重算 `project.tests` 并写回 `preflight.json`。逐项比对 `resolved_from_provided` 与实际读取路径。同名文件不能替代原件，未解析项保留在 `dep_testdata_missing`。
 
 ## 执行边界
 

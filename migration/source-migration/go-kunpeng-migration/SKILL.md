@@ -88,12 +88,12 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --from-json "$WORK_DIR/reports/preflight.json" \
   --stage-reports 2 --confirmed "$WORK_DIR/kunpeng_confirmed.md" \
   --dep-analysis "$WORK_DIR/reports/stage_2_analysis.json" \
-  [--testdata-dir <用户提供的 testdata 目录>]
+  [--testdata-dir <已核实的 testdata 查找目录>]
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 2 --event end
 ```
 
 产物：`reports/dependency_analysis_<项目名>.md`、`reports/stage_2_pending_items.md`、`reports/stage_2_switch_list.md`。
-本阶段同时盘点测试用例：`*_test.go` 引用的 testdata 缺失时生成 `dep_testdata_missing`，联网用例生成 `dep_test_network`；用户给出数据位置时用 `--testdata-dir` 重跑，只重算 `project.tests` 并写回 `preflight.json`。
+本阶段同时盘点测试用例：`*_test.go` 引用的 testdata 缺失时生成 `dep_testdata_missing`，联网用例生成 `dep_test_network`；按[依赖分析](dependency-analysis/SKILL.md)核实用户指定位置或测试实际读取的工具链路径后，用 `--testdata-dir` 重跑，只重算 `project.tests` 并写回 `preflight.json`。
 `--from-json` 复用阶段 1 结果，不重复扫描。
 `--dep-analysis` 缺省时逐模块结论记为「未知待验证」，由本阶段补齐 `stage_2_analysis.json` 后重渲染。
 命中 `kunpeng_confirmed.md` 的依赖只进待切换清单，不生成待确认项。
