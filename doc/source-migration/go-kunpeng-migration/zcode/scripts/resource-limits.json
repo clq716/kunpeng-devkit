@@ -1,0 +1,16 @@
+{
+  "local": {
+    "reserve_gib": {"host": 24, "guest": 16, "memory": 2, "system_tmp": 0.5, "swap": 0.5},
+    "start_memory_gib": 4,
+    "max_growth_gib": 6,
+    "interval_seconds": 5,
+    "go_jobs": 2
+  },
+  "kunpeng": {
+    "reserve_gib": {"guest": 40, "memory": 4, "system_tmp": 1, "swap": 1},
+    "start_memory_gib": 9,
+    "max_growth_gib": 8,
+    "interval_seconds": 5,
+    "go_jobs": 2
+  }
+}

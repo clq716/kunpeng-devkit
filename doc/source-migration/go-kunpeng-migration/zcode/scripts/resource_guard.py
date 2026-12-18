@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Limit Plan 9 validation jobs on WSL and Linux. Only the child started here is supervised."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+GIB = 1 << 30
+POLICY = Path(__file__).resolve().with_name("resource-limits.json")
+
+
+def host_volume():
+    """Check the drive backing this distro, independently of free blocks in ext4."""
+    if "microsoft" not in platform.release().lower() and not os.getenv("WSL_DISTRO_NAME"):
+        return None
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$d = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' |
+ Get-ItemProperty | Where-Object { $_.DistributionName -eq $env:WSL_DISTRO_NAME })
+if ($d.Count -ne 1 -or $d[0].BasePath -notmatch '^(?:\\\\\?\\)?([A-Za-z]):\\') { exit 2 }
+$Matches[1]
+"""
+    # PowerShell does not automatically inherit arbitrary WSL environment variables.
+    env = dict(os.environ)
+    env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "WSL_DISTRO_NAME/w"]))
+    drive = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                    env=env, timeout=15, text=True).strip().lower()
+    if len(drive) != 1 or drive not in "abcdefghijklmnopqrstuvwxyz":
+        raise ValueError("cannot locate the Windows drive holding the WSL virtual disk")
+    path = Path("/mnt") / drive
+    if not os.path.ismount(path):
+        raise ValueError(f"Windows drive not mounted at {path}")
+    return path
+
+
+def sample(paths):
+    memory = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        key, value = line.split(":", 1)
+        if key in {"MemAvailable", "SwapFree", "SwapTotal"}:
+            memory[key] = int(value.split()[0]) * 1024
+    return {**memory, **{k: shutil.disk_usage(p).free for k, p in paths.items()}}
+
+
+def check(now, limits, initial=None):
+    reserve = limits["reserve_gib"]
+    growth = limits["max_growth_gib"]
+    for key in ("guest", "host"):
+        if key not in now:
+            continue
+        minimum = reserve[key] + (growth if initial is None else 0)
+        if now[key] < minimum * GIB:
+            raise RuntimeError(f"{key} free space below {minimum} GiB")
+        if initial is not None and initial[key] - now[key] >= growth * GIB:
+            raise RuntimeError(f"{key} free space dropped by at least {growth} GiB during this run")
+    threshold = limits["start_memory_gib"] if initial is None else reserve["memory"]
+    if now["MemAvailable"] < threshold * GIB:
+        raise RuntimeError(f"available memory below {threshold} GiB")
+    if now["SwapTotal"] and now["SwapFree"] < reserve["swap"] * GIB and now["MemAvailable"] < limits["start_memory_gib"] * GIB:
+        raise RuntimeError("low swap and memory headroom")
+    if now["system_tmp"] < reserve["system_tmp"] * GIB:
+        raise RuntimeError("system temporary filesystem has insufficient free space")
+
+
+def stop_group(proc):
+    """The group leader can exit while a child still holds files open."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            proc.poll()
+            os.killpg(proc.pid, 0)
+            time.sleep(0.1)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def run(args):
+    limits = json.loads(POLICY.read_text(encoding="utf-8"))[args.profile]
+    root = args.root.resolve(strict=True)
+    work = args.work_dir.resolve(strict=True)
+    if not work.is_dir() or not root.is_dir() or work.stat().st_dev != root.stat().st_dev:
+        raise ValueError("work and coordination directories must be on the same local disk")
+    if root.stat().st_dev != Path.home().stat().st_dev:
+        raise ValueError("use a coordination directory on the home filesystem")
+    paths = {"guest": work, "system_tmp": Path("/tmp")}
+    host = host_volume()
+    if host:
+        if args.profile != "local":
+            raise ValueError("a WSL job requires the local profile")
+        paths["host"] = host
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another validation holds the shared lock") from exc
+        before = sample(paths)
+        print("Plan 9 free GiB", args.profile, {k: round(v / GIB, 2) for k, v in before.items()},
+              "host mount", host, file=sys.stderr)
+        check(before, limits)
+        if args.check:
+            return 0
+        with tempfile.TemporaryDirectory(prefix="plan9-job-", dir=root) as scratch:
+            env = dict(os.environ, TMPDIR=scratch, TMP=scratch, TEMP=scratch, GOTMPDIR=scratch,
+                       GOCACHE=str(Path(scratch) / "go-cache"), GOMAXPROCS=str(limits["go_jobs"]))
+            env["PYTEST_ADDOPTS"] = (env.get("PYTEST_ADDOPTS", "") + " -o tmp_path_retention_policy=failed").strip()
+            proc = subprocess.Popen(args.command, env=env, start_new_session=True)
+            try:
+                while True:
+                    try:
+                        code = proc.wait(timeout=limits["interval_seconds"])
+                        if code == 0:
+                            check(sample(paths), limits, before)
+                        return code
+                    except subprocess.TimeoutExpired:
+                        check(sample(paths), limits, before)
+            finally:
+                stop_group(proc)
+    finally:
+        os.close(lock)
+
+
+def interrupted(signum, frame):
+    raise RuntimeError(f"received signal {signum}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=("local", "kunpeng"), default="local")
+    parser.add_argument("--root", required=True, type=Path, help="shared external coordination and scratch directory")
+    parser.add_argument("--work-dir", required=True, type=Path, help="existing task output directory")
+    parser.add_argument("--check", action="store_true", help="check capacity without starting a job")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...]")
+    args = parser.parse_args()
+    if args.command[:1] == ["--"]:
+        args.command.pop(0)
+    if bool(args.command) == args.check:
+        parser.error("provide either --check or a command after --")
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        return run(args)
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"Plan 9 validation deferred: {exc}", file=sys.stderr)
+        return 75
+
+
+if __name__ == "__main__":
+    sys.exit(main())
