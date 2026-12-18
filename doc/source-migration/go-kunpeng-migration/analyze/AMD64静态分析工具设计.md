@@ -21,8 +21,8 @@
 |---|---|---|
 | L0 | `plan9-analysis/architecture/amd64.json` | `plan9_isa.py` 展开寄存器别名、位宽和条件码 |
 | L1 | `plan9-analysis/instructions/amd64.json` | `effects.py` 核对操作数形态，计算读写、扩展和标志。复杂向量复用 `avx_effects.py` |
-| L2 | `plan9-analysis/behaviors/*.json` | 识别清零、索引读、掩码哈希等局部行为 |
-| L3 | `plan9-analysis/patterns/*.json` | 组合行为，如同址先读后写、按查表结果再次索引 |
+| L2 | `plan9-analysis/behaviors/*.json` | 识别清零、索引读、同块同址字节先读后写和掩码哈希等局部行为 |
+| L3 | `plan9-analysis/patterns/*.json` | 组合行为，如同址先读后写、同块两字节交换、按查表结果再次索引 |
 | 区域与召回 | `plan9-analysis/recognition/*.json` | `plan9_regions.py` 分析跨块站点、访存来源、循环和出口。指令族信号只辅助召回 |
 | L4 | `plan9-arm64/operators/`、`plan9-arm64/atoms/primitives/` | `asset_registry.py` 核对签名、效果、站点和适用性。通过 `optimization_ref` 或原语清单定位实现 |
 
@@ -52,6 +52,8 @@
 
 扩展规则见 [v2 查询格式](AMD64语义关系与资产.md)和[资产维护](AMD64静态分析资产维护.md)。
 
+- 两个地址交换字节时，先写回的地址记为 A。两次读取均须先于首次写回，值流交叉且期间没有覆盖对应字节的写入。高字节寄存器与低字节共用寄存器 ID，无法确定位段时保留访存范围，停止推断传值。
+- 位移分别为 0、2 的局部交换可以召回通道交换候选。位移 0、1 不满足该条件。整函数替换还需要证明入口长度条件、步长、整段写入范围和循环次数。
 - 在 L2 提取操作及访存事件的角色，在 L3 声明值依赖、控制条件、合流约束和输出。位宽或寄存器变体可共享同一个输出类型。
 - 已有区域站点由 `applicability.requires_patterns` 限定模式。多条必要模式须在同一站点命中。对新行为，在 `requires_operations` 和 `requires_patterns` 同时声明输出类型，即可从 `pattern_sites` 直接核对绑定字段。示例见 `hash-index-update.json`。
 - 原语用 `analysis_binding` 声明模式、参数和结果，须满足 `requires`。可用 `site_parameters` 核对参数与站点属性。`operations` 含同名模式时可直接使用其站点。

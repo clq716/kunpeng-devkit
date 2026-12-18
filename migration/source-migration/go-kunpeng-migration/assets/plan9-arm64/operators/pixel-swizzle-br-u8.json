@@ -20,6 +20,9 @@
   "result": "byte-0-and-byte-2-exchanged-per-4-byte-group"
  },
  "go_sig": "func bgra4(p []byte)",
+ "applicability": {
+  "requires_patterns": ["byte-exchange-0-2"]
+ },
  "match_rules": {
   "name_tokens": [
    "bgra4",

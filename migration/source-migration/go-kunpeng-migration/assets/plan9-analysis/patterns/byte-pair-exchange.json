@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "byte-pair-exchange",
+  "emits": "byte-pair-exchange",
+  "match": {"a": "byte-read-before-write", "b": "byte-read-before-write"},
+  "where": [
+    ["eq", "$a.base", "$b.base"],
+    ["ne", "$a.offset", "$b.offset"],
+    ["memory_relation", "$a.read", "$b.read", "disjoint"],
+    ["value_flow", "$a.value", "$b.store", "identity"],
+    ["value_flow", "$b.value", "$a.store", "identity"],
+    ["precedes", "$b.read", "$a.write", "block"],
+    ["precedes", "$a.write", "$b.write", "block"],
+    ["memory_stable", "$a.write", "$b.write"]
+  ],
+  "emit": {
+    "base": "$a.base",
+    "width": "$a.width",
+    "offset_a": "$a.offset",
+    "offset_b": "$b.offset",
+    "value_a": "$a.value",
+    "value_b": "$b.value",
+    "written_to_a": "$a.store",
+    "written_to_b": "$b.store",
+    "read_a_event": "$a.read",
+    "read_b_event": "$b.read",
+    "write_a_event": "$a.write",
+    "write_b_event": "$b.write"
+  }
+}

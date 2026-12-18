@@ -11,7 +11,7 @@ from bisect import bisect_right
 from collections import defaultdict
 
 from plan9_calls import memory_barrier
-from plan9_provenance import Provenance, _MASK, _compose, _symbol
+from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
 
 
 def _verdict(condition):
@@ -48,17 +48,22 @@ def memory_events(op):
         return []
     fields = {key: op[key] for key in ("base", "index", "offset", "scale") if key in op}
     fields.update(operation=op["id"], width=width)
+    # 寄存器 ID 只定位整个单元，不能据此证明高低字节之间的传值。
+    high_byte = width == 8 and uses_high_byte(op)
     events = []
     if op["memory"] in ("read", "read-write"):
         read = dict(fields, id=op["id"] + ":read", memory="read")
         if "loaded" in op:
-            read["loaded"] = read["result"] = op["loaded"]
-        if op["kind"] == "copy" and "result" in op:
-            read["result"] = op["result"]
+            read["loaded"] = op["loaded"]
+        if not high_byte:
+            if op["kind"] == "copy" and "result" in op:
+                read["result"] = op["result"]
+            elif "loaded" in op:
+                read["result"] = op["loaded"]
         events.append(read)
     if op["memory"] in ("write", "read-write"):
         write = dict(fields, id=op["id"] + ":write", memory="write")
-        if op["memory"] == "write" and "store" in op:
+        if not high_byte and op["memory"] == "write" and "store" in op:
             write["store"] = op["store"]
         events.append(write)
     return events

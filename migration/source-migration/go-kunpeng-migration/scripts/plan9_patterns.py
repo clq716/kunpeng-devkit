@@ -89,6 +89,7 @@ class _Matcher:
         self.remaining = budget
         self.function = function
         self.rows = defaultdict(list)
+        self.access_by_width = defaultdict(list)
         self.indexes = {}
         self.results = {}
         self.positions = {}
@@ -134,7 +135,11 @@ class _Matcher:
                 if kind in OPERATIONS:
                     self.rows[kind].append(_Row((pos,), dict(op, event=ident)))
                 for event in op["events"] if "events" in op else memory_events(op):
-                    self.rows["memory-access"].append(_Row((pos,), dict(event, event=ident)))
+                    row = _Row((pos,), dict(event, event=ident))
+                    self.rows["memory-access"].append(row)
+                    width = event.get("width")
+                    if type(width) is int:
+                        self.access_by_width[width].append(row)
             self.ops.append(op)
             self.provenance.collect(op)
 
@@ -185,14 +190,20 @@ class _Matcher:
         return value
 
     def index(self, step):
+        # 宽度是常量时只枚举该宽度的访存事件。原条件仍逐条核对。
+        width = None
+        if step.kind == "memory-access":
+            width = next((value for op, field, value, *_ in step.checks
+                          if op == "eq" and field == (step.alias, "width") and type(value) is int), None)
+        rows = self.rows[step.kind] if width is None else self.access_by_width[width]
         if not step.joins:
             # 首项顺序扫描，检查与候选枚举共用一次扣费。
-            return {(): self.rows[step.kind]}
+            return {(): rows}
         fields = tuple((k, typ) for k, _, _, typ in step.joins)
-        cache_key = step.kind, fields, step.required
+        cache_key = step.kind, fields, step.required, width
         if cache_key not in self.indexes:
             groups = defaultdict(list)
-            for row in self.rows[step.kind]:
+            for row in rows:
                 self.charge()
                 if any(row.values.get(k) in (None, "", "unknown") for k in step.required):
                     continue

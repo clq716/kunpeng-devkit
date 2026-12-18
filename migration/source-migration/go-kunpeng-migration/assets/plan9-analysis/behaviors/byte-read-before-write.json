@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "byte-read-before-write",
+  "emits": "byte-read-before-write",
+  "match": {"load": "memory-access", "save": "memory-access"},
+  "where": [
+    ["eq", "$load.memory", "read"],
+    ["eq", "$load.width", 8],
+    ["eq", "$save.memory", "write"],
+    ["eq", "$save.width", 8],
+    ["memory_relation", "$load.event", "$save.event", "equal"],
+    ["precedes", "$load.event", "$save.event", "block"],
+    ["memory_stable", "$load.event", "$save.event"]
+  ],
+  "emit": {
+    "base": "$load.base",
+    "offset": "$load.offset",
+    "width": "$load.width",
+    "value": "$load.result",
+    "store": "$save.store",
+    "read": "$load.event",
+    "write": "$save.event"
+  }
+}

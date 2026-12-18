@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "byte-exchange-0-2",
+  "emits": "byte-exchange-0-2",
+  "match": {"exchange": "byte-pair-exchange"},
+  "where": [
+    ["in", "$exchange.offset_a", [0, 2]],
+    ["in", "$exchange.offset_b", [0, 2]],
+    ["ne", "$exchange.offset_a", "$exchange.offset_b"]
+  ],
+  "emit": {
+    "base": "$exchange.base",
+    "write_a_event": "$exchange.write_a_event",
+    "write_b_event": "$exchange.write_b_event"
+  }
+}

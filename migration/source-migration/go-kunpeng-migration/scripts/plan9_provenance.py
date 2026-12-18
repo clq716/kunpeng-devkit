@@ -89,6 +89,11 @@ def _compose(form, index, scale, offset):
     return root, inner if inner is not None else index, factor if inner is not None else scale, (displacement + offset) % _MASK
 
 
+def uses_high_byte(op):
+    """AH 等寄存器位于 8..15，不能将归并后的 AX 低字节视为原值。"""
+    return any(a.get("register") in ("AH", "BH", "CH", "DH") for a in op.get("operands", ()))
+
+
 def _transfer(op, mode, arg):
     """反向计算上一步仍需满足的条件。扩展必须发生一次，且保留原值的低位。"""
     if _whole_copy(op):
@@ -101,8 +106,7 @@ def _transfer(op, mode, arg):
     out = op.get("write_width", width)
     if op.get("lane_effect") or width not in (8, 16, 32, 64) or out not in (8, 16, 32, 64):
         return None
-    # AH 等寄存器位于 8..15，不能将其归并后的 AX 低字节视为原值。
-    if any(a.get("register") in ("AH", "BH", "CH", "DH") for a in op.get("operands", ())):
+    if uses_high_byte(op):
         return None
     if mode == "low_bits" and min(width, out) >= arg and op["kind"] == "and":
         mask = op.get("constant")
