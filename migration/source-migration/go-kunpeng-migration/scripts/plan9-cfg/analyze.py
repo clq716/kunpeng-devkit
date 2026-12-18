@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -15,35 +16,120 @@ import brief
 import cpg
 import prepare
 import run
+import script_common
 from analysis_report import export
 
 
-def _discover(project):
-    """默认只选择包含 amd64 文件名分量的汇编，通用文件用 --amd64 显式补选。"""
+def _walk_asm_candidates(project):
+    """单次遍历 .s 候选，使用与旧清单相同的目录边界。"""
     for directory, dirs, files in os.walk(project):
         dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in ("vendor", "testdata"))
         for name in sorted(files):
-            if name.endswith(".s") and "amd64" in name[:-2].split("_") and not name.startswith((".", "_")):
-                yield (Path(directory) / name).relative_to(project)
+            if name.endswith(".s") and not name.startswith((".", "_")):
+                yield Path(directory) / name
+
+
+def _discover(project):
+    """为冻结清单保留原有文件名候选规则，实时分析使用构建判定。"""
+    for path in _walk_asm_candidates(project):
+        if script_common.arch_filename_component(path.name, "amd64"):
+            yield path.relative_to(project)
+
+
+def _list_asm_candidates(project):
+    """收集待判定的普通汇编文件，忽略软链接和特殊文件。"""
+    candidates = []
+    for path in _walk_asm_candidates(project):
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                candidates.append(path.relative_to(project))
+        except OSError:
+            continue
+    return candidates
+
+
+def _finish_discover(project, args, candidates):
+    """按两端生效情况区分迁移目标、可取诊断的未生效文件和未判定文件。"""
+    if not candidates:
+        return [], [], []
+    outcome = prepare.classify_constraints(
+        project, args.work_dir, args.build_go, [str(path) for path in candidates],
+        tags=args.tags, go_version=args.go_version or "",
+        amd64_level=args.amd64_level, cgo=args.cgo,
+    )
+    args.constraint_context = dict(outcome["context"], classified=True)
+    active = outcome["active"]
+    reasons = outcome["reasons"]
+    admitted, unresolved, inactive = [], [], []
+    for path in candidates:
+        rel = str(path)
+        probe = active.get(rel) or {}
+        entry = {"amd64_active": probe.get("amd64"), "arm64_active": probe.get("arm64")}
+        state = script_common.amd64_target_state(entry)
+        if rel in reasons or state == "unverified":
+            unresolved.append({"file": rel, "reason": reasons.get(rel, "classify returned no verdict")})
+        elif state == "target":
+            admitted.append(path)
+        elif (probe["amd64"] is False and probe["arm64"] is False
+              and script_common.arch_filename_component(path.name, "amd64")):
+            inactive.append(path)
+    return admitted, unresolved, inactive
+
+
+def _constraint_discover(project, args):
+    """实时发现由同一批构建判定筛选所有文件。"""
+    admitted, unresolved, _ = _finish_discover(project, args, _list_asm_candidates(project))
+    return admitted, unresolved
+
+
+def _resolve_go_version(args, built):
+    """提取器构建回显的 Go 版本优先；缺失时向启动器查询。"""
+    return built.get("go_version") or subprocess.run(
+        [args.build_go or "go", "env", "GOVERSION"], cwd=args.work_dir,
+        env={**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off"},
+        check=True, capture_output=True, text=True, timeout=60,
+    ).stdout.strip()
 
 
 def _extract(args):
     project = args.project_root
+    diagnostic_only = False
     if not args.amd64:
-        args.amd64 = list(_discover(project))
-    if not args.amd64:
-        raise ValueError("no amd64 assembly found; select a .s file with --amd64")
+        # 先清点候选：无任何候选时直接报错，不为空项目构建提取器。
+        candidates = _list_asm_candidates(project)
+        if not candidates:
+            raise ValueError("no amd64 assembly found; select a .s file with --amd64")
+        # 判定与提取复用同一离线缓存；显式文件清单不走默认发现。
+        built = prepare.prepare(project, args.work_dir, args.build_go)
+        args.extractor = Path(built["binary"])
+        args.amd64, unresolved, inactive = _finish_discover(project, args, candidates)
+        if not args.go_version:
+            args.go_version = _resolve_go_version(args, built)
+        args.constraint_unresolved = unresolved
+        if not args.amd64 and inactive:
+            # 文件已由两端实际判定排除。只在无迁移目标时提取诊断，不将其当成迁移入口。
+            args.amd64 = inactive
+            diagnostic_only = True
+        if not args.amd64:
+            detail = "".join(f"; {item['file']}: {item['reason']}" for item in unresolved[:4])
+            context = getattr(args, "constraint_context", None) or {}
+            judged = (f" (judged under go {context.get('go_version', '')} tags='{context.get('tags', '')}'"
+                      f" amd64-level={context.get('amd64_level', 1)} cgo={bool(context.get('cgo'))})"
+                      if context.get("classified") else "")
+            raise ValueError("no amd64 assembly found; select a .s file with --amd64"
+                             + (f" (constraint unresolved{detail})" if unresolved else "")
+                             + judged)
     # 参数检查优先于构建，复用与阶段 4 相同的 Go 前端和文件校验。
     run.selected_files(project, args)
-    built = prepare.prepare(project, args.work_dir, args.build_go)
-    args.extractor = Path(built["binary"])
-    if not args.go_version:
-        args.go_version = built.get("go_version") or subprocess.run(
-            [args.build_go or "go", "env", "GOVERSION"], cwd=args.work_dir,
-            env={**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off"},
-            check=True, capture_output=True, text=True, timeout=60,
-        ).stdout.strip()
-    return run.run(args, graph_only=True)
+    if getattr(args, "extractor", None) is None:
+        built = prepare.prepare(project, args.work_dir, args.build_go)
+        args.extractor = Path(built["binary"])
+        if not args.go_version:
+            args.go_version = _resolve_go_version(args, built)
+    graph = run.run(args, graph_only=True)
+    if diagnostic_only and any(fn.get("build_active") for fn in graph["functions"]):
+        raise ValueError("an assembly file became active after classification; re-run discovery")
+    return graph
 
 
 def _read_cpg(args):
@@ -79,23 +165,36 @@ def analyze(args):
     active = [fn for fn in graph["functions"] if fn["goarch"] == "amd64" and fn["build_active"]]
     if not active:
         diagnostics = graph.get("diagnostics", []) + graph.get("host_diagnostics", [])
+        constraint_diagnostics = getattr(args, "constraint_unresolved", [])
+        problems = diagnostics or constraint_diagnostics
         raise brief.QueryError(
-            "unsupported" if diagnostics else "no-active",
-            f"no active amd64 function; check tags and inputs: {diagnostics[:4]}",
+            "unsupported" if problems else "no-active",
+            f"no active amd64 function; check tags and inputs: {problems[:4]}",
             diagnostics=diagnostics, inactive_diagnostics=graph.get("inactive_diagnostics", []),
             next="check build constraints and extraction diagnostics",
+            **({"constraint_diagnostics": constraint_diagnostics} if constraint_diagnostics else {}),
         )
     if args.function:
         selected = brief._resolve_function({"functions": active}, args.function)
         graph["functions"] = [selected]
     _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown)
-    return {"status": index["status"], "function_count": index["function_count"],
-            "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
+    result = {"status": index["status"], "function_count": index["function_count"],
+              "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
+    unresolved = getattr(args, "constraint_unresolved", None) or []
+    if unresolved:
+        # 默认发现中判定失败的候选显式带文件与原因输出，不静默丢失。
+        result["constraint_diagnostics"] = unresolved
+    context = getattr(args, "constraint_context", None) or {}
+    if context:
+        # 判定上下文随结果输出：与预检 constraint_context 核对，标签/等级/cgo/版本不同
+        # 时结论不可互相套用，需按实际参数重扫。
+        result["constraint_context"] = context
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-root", type=Path, help="Go 项目目录，默认递归发现文件名含 amd64 分量的 .s")
+    parser.add_argument("--project-root", type=Path, help="Go 项目目录，按两端构建约束筛选待迁移汇编")
     parser.add_argument("--amd64", type=Path, action="append", default=[], help="显式选择 .s，可重复，路径相对项目根")
     parser.add_argument("--cpg", type=Path, help="从已有 cpg.json 重放，省略 --project-root 时无需源码和 Go")
     parser.add_argument("--work-dir", type=Path, required=True, help="项目外的工作目录")

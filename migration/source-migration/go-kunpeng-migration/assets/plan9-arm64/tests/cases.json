@@ -1626,6 +1626,54 @@
           "lengths": "nonempty"
         }
       ]
+    },
+    {
+      "family": "hash-probe-write-order",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "ordered-hash-probe",
+        "element_bits": 16
+      },
+      "requires": {
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "table-writes"
+        ],
+        "dependency": [
+          "write-read-order"
+        ],
+        "result": [
+          "cursor-token-stream-and-table-state"
+        ],
+        "same_bucket_probe": [
+          "second-read-observes-first-write"
+        ]
+      },
+      "cases": [
+        {
+          "id": "ordered-probe-collision",
+          "scenario": "probe-collision",
+          "lengths": "nonempty",
+          "scope": "region"
+        },
+        {
+          "id": "ordered-probe-window-wrap",
+          "scenario": "probe-window-wrap",
+          "lengths": "nonempty",
+          "scope": "region"
+        },
+        {
+          "id": "ordered-probe-tail-short",
+          "scenario": "probe-tail-short",
+          "lengths": "nonempty",
+          "scope": "region"
+        }
+      ]
     }
   ]
 }

@@ -33,7 +33,8 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
-from script_common import (  # noqa: E402
+from script_common import (
+    amd64_target_state,  # noqa: E402
     atomic_write_json,
     extract_build_tags,
     inspect_asm_header,
@@ -165,6 +166,8 @@ BLOCKER_DECISIONS = {
     "missing_cpp_skill": "env_cpp_skill",
     "multi_module_ambiguous": "dep_multi_module",
     "native_c_delegation": "dep_native_c_delegation",
+    # 无后缀候选架构归属未判定：决策 id 与预检待确认项 id 一致
+    "asm_arch_unconfirmed": "asm_arch_unconfirmed",
 }
 
 # 有决策即可放行的 blocker：结果由决策本身决定（写回 preflight.json 或改变执行方式）
@@ -180,9 +183,26 @@ SKIP_CHOICES = {
     "missing_build_tool": frozenset({"skip_build_tool"}),
     "missing_file": frozenset({"skip_file"}),
     "missing_cpp_skill": frozenset({"skip_cpp_skill"}),
+    # asm_arch_unconfirmed 不设放行选项：未知只能靠重扫成功（blocker 消失）解除，
+    # 登记任何决策都不能清空未知。
 }
 
 ABORT_CHOICES = frozenset({"abort"})
+
+
+def _asm_unconfirmed_paths(proj: Dict[str, Any]) -> List[str]:
+    """从文件判定补齐历史或残缺预检报告遗漏的待确认项。"""
+    plan9 = proj.get("plan9_asm") or {}
+    pending = set(plan9.get("arch_unconfirmed_files") or [])
+    for row in plan9.get("files") or []:
+        path = row.get("path")
+        if not path or amd64_target_state(row) != "unverified":
+            continue
+        # 已有硬件探测豁免沿用原来的证据要求；新判定失败仍须重扫。
+        if (row.get("kernel_kind") != "hw-probe" or row.get("arch_pending") is True
+                or row.get("constraint_verdict") == "unknown"):
+            pending.add(path)
+    return sorted(pending)
 
 
 def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
@@ -225,6 +245,10 @@ def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
         return bool(tools.get("file"))
     if blocker == "missing_cpp_skill":
         return bool(tools.get("cpp_migration_skill"))
+    if blocker == "asm_arch_unconfirmed":
+        # 必须基于重扫成功的当前预检：go_cpg 就绪且待确认清单为空。仅登记工具或决策
+        # 不能放行；blocker 在清单中说明仍有缺 Go 或约束损坏的文件，一律不放行。
+        return bool(tools.get("go_cpg")) and not _asm_unconfirmed_paths(proj)
     return True
 
 
@@ -838,6 +862,14 @@ def _validate_confirmation_blockers(
     for blocker, dec_id in BLOCKER_DECISIONS.items():
         if blocker not in blockers:
             continue
+        if blocker == "asm_arch_unconfirmed" and not _tool_ready(blocker, preflight):
+            paths = _asm_unconfirmed_paths(preflight.get("project") or {})
+            detail = f"（{', '.join(paths[:5])}）" if paths else ""
+            gate_failures.append(
+                f"{blocker}: 汇编构建判定仍未就绪{detail}。"
+                "请用实际构建参数重跑 preflight_scan.py，确认所有文件的生效情况"
+            )
+            continue
         choice = str(combined.get(dec_id) or "").strip()
         if not choice:
             gate_failures.append(
@@ -1012,6 +1044,25 @@ def _record_confirm_decisions(
     )
 
 
+def _plan9_target_files(proj: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """confirm 的汇编台账输入，全部消费入口共用 `amd64_target_state` 集中三态。
+
+    只收两端完整 (T,F) 的迁移对象；hw-probe 条目保留（既有 na 证据与豁免路径不受
+    影响）。历史 arm64/unknown/名义 amd64 与部分字段条目一律不进台账（不得变成
+    AMD64 pending），保留在 preflight 可见清单与待确认链路。
+    """
+    files = proj.get("plan9_asm", {}).get("files", []) or []
+    asm_files = [
+        f for f in files
+        if (amd64_target_state(f) == "target"
+            or str(f.get("kernel_kind") or "compute-kernel") == "hw-probe")
+        and not f.get("has_sibling_arm64") and f.get("path")
+    ]
+    actionable_files = [f for f in asm_files
+                        if str(f.get("kernel_kind") or "compute-kernel") != "hw-probe"]
+    return asm_files, actionable_files
+
+
 def cmd_confirm(args: argparse.Namespace) -> int:
     """执行阶段 3 条件确认：校验阻塞项、锁定路线、生成目标与加速标签台账并推进至阶段 4。"""
     doc = load_state(args.work_dir)
@@ -1019,16 +1070,15 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     proj = preflight.get("project", {})
     routing = preflight.get("routing") or proj.get("routing") or {}
     blockers = list(routing.get("confirmation_blockers") or [])
+    if "asm_arch_unconfirmed" not in blockers and _asm_unconfirmed_paths(proj):
+        blockers.append("asm_arch_unconfirmed")
     gens = proj.get("generators") or {}
 
     if "no_go_sources" in blockers:
         raise ValueError("Forbidden: preflight reported no_go_sources; abort Go migration")
 
-    asm_files = [
-        f for f in proj.get("plan9_asm", {}).get("files", [])
-        if f.get("arch") == "amd64" and not f.get("has_sibling_arm64") and f.get("path")
-    ]
-    actionable_files = [f for f in asm_files if str(f.get("kernel_kind") or "compute-kernel") != "hw-probe"]
+    # 台账输入走共享路径 _plan9_target_files（amd64_target_state 集中三态）。
+    asm_files, actionable_files = _plan9_target_files(proj)
     dec_map = _parse_kv_list(args.decision)
     combined = _collect_combined_decisions(doc, dec_map)
     req_track = getattr(args, "track", "auto") or "auto"
@@ -1059,6 +1109,12 @@ def cmd_confirm(args: argparse.Namespace) -> int:
 
     _record_confirm_decisions(doc, dec_map, combined, actionable_files)
     _apply_sve_decision(combined, preflight, args.preflight)
+    # 确认时的汇编判定上下文入档：验收端据此核对与实际构建输入是否矛盾。
+    judgment_context = (proj.get("plan9_asm") or {}).get("constraint_context") or {}
+    if judgment_context:
+        doc["asm_judgment_context"] = judgment_context
+    else:
+        doc.pop("asm_judgment_context", None)
     targets = _rebuild_required_targets(doc, asm_files, _parse_kv_list(args.na))
     doc["required_targets"] = targets
 
@@ -2600,6 +2656,19 @@ def evaluate_gate(
 
     if not doc.get("track"):
         failures.append("Track not selected in migration_state.json (run state_manager.py confirm)")
+    # 确认时判定上下文仅作诊断：验收命令继承 GOFLAGS/GOAMD64/CGO_ENABLED 等环境，
+    # gate 没有完整 build context 记录可比，证据不足以自动宣称上下文一致或不一致，
+    # 不得据此判失败；语义与构建要求仍须按真实构建记录独立验证。
+    ctx = doc.get("asm_judgment_context") or {}
+    if ctx.get("classified"):
+        warnings.append(
+            "asm_judgment_context at confirm time (tags=%r cgo=%r amd64_level=%r "
+            "go_version=%r requested=%r): acceptance commands inherit GOFLAGS/GOAMD64/"
+            "CGO_ENABLED from the environment and no complete build-context record is "
+            "compared here; treat the recorded judgment scope as unverified evidence and "
+            "re-check against the real build records"
+            % (ctx.get("tags") or "", bool(ctx.get("cgo")), ctx.get("amd64_level") or 1,
+               ctx.get("go_version") or "", ctx.get("go_version_requested") or ""))
     actionable = [t for t in targets if t.get("kernel_kind") != "hw-probe"]
     if actionable and doc.get("track") == "lightweight":
         failures.append("Forbidden track 'lightweight' while actionable amd64 Plan 9 asm targets exist")

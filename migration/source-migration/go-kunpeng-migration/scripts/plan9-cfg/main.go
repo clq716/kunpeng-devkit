@@ -498,6 +498,12 @@ func displayPath(root, path string) string {
 
 // selectedPath 校验输入 `.s` 文件路径不越出 `-root` 且不穿越符号链接，返回规范化绝对路径。
 func selectedPath(root, path string) (string, error) {
+	return selectedPathExt(root, path, ".s")
+}
+
+// selectedPathExt 按给定扩展名白名单校验输入路径不越出 `-root` 且不穿越符号链接，
+// 返回规范化绝对路径。classify 模式不限扩展名（同样判定 `.go` 头部约束）。
+func selectedPathExt(root, path string, exts ...string) (string, error) {
 	if root != "" && !filepath.IsAbs(path) {
 		if !filepath.IsLocal(path) {
 			return "", fmt.Errorf("relative path must remain under -root")
@@ -508,8 +514,8 @@ func selectedPath(root, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if filepath.Ext(absolute) != ".s" {
-		return absolute, fmt.Errorf("expected a selected .s file")
+	if len(exts) != 0 && !slices.Contains(exts, filepath.Ext(absolute)) {
+		return absolute, fmt.Errorf("expected a selected %s file", strings.Join(exts, "/"))
 	}
 	resolved, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
@@ -543,6 +549,41 @@ func readSelected(path string) ([]byte, error) {
 		return nil, fmt.Errorf("selected file changed during open")
 	}
 	return io.ReadAll(f)
+}
+
+// classifyFiles 批量判定候选 `.s` 文件在各构建上下文下的生效性并输出 JSON。
+// 逐个文件独立报告读取失败，不因单个候选中断整批；同一文件去重后只判定一次。
+func classifyFiles(root string, opts buildOptions, candidates []string) error {
+	out := make([]classification, 0, len(candidates))
+	seen := map[string]bool{}
+	for _, input := range candidates {
+		path, err := selectedPathExt(root, input)
+		file := filepath.ToSlash(input)
+		if path != "" {
+			file = displayPath(root, path)
+		}
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		entry := classification{File: file, Active: map[string]bool{}, Errors: map[string]string{}}
+		var data []byte
+		readErr := err
+		if readErr == nil {
+			data, readErr = readSelected(path)
+		}
+		if readErr != nil {
+			entry.Verdict = "unknown"
+			entry.Errors["read"] = readErr.Error()
+			out = append(out, entry)
+			continue
+		}
+		out = append(out, opts.classify(file, data))
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(map[string][]classification{"classifications": out})
 }
 
 // process 遍历指定架构的选中 `.s` 文件，完成去重、哈希一致性核验与 CFG 提取。
@@ -592,6 +633,9 @@ func run() error {
 	var amd64, arm64 pathFlags
 	flag.Var(&amd64, "amd64", "selected Linux/amd64 Go Plan 9 .s file (repeatable)")
 	flag.Var(&arm64, "arm64", "selected Linux/arm64 Go Plan 9 .s file (repeatable)")
+	candidates := &pathFlags{}
+	flag.Var(candidates, "classify-file", "candidate .s file classified by build constraints (repeatable)")
+	classify := flag.Bool("classify", false, "classify -classify-file candidates by real go/build contexts instead of extracting")
 	root := flag.String("root", "", "absolute project root used for relative file names")
 	module := flag.String("module", "", "project module name for the report")
 	revision := flag.String("revision", "", "source revision for the report")
@@ -605,7 +649,10 @@ func run() error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
-	if flag.NArg() != 0 || len(amd64)+len(arm64) == 0 {
+	if *classify && (len(*candidates) == 0 || len(amd64)+len(arm64) != 0) {
+		return fmt.Errorf("-classify requires at least one -classify-file and cannot combine with -amd64/-arm64")
+	}
+	if flag.NArg() != 0 || (len(amd64)+len(arm64) == 0 && !*classify) {
 		return fmt.Errorf("provide explicitly selected files with -amd64 and/or -arm64")
 	}
 	if *root != "" {
@@ -621,6 +668,9 @@ func run() error {
 			return fmt.Errorf("-root must identify an existing directory")
 		}
 		*root = canonical
+	}
+	if *classify {
+		return classifyFiles(*root, opts, *candidates)
 	}
 	out := result{
 		Build: opts, Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -19,7 +20,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from script_common import run_process_group  # noqa: E402
+from script_common import isolated_go_environment, run_process_group  # noqa: E402
 
 MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
@@ -48,7 +49,7 @@ def output_directory(parent, name):
 
 
 def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off"):
-    """构造隔离的 Go 构建环境：清洗宿主 `GO*` 变量、排除项目内 PATH 并隔离缓存与临时目录。"""
+    """清除宿主 Go 构建设置，保留运行时资源限制，隔离 PATH、缓存与临时目录。"""
     cache = output_directory(build_dir, "cache")
     gopath = output_directory(cache, "gopath")
     module_cache = output_directory(cache, "modules")
@@ -68,7 +69,7 @@ def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off
     telemetry = output_directory(output_directory(sandbox_config, "go"), "telemetry")
     with (telemetry / "mode").open("x", encoding="ascii") as mode:
         mode.write("off\n")
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GO")}
+    environment = isolated_go_environment()
     environment.update(
         PATH=os.pathsep.join(path_entries),
         TMPDIR=str(sandbox_tmp),
@@ -242,6 +243,89 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
         "go_launcher": str(launcher), "go_source": launcher_source,
         "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
+    }
+
+
+def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go_version="",
+                         amd64_level=1, cgo=False, timeout=300):
+    """用提取器 `-classify` 模式按真实 `go/build` 上下文批量判定候选 `.s` 文件的架构归属。
+
+    复用 `prepare` 的离线构建与缓存，一次进程判定全部候选，不按文件启动进程。
+    返回 `{"verdicts": {相对路径: 判定}, "reasons": {相对路径: 原因},
+    "active": {相对路径: {"amd64": bool, "arm64": bool, "neutral": bool}}, "context": {...}}`：
+    判定取值 amd64/arm64/shared/inactive/unknown。`active` 只保留 go/build 完成判定
+    的真实布尔值，不从 verdict 反推。缺字段、判定失败或未返回的文件进入 `reasons`，
+    不得用于判定本构建不生效。
+    `context` 记录本次判定实际使用的 go 启动器、Go 版本、显式请求的版本（空串表示
+    沿用工具链默认）、标签、架构等级与 cgo，供调用方在报告里标注判定上下文
+    （与实际构建参数的差异须可复核、可重扫）。
+    构建或判定失败抛 `PreparationError`；调用方据此显式降级为待确认，不得把 unknown 静默当作无需迁移。
+    """
+    empty = {"verdicts": {}, "reasons": {}, "active": {}, "context": {}}
+    requested = sorted(set(files))
+    if not requested:
+        return empty
+    built = prepare(project_root, work_dir, build_go)
+    goversion = go_version or built.get("go_version") or ""
+    command = [built["binary"], "-root", str(project_root), "-classify",
+               "-tags", tags, "-amd64-level", str(amd64_level)]
+    if goversion:
+        command.extend(("-go-version", goversion))
+    if cgo:
+        command.append("-cgo")
+    for name in requested:
+        command.extend(("-classify-file", name))
+    environment = isolated_go_environment()
+    environment.update(GOOS="linux", GOARCH="amd64")
+    process = subprocess.run(command, capture_output=True, check=False, timeout=timeout, env=environment)
+    if process.returncode:
+        detail = process.stderr.decode("utf-8", errors="replace").strip()
+        raise PreparationError("constraint classify failed (exit %d)%s" % (
+            process.returncode, f": {detail}" if detail else ""))
+    try:
+        result = json.loads(process.stdout)
+        entries = result.get("classifications") if isinstance(result, dict) else None
+    except ValueError as error:
+        raise PreparationError(f"constraint classify output is not JSON: {error}") from error
+    if not isinstance(entries, list):
+        raise PreparationError("constraint classify output is missing classifications")
+    wanted = set(requested)
+    verdicts, reasons, active = {}, {}, {}
+    arches = ("amd64", "arm64", "neutral")
+    for entry in entries:
+        name = entry.get("file") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or name not in wanted:
+            continue
+        if name in verdicts:
+            verdicts[name] = "unknown"
+            reasons[name] = "classify returned duplicate judgments"
+            active.pop(name, None)
+            continue
+        verdict = entry.get("verdict")
+        probe = entry.get("active")
+        errors = entry.get("errors")
+        verdicts[name] = "unknown"
+        if isinstance(errors, dict) and errors:
+            # 不同架构的探针可能返回相同的错误，只展示一次。
+            reasons[name] = "; ".join(dict.fromkeys(str(errors[key]) for key in sorted(errors)))
+        elif errors is not None and not isinstance(errors, dict):
+            reasons[name] = "classify returned invalid errors"
+        elif verdict not in ("amd64", "arm64", "shared", "inactive"):
+            reasons[name] = "classify could not determine build activity"
+        elif not isinstance(probe, dict) or any(type(probe.get(arch)) is not bool for arch in arches):
+            reasons[name] = "classify returned incomplete or invalid build activity"
+        else:
+            verdicts[name] = verdict
+            active[name] = {arch: probe[arch] for arch in arches}
+    for name in requested:
+        if name not in verdicts:
+            verdicts[name] = "unknown"
+            reasons[name] = "classify returned no verdict"
+    return {
+        "verdicts": verdicts, "reasons": reasons, "active": active,
+        "context": {"go_bin": str(build_go or built.get("go_launcher") or ""), "go_version": goversion,
+                    "go_version_requested": go_version,
+                    "tags": tags, "amd64_level": amd64_level, "cgo": cgo},
     }
 
 

@@ -32,7 +32,8 @@ if str(_SCRIPT_DIR) not in sys.path:
 from go_toolchain import select_compat_go  # noqa: E402
 import go_vet_baseline  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
-from script_common import (  # noqa: E402
+from script_common import (
+    amd64_target_state,  # noqa: E402
     KILL_GRACE_SEC,
     hash_file_sha256,
     inspect_asm_header,
@@ -1512,18 +1513,29 @@ def _build_static_skip_profile(
     }
 
 
+def _profile_asm_files(preflight: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """profile 采集的汇编清单：与确认台账同准入（amd64_target_state 单一判定）。
+
+    只收两端完整 (T,F) 的迁移对象；历史 arm64/unknown/名义 amd64 与部分字段条目
+    不参与采集（不得充当 profile）；hw-probe 不属于 profile 采集口径。
+    """
+    return [
+        f for f in preflight.get("project", {}).get("plan9_asm", {}).get("files", [])
+        if amd64_target_state(f) == "target" and not f.get("has_sibling_arm64")
+        and f.get("kernel_kind") != "hw-probe" and f.get("path")
+    ]
+
+
 def cmd_profile(args: argparse.Namespace) -> int:
     """执行 `profile` 子命令：按包筛选基准并采集 coverprofile 与 cpuprofile 热点。"""
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     preflight = json.loads(args.preflight.read_text(encoding="utf-8"))
-    asm_files = preflight.get("project", {}).get("plan9_asm", {}).get("files", [])
+    asm_files = _profile_asm_files(preflight)
     pkg_filter = {normalize_pkg_spec(p) for p in (args.pkg or [])}
 
     by_pkg: Dict[str, List[Dict[str, Any]]] = {}
     for f in asm_files:
-        if f.get("arch") != "amd64" or f.get("has_sibling_arm64") or f.get("kernel_kind") == "hw-probe":
-            continue
         rel = str(f.get("path", ""))
         pkg_spec = normalize_pkg_spec(Path(rel).parent.as_posix() if "/" in rel else ".")
         if pkg_filter and pkg_spec not in pkg_filter:

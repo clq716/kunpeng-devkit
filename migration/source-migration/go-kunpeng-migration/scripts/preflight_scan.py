@@ -12,6 +12,8 @@ lightweight | generator | perf-kernel 的推荐迁移路线。
 
 用法示例：
   python3 -B preflight_scan.py --project-root /path/to/project --output preflight.json --summary
+  python3 -B preflight_scan.py --project-root ... --work-dir ... --tags tag1,tag2 \
+      --go-version go1.23 --amd64-level 3 --cgo   # 汇编约束判定的实际构建参数
   python3 -B preflight_scan.py --project-root ... --stage-reports all --work-dir $WORK_DIR \
       --confirmed kunpeng_confirmed.md --dep-analysis reports/stage_2_analysis.json
 
@@ -35,6 +37,9 @@ sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
+_PLAN9_CFG_DIR = _SCRIPT_DIR / "plan9-cfg"
+if str(_PLAN9_CFG_DIR) not in sys.path:
+    sys.path.insert(0, str(_PLAN9_CFG_DIR))
 
 from asm2arm_build import detect_host_vl as _asm2arm_detect_vl  # noqa: E402
 from asm2arm_build import resolve_toolchain as _asm2arm_resolve_tc  # noqa: E402
@@ -45,7 +50,11 @@ from host_tool_discovery import (  # noqa: E402
     discover_objdump as _discover_objdump,
 )
 from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
+from prepare import PreparationError, classify_constraints  # noqa: E402
 from script_common import (  # noqa: E402
+    amd64_target_state,
+    arch_filename_component,
+    is_amd64_recall_candidate,
     load_json_dict,
     load_route_tools,
     now_iso,
@@ -719,18 +728,20 @@ def extract_build_tags(text: str) -> List[str]:
     return tags
 
 
-def _asm_arch_hint(name: str, tags: List[str]) -> str:
-    """从文件名后缀与构建标签推断汇编目标架构；两者都无法判断时返回 unknown。"""
-    arch_hint = "unknown"
-    if "_amd64" in name:
-        arch_hint = "amd64"
-    elif "_arm64" in name:
-        arch_hint = "arm64"
-    elif any("amd64" in t and "!amd64" not in t for t in tags):
-        arch_hint = "amd64"
-    elif any("arm64" in t and "!arm64" not in t for t in tags):
-        arch_hint = "arm64"
-    return arch_hint
+def _asm_arch_hint(name: str, constraint_verdict: Optional[str]) -> str:
+    """汇编目标架构提示：文件名架构分量优先；无分量时采用共享 go/build 约束判定；否则 unknown。
+
+    文件名只认下划线分隔的完整 `amd64`/`arm64` 分量（`arch_filename_component` 单一规则），
+    `amd64foo` 等子串不再当作架构（这类名字按 go/build 规则不构成后缀，归入约束判定）。
+    判定值 None（缺 Go、判定失败）与 "unknown"（判定运行但约束缺损等）同样视为未能判定。
+    """
+    if arch_filename_component(name, "amd64"):
+        return "amd64"
+    if arch_filename_component(name, "arm64"):
+        return "arm64"
+    if constraint_verdict in ("amd64", "arm64"):
+        return constraint_verdict
+    return "unknown"
 
 
 def _asm_generated_by(lines: List[str], pkg_has_avo: bool) -> Tuple[str, bool]:
@@ -817,10 +828,15 @@ def scan_asm_file(
     pkg_benchmarks: Optional[List[str]] = None,
     pkg_has_avo: bool = False,
     project_root: Optional[Path] = None,
+    constraint_verdict: Optional[str] = None,
+    judged: bool = True,
 ) -> Dict[str, Any]:
     """扫描单个 Plan 9 汇编文件，产出符号、ISA、回退与上游 C 线索等元数据。
 
     文件在列目录与读取之间被删除时按空内容降级、大小记 0，不中断整个预检（TOCTOU）。
+    `constraint_verdict` 是共享 go/build 批量判定给出的架构归属（amd64/arm64/shared/
+    inactive/unknown）；`judged` 为 False 表示本轮判定进程未运行（缺工具、工作目录不可用
+    或判定失败），此时文件名候选同样进入待确认，不得只凭文件名放行。
     """
     try:
         txt = path.read_text(encoding="utf-8", errors="ignore")
@@ -834,24 +850,29 @@ def scan_asm_file(
         isa_tags = ["SCALAR"]
 
     name = path.name
-    arch_hint = _asm_arch_hint(name, tags)
-
-    sibling_arm64 = False
-    if arch_hint == "amd64" and "_amd64" in name:
-        arm_name = name.replace("_amd64", "_arm64")
-        sibling_arm64 = arm_name in pkg_files
+    filename_arch = arch_filename_component(name, "amd64") or arch_filename_component(name, "arm64")
+    arch_hint = _asm_arch_hint(name, constraint_verdict)
+    # 判定进程未运行或缺工具：所有 .s 候选（含文件名分量候选）都进待确认，保守不放行，
+    # 成功重扫后恢复；判定已运行时只有 unknown（含漏行、缺损）待确认。
+    arch_pending = not judged or constraint_verdict in (None, "unknown")
 
     generated_by, is_generated = _asm_generated_by(lines, pkg_has_avo)
 
     go_fallback_files, neg_tags_pkg = _asm_go_fallbacks(pkg_files, pkg_go_info)
     has_go_fallback = bool(go_fallback_files)
-    kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags) if arch_hint == "amd64" else "other"
+    # 名义 amd64 与两端准入为 amd64 的文件（约束归属 amd64/shared）都计算内核类型，
+    # 供 hw-probe 豁免与路线依据使用；纯 arm64/不生效文件维持 other。
+    if arch_hint == "amd64" or constraint_verdict in ("amd64", "shared"):
+        kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags)
+    else:
+        kernel_kind = "other"
     non_amd64_impl: List[str] = []
     if kernel_kind == "hw-probe" and project_root is not None:
         non_amd64_impl = non_amd64_go_impl(project_root, rel, pkg_go_info, text_syms)
 
     upstream_c: Optional[Dict[str, Any]] = None
-    if arch_hint == "amd64" and project_root is not None:
+    if (arch_hint == "amd64" or constraint_verdict in ("amd64", "shared")) \
+            and project_root is not None:
         upstream_c, generated_by, is_generated = _asm_upstream_c(
             project_root, rel, text_syms, generated_by, is_generated
         )
@@ -859,13 +880,19 @@ def scan_asm_file(
     return {
         "path": rel,
         "arch": arch_hint,
+        "constraint_verdict": constraint_verdict,
+        "arch_pending": arch_pending,
+        "amd64_active": None,
+        "arm64_active": None,
+        "has_sibling_arm64": False,
+        "sibling_arm64_file": "",
+        "sibling_unverified_reason": "",
         "bytes": _file_size(path),
         "lines": len(lines),
         "text_symbols": text_syms,
         "text_count": len(text_syms),
         "isa_tags": isa_tags,
         "build_tags": tags,
-        "has_sibling_arm64": sibling_arm64,
         "has_go_fallback": has_go_fallback,
         "go_fallback_files": sorted(go_fallback_files),
         "pkg_benchmarks": sorted(set(pkg_benchmarks or [])),
@@ -1105,8 +1132,21 @@ def _scan_asm_targets(
     benchmarks_by_dir: Dict[str, List[str]],
     avo_pkg_dirs: set,
     sonic_native: bool,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """把待扫描 .s 分流：Sonic Native 作用域只登记大小，其余走完整 Plan 9 汇编分析。"""
+    verdicts: Dict[str, str],
+    active_map: Dict[str, Dict[str, bool]],
+    failed_files: Dict[str, str],
+    judged: bool,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    """把待扫描 .s 分流并做构建感知筛选：Sonic Native 作用域只登记大小。
+
+    全部 `.s` 候选（含 amd64 文件名分量）按调用方提供的共享 go/build 判定结果逐文件
+    标注 `amd64_active`/`arm64_active`：两端取提取器给出的真实探针布尔，错误与未返回
+    一律记 None 不得当作 false。GOOS/GOARCH 后缀不匹配或 ignore 等约束导致本配置
+    不生效的文件不再进入可迁移目标。同臂覆盖按证据核验：同目录 `_arm64` 对应文件
+    必须在本 arm64 构建配置下真实生效，且其 TEXT 符号覆盖 amd64 侧目标符号；同名
+    文件只有其他函数、被 ignore、判定失败或未判定都不得当作已覆盖。判定为 amd64
+    只表示本次架构对（amd64 对 arm64）加中性对照下的候选，其他架构未验证。
+    """
     asm_files: List[Dict[str, Any]] = []
     sonic_native_asm_files: List[Dict[str, Any]] = []
     for p, rel, rel_dir in pending_asms:
@@ -1123,9 +1163,54 @@ def _scan_asm_targets(
                 benchmarks_by_dir.get(rel_dir, []),
                 pkg_has_avo=(rel_dir in avo_pkg_dirs),
                 project_root=project_root,
+                constraint_verdict=verdicts.get(rel),
+                judged=judged,
             )
         )
-    return asm_files, sonic_native_asm_files
+    by_rel = {a["path"]: a for a in asm_files}
+    for entry in asm_files:
+        rel = entry["path"]
+        # 两端布尔只信真实探针 Active；判定出错（reasons 命中）或未返回时记 None，
+        # 不得当作 false（保守：宁可信其生效）。
+        probe = active_map.get(rel)
+        if probe is not None and rel not in failed_files:
+            entry["amd64_active"] = probe.get("amd64")
+            entry["arm64_active"] = probe.get("arm64")
+        if amd64_target_state(entry) == "unverified":
+            entry["arch_pending"] = True
+    for entry in asm_files:
+        # 判定为本配置不生效的文件无需核验同臂；未判定（缺 Go）按名义召回保留同臂配对。
+        if entry["arch"] != "amd64" or entry.get("amd64_active") is False:
+            continue
+        name = Path(entry["path"]).name
+        if not arch_filename_component(name, "amd64"):
+            # 无分量文件按约束判定归属，没有名义同臂可谈
+            continue
+        arm_name = name.replace("_amd64", "_arm64")
+        if arm_name == name:
+            # 替换无变化：文件不能把自身当作 arm64 覆盖
+            entry["sibling_unverified_reason"] = "filename has no arm64 counterpart"
+            continue
+        sibling_rel = str(Path(entry["path"]).parent / arm_name)
+        sibling = by_rel.get(sibling_rel)
+        if sibling is None:
+            continue
+        entry["sibling_arm64_file"] = sibling_rel
+        missing = sorted(set(entry.get("text_symbols") or []) - set(sibling.get("text_symbols") or []))
+        if missing:
+            # 同名文件缺少目标符号：其他函数不能证明目标已实现
+            entry["has_sibling_arm64"] = False
+            entry["sibling_unverified_reason"] = "sibling missing symbols: " + ", ".join(missing[:4])
+            continue
+        sibling_state = amd64_target_state(sibling)
+        if sibling_state == "unverified" or sibling.get("arm64_active") is not True:
+            entry["sibling_unverified_reason"] = (
+                "sibling build activity unjudged (no go/build verdict)" if sibling_state == "unverified"
+                else "sibling not active in this arm64 build")
+            continue
+        entry["has_sibling_arm64"] = True
+    unconfirmed = [a["path"] for a in asm_files if a.get("arch_pending")]
+    return asm_files, sonic_native_asm_files, unconfirmed
 
 
 def _collect_c_and_upstream(
@@ -1176,16 +1261,25 @@ def _collect_c_and_upstream(
 
 
 def _asm_aggregates(asm_files: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """统计 amd64 汇编清单：总数、缺 arm64、可迁移与 SIMD 子集及行数合计。"""
+    """统计 amd64 汇编清单：准入按 `amd64_target_state` 两端三态集中判定。
+
+    迁移对象 = 完整二值 (T,F)；历史名义 amd64 与部分字段条目是待确认候选
+    （`is_amd64_recall_candidate`，保守计入缺失/可迁移口径并配 arch_pending 待确认），
+    不得进入 required_targets 或 profile；其余完整二值（通用、纯 arm64、两端不生效）
+    与非名义未知不计。`amd64_files` 保留 arch 名义计数仅作历史分母与诊断。
+    """
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
-    missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
+    target_asms = [a for a in asm_files if amd64_target_state(a) == "target"]
+    missing_pool = target_asms + [a for a in asm_files if is_amd64_recall_candidate(a)]
+    missing_arm64_asms = [a for a in missing_pool if not a["has_sibling_arm64"]]
     actionable_amd64_asms = [a for a in missing_arm64_asms if a.get("kernel_kind") != "hw-probe"]
     simd_asms = [
-        a for a in amd64_asms
-        if any(t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in a["isa_tags"])
+        a for a in actionable_amd64_asms
+        if any(t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in (a.get("isa_tags") or []))
     ]
     return {
         "amd64_asms": amd64_asms,
+        "target_asms": target_asms,
         "missing_arm64_asms": missing_arm64_asms,
         "actionable_amd64_asms": actionable_amd64_asms,
         "simd_asms": simd_asms,
@@ -1210,8 +1304,12 @@ def _collect_confirmation_blockers(
     has_root_gomod: bool,
     has_root_gowork: bool,
     business_gomods: List[str],
+    arch_unconfirmed: Optional[List[str]] = None,
 ) -> None:
     """收集需要用户确认的 blocker；只追加不删改，追加顺序即报告展示顺序。"""
+    if arch_unconfirmed:
+        # 缺 Go、工作目录不可用或约束判定失败时，候选文件须经重扫确认。
+        confirmation_blockers.append("asm_arch_unconfirmed")
     if not has_go_or_asm:
         confirmation_blockers.append("no_go_sources")
     if host:
@@ -1328,8 +1426,20 @@ def scan_project(
     project_root: Path,
     host: Optional[Dict[str, Any]] = None,
     testdata_dirs: Optional[List[Path]] = None,
+    work_dir: Optional[Path] = None,
+    tags: str = "",
+    go_version: str = "",
+    amd64_level: int = 1,
+    cgo: bool = False,
 ) -> Dict[str, Any]:
-    """对项目做只读静态扫描，返回 preflight 文档的 project 子树（键顺序即 JSON 输出顺序）。"""
+    """对项目做只读静态扫描，返回 preflight 文档的 project 子树（键顺序即 JSON 输出顺序）。
+
+    `work_dir` 是约束判定提取器的构建工作目录（绝对路径，项目外）；缺省或不可用时
+    判定进程不运行，全部 `.s` 候选进待确认，不静默当作无需迁移。
+    `tags`/`go_version`/`amd64_level`/`cgo` 是判定的实际构建参数：默认按登记的 go_cpg
+    工具链与空标签判定；传入实际参数即按其重算，实际取值记录在
+    `plan9_asm.constraint_context`，与阶段 4 提取上下文不同时结论不可互相套用。
+    """
     all_files, file_scope = walk_project_with_scope(project_root)
     total_bytes = sum(_file_size(p) for p in all_files if p.is_file() and not p.is_symlink())
     build_sys = detect_build_system(project_root, all_files, file_scope=file_scope)
@@ -1337,16 +1447,71 @@ def scan_project(
     build_sys["go_mods"] = fs["all_gomod_details"]
     _recompute_compat_go(host, build_sys)
 
-    asm_files, sonic_native_asm_files = _scan_asm_targets(
+    go_bin = str((host or {}).get("tools", {}).get("go_cpg") or "") or None
+    if work_dir is not None:
+        work_dir = Path(os.path.abspath(work_dir))
+    # 一次批量判定覆盖全部 .s 候选与带 import "C" 标记的 .go 候选，不按文件启动进程；
+    # 提取器按同一来源构建并复用缓存。CGO 候选另按带 cgo 的实际两端重判一次：
+    # `linux && cgo` 这类源在关闭 CGO 的探针里不会生效，必须按带 cgo 的目标两端判断。
+    cgo_candidates = [str(c.get("path") or "") for c in fs["cgo_files"] if c.get("path")]
+    combined = sorted({str(rel) for _, rel, _ in fs["pending_asms"]} | set(cgo_candidates))
+    outcome: Dict[str, Any] = {}
+    if combined and go_bin and work_dir is not None:
+        try:
+            outcome = classify_constraints(project_root, work_dir, go_bin, combined,
+                                           tags=tags, go_version=go_version,
+                                           amd64_level=amd64_level, cgo=cgo)
+        except (PreparationError, OSError, ValueError, subprocess.SubprocessError):
+            outcome = {}
+    verdicts: Dict[str, str] = outcome.get("verdicts") or {}
+    active_map: Dict[str, Dict[str, bool]] = outcome.get("active") or {}
+    failed_files: Dict[str, str] = outcome.get("reasons") or {}
+    judged = bool(verdicts)
+    cgo_probe: Dict[str, Any] = {"classified": False}
+    if cgo_candidates and go_bin and work_dir is not None:
+        try:
+            cgo_outcome = classify_constraints(project_root, work_dir, go_bin, sorted(cgo_candidates),
+                                               tags=tags, go_version=go_version,
+                                               amd64_level=amd64_level, cgo=True)
+            cgo_probe = {"classified": bool(cgo_outcome.get("active")),
+                         "context": cgo_outcome.get("context") or {},
+                         "active": cgo_outcome.get("active") or {},
+                         "failed_files": cgo_outcome.get("reasons") or {}}
+        except (PreparationError, OSError, ValueError, subprocess.SubprocessError):
+            cgo_probe = {"classified": False}
+    judgment_context: Dict[str, Any] = {
+        "go_bin": go_bin or "", "go_version": go_version or "", "tags": tags,
+        "amd64_level": amd64_level, "cgo": cgo, "classified": judged,
+        "cgo_probe": cgo_probe,
+    }
+    judgment_context.update(outcome.get("context") or {})
+    asm_files, sonic_native_asm_files, arch_unconfirmed = _scan_asm_targets(
         project_root, fs["pending_asms"], fs["by_dir"], fs["go_info_by_dir"],
         fs["benchmarks_by_dir"], fs["avo_pkg_dirs"], fs["sonic_native"],
+        verdicts=verdicts, active_map=active_map, failed_files=failed_files, judged=judged,
     )
+    # CGO 按目标 linux/arm64 带 cgo 的真实探针布尔过滤：不生效（ignore、!arm64、
+    # 其他 GOOS 等）的 import "C" 文件不再要求 CGO 工具；探针出错或未判定保守按
+    # cgo 处理。非生效文件保留在可见清单；自定义标签等配置差异由 constraint_context
+    # 标注待复核，可实参重扫。
+    cgo_files: List[Dict[str, Any]] = []
+    cgo_build_inactive_files: List[str] = []
+    cgo_probe_active = cgo_probe.get("active") or {}
+    cgo_probe_failed = cgo_probe.get("failed_files") or {}
+    for entry in fs["cgo_files"]:
+        rel = str(entry.get("path") or "")
+        probe = cgo_probe_active.get(rel)
+        if cgo_probe["classified"] and probe is not None and rel not in cgo_probe_failed \
+                and probe.get("arm64") is False:
+            cgo_build_inactive_files.append(rel)
+        else:
+            cgo_files.append(entry)
     cinfo = _collect_c_and_upstream(
-        project_root, asm_files, fs["raw_c_cpp_files"], fs["cgo_files"], fs["sonic_native"]
+        project_root, asm_files, fs["raw_c_cpp_files"], cgo_files, fs["sonic_native"]
     )
     agg = _asm_aggregates(asm_files)
     has_go_or_asm = (fs["go_file_count"] > 0 or len(asm_files) > 0)
-    has_c_code = bool(fs["cgo_files"]) or bool(fs["gnu_asm_files"]) or (bool(cinfo["standalone_cpp_files"]) and has_go_or_asm)
+    has_c_code = bool(cgo_files) or bool(fs["gnu_asm_files"]) or (bool(cinfo["standalone_cpp_files"]) and has_go_or_asm)
     # Sonic Native 生成链里的 C 源同样是 C 代码：需要 AI Migration Tool 扫描，但不产生 CGO 策略决策
     ai_migration_required = has_c_code or bool(cinfo["sonic_native_c_files"])
 
@@ -1366,6 +1531,7 @@ def scan_project(
         sonic_native_c_adapt_files=cinfo["sonic_native_c_adapt_files"],
         has_root_gomod=has_root_gomod, has_root_gowork=has_root_gowork,
         business_gomods=business_gomods,
+        arch_unconfirmed=arch_unconfirmed,
     )
     routing = _derive_routing(
         actionable_amd64_asms=agg["actionable_amd64_asms"],
@@ -1379,10 +1545,13 @@ def scan_project(
     plan9_asm = {
         "total_files": len(asm_files),
         "amd64_files": len(agg["amd64_asms"]),
+        "amd64_active_count": len(agg["target_asms"]),
         "missing_arm64_count": len(agg["missing_arm64_asms"]),
         "actionable_amd64_count": len(agg["actionable_amd64_asms"]),
         "simd_file_count": len(agg["simd_asms"]),
         "total_amd64_lines": agg["total_amd64_lines"],
+        "arch_unconfirmed_files": sorted(arch_unconfirmed),
+        "constraint_context": judgment_context,
         "files": asm_files,
         "sonic_native_asm_files": sorted(sonic_native_asm_files, key=lambda x: x["path"]),
     }
@@ -1394,8 +1563,9 @@ def scan_project(
         "go_file_count": fs["go_file_count"],
         "build_system": build_sys,
         "cgo": {
-            "enabled": bool(fs["cgo_files"]),
-            "files": fs["cgo_files"],
+            "enabled": bool(cgo_files),
+            "files": cgo_files,
+            "build_inactive_files": cgo_build_inactive_files,
             "gnu_asm_files": fs["gnu_asm_files"],
             "standalone_cpp_files": cinfo["standalone_cpp_files"],
             "upstream_c_files": sorted(cinfo["upstream_c_files"]),
@@ -1852,6 +2022,7 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
 
     installed = _installed_go_versions(host)  # 只算一次，供 Go 版本与 CPG 两类待确认项复用
     items.extend(_stage1_go_items(blockers, proj, tools, installed))
+    items.extend(_asm_arch_unconfirmed_items(blockers, proj))
     need_gb = max(1.0, float(proj.get("source_size_mb", 0.0)) / 1024.0 * 5.0)
     free_gb = float(host.get("disk_free_gb", 0.0))
     items.extend(_stage1_chain_items(blockers, tools))
@@ -1871,6 +2042,26 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
         ))
 
     return _apply_install_report(items, install_report or {})
+
+
+def _asm_arch_unconfirmed_items(blockers: List[str], proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """列出仍需判定 Linux/AMD64 与 Linux/ARM64 生效情况的候选。"""
+    if "asm_arch_unconfirmed" not in blockers:
+        return []
+    files = (proj.get("plan9_asm") or {}).get("arch_unconfirmed_files") or []
+    shown = "、".join(files[:5]) + ("…" if len(files) > 5 else "")
+    return [_pending_item(
+        "asm_arch_unconfirmed", "汇编判定",
+        f"有 {len(files)} 个 Plan 9 汇编文件尚未判定在目标构建中是否生效"
+        + (f"（{shown}）" if files else "")
+        + "，其中可能包含需要迁移的 amd64 专属实现。如何处理？",
+        [
+            {"id": "install_go_cpg", "label": "安装并登记 Go >= 1.23 后重扫预检（推荐）"},
+            {"id": "manual_fix_rescan", "label": "人工修复文件构建约束后重扫预检（重扫成功后本项消失）"},
+        ],
+        "架构归属用真实 go/build 上下文判定（判定为 amd64 仅覆盖本次 amd64 对 arm64 的架构对，"
+        "其他架构未验证）；本项只能靠重扫成功解除，登记决策不能清空未知",
+    )]
 
 
 def _vendor_x86_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2222,6 +2413,7 @@ GENERATED_PENDING_IDS = frozenset({
     "env_cpp_skill", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
     "dep_standalone_cpp", "dep_native_c_delegation", "dep_testdata_missing", "dep_test_network",
+    "asm_arch_unconfirmed",
 })
 GENERATED_PENDING_PREFIXES = ("dep_vendor_binary_", "dep_replace_missing_")
 
@@ -2537,18 +2729,20 @@ def _dep_plan9_lines(proj: Dict[str, Any]) -> List[str]:
     asm_rows = []
     need_synth = 0
     for f in proj.get("plan9_asm", {}).get("files", []) or []:
-        if f.get("arch") != "amd64":
+        state = amd64_target_state(f)
+        if state != "target" and not is_amd64_recall_candidate(f):
             continue
         uc = f.get("upstream_c_sources") or f.get("upstream_c") or {}
         uc_files = [str(c.get("file")) for c in (uc.get("candidates") or []) if c.get("file")]
         uc_cell = ", ".join(uc_files[:2]) if uc_files else "-"
-        if not f.get("has_sibling_arm64") and f.get("kernel_kind") != "hw-probe" and not f.get("has_go_fallback") and not uc_files:
+        if (state == "target" and not f.get("has_sibling_arm64")
+                and f.get("kernel_kind") != "hw-probe" and not f.get("has_go_fallback") and not uc_files):
             need_synth += 1
         asm_rows.append([
             f.get("path", ""),
             f.get("lines", 0),
             ", ".join(f.get("isa_tags") or []),
-            "有" if f.get("has_sibling_arm64") else "缺",
+            "待判定" if state == "unverified" else ("有" if f.get("has_sibling_arm64") else "缺"),
             "有" if f.get("has_go_fallback") else "无",
             uc_cell,
             f.get("kernel_kind", ""),
@@ -2735,6 +2929,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Extra directory to search for testdata referenced by tests (repeatable)",
     )
+    # 汇编约束判定的实际构建参数：与 plan9-cfg analyze.py 同名同义，判定上下文
+    # 记入 preflight JSON 的 plan9_asm.constraint_context 供阶段 4/5 核对。
+    ap.add_argument("--tags", default="", help="effective project build tags, comma separated (asm constraint judgment context)")
+    ap.add_argument("--go-version", help="target project Go version for go1.x build constraints (asm constraint judgment context)")
+    ap.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="effective GOAMD64 level (asm constraint judgment context)")
+    ap.add_argument("--cgo", action="store_true", help="project enables cgo (asm constraint judgment context)")
     return ap
 
 
@@ -2765,7 +2965,10 @@ def main() -> int:
         doc = {
             "schema_version": 2,
             "host": host,
-            "project": scan_project(project_root, host=host, testdata_dirs=args.testdata_dir),
+            "project": scan_project(project_root, host=host, testdata_dirs=args.testdata_dir,
+                                    work_dir=args.work_dir, tags=args.tags,
+                                    go_version=args.go_version or "",
+                                    amd64_level=args.amd64_level, cgo=args.cgo),
         }
 
     if args.from_json and args.testdata_dir:

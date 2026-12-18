@@ -140,6 +140,70 @@ func (o buildOptions) matchAssemblyIn(ctx build.Context, path string, data []byt
 	return o.matchFile(ctx, dir, name)
 }
 
+// neutralArch 中性对照使用的伪架构名：不是任何已知 GOARCH，因此架构标签与文件名后缀规则都不生效。
+const neutralArch = "neutral"
+
+// neutralContext 构造中性对照上下文：GOOS、构建标签、版本标签与实验开关与主配置一致，
+// 但 GOARCH 是伪架构且没有 amd64/arm64 工具标签。仅约束里不含架构条件（如 `!arm64`、纯系统标签）的文件在此生效。
+func (o buildOptions) neutralContext() build.Context {
+	ctx := o.context("amd64")
+	ctx.GOARCH = neutralArch
+	tool := make([]string, 0, len(ctx.ToolTags))
+	for _, tag := range ctx.ToolTags {
+		if !strings.HasPrefix(tag, "amd64.v") {
+			tool = append(tool, tag)
+		}
+	}
+	ctx.ToolTags = tool
+	return ctx
+}
+
+// classification 记录一个候选汇编文件在 amd64、arm64 与中性对照下的生效性判定。
+type classification struct {
+	File    string            `json:"file"`
+	Verdict string            `json:"verdict"`
+	Active  map[string]bool   `json:"active"`
+	Errors  map[string]string `json:"errors,omitempty"`
+}
+
+// classify 用同一份源码字节按真实 go/build 上下文判定架构归属，归纳为：
+// amd64（对本次判定的三个探针独占：amd64 生效、arm64 与中性对照不生效）、
+// arm64（仅 arm64 探针生效）、shared（amd64 与其他探针同时生效）、
+// inactive（amd64 探针不生效）、unknown（任一探针判定出错，如约束缺损或跨工具链无法核实的 goexperiment）。
+// amd64 判定只覆盖本次架构对（amd64 对 arm64）加中性对照：`amd64 || 386` 也归 amd64
+// 并可按本次架构对列为迁移候选，但对 386 等其他架构同样生效，不得声称全球独占。
+// `!arm64` 等约束在中性对照下生效，归入 shared，不等价于 amd64。
+func (o buildOptions) classify(path string, data []byte) classification {
+	amd64, amd64Err := o.matchAssemblyIn(o.context("amd64"), path, data)
+	arm64, arm64Err := o.matchAssemblyIn(o.context("arm64"), path, data)
+	neutral, neutralErr := o.matchAssemblyIn(o.neutralContext(), path, data)
+	out := classification{
+		File: path, Active: map[string]bool{"amd64": amd64, "arm64": arm64, "neutral": neutral},
+		Errors: map[string]string{},
+	}
+	for _, pair := range []struct {
+		name string
+		err  error
+	}{{"amd64", amd64Err}, {"arm64", arm64Err}, {"neutral", neutralErr}} {
+		if pair.err != nil {
+			out.Errors[pair.name] = pair.err.Error()
+		}
+	}
+	switch {
+	case len(out.Errors) != 0:
+		out.Verdict = "unknown"
+	case amd64 && !arm64 && !neutral:
+		out.Verdict = "amd64"
+	case !amd64 && arm64 && !neutral:
+		out.Verdict = "arm64"
+	case amd64:
+		out.Verdict = "shared"
+	default:
+		out.Verdict = "inactive"
+	}
+	return out
+}
+
 // suffixKind 用文件名后缀规则判断名字是否为构建工具链认识的 GOOS 或 GOARCH 值。
 //
 // matchTag 对 GOOS 与 GOARCH 一视同仁，只把名字换进 GOARCH 再看文件是否生效，会把已知系统名误判成架构。

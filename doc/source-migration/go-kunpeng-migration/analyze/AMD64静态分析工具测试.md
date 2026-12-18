@@ -32,7 +32,7 @@ OUT="$WORK_DIR/analysis"
 python3 -B "$A" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --build-go "$(command -v go)"
 ```
 
-- 默认递归选择文件名按下划线分隔后含 `amd64` 的 `.s`。跳过隐藏项、下划线开头的项和 `vendor`、`testdata` 目录。加 `--amd64 pkg/code.s` 改为显式选择，可重复。
+- 默认发现两类候选：文件名按下划线分隔后含 `amd64` 分量的 `.s`，以及无架构分量、按两端真实探针布尔准入的 `.s`（amd64 端生效且 arm64 端未生效）。判定由提取器用真实 `go/build` 上下文一次批量完成，三个探针各判一次；压缩归属仅作诊断输出，不作准入。`!arm64`（amd64 生效、arm64 缺失）与 `amd64 || 386` 是迁移对象并纳入；`!amd64`、`amd64 || arm64`、无约束通用文件、纯 arm64 与 `amd64foo` 子串不进入清单。该判定只覆盖本次 amd64 对 arm64 的架构对：`amd64 || 386` 也会纳入，但对 386 等其他架构同样生效，不声称全球独占；构建条件（`--go-version`、`--tags`、`--amd64-level`、`--cgo`）改变后需重扫复判。判定失败的候选（约束缺损、跨工具链无法核实的 goexperiment）不进清单，在输出的 `constraint_diagnostics` 中列出文件与原因；全部候选判定失败时报错信息同样列出。带 `import "C"` 的候选另按开启 cgo 的 linux/arm64 实际两端重判：`linux && cgo`、`!amd64` 生效的源不会因关闭 cgo 的默认探针被漏掉，`!arm64` 与 ignore 仍排除；`analyze.py --help` 的构建参数与上述判定共用同一上下文，非默认配置的结论以 `constraint_context` 为准，不得当作已覆盖。文件名分量候选的清单与旧版完全一致。跳过隐藏项、下划线开头的项和 `vendor`、`testdata` 目录。加 `--amd64 pkg/code.s` 改为显式选择，可重复，且不触发默认发现。
 - 构建条件用 `--go-version go1.23 --tags tag1,tag2 --amd64-level 3 --cgo` 按需调整。检查 `index.json` 的 `build_context`、`inactive`、`diagnostics`、`host_diagnostics`，避免把未生效代码算进漏识别。
 - `--baseline-tag` 指定纯 Go 基线构建的负向标签，默认 `noasmtest`，传空串关闭，与 `run.py` 共用同一默认值。基线构建下生效的 Go 文件进入 `index.json` 的 `go_source_sha256`，`build_context.baseline_tag` 记录实际取值。
 - 加 `--function Probe --tag single` 仅导出一个函数，改用 `OUT="$WORK_DIR/analysis/single"`。重名时从错误返回的 `candidates` 选完整 ID。切换项目、标签或资产版本时使用新目录或新 tag。

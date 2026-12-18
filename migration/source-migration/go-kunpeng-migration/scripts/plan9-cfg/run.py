@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 from render import items, render, unresolved  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cpg import build_cpg  # noqa: E402
+from script_common import isolated_go_environment  # noqa: E402
 
 
 CFG_DIRECTORY = "asm_graph"
@@ -395,8 +396,7 @@ def run(args, *, graph_only=False):
     for arch, name in sorted(selected):
         command.extend(("-" + arch, name))
 
-    # 与 prepare.py 的离线工具链默认选项一致，防止调用进程的 GOEXPERIMENT、GOARCH 等改变文件选择。
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("GO")}
+    environment = isolated_go_environment()
     environment.update(GOOS="linux", GOARCH="amd64" if args.amd64 else "arm64")
     process = subprocess.run(command, capture_output=True, check=False, timeout=600, env=environment)
     if process.returncode:

@@ -41,12 +41,60 @@ def now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def isolated_go_environment() -> Dict[str, str]:
+    """清除宿主 Go 构建设置，保留调用方设定的 Go 运行时资源限制。"""
+    runtime_limits = {"GOMAXPROCS", "GOMEMLIMIT", "GOGC"}
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith("GO") or key in runtime_limits}
+
+
 def slugify(text: str, fallback: str = "root", lower: bool = False) -> str:
     """将任意路径或标识规整为仅含字母数字与下划线的安全短标识。"""
     cleaned = re.sub(r"[^A-Za-z0-9]+", "_", text or "").strip("_")
     if lower:
         cleaned = cleaned.lower()
     return cleaned or fallback
+
+
+def amd64_target_state(entry: Dict[str, Any]) -> str:
+    """两端真实三态的集中定义，全部消费入口共用，不得在调用方另列判断。
+
+    返回：
+    - `"target"`：两端完整二值 amd64_active=True 且 arm64_active=False，是本轮真实
+      迁移目标，不受文件名字面归属影响；
+    - `"not_target"`：其余完整二值（两端都生效、纯 arm64、两端都不生效）；
+    - `"unverified"`：任一字段缺失或不是布尔值（历史文档、判定中断/失败），不得充当
+      迁移目标、required_targets 或 profile；其中历史名义 arch=="amd64" 的条目
+      可保留为待确认候选。禁止把 None 当作 False 或 True。
+    """
+    if entry.get("arch_pending") is True or entry.get("constraint_verdict") == "unknown":
+        return "unverified"
+    amd64 = entry.get("amd64_active")
+    arm64 = entry.get("arm64_active")
+    if amd64 is True and arm64 is False:
+        return "target"
+    if type(amd64) is bool and type(arm64) is bool:
+        return "not_target"
+    return "unverified"
+
+
+def is_amd64_recall_candidate(entry: Dict[str, Any]) -> bool:
+    """unverified 条目里可保留为待确认候选的历史名义 amd64（arch 字段归属）。
+
+    仅预检聚合的缺失/可迁移口径使用（保守召回，配 arch_pending 待确认）；台账、
+    profile 与阶段 4 准入不使用。
+    """
+    return amd64_target_state(entry) == "unverified" and entry.get("arch") == "amd64"
+
+
+def arch_filename_component(name: str, arch: str) -> bool:
+    """文件名按下划线分隔后是否含完整架构分量（对 `.s` 先去掉扩展名再判断）。
+
+    这是文件名架构匹配的唯一规则：`ctrl_amd64.s` 命中 amd64；`x_amd64foo.s` 的
+    `amd64foo` 不是完整分量，按 go/build 后缀规则同样不构成架构后缀，不得凭子串判定。
+    """
+    stem = name[:-len(".s")] if name.endswith(".s") else name
+    return arch in stem.split("_")
 
 
 def hash_file_sha256(path: Path) -> str:
