@@ -2,7 +2,7 @@
  "schema_version": 1,
  "id": "pixel-swizzle-br-u8",
  "aliases": [],
- "title": "In-place exchange of bytes 0 and 2 in every 4-byte pixel, converting BGRA byte order to RGBA and back; scalar tier exchanges one byte pair per pixel with the len%4 no-op guard of the source asm, NEON tier processes 16 bytes per iteration with a per-pixel index table shuffle and a scalar tail; bytes 1 and 3 are never read-modified",
+ "title": "In-place swap of bytes 0 and 2 per four-byte pixel. Invalid lengths cause no accesses. The scalar tier touches only the exchanged bytes. The NEON tier rewrites the entire vector prefix.",
  "domain": "numeric-vector",
  "family": "kernel",
  "optimization_status": "implemented",
@@ -59,7 +59,9 @@
    "n-6-non-multiple-of-4-noop",
    "bytes-1-and-3-preserved",
    "involution-two-passes-identity",
-   "guard-page-4KB"
+   "invalid-length-no-access",
+   "scalar-byte-accesses-only",
+   "guard-pages-at-system-page-size"
   ],
   "guard_page_sensitive": true,
   "float_ulp_tolerance": null

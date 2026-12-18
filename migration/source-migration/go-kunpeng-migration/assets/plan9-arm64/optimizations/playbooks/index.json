@@ -1716,8 +1716,7 @@
         "guard-page-safe"
       ],
       "recommended_tiers": [
-        "scalar",
-        "neon"
+        "scalar"
       ],
       "uses_atoms": [],
       "match_rules": {
@@ -1729,8 +1728,7 @@
         ],
         "skeleton_ids": [],
         "default_tiers": [
-          "scalar",
-          "neon"
+          "scalar"
         ]
       }
     },
