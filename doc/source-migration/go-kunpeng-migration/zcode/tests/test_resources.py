@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
 import pytest
@@ -48,7 +49,7 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(guard, "host_volume", lambda: None)
     monkeypatch.setattr(guard, "sample", lambda paths: FREE)
-    return argparse.Namespace(profile="local", root=tmp_path, work_dir=tmp_path, check=False,
+    return argparse.Namespace(profile="local", root=tmp_path, work_dir=tmp_path, check=False, wait_lock=0,
                               command=[sys.executable, "-B", "-c", ""])
 
 
@@ -81,17 +82,69 @@ def test_runtime_pressure_cleans_scratch(job, monkeypatch):
     assert list(job.root.iterdir()) == [settings]
 
 
+def test_lock_wait_keeps_lock_until_job_exits(job, monkeypatch):
+    job.wait_lock = 5
+    with_lock = os.open(job.root, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(with_lock, fcntl.LOCK_EX)
+    samples = []
+
+    def check_exclusion(paths):
+        probe = os.open(job.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+        samples.append(True)
+        return FREE
+
+    monkeypatch.setattr(guard, "sample", check_exclusion)
+    release = threading.Timer(0.1, os.close, args=(with_lock,))
+    release.start()
+    try:
+        assert guard.run(job) == 0
+    finally:
+        release.join()
+    assert len(samples) >= 2
+
+
+def test_lock_wait_never_retries_resource_failure(job, monkeypatch):
+    job.wait_lock = 5
+    samples = iter([dict(FREE, MemAvailable=0)])
+    monkeypatch.setattr(guard, "sample", lambda paths: next(samples))
+    job.command[-1] = "raise AssertionError('must not start')"
+    with pytest.raises(RuntimeError, match="memory"):
+        guard.run(job)
+    assert not list(job.root.iterdir())
+
+
+def test_busy_timeout_does_not_start_command(job, monkeypatch):
+    job.wait_lock = 1
+    monkeypatch.setattr(guard, "sample", lambda paths: pytest.fail("sampled before acquiring lock"))
+    handle = os.open(job.root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with pytest.raises(RuntimeError, match="lock wait expired"):
+            guard.run(job)
+    finally:
+        os.close(handle)
+    assert not list(job.root.iterdir())
+
+
 def dev(task, name):
     directory = task / name
     run = directory / "run-example"
     run.mkdir(parents=True)
     (directory / "result.json").write_text(json.dumps({"work_dir": str(run)}))
-    (run / "scores.json").write_text('{"context":{"split":"dev","corpus_sha256":"a"}}')
+    (run / "scores.json").write_text('{"context":{"split":"dev","corpus_sha256":"a"},"projects":{"p":"complete"}}')
     (run / "summary.json").write_text("{}")
-    (run / "projects.csv").write_text("header")
+    index = run / "analysis/p/index.json"
+    (run / "projects.csv").write_text(f"status,index\ncomplete,{index}\n")
     for sub in ("analysis", "build"):
         (run / sub).mkdir()
         (run / sub / "file").write_bytes(b"x" * 12000)
+    index.parent.mkdir()
+    index.write_text("{}")
     time.sleep(0.02)
     return directory
 
@@ -100,7 +153,7 @@ def dev(task, name):
 def pair(tmp_path):
     task = tmp_path / "case"
     old, new = dev(task, "dev-first"), dev(task, "dev-last")
-    (task / "交接.md").write_text(new.name)
+    (task / "交接.md").write_text(f"{old} -> {new}\n")
     return old, new, old / "run-example"
 
 
@@ -146,3 +199,121 @@ def test_preserve_on_failure(pair, monkeypatch, reason):
         archive_dev.archive(old, new, True)
     assert (run / "analysis/file").exists() and (run / "build/file").exists()
     assert not (run / "details.tar.gz").exists()
+
+
+@pytest.mark.parametrize("failure", ["substring", "empty_tree", "missing_index", "during_archive"])
+def test_retained_details_are_required(pair, monkeypatch, failure):
+    old, new, run = pair
+    handoff = old.parent / "交接.md"
+    kept = new / "run-example"
+    index = kept / "analysis/p/index.json"
+    if failure == "substring":
+        handoff.write_text(f"{old} -> {new}-retired")
+    elif failure == "empty_tree":
+        (kept / "build/file").unlink()
+        handoff.touch()
+    elif failure == "missing_index":
+        index.unlink()
+        handoff.touch()
+    else:
+        real = subprocess.run
+        def changed(cmd, **kw):
+            result = real(cmd, **kw)
+            if "-dzf" in cmd:
+                index.unlink()
+            return result
+        monkeypatch.setattr(subprocess, "run", changed)
+    with pytest.raises(ValueError):
+        archive_dev.archive(old, new, True)
+    assert (run / "analysis/file").exists() and (run / "build/file").exists()
+    assert not (run / "details.tar.gz").exists()
+
+
+@pytest.fixture
+def integrations(tmp_path):
+    old = dev(tmp_path / "reports/I2", "dev-old")
+    kept = dev(tmp_path / "external/I3", "dev-new")
+    previous = {}
+    for output in (old, kept):
+        run = output / "run-example"
+        context = dict(split="dev", corpus_sha256="a", toolchain="go", scoring="v1",
+                       build_context={"cgo": False}, engine_sha256=output.name)
+        (run / "scores.json").write_text(json.dumps(dict(context=context, projects={"p": "complete"})))
+        (output / "assets.json").write_text(json.dumps(dict(context=context, audit={"totals": {}})))
+        (output / "result.json").write_text(json.dumps(dict(
+            work_dir=str(run), context=context, projects=1, statuses={"complete": 1},
+            baseline=str(old / "run-example/scores.json"),
+            comparison=dict(baseline_context=previous, paired=1, lost=0, newly_unsupported=0, changed_origin=0))))
+        (run / "summary.json").write_text((output / "result.json").read_text())
+        previous = context
+    handoff = tmp_path / "reports/I3/交接.md"
+    handoff.parent.mkdir()
+    handoff.write_text(f"{old} -> {kept}\n")
+    return old, kept, handoff
+
+
+def test_cross_integration_requires_explicit_handover(integrations):
+    old, kept, handoff = integrations
+    with pytest.raises(ValueError):
+        archive_dev.archive(old, kept, False)
+    result = archive_dev.archive(old, kept, False, handoff)
+    assert not result["applied"] and (old / "run-example/analysis").is_dir()
+    result = archive_dev.archive(old, kept, True, handoff)
+    with tarfile.open(result["archive"]) as saved:
+        assert saved.extractfile("analysis/file").read() == b"x" * 12000
+    assert (kept / "run-example/analysis/file").is_file()
+    assert (old / "run-example/scores.json").is_file()
+
+
+@pytest.mark.parametrize("reason", [
+    "wrong_pair", "wrong_baseline", "wrong_score", "wrong_context", "missing_audit",
+    "incomplete", "changed", "wrong_handover", "symlink", "wrong_split", "stale", "lost", "moved",
+])
+def test_cross_integration_preserves_inputs(integrations, reason):
+    old, kept, handoff = integrations
+    path = kept / "result.json"
+    result = json.loads(path.read_text())
+    if reason == "wrong_pair":
+        handoff.write_text(f"{old} -> {kept}-other")
+    elif reason == "wrong_baseline":
+        result["baseline"] = str(old / "other/scores.json")
+    elif reason == "wrong_score":
+        result["comparison"]["baseline_context"]["engine_sha256"] = "other"
+    elif reason == "wrong_context":
+        for name in ("assets.json", "run-example/scores.json"):
+            data = json.loads((kept / name).read_text())
+            data["context"]["build_context"]["cgo"] = True
+            (kept / name).write_text(json.dumps(data))
+        result["context"]["build_context"]["cgo"] = True
+    elif reason == "missing_audit":
+        (kept / "assets.json").write_text("{}")
+    elif reason == "incomplete":
+        result["statuses"] = {"error": 1}
+    elif reason == "changed":
+        time.sleep(0.02)
+        (old / "run-example/analysis/file").write_bytes(b"x")
+    elif reason == "wrong_handover":
+        handoff = handoff.rename(handoff.with_name("draft.md"))
+    elif reason == "symlink":
+        link = kept / "assets.json"
+        link.rename(kept / "linked")
+        link.symlink_to(kept / "linked")
+    elif reason == "wrong_split":
+        (kept / "run-example/scores.json").write_text('{"context":{"split":"validation"}}')
+    elif reason == "lost":
+        result["comparison"]["lost"] = 1
+    elif reason == "moved":
+        result["comparison"]["changed_origin"] = 1
+    elif reason == "stale":
+        time.sleep(0.02)
+        path.touch()
+    if reason not in {"changed", "stale"}:
+        path.write_text(json.dumps(result))
+        (kept / "run-example/summary.json").write_text(path.read_text())
+        handoff.touch()
+    with pytest.raises(ValueError):
+        archive_dev.archive(old, kept, True, handoff)
+    for output in (old, kept):
+        assert (output / "run-example/analysis/file").exists()
+        assert (output / "run-example/build/file").exists()
+        assert not (output / "run-example/details.tar.gz").exists()

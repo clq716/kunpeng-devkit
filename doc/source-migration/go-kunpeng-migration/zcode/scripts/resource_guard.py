@@ -104,7 +104,14 @@ def run(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("another validation holds the shared lock") from exc
+            if not args.wait_lock:
+                raise RuntimeError("another validation holds the shared lock") from exc
+            # flock operates on the inherited open file description. This process
+            # retains the lock through sampling, execution and scratch cleanup.
+            result = subprocess.run(["flock", "-w", str(args.wait_lock), str(lock)], pass_fds=(lock,))
+            if result.returncode == 1:
+                raise RuntimeError("shared lock wait expired") from exc
+            result.check_returncode()
         before = sample(paths)
         print("Plan 9 free GiB", args.profile, {k: round(v / GIB, 2) for k, v in before.items()},
               "host mount", host, file=sys.stderr)
@@ -140,9 +147,13 @@ def main():
     parser.add_argument("--profile", choices=("local", "kunpeng"), default="local")
     parser.add_argument("--root", required=True, type=Path, help="shared external coordination and scratch directory")
     parser.add_argument("--work-dir", required=True, type=Path, help="existing task output directory")
+    parser.add_argument("--wait-lock", type=int, default=0, metavar="SECONDS",
+                        help="wait only for a busy job lock, never retry a failed check or command (default: 0)")
     parser.add_argument("--check", action="store_true", help="check capacity without starting a job")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...]")
     args = parser.parse_args()
+    if args.wait_lock < 0:
+        parser.error("--wait-lock must be nonnegative")
     if args.command[:1] == ["--"]:
         args.command.pop(0)
     if bool(args.command) == args.check:
