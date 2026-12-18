@@ -120,6 +120,15 @@ def load_json_dict(path: Optional[Path]) -> Dict[str, Any]:
     return doc if isinstance(doc, dict) else {}
 
 
+def confirmed_asm_context(state: Dict[str, Any], preflight: Path) -> Dict[str, Any]:
+    """复核确认时与当前的完整汇编构建参数，禁止重用过期的判定。"""
+    plan9 = (load_json_dict(preflight).get("project") or {}).get("plan9_asm") or {}
+    context = state.get("asm_judgment_context") or {}
+    if not isinstance(context, dict) or not context.get("classified") or context != plan9.get("constraint_context"):
+        raise ValueError("missing or changed preflight constraint_context; rerun preflight and confirm")
+    return context
+
+
 def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
     """读取路线到工具映射清单 route-tools.json；缺失或损坏时返回空字典。"""
     return load_json_dict(path or ROUTE_TOOLS_DEFAULT)

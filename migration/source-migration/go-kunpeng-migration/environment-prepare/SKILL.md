@@ -30,7 +30,7 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --work-dir "$WORK_DIR" \
   --output "$WORK_DIR/reports/preflight.json" \
   --stage-reports 1 --summary
-python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
+# 结束阶段前按主 SKILL.md 阶段 1 复核项目 Go、标签、架构等级及 CGO，重扫并记录 phase 1 end。
 ```
 
 探测采集分四类：

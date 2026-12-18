@@ -62,6 +62,21 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
   --output "$WORK_DIR/reports/preflight.json" \
   --stage-reports 1 --summary
+```
+
+复检后取首个可用 Go 作为 `PROJECT_GO`。在项目目录读实际版本和 CGO，按实际配置调整 `ASM_CONTEXT` 的 `--tags`、`--amd64-level` 与 `--cgo`。无法确定时保留待确认项。后续 `--go` 使用项目 Go。
+
+```bash
+PROJECT_GO="$(python3 -B -c 'import json,sys; g=json.load(open(sys.argv[1]))["host"]["tools"]["go_installations"]; print(g[0]["path"] if g else "")' "$WORK_DIR/reports/preflight.json")"
+if [ -n "$PROJECT_GO" ]; then
+  VERSION="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env GOVERSION)" || exit 1
+  CGO="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env CGO_ENABLED)" || exit 1
+  ASM_CONTEXT=(--go-version "$VERSION" --amd64-level 1)
+  case "$CGO" in 1) ASM_CONTEXT+=(--cgo) ;; 0) ;; *) exit 1 ;; esac
+  python3 -B "$SKILL_DIR/scripts/preflight_scan.py" --project-root "$PROJECT_ROOT" \
+    --work-dir "$WORK_DIR" --output "$WORK_DIR/reports/preflight.json" \
+    --stage-reports 1 --summary "${ASM_CONTEXT[@]}" || exit 1
+fi
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
 
@@ -72,12 +87,6 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 安装位置统一为 `/opt/kunpeng-migration/tools/<工具>/`，并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。
 
 装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问。自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
-
-`PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
-
-```bash
-PROJECT_GO="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"]["tools"]["go_installations"][0]["path"])' "$WORK_DIR/reports/preflight.json")"
-```
 
 ### 阶段 2：依赖分析与静态兼容性评估（详见 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)）
 
@@ -115,13 +124,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 3. 补齐阶段 1 装不上的工具并刷新预检（阶段 1 自动安装失败、决策改变路线后新增的工具、或需用户决策的环境项）：
    - 决策改变路线时先重跑 `tool_installer.py --work-dir "$WORK_DIR"`（可用 `--routes` 指定路线），再重跑预检。
    - 自动安装覆盖不到的项按 [tool-registry.md](environment-prepare/references/tool-registry.md) 手动安装并登记。普通 `.s` 只需标准 Clang + `objdump`；仅 Sonic Native 专有链才按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 装定制 LLVM19 与 `asm2arm_tool`。
-   - 完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
-   ```bash
-   python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
-     --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
-     --output "$WORK_DIR/reports/preflight.json" \
-     --stage-reports 1 --summary
-   ```
+   - 先用阶段 1 的命令刷新预检与 `PROJECT_GO`，再按实际 `ASM_CONTEXT` 重扫。更换版本或构建条件后必须重新确认并重新提取。
    严禁用 `--stage-reports all`：它会覆盖阶段 2 的 `stage_2_switch_list.md`、`dependency_analysis_<项目名>.md` 与模型追加的待确认项。
 4. 依赖切换（存在 `stage_2_switch_list.md` 命中项时）：先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，再逐项执行：
    ```bash
@@ -167,7 +170,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize --work-dir "$WORK_DIR"
    ```
 3. 按包串行迁移与单包快速校验（串行方式与验证次数见基本原则 5、7）：
-   先运行 1 次 `plan9-cfg/prepare.py`（自动使用登记表 `go_cpg` 或 `preflight.json` 中满足 `>= 1.23` 的 Go），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
+   先运行 1 次 `plan9-cfg/prepare.py`（复用阶段 3 已确认的 Go 启动器，要求 Go >= 1.23），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
    - 按工作流运行 `plan9-cfg/run.py` 和 `brief.py --analysis-dir`。由静态工具分析 amd64 汇编，先读 `*_briefs.md`，按函数核对绑定、剩余区域和缺口。只有 `full` 内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用。
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
      逐位一致的浮点变换先核对[跨架构舍入与尾部](assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)第 3 节。滚动哈希匹配须按[流式续调与差分](assets/plan9-arm64/optimizations/playbooks/lz77-hash-matcher.md)验证部分接收和刷新。

@@ -6,11 +6,13 @@
 
 ## 1. 提取 CPG 与函数摘要
 
+按已确认的 `asm_judgment_context` 恢复阶段 1 的 `ASM_CONTEXT` 数组。预检优先用匹配版本的 Go >= 1.23，完整版本须精确匹配。缺少匹配时可用宿主提取器，遇到无法核实的实验标签必须补齐工具链、重扫并重新确认。不得直接改报告或改用更高版本消除错误。
+
 ```bash
 S="$SKILL_DIR/scripts"
 python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" --tag "$TARGET_SLUG"
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
 python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
   --project-root "$PROJECT_ROOT" --output-json "$WORK_DIR/reports/${TARGET_SLUG}_briefs.json" \
   --analysis-dir "$WORK_DIR/analysis/$TARGET_SLUG" \

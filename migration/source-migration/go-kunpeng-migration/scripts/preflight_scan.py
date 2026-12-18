@@ -43,7 +43,7 @@ if str(_PLAN9_CFG_DIR) not in sys.path:
 
 from asm2arm_build import detect_host_vl as _asm2arm_detect_vl  # noqa: E402
 from asm2arm_build import resolve_toolchain as _asm2arm_resolve_tc  # noqa: E402
-from go_toolchain import select_compat_go  # noqa: E402
+from go_toolchain import probe_go_version, select_compat_go  # noqa: E402
 from host_tool_discovery import (  # noqa: E402
     discover_ai_migration as _discover_ai_migration,
     discover_clang as _discover_clang,
@@ -56,6 +56,7 @@ from script_common import (  # noqa: E402
     amd64_target_state,
     arch_filename_component,
     is_amd64_recall_candidate,
+    isolated_go_environment,
     load_json_dict,
     load_route_tools,
     now_iso,
@@ -221,6 +222,24 @@ def select_go_cpg(
     return eligible[0][2]
 
 
+def _project_cfg_go(tools: Dict[str, Any], go_version: str) -> Optional[str]:
+    """仅按已探测到的版本选提取器。无匹配时保留宿主默认值，交由提取器处理未知实验标签。"""
+    default = str(tools.get("go_cpg") or "") or None
+    if not go_version:
+        return default
+    requested = go_version if go_version.startswith("go") else "go" + go_version
+    short = re.fullmatch(r"go[0-9]+\.[0-9]+", requested)
+    matching = []
+    for info in tools.get("go_installations") or []:
+        token = str(info.get("version") or "").removeprefix("go version ").split()
+        if not token or not info.get("path"):
+            continue
+        if token[0] == requested or (short and token[0].startswith(requested + ".")):
+            matching.append(info)
+    selected = select_go_cpg(matching, default)
+    return selected["path"] if selected else default
+
+
 def _probe_cpu_and_sve() -> Tuple[List[str], str, Optional[int], Optional[int], str]:
     """读取 CPU 型号、特性与 SVE 向量长度；VL 探测复用 asm2arm_build 的 prctl/procfs 实现。"""
     features: List[str] = []
@@ -296,10 +315,9 @@ def _discover_go_installations(manifest: Dict[str, Any]) -> List[Dict[str, str]]
         if real in seen_go:
             continue
         seen_go.add(real)
-        rc, out = run_cmd([g, "version"])
-        lines = out.splitlines()
-        if rc == 0 and lines:
-            go_bins.append({"path": g, "version": lines[0]})
+        version = probe_go_version(g, env=dict(isolated_go_environment(), GOTOOLCHAIN="local"))
+        if version:
+            go_bins.append({"path": g, "version": version})
     return go_bins
 
 
@@ -1411,7 +1429,7 @@ def scan_project(
     build_sys["go_mods"] = fs["all_gomod_details"]
     _recompute_compat_go(host, build_sys)
 
-    go_bin = str((host or {}).get("tools", {}).get("go_cpg") or "") or None
+    go_bin = _project_cfg_go((host or {}).get("tools") or {}, go_version)
     if work_dir is not None:
         work_dir = Path(os.path.abspath(work_dir))
     # 一次批量判定覆盖全部 .s 候选与带 import "C" 标记的 .go 候选，不按文件启动进程；

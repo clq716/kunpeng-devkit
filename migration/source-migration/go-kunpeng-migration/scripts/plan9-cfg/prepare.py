@@ -20,7 +20,9 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from script_common import isolated_go_environment, run_process_group  # noqa: E402
+from script_common import (  # noqa: E402
+    confirmed_asm_context, isolated_go_environment, load_json_dict, run_process_group,
+)
 
 MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
@@ -122,7 +124,20 @@ def version_key(version_string):
 
 
 def resolve_launcher(build_go, work_dir, sanitized_path):
-    """按 `--build-go > 登记表 / preflight.json > 清洗后的 PATH` 解析 Go 启动器，返回 `(路径, 来源)`。"""
+    """显式重扫优先。已确认的工作目录复用实测启动器，其他场景按登记表与宿主环境解析。"""
+    confirmed = False
+    if not build_go and work_dir:
+        reports = Path(work_dir) / "reports"
+        state = load_json_dict(reports / "migration_state.json")
+        if (state.get("asm_judgment_context") or {}).get("classified"):
+            try:
+                context = confirmed_asm_context(state, reports / "preflight.json")
+            except ValueError as exc:
+                raise PreparationError(str(exc)) from exc
+            build_go = context.get("go_bin")
+            if not build_go:
+                raise PreparationError("missing confirmed go_bin; rerun preflight and confirm")
+            confirmed = True
     try:
         from go_toolchain import GoToolchainError, resolve_go
     except ImportError:
@@ -136,10 +151,13 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
                 min_version=MIN_GO_VERSION,
                 work_dir=work_dir,
                 path=sanitized_path,
+                env=dict(isolated_go_environment(), GOTOOLCHAIN="local", PATH=sanitized_path),
             )
         except GoToolchainError as exc:
             raise PreparationError(str(exc)) from exc
-        return Path(resolved["path"]).resolve(strict=True), resolved["source"]
+        if build_go and resolved["source"] != "explicit":
+            raise PreparationError(f"Cannot use requested Go launcher {build_go}: {resolved['rejected']}")
+        return Path(resolved["path"]).resolve(strict=True), "confirmed" if confirmed else resolved["source"]
 
     launcher = shutil.which(build_go or "go", path=sanitized_path)
     if launcher is None:
@@ -211,10 +229,14 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         for name in MODULE_FILES:
             inputs.update(sha256((source / name).read_bytes()).digest())
         fingerprint = inputs.hexdigest()
+        result = {
+            "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
+            "go_launcher": str(launcher), "go_source": launcher_source,
+            "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
+        }
         if (not force and destination.is_file() and os.access(destination, os.X_OK)
                 and not receipt.is_symlink() and receipt.is_file() and receipt.read_bytes() == fingerprint.encode()):
-            return {"status": "available", "binary": str(destination), "cached": True,
-                    "go_version": go_info["GOVERSION"]}
+            return dict(result, cached=True)
         (temporary / receipt.name).write_text(fingerprint, encoding="ascii")
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
@@ -239,11 +261,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         os.replace(fresh_binary, destination)
         os.replace(temporary / receipt.name, receipt)
 
-    return {
-        "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
-        "go_launcher": str(launcher), "go_source": launcher_source,
-        "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
-    }
+    return result
 
 
 def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go_version="",
@@ -323,7 +341,7 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
             reasons[name] = "classify returned no verdict"
     return {
         "verdicts": verdicts, "reasons": reasons, "active": active,
-        "context": {"go_bin": str(build_go or built.get("go_launcher") or ""), "go_version": goversion,
+        "context": {"go_bin": str(built.get("go_launcher") or build_go or ""), "go_version": goversion,
                     "go_version_requested": go_version,
                     "tags": tags, "amd64_level": amd64_level, "cgo": cgo},
     }

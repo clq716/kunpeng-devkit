@@ -39,6 +39,7 @@ from script_common import (
     atomic_write_json,
     extract_build_tags,
     inspect_asm_header,
+    confirmed_asm_context,
     load_json_dict,
     now_iso,
     parse_go_semver,
@@ -1718,10 +1719,7 @@ def _verify_dispositions_evidence(
     from plan9_source_disposition import verify_dispositions
 
     preflight = work_dir / "reports" / "preflight.json"
-    plan9 = (load_json_dict(preflight).get("project") or {}).get("plan9_asm") or {}
-    ctx = doc.get("asm_judgment_context") or {}
-    if not ctx.get("classified") or ctx != plan9.get("constraint_context"):
-        raise ValueError("missing or changed preflight constraint_context; rerun preflight and confirm")
+    ctx = confirmed_asm_context(doc, preflight)
     tags = detect_negative_tags(preflight)
     go = ctx.get("go_bin")
     context = {
