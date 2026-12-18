@@ -2032,6 +2032,12 @@ def _verified_delivery_sources(
             sources = {str(s).lstrip("·") for s in item.get("sources") or []}
             if not sources or not sources <= required or (record and sources != _mapping_sources(info) & required):
                 problems.append("missing or unrelated source symbols")
+            for disposition in (fresh.get("symbols") or {}).values():
+                for caller in disposition.get("callers") or []:
+                    entries = caller.get("target_entries") or {}
+                    for source in sources & entries.keys():
+                        if entries[source] != f"arm64:{asm}:·{symbol}(SB)":
+                            problems.append(f"{source}: registered ARM64 delivery differs from the shared dispatch")
         if problems:
             if registering == symbol:
                 raise ValueError(f"{label}: " + "; ".join(problems))
@@ -3587,14 +3593,19 @@ def _render_process_and_commands(
     go_mod = facts["go_mod"]
     accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
     migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
+    if routing.get("ai_migration_required") is False:
+        scan = "未触发"
+    elif (_collect_combined_decisions(doc, {}).get("env_ai_migration")
+          in SKIP_CHOICES["missing_ai_migration"]):
+        scan = "按确认决定跳过"
+    elif routing.get("ai_migration_required") is True:
+        scan = "预检要求扫描，执行结果须核对扫描报告"
+    else:
+        scan = "未记录扫描要求"
     phase4_row = (
-        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
-        f"加速标签修复 {accel_done} 个；纯 Go 路径无可迁移 `.s` | `preflight.json`、`accel_tag_targets` |"
-        if doc.get("track") == "lightweight" and not targets
-        else
-        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
-        f"加速标签修复 {accel_done} 个；已迁移目标 {migrated_cnt} 个；ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
-        "`required_targets`、`build/verify/abba/*/results.json` |"
+        f"| 4 源码适配与按包优化 | AI Migration Tool {scan}，加速标签修复 {accel_done} 个，"
+        f"目标共 {len(targets)} 个，已迁移 {migrated_cnt} 个，ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
+        "`preflight.json`、`user_decisions.md`、`required_targets`、`build/verify/abba/*/results.json` |"
     )
     lines: List[str] = [
         "",
@@ -3627,7 +3638,7 @@ def _render_process_and_commands(
     if inputs["pkg_receipts"]:
         lines.append(f"- 单包门禁回执 {len(inputs['pkg_receipts'])} 份，命令明细见各 `build/verify/pkg_*_gate.json`")
     lines += [
-        "- 编译产物路径：`go build ./...` 未指定 `-o`，产物仅落在 `$WORK_DIR/build/gocache`，未记录具名二进制",
+        "- 编译产物路径以各步实际命令和工作目录为准。构建缓存不作为交付物",
         f"- 交付产物：`reports/migration.patch`{'' if (reports / 'migration.patch').is_file() else '（未生成）'}、"
         f"`reports/binary_files.txt`{'' if (reports / 'binary_files.txt').is_file() else '（未生成）'}",
     ]

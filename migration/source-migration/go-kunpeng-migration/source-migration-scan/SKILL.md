@@ -15,7 +15,8 @@ metadata:
 
 * 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
   - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
-  - `true`（含 CGO / `.S` / 独立 C/C++ / Sonic Native 生成链 C 源）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。生成链 C 源的 Rule 项作为委托 `cpp-kunpeng-migration` 适配与 `asm2arm` 输入准备的规则级证据，扫描范围覆盖 `native/`、`loader/` 等目录。
+  - 若阶段 3 已明确选择 `env_ai_migration=skip_ai_migration`，按确认范围手工核对构建输入及架构相关代码，在交付中记录未运行扫描及其影响。不能把缺少工具视为已确认跳过。
+  - 其余 `true`（含 CGO / `.S` / 独立 C/C++ / Sonic Native 生成链 C 源）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。生成链 C 源的 Rule 项作为委托 `cpp-kunpeng-migration` 适配与 `asm2arm` 输入准备的规则级证据，扫描范围覆盖 `native/`、`loader/` 等目录。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
     - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
 

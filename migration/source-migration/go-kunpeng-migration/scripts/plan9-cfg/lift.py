@@ -431,8 +431,8 @@ class _Projector:
             lane = op.get("lane_bits") or op["lane_effect"].get("lane_bits") or 0
             suffix = f" {{i{lane} x{op['write_width'] // lane}}}" if lane and op["write_width"] % lane == 0 else ""
             written |= data
-            rhs = f"#0{suffix}" if kind == "packed-xor" and left == right else (
-                f"{_PACKED[name]}({left}){suffix}" if _PACKED[name] in ("~", "abs") else f"{left} {_PACKED[name]} {right}{suffix}")
+            rhs = (f"{_PACKED[name]}({left}){suffix}" if _PACKED[name] in ("~", "abs")
+                   else f"{left} {_PACKED[name]} {right}{suffix}")
         elif kind in ("zero-upper", "zero-all-vectors"):
             written |= data
             return None, f"{kind} {_pack(data)}", written, flag_reads, []

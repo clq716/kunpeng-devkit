@@ -184,7 +184,113 @@ def _reject_all(verdicts, reason):
         item["verdict"] = "rejected"
 
 
-def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=None,
+def _replayed_source(graph):
+    """只接受本次提取在计算函数里完全还原的原始编码，保留原图 partial 状态。"""
+    from cpg import graph_for_analysis
+    from render import unresolved
+
+    if (graph.get("status") != "partial" or graph.get("diagnostics") or graph.get("host_diagnostics")
+            or not any(n["kind"] == "encoding" for n in graph.get("nodes", []))):
+        return False
+    replayed = graph_for_analysis(graph)
+    if not replayed:
+        return False
+    for fn in replayed["functions"]:
+        if fn.get("build_active") is False:
+            continue
+        if (fn["goarch"] != "amd64" or fn.get("macro_incomplete")
+                or any(unresolved(e) for e in fn["edges"])
+                or any(i["gaps"] for b in fn["blocks"] for i in b["instructions"])):
+            return False
+    return True
+
+
+def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_only):
+    """逐处核对直接初始化的私有开关。计划只核对源端，交付必须同时核对目标和基线。"""
+    variable = init["variable"]
+    uses = refs[variable]
+    # 调用方已按函数名确认包内只有一份初始化。声明和调用可跨行，sites 保留调用的物理行列。
+    if (init.get("type") != "bool" or init.get("exported") or not uses
+            or init.get("function") != name or init.get("queries") != []
+            or len(refs[name]) != 1 or refs[name][0].get("kind") != "init"
+            or refs[name][0]["file"] != init["file"]):
+        raise VerificationError(f"{name}: expected one direct initializer of a private dispatch flag")
+    key = "dispatch_candidates" if source_only else "dispatch_pairs"
+    pairs = [pair for host in paired["go_hosts"] for pair in host.get(key, [])
+             if pair["query"] == name and pair["guard"] == variable]
+
+    def position(ref):
+        return ref["file"], ref["line"], ref["column"]
+
+    if (any(ref["kind"] != "value" for ref in uses)
+            or sorted(map(position, pairs)) != sorted(map(position, uses))):
+        raise VerificationError(f"{variable}: unproven reference outside the declared dispatch")
+    hosts = {h["id"]: h for h in paired["go_hosts"]}
+    targets = {}
+    for pair in pairs:
+        target = pair["asm"]
+        source = binding(target)
+        if (not source or source[0]["id"] != pair["amd64_text"] or source[1]["id"] != pair["amd64_host"]
+                or source[0]["file"] != binding(name)[0]["file"]):
+            raise VerificationError(f"{target}: computation must belong to the same mixed assembly file")
+        if source_only:
+            targets[target] = None
+            continue
+        if (not pair.get("baseline_file") or not pair.get("baseline_line") or not baseline_tag
+                or pair.get("baseline_tag") != baseline_tag):
+            raise VerificationError(f"{target}: negative build must select the shared Go implementation")
+        arm = hosts[pair["arm64_host"]]
+        files = [fn["file"] for fn in paired["functions"] if fn["goarch"] == "arm64"
+                 and fn["name"] == target and fn.get("build_active") is not False]
+        if (len(files) != 1 or pair["arm64_text"] != f"arm64:{files[0]}:·{target}(SB)"
+                or arm.get("assembly") != [pair["arm64_text"]] or arm.get("name") != target
+                or arm.get("frame") != source[1].get("frame") or arm.get("signature") != source[1].get("signature")):
+            raise VerificationError(f"{target}: ambiguous or incompatible computation declaration")
+        targets[target] = pair["arm64_text"]
+    for target in targets:
+        expected = sorted((p['file'], p['asm_line'], p['asm_column']) for p in pairs if p['asm'] == target)
+        if expected != sorted(map(position, refs[target])):
+            raise VerificationError(f"{target}: references outside the verified dispatch")
+    return {"function": name, "file": init["file"], "line": init["line"], "variable": variable,
+            "var_references": uses, "sites": refs[name], key: pairs, "queries": [name],
+            "compute_sources": sorted(targets), "target_entries": {} if source_only else targets}
+
+
+def verify_query_sources(project_root, work_dir, cpg, package, queries, entries):
+    """按当前源码确认计划列出的私有查询。此处没有目标端证据，不能登记或抵扣交付。"""
+    from run import build_context, verify_replay_sources
+
+    project_root = Path(project_root).resolve(strict=True)
+    if not verify_replay_sources(project_root, cpg):
+        raise VerificationError("incomplete source digests for planned queries")
+    selected = {fn["id"]: fn for fn in cpg["functions"] if fn.get("goarch") == "amd64"
+                and fn.get("build_active") is not False and Path(fn["file"]).parent.as_posix() == package}
+    if not set(queries) <= selected.keys():
+        raise VerificationError("planned queries must be active functions in the requested package")
+    symbols = [selected[key]["name"] for key in queries]
+    context = build_context(cpg)
+    context["tags"] = ",".join(context["tags"])
+    evidence = _verify_dispositions(project_root, work_dir, sorted({selected[k]["file"] for k in queries}),
+                                    symbols, source_only=True, **context)
+    for key, name in zip(queries, symbols):
+        item = evidence["symbols"][name]
+        filename = item["asm"].get("file")
+        if (item["verdict"] != "source-only" or not item["asm"].get("feature")
+                or key != f"amd64:{filename}:·{name}(SB)"):
+            raise VerificationError(f"{key}: no source dispatch proof: {item['reasons']}")
+        for target in item["compute_sources"]:
+            expected = f"amd64:{filename}:·{target}(SB)"
+            owners = [e["target"]["symbol"] for e in entries if expected in e.get("sources", [])]
+            if expected not in selected or owners != [target]:
+                raise VerificationError(f"{key}: {expected} must be claimed by the matching computation entry")
+
+
+def verify_dispositions(project_root, work_dir, asm_files, symbols, **options):
+    """登记和终验始终按当前双端源码核对，不能用计划阶段的证明代替。"""
+    return _verify_dispositions(project_root, work_dir, asm_files, symbols, source_only=False, **options)
+
+
+def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_only, build_go=None,
                         project_go=None, go_version="", tags="", amd64_level=1, cgo=False,
                         baseline_tag="noasmtest", module=None, revision=None):
     """按当前源码生成源端处置证据。返回证据字典；判定失败写入 verdict=rejected。
@@ -263,7 +369,12 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
         baseline_tag=baseline_tag or "", tag=None,
     )
     cpg = cfg_run(args, graph_only=True)
-    if cpg.get("status") != "complete":
+    # 只对无参布尔查询按需检查目标声明。ARM64 生成物可能含 WORD，
+    # 其语义和机器执行由生成记录与实测回执查证，不参与 AMD64 完整性判定。
+    features = {h["name"] for h in cpg["go_hosts"]
+                if h["name"] in symbols and h["role"] == "declaration" and h["goarch"] == "amd64"
+                and any(slot.get("type") == "bool" for slot in (h.get("frame") or {}).get("results", []))}
+    if cpg.get("status") != "complete" and not (features and _replayed_source(cpg)):
         raise VerificationError(
             f"extractor status is {cpg.get('status')!r}; a source disposition needs a complete graph: "
             + json.dumps(cpg.get("diagnostics") or [], ensure_ascii=False)[:600]
@@ -292,6 +403,19 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
     for init in cpg.get("package_var_init_calls") or []:
         initializers[init["function"]].append(init)
 
+    @lru_cache(maxsize=1)
+    def paired_graph():
+        files = [project_root / rel for rel, info in activity.items()
+                 if info["active"].get("arm64") is True and rel in package_rels]
+        if not files:
+            raise VerificationError("missing active ARM64 computation")
+        other = cfg_run(SimpleNamespace(**{**vars(args), "arm64": files}), graph_only=True)
+        if (other.get("diagnostics") or other.get("host_diagnostics")
+                or any(not (cpg.get(key) or {}).items() <= (other.get(key) or {}).items()
+                       for key in ("source_sha256", "go_source_sha256", "include_sha256"))):
+            raise VerificationError("inconsistent sources for shared dispatch")
+        return other
+
     def binding(name):
         if len(assembly[name]) != 1 or len(declarations[name]) != 1:
             return None
@@ -307,7 +431,13 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
         if not pair:
             return {}, [f"expected one active TEXT and matching Go declaration for {name}"]
         fn, decl = pair
-        record, reasons = _asm_leaf_evidence(fn, decl.get("frame"))
+        if name in features:
+            from plan9_feature_query import feature_query_evidence
+            record, reasons = feature_query_evidence(fn, decl.get("frame"))
+            if re.search(r"\b_\s+bool\b", decl.get("signature") or ""):
+                reasons.append("blank result name cannot establish a return slot")
+        else:
+            record, reasons = _asm_leaf_evidence(fn, decl.get("frame"))
         if name[:1].isupper():
             reasons.append(f"query {name} is exported")
         if "unsafe" in (decl.get("imports") or {}).values():
@@ -368,11 +498,28 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
         chain.add(decl["file"])
         item["declaration"] = {k: decl.get(k) for k in ("file", "line", "end_line", "signature", "baseline_state")}
         callers, sites = [], defaultdict(list)
-        for ref in refs[name]:
-            if ref["kind"] != "query" or not ref.get("owner"):
-                reasons.append(f"{name} escapes the local query at {ref['file']}:{ref['line']}")
-            else:
-                sites[ref["owner"]].append(ref)
+        if name in features:
+            if not reasons:
+                if len(initializers[name]) != 1:
+                    reasons.append(f"{name} requires exactly one direct package initializer")
+                else:
+                    try:
+                        paired = cpg if source_only else paired_graph()
+                        caller = _shared_dispatch(name, initializers[name][0], refs, paired, binding, baseline_tag,
+                                                  source_only=source_only)
+                        callers.append(caller)
+                        chain.add(caller["file"])
+                        for target in caller["compute_sources"]:
+                            chain.add(declarations[target][0]["file"])
+                            chain.add(assembly[target][0]["file"])
+                    except VerificationError as error:
+                        reasons.append(str(error))
+        else:
+            for ref in refs[name]:
+                if ref["kind"] != "query" or not ref.get("owner"):
+                    reasons.append(f"{name} escapes the local query at {ref['file']}:{ref['line']}")
+                else:
+                    sites[ref["owner"]].append(ref)
         for owner in sorted(sites):
             caller, problems = trace_caller(owner, sites[owner], chain)
             reasons.extend(problems)
@@ -386,10 +533,11 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
         if watched & asm_uses:
             reasons.append(f"assembly also references {sorted(watched & asm_uses)}")
         if not reasons:
-            item["verdict"] = "qualified"
+            item["verdict"] = "source-only" if source_only else "qualified"
 
     # 同包重验按文件分组；记录所有参与分析的 Go 文件，活动性限制只应用到每条查询链。
-    go_files = sorted(cpg["go_source_sha256"])
+    check_pairs = any(c.get("dispatch_pairs") for item in verdicts.values() for c in item.get("callers", []))
+    go_files = sorted((paired_graph() if check_pairs else cpg)["go_source_sha256"])
     classification = classify_constraints(
         project_root, work_dir, launcher, go_files,
         tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo),
@@ -407,6 +555,20 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, *, build_go=
                 item["reasons"].append(f"build context for {rel} is not amd64-only: {info}")
                 item["verdict"] = "rejected"
     sources = {**cpg["source_sha256"], **cpg["go_source_sha256"], **(cpg.get("include_sha256") or {})}
+    if check_pairs or source_only:
+        paired = cpg if source_only else paired_graph()
+        for key in ("source_sha256", "go_source_sha256", "include_sha256"):
+            sources.update(paired.get(key) or {})
+        for item in verdicts.values():
+            for caller in item.get("callers", []):
+                builds = {"file": "shared", "go_file": "shared"}
+                if not source_only:
+                    builds["constant_file"] = "arm64"
+                for pair in caller.get("dispatch_candidates" if source_only else "dispatch_pairs", []):
+                    for key, arch in builds.items():
+                        if activity.get(pair[key], {}).get("verdict") != arch:
+                            item["verdict"] = "rejected"
+                            item["reasons"].append(f"expected {arch} build context for {pair[key]}")
     watched = {str(s) for s in symbols}
     for item in verdicts.values():
         for caller in item.get("callers") or []:

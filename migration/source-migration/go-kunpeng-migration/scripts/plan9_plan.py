@@ -574,6 +574,9 @@ class _Validator:
             raise PlanError(f"package must be a project-relative directory: {plan['package']}")
         if not isinstance(plan["entries"], list):
             raise PlanError("plan entries must be a list")
+        queries = plan.get("query_sources", [])
+        if not isinstance(queries, list) or any(not isinstance(q, str) or not q for q in queries):
+            raise PlanError("query_sources must be a list of source function IDs")
 
     def run(self) -> Dict[str, Any]:
         self.check_plan_shape()
@@ -605,10 +608,25 @@ class _Validator:
 
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
+        queries = self.plan.get("query_sources", [])
+        if queries:
+            if len(queries) != len(set(queries)):
+                self.fail("-", "-", "query_sources", "distinct source function IDs", queries)
+            elif any(q in claimed or q not in rows or q in inactive for q in queries):
+                self.fail("-", "-", "query_sources", "active, unclaimed source queries from the briefs", queries)
+            elif self.project_root is None:
+                self.defer("-", "-", "query_sources", "current source dispatch evidence", "missing --project-root")
+            else:
+                from plan9_source_disposition import verify_query_sources
+                try:
+                    verify_query_sources(self.project_root, self.work_dir, cpg, self.plan["package"],
+                                         queries, self.plan["entries"])
+                except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    self.fail("-", "-", "query_sources", "verified source-only dispatch", str(error))
         for function_id, row in rows.items():
             if row.get("variant_role") == "redundant-x86-tier" or function_id in inactive:
                 continue
-            if function_id not in claimed:
+            if function_id not in claimed and function_id not in queries:
                 self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
         inputs = {
             "briefs_sha256": _sha256(briefs_path), "cpg_sha256": _sha256(cpg_path), "registry_sha256": registry_digest(),
@@ -627,6 +645,8 @@ class _Validator:
     def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
         target = entry.get("target") or {}
         name = str(target.get("symbol") or entry.get("c_func") or "<entry>")
+        if not isinstance(entry.get("strict_fp", False), bool):
+            self.fail(name, "-", "strict_fp", "boolean", entry["strict_fp"])
         if not IDENTIFIER.fullmatch(str(target.get("symbol") or "")):
             self.fail(name, "-", "target", "a valid Go symbol name", target.get("symbol"))
             return
@@ -1081,10 +1101,6 @@ def _resolve_include_dirs(plan: Dict[str, Any], work_dir: Path) -> List[Path]:
     return [Path(directory) if Path(directory).is_absolute() else (work_dir / directory).resolve() for directory in plan.get("include_dirs") or []]
 
 
-def _define_flags(defines: Dict[str, Any]) -> List[str]:
-    return [f"-D{key}" if value is True else f"-D{key}={value}" for key, value in defines.items()]
-
-
 def _strip_comments(text: str) -> str:
     """去掉行注释与可跨行的块注释。"""
     return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
@@ -1177,9 +1193,13 @@ def _materialize_entry(
     problems: List[Dict[str, Any]] = []
     record: List[Dict[str, Any]] = []
     used: List[Dict[str, Any]] = []
-    defines = entry.get("defines") or {}
-    define_flags = _define_flags(defines)
+    import c2plan9
+
     march = target["march"]
+    variant = {"c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": entry.get("defines") or {}}
+    if entry.get("strict_fp"):
+        # 浮点环境属于入口语义。AST、生成与仅凭归档的重建必须接收同一组选项。
+        variant["cflags"] = ["-ffp-model=strict", "-ffp-contract=off"]
 
     def asset_path(kind: str, asset: str) -> Optional[Path]:
         if kind == "skeleton":
@@ -1200,7 +1220,6 @@ def _materialize_entry(
             **extra,
         })
 
-    kernel_regions = [region for region in regions if region.get("source") == "kernel"]
     kernel_regions = [region for region in regions if region.get("source") == "kernel"]
     if kernel_regions:
         # 整核替换与局部自写不能混在同一个入口：一个入口只由一个 C 函数生成。
@@ -1223,7 +1242,7 @@ def _materialize_entry(
         region_record(kernel_regions[0], "compiled_reference", tier=tier["name"])
         # 档位的全部有效编译参数随变体传给编译器，标量档的禁向量化选项不能在这里丢失。
         return {
-            "variant": {"input": source, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": defines,
+            "variant": {**variant, "input": source,
                         "tier": tier["name"], "requires": list(tier.get("requires") or []), "no_vectorize": bool(tier.get("no_vectorize", False))},
             "assets_used": used, "files": [source], "regions": record, "extra_includes": [], "generated": None,
         }
@@ -1270,7 +1289,7 @@ def _materialize_entry(
             generated.write_text("".join(lines), encoding="utf-8")
             source_path = generated
     entry_includes = [c_file.parent] + list(include_dirs) + [header.parent for header in skeletons.values() if header.parent not in include_dirs]
-    report = asset_references(source_path, sorted(set(primitives) | set(_skeleton_entries(skeletons))), clang, march, entry_includes, define_flags, [entry["c_func"]])
+    report = asset_references(source_path, sorted(set(primitives) | set(_skeleton_entries(skeletons))), clang, march, entry_includes, c2plan9._variant_cflags([], variant), [entry["c_func"]])
     if report["diagnostics"]:
         problems.append({"entry": name, "expected": "an adapter that Clang can parse with the plan's include directories and defines",
                          "actual": report["diagnostics"][-400:]})
@@ -1293,7 +1312,7 @@ def _materialize_entry(
     if problems:
         return {"problems": problems}
     return {
-        "variant": {"input": source_path, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": defines},
+        "variant": {**variant, "input": source_path},
         "assets_used": used, "files": [c_file] + ([generated] if generated else []) + list(skeletons.values()),
         "regions": record, "extra_includes": entry_includes[:1] + [header.parent for header in skeletons.values()], "generated": generated,
     }
@@ -1370,6 +1389,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "compile_options": {
                 "include_dirs": [str(path) for path in directories],
                 "defines": [item.get("defines") or {} for item in group["variants"]],
+                "cflags": [item.get("cflags", []) for item in group["variants"]],
                 "march": sorted({item["march"] for item in group["variants"]}),
                 "no_vectorize": [bool(item.get("no_vectorize")) for item in group["variants"]],
             },

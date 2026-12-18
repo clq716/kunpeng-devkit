@@ -631,19 +631,21 @@ def build_pkg_plan(
     test_run: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """按 quick / fast / full 档位生成单包验证的命令执行计划。"""
+    # main 包默认在项目根写同名可执行文件，可能覆盖源码或与目录冲突。保留编译和链接校验，丢弃输出。
+    build = [go_bin, "build", "-o", os.devnull]
     if stage == "quick":
         short_to = min(60, timeout_sec)
         q_cmd = [go_bin, "test", *(["-run", test_run] if test_run else ["-short"]), "-count=1", "-timeout", f"{short_to}s", pkg_spec]
         return [
-            {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
-            {"name": "amd64_build", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
+            {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [*build, pkg_spec], "timeout": timeout_sec},
+            {"name": "amd64_build", "goos": "linux", "goarch": "amd64", "cmd": [*build, pkg_spec], "timeout": timeout_sec},
             {"name": "arm64_test_short", "goos": "linux", "goarch": "arm64", "cmd": q_cmd, "timeout": short_to + 15},
         ]
 
     plan: List[Dict[str, Any]] = [
-        {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
+        {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [*build, pkg_spec], "timeout": timeout_sec},
         {"name": "arm64_vet", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", pkg_spec], "timeout": timeout_sec},
-        {"name": "amd64_build", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
+        {"name": "amd64_build", "goos": "linux", "goarch": "amd64", "cmd": [*build, pkg_spec], "timeout": timeout_sec},
         {"name": "amd64_vet", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "vet", pkg_spec], "timeout": timeout_sec},
     ]
     if stage == "fast":
@@ -662,7 +664,7 @@ def build_pkg_plan(
     neg_to = min(90, timeout_sec)
     for tag in neg_tags:
         plan.extend([
-            {"name": f"neg_{tag}_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "-tags", tag, pkg_spec], "timeout": neg_to},
+            {"name": f"neg_{tag}_build", "goos": "linux", "goarch": "arm64", "cmd": [*build, "-tags", tag, pkg_spec], "timeout": neg_to},
             {"name": f"neg_{tag}_vet", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "-tags", tag, pkg_spec], "timeout": neg_to},
         ])
     return plan

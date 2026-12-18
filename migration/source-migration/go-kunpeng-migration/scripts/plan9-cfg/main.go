@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"sourcedock.dev/petrbalvin/gasm-sdk/arch"
@@ -20,6 +21,7 @@ import (
 const parserVersion = "gasm-sdk v0.38.0 (bounded source preprocessing)"
 
 type result struct {
+	DataDeclarationFiles []string     `json:"data_declaration_files"`
 	DataSymbolReferences []string     `json:"data_symbol_references,omitempty"`
 	InactiveDiagnostics  []diagnostic `json:"inactive_diagnostics,omitempty"`
 
@@ -65,6 +67,8 @@ type function struct {
 	Flags      []string  `json:"text_flags,omitempty"`
 	Frame      string    `json:"frame,omitempty"`
 	ArgsSize   *int64    `json:"args_size,omitempty"`
+	// 仅在合法帧显式省略参数区时为真。缺少 args_size 的旧图不能自行推断。
+	ArgsSizeOmitted bool `json:"args_size_omitted,omitempty"`
 
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
@@ -340,6 +344,17 @@ func buildBlockEdges(f *function, goarch string, ins []*ast.Instr, starts []int,
 	}
 }
 
+// validTextSize 复核 SDK 已拆出的大小字面量。SDK 的 parseInt 在转换失败时也会标记 HasVal 并返回零。
+func validTextSize(part *ast.Operand, prefix string) bool {
+	if part == nil || part.Kind != ast.OpImmediate || !part.Imm.HasVal {
+		return false
+	}
+	raw, ok := strings.CutPrefix(part.Raw, prefix)
+	// SDK 在帧大小的符号与数字之间插入空格，例如 "$ - 0"。
+	n, err := strconv.ParseInt(strings.ReplaceAll(raw, " ", ""), 0, 64)
+	return ok && err == nil && n == part.Imm.Val
+}
+
 // buildCFG 将单个 Plan 9 TEXT 函数 AST 节点转换为基本块控制流图结构。
 func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	f := function{File: file, Arch: goarch, Line: text.Pos().Line, Blocks: []block{}, Edges: []edge{}}
@@ -350,10 +365,16 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	f.Name = text.Name.Name
 	f.Symbol = symbolFacts(text.Name)
 	f.Flags = text.Flags
-	if text.Frame != nil {
-		f.Frame = text.Frame.Raw
+	if !validTextSize(text.Frame, "$") {
+		return f, fmt.Errorf("TEXT %s: invalid or unknown frame size", f.Name)
 	}
-	if text.Args != nil && text.Args.Imm.HasVal {
+	f.Frame = text.Frame.Raw
+	if text.Args == nil {
+		f.ArgsSizeOmitted = true
+	} else {
+		if !validTextSize(text.Args, "-") || text.Args.Imm.Val < 0 {
+			return f, fmt.Errorf("TEXT %s: invalid argument size %q", f.Name, text.Args.Raw)
+		}
 		f.ArgsSize = &text.Args.Imm.Val
 	}
 
@@ -475,7 +496,12 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 			fmt.Sprintf("%d assembly statements occur outside any TEXT", len(tree.Orphans)))
 	}
 	seen := map[string]bool{}
+	hasData := false
 	for idx, decl := range tree.Decls {
+		switch decl.(type) {
+		case *ast.Data, *ast.Globl:
+			hasData = true
+		}
 		// DATA 中保存的函数或变量地址不进入 TEXT 指令表，源端处置需要单独排查。
 		if d, ok := decl.(*ast.Data); ok && active && d.Value != nil {
 			if sym := operandFacts(d.Value, goarch, "DATA").Symbol; sym != nil && sym.Pseudo == "SB" {
@@ -514,6 +540,10 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 		}
 		f.inactive = !active
 		out.Functions = append(out.Functions, f)
+	}
+	if active && hasData {
+		// include 的声明也属于被选中的 .s 构建入口，不能以头文件路径代替。
+		out.DataDeclarationFiles = append(out.DataDeclarationFiles, file)
 	}
 }
 
@@ -707,7 +737,7 @@ func run() error {
 		Build: opts, Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",
 		Includes: map[string]string{}, Builtins: map[string]string{},
 		generated: map[hostScope]*generatedHeader{}, Derived: map[string]string{}, Missing: map[string]bool{},
-		Hosts: hostFacts{Files: map[string]string{}},
+		Hosts: hostFacts{Files: map[string]string{}}, DataDeclarationFiles: []string{},
 		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
 	}
 	files := map[string]bool{}
@@ -726,6 +756,7 @@ func run() error {
 		out.process(*root, "arm64", arm64, files)
 	}
 	slices.Sort(out.Files)
+	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
 	out.Hosts = collectHosts(*root, &out)
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")

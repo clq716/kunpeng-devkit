@@ -161,7 +161,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event start
 ```
 
-1. 基线构建：仅当 `routing.ai_migration_required == true` 时运行 AI Migration Tool 扫描；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
+1. 基线构建：预检 `routing.ai_migration_required == true` 时必须执行 AI Migration Tool 扫描，阶段 3 已明确记录 `env_ai_migration=skip_ai_migration` 时按子 Skill 手工核查；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
 2. 静态优先级排序（`perf-kernel` 路径，默认免跑耗时基准采样，直接按 SIMD 标签与行数排序）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize --work-dir "$WORK_DIR"

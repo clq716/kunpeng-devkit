@@ -202,4 +202,42 @@ static inline void kp_put_le32_scalar(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
+/* A literal header encodes length - 1 in at most 32 bits. The low tag
+ * bits are 00. Check room for both header and body before any store.
+ * Return the header size (1..5), or zero without writing on failure. */
+static inline int64_t kp_lz_literal_header(uint8_t *dst, int64_t dst_len, int64_t lit_len) {
+    if (lit_len <= 0 || lit_len > (int64_t)UINT32_MAX + 1 || dst_len <= lit_len) {
+        return 0;
+    }
+    const uint32_t n = (uint32_t)(lit_len - 1);
+    if (n < 60u) {
+        dst[0] = (uint8_t)(n << 2);
+        return 1;
+    }
+    /* dst_len > lit_len > 0, so the subtraction cannot overflow. */
+    const int64_t room = dst_len - lit_len;
+    if (n < 256u) {
+        if (room < 2) return 0;
+        dst[0] = 0xF0u;
+        dst[1] = (uint8_t)n;
+        return 2;
+    }
+    if (n < 65536u) {
+        if (room < 3) return 0;
+        dst[0] = 0xF4u;
+        kp_put_le16_scalar(dst + 1, (uint16_t)n);
+        return 3;
+    }
+    if (n < 0x1000000u) {
+        if (room < 4) return 0;
+        dst[0] = 0xF8u;
+        kp_put_le24_scalar(dst + 1, n);
+        return 4;
+    }
+    if (room < 5) return 0;
+    dst[0] = 0xFCu;
+    kp_put_le32_scalar(dst + 1, n);
+    return 5;
+}
+
 #endif /* KUNPENG_CODEC_OPS_H */

@@ -385,7 +385,7 @@ type goCall struct {
 	Guards    []goGuard `json:"lexical_guards,omitempty"`
 	// CallKind 区分直接调用与经局部别名的调用。
 	CallKind string   `json:"call_kind"`
-	Results []string `json:"results,omitempty"`
+	Results  []string `json:"results,omitempty"`
 	// Returned 表示调用结果直接作为宿主函数的返回值。
 	Returned bool `json:"returned,omitempty"`
 	// Variable 是包含该调用的闭包被赋给的包级变量名，空串表示不属于这类闭包。
@@ -450,7 +450,8 @@ type goValueUse struct {
 	Column   int    `json:"column"`
 }
 
-// goVarInit 记录包级初始化 `var V = C()` 及其局部布尔判断所用的汇编调用。
+// goVarInit 记录包级初始化 `var V = C()`。直接调用汇编声明时 Queries 为空，
+// 只有初始化函数内部的局部布尔判断才列出所调用的查询。
 type goVarInit struct {
 	Variable string   `json:"variable"`
 	Function string   `json:"function"`
@@ -562,6 +563,8 @@ type goSlot struct {
 	Type   string `json:"type"`
 	Offset int64  `json:"offset"`
 	Size   int64  `json:"size"`
+	// 匿名 bool 结果的 arg1 是布局占位，区别于显式命名为 arg1 的结果。
+	Unnamed bool `json:"unnamed,omitempty"`
 }
 type goFrame struct {
 	Params   []goSlot `json:"params"`
@@ -589,12 +592,14 @@ type goHost struct {
 	Signature string `json:"signature"`
 	Receiver  string `json:"receiver,omitempty"`
 	// Role 区分汇编声明（无函数体）与 Go 实现（有函数体），只有 Go 实现能充当语义参考。
-	Role           string            `json:"role"`
-	Assembly       []string          `json:"assembly,omitempty"`
-	Calls          []goCall          `json:"calls,omitempty"`
-	Dispatches     []goDispatch      `json:"function_value_dispatches,omitempty"`
-	Imports        map[string]string `json:"imports,omitempty"`
-	GCPointerSlots []gcPointerSlot   `json:"gc_pointer_slots,omitempty"`
+	Role               string                `json:"role"`
+	Assembly           []string              `json:"assembly,omitempty"`
+	Calls              []goCall              `json:"calls,omitempty"`
+	Dispatches         []goDispatch          `json:"function_value_dispatches,omitempty"`
+	DispatchCandidates []goDispatchCandidate `json:"dispatch_candidates,omitempty"`
+	DispatchPairs      []goDispatchPair      `json:"dispatch_pairs,omitempty"`
+	Imports            map[string]string     `json:"imports,omitempty"`
+	GCPointerSlots     []gcPointerSlot       `json:"gc_pointer_slots,omitempty"`
 	// Frame 给出汇编声明的 ABI0 栈帧布局，用来区分 ABI 返回槽写入与业务状态写入。
 	Frame      *goFrame      `json:"frame,omitempty"`
 	ValueUses  []goValueUse  `json:"function_value_uses,omitempty"`
@@ -658,8 +663,12 @@ type packageSource struct {
 	set             *token.FileSet
 	files           []parsedGoFile
 	declared        map[string]map[string][]string
+	packageText     map[string]bool // 已核对链接作用域和零偏移的包内 TEXT ID。
+	amd64Only       bool            // 本次只提取源端，不能声称已验证目标端。
+	dualAssembly    bool            // 当前包两种架构都选中了真实汇编。
 	baseline        map[string]map[string][]baselineFunc
 	baselineAssigns map[string]map[string][]goAssign
+	baselineOnly    []parsedGoFile // 仅在双架构分析时保留 ARM64 基线独有的声明。
 	// activeInBaseline 记录主构建下生效的文件在基线构建下是否仍生效。
 	activeInBaseline map[string]bool
 	// initializers 记录包级变量初始化时直接指向的汇编入口。
@@ -858,18 +867,18 @@ type guardLevel struct {
 // callWalker 在单个 Go 函数体内记录对汇编函数的调用、把汇编函数当值使用的位置、
 // 包级变量的函数值赋值和解析不到目标的间接调用。
 type callWalker struct {
-	set          *token.FileSet
-	file         string
-	targets      map[string][]string
-	spans        [][2]token.Pos
-	aliases      map[string]string
-	closureVar   string
-	calls        []goCall
-	uses         []goValueUse
-	indirect     []goIndirect
-	candidates   []goDispatch
-	assigns      []goAssign
-	plain        []goPlainCall
+	set        *token.FileSet
+	file       string
+	targets    map[string][]string
+	spans      [][2]token.Pos
+	aliases    map[string]string
+	closureVar string
+	calls      []goCall
+	uses       []goValueUse
+	indirect   []goIndirect
+	candidates []goDispatch
+	assigns    []goAssign
+	plain      []goPlainCall
 }
 
 func newCallWalker(set *token.FileSet, file string, targets map[string][]string, spans [][2]token.Pos) *callWalker {
@@ -1364,7 +1373,10 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 			if name == "" || name == "_" {
 				name = fmt.Sprintf("arg%d", i+1)
 			}
-			*group.slots = append(*group.slots, goSlot{Name: name, Type: label, Offset: offset, Size: size})
+			*group.slots = append(*group.slots, goSlot{
+				Name: name, Type: label, Offset: offset, Size: size,
+				Unnamed: g == 1 && v.Name() == "" && types.Identical(v.Type(), types.Typ[types.Bool]),
+			})
 			offset += size
 		}
 	}
@@ -1433,8 +1445,9 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 }
 
 // collectActivePackages 根据构建约束筛选生效的汇编函数所属包，并登记不生效的汇编 ID。
-func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScope]map[string][]string, []hostScope) {
+func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScope]map[string][]string, []hostScope, map[string]bool) {
 	packages := map[hostScope]map[string][]string{}
+	packageText := map[string]bool{}
 	for _, f := range out.Functions {
 		path := filepath.FromSlash(f.File)
 		if !filepath.IsAbs(path) {
@@ -1450,6 +1463,9 @@ func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScop
 		}
 		if !f.Symbol.Static && f.Symbol.Package == "" && (f.Symbol.ABI == "" || f.Symbol.ABI == "ABI0") {
 			packages[k][f.Name] = append(packages[k][f.Name], f.ID)
+			if f.Symbol.Linkage == "package" && f.Symbol.Offset == 0 {
+				packageText[f.ID] = true
+			}
 		}
 	}
 	keys := make([]hostScope, 0, len(packages))
@@ -1462,7 +1478,7 @@ func collectActivePackages(root string, out *result, h *hostFacts) (map[hostScop
 		}
 		return strings.Compare(a.arch, b.arch)
 	})
-	return packages, keys
+	return packages, keys, packageText
 }
 
 func receiverText(set *token.FileSet, f *ast.FuncDecl) string {
@@ -1644,6 +1660,9 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		// 主构建与基线构建实际读取的文件都进入摘要，重放时才能发现基线源码的变化。
 		h.Files[name] = sum
 		if isBaseline {
+			if k.arch == "arm64" && out.Arch == "amd64,arm64" {
+				source.baselineOnly = append(source.baselineOnly, parsedGoFile{name, tree})
+			}
 			if source.baseline[pkg] == nil {
 				source.baseline[pkg], source.baselineAssigns[pkg] = map[string][]baselineFunc{}, map[string][]goAssign{}
 			}
@@ -1705,6 +1724,24 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 	return source
 }
 
+// checkHostFiles 复用已解析文件核对同一构建下的声明，不加载外部依赖。
+func checkHostFiles(pkg string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, bodies bool) *types.Info {
+	// 常规提取只查包级声明。分派前置条件与基线调用链才需要函数体内的值和绑定。
+	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	if bodies {
+		info.Types = map[ast.Expr]types.TypeAndValue{}
+	}
+	config := types.Config{
+		IgnoreFuncBodies: !bodies, Sizes: sizes, Importer: localLayoutImporter{}, Error: func(error) {},
+	}
+	asts := make([]*ast.File, 0, len(files))
+	for _, p := range files {
+		asts = append(asts, p.ast)
+	}
+	_, _ = config.Check(pkg, set, asts, info)
+	return info
+}
+
 // extractFileHosts 对包内已解析的 Go 文件做本地类型检查，抽取汇编宿主声明、调用路径、函数值分发、Go 参考实现与基线实现。
 func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 	if len(source.files) == 0 {
@@ -1716,16 +1753,12 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 	for _, p := range source.files {
 		pkgFiles[p.ast.Name.Name] = append(pkgFiles[p.ast.Name.Name], p)
 	}
+	if len(pkgFiles) != 1 {
+		// 同一目录出现多个生效包名时，不能把汇编声明唯一归到其中一个包。
+		source.packageText = nil
+	}
 	for _, pkg := range slices.Sorted(maps.Keys(pkgFiles)) {
-		info := &types.Info{Defs: map[*ast.Ident]types.Object{}}
-		config := types.Config{
-			IgnoreFuncBodies: true, Sizes: sizes, Importer: localLayoutImporter{}, Error: func(error) {},
-		}
-		asts := make([]*ast.File, 0, len(pkgFiles[pkg]))
-		for _, p := range pkgFiles[pkg] {
-			asts = append(asts, p.ast)
-		}
-		_, _ = config.Check(pkg, set, asts, info)
+		info := checkHostFiles(pkg, set, sizes, pkgFiles[pkg], false)
 		analyzePackage(pkg, k.arch, k.dir, set, sizes, pkgFiles[pkg], info, source, h)
 	}
 }
@@ -1830,21 +1863,27 @@ func probeCalls(f *ast.FuncDecl, declared map[string][]string, info *types.Info)
 	return calls
 }
 
-// dispatchCall 只接受分支中唯一的直接调用，参数必须按原顺序转发宿主形参。
-func dispatchCall(block *ast.BlockStmt, params []*ast.Object, declared map[string][]string, info *types.Info, owner *ast.Ident) string {
+// soleCall 提取分支中唯一的标识符调用。函数身份和参数约束由各使用方单独核对。
+func soleCall(block *ast.BlockStmt) (*ast.Ident, *ast.CallExpr) {
 	if block == nil || len(block.List) != 1 {
-		return ""
+		return nil, nil
 	}
 	stmt, ok := block.List[0].(*ast.ExprStmt)
 	if !ok {
-		return ""
+		return nil, nil
 	}
 	call, ok := stmt.X.(*ast.CallExpr)
-	if !ok || call.Ellipsis.IsValid() || len(call.Args) != len(params) {
-		return ""
+	if !ok || call.Ellipsis.IsValid() {
+		return nil, nil
 	}
-	id, ok := call.Fun.(*ast.Ident)
-	if !ok || id.Obj == nil || !packageLevel(id) || len(declared[id.Name]) != 1 {
+	id, _ := call.Fun.(*ast.Ident)
+	return id, call
+}
+
+// dispatchCall 只接受分支中唯一的直接调用，参数必须按原顺序转发宿主形参。
+func dispatchCall(block *ast.BlockStmt, params []*ast.Object, declared map[string][]string, info *types.Info, owner *ast.Ident) string {
+	id, call := soleCall(block)
+	if id == nil || len(call.Args) != len(params) || id.Obj == nil || !packageLevel(id) || len(declared[id.Name]) != 1 {
 		return ""
 	}
 	target, ok := id.Obj.Decl.(*ast.FuncDecl)
@@ -1863,11 +1902,74 @@ func dispatchCall(block *ast.BlockStmt, params []*ast.Object, declared map[strin
 	return id.Name
 }
 
+// uniquePackageNames 保留唯一包级声明。局部类型检查容许错误，不能把重名时选中的第一个对象当作证明。
+func uniquePackageNames(files []parsedGoFile) map[string]*ast.Ident {
+	names := map[string]*ast.Ident{}
+	add := func(id *ast.Ident) {
+		if _, seen := names[id.Name]; seen {
+			names[id.Name] = nil
+		} else {
+			names[id.Name] = id
+		}
+	}
+	for _, p := range files {
+		for _, decl := range p.ast.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					add(d.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						add(s.Name)
+					case *ast.ValueSpec:
+						for _, name := range s.Names {
+							add(name)
+						}
+					}
+				}
+			}
+		}
+	}
+	return names
+}
+
+// directInitDecl 只绑定无参、返回单个布尔值或整数的无体汇编声明。结果类型不证明函数用途。
+func directInitDecl(id, name *ast.Ident, names map[string]*ast.Ident, info *types.Info) *ast.FuncDecl {
+	def := names[id.Name]
+	if def == nil || def.Obj == nil || name.Name == "_" || names[name.Name] != name {
+		return nil
+	}
+	fn, ok := def.Obj.Decl.(*ast.FuncDecl)
+	if !ok || fn.Body != nil || fn.Recv != nil || fn.Type.TypeParams != nil ||
+		fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+		return nil
+	}
+	target, ok := info.Uses[id].(*types.Func)
+	if !ok || target != info.Defs[def] || id.Obj != nil && id.Obj != def.Obj {
+		return nil
+	}
+	sig, ok := target.Type().(*types.Signature)
+	if !ok || sig.Results().Len() != 1 || sig.Params().Len() != 0 {
+		return nil
+	}
+	result := sig.Results().At(0).Type()
+	basic, ok := result.Underlying().(*types.Basic)
+	variable, bound := info.Defs[name].(*types.Var)
+	if !ok || basic.Info()&(types.IsBoolean|types.IsInteger) == 0 || !bound || !types.Identical(variable.Type(), result) {
+		return nil
+	}
+	return fn
+}
+
 // packageVarInitReferences 标记精确的调用、初值与分派条件节点；其余包级引用一律保留为 value。
 // 局部同名对象不计，跨文件未绑定标识符按潜在包级引用保守处理。
-func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *types.Info, declared map[string][]string) ([]goVarInit, []goNameReference) {
+func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *types.Info, declared map[string][]string, packageText map[string]bool) ([]goVarInit, []goNameReference, map[string]*ast.Ident) {
+	var names map[string]*ast.Ident
 	if len(declared) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	watched := map[string]*ast.Ident{}
 	marks := map[*ast.Ident]goNameReference{}
@@ -1922,22 +2024,38 @@ func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *ty
 						continue
 					}
 					id, ok := call.Fun.(*ast.Ident)
-					if !ok || id.Obj == nil {
-						continue
-					}
-					fn, ok := id.Obj.Decl.(*ast.FuncDecl)
-					if !ok {
-						continue
-					}
-					queries := probeCalls(fn, declared, info)
-					if len(queries) == 0 {
+					if !ok || call.Ellipsis.IsValid() {
 						continue
 					}
 					name := v.Names[0]
+					var fn *ast.FuncDecl
+					if id.Obj != nil {
+						fn, _ = id.Obj.Decl.(*ast.FuncDecl)
+					}
+					var queries []*ast.Ident
+					if fn != nil && fn.Body != nil {
+						// 包装函数仍要求原来的文件内绑定和完整判断形态。
+						queries = probeCalls(fn, declared, info)
+						if len(queries) == 0 {
+							continue
+						}
+					} else {
+						ids := declared[id.Name]
+						if len(ids) != 1 || !packageText[ids[0]] {
+							continue
+						}
+						if names == nil {
+							names = uniquePackageNames(files)
+						}
+						fn = directInitDecl(id, name, names, info)
+						if fn == nil {
+							continue
+						}
+					}
 					watched[name.Name], watched[id.Name] = name, fn.Name
 					marks[id] = goNameReference{Kind: "init"}
 					init := goVarInit{Variable: name.Name, Function: id.Name, File: p.file,
-						Line: set.PositionFor(v.Pos(), false).Line, Exported: name.IsExported()}
+						Line: set.PositionFor(v.Pos(), false).Line, Exported: name.IsExported(), Queries: []string{}}
 					if obj, ok := info.Defs[name].(*types.Var); ok {
 						init.Type = obj.Type().String()
 					}
@@ -1952,11 +2070,29 @@ func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *ty
 		}
 	}
 	if len(inits) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var refs []goNameReference
+	visitPackageReferences(files, info, watched, func(file string, id *ast.Ident) {
+		ref := marks[id]
+		if ref.Kind == "" {
+			ref.Kind = "value"
+		}
+		pos := set.PositionFor(id.Pos(), false)
+		ref.Name, ref.File, ref.Line, ref.Column = id.Name, file, pos.Line, pos.Column
+		refs = append(refs, ref)
+	})
+	return inits, refs, names
+}
+
+// visitPackageReferences 两种初始化路径和分派核验共用同一套包级对象判定。
+func visitPackageReferences(files []parsedGoFile, info *types.Info, watched map[string]*ast.Ident, visit func(string, *ast.Ident)) {
 	for _, p := range files {
+		selectors := map[*ast.Ident]bool{}
 		ast.Inspect(p.ast, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && watched[sel.Sel.Name] != nil {
+				selectors[sel.Sel] = true
+			}
 			id, ok := n.(*ast.Ident)
 			if !ok {
 				return true
@@ -1965,17 +2101,15 @@ func packageVarInitReferences(set *token.FileSet, files []parsedGoFile, info *ty
 			if def == nil || def == id || id.Obj != nil && id.Obj != def.Obj {
 				return true
 			}
-			ref := marks[id]
-			if ref.Kind == "" {
-				ref.Kind = "value"
+			// 排除明确指向其他对象的包级引用、字段选择和同名声明。函数体中无法消歧的引用仍保留。
+			if id == p.ast.Name || selectors[id] || info.Defs[id] != nil ||
+				info.Uses[id] != nil && info.Uses[id] != info.Defs[def] {
+				return true
 			}
-			pos := set.PositionFor(id.Pos(), false)
-			ref.Name, ref.File, ref.Line, ref.Column = id.Name, p.file, pos.Line, pos.Column
-			refs = append(refs, ref)
+			visit(p.file, id)
 			return true
 		})
 	}
-	return inits, refs
 }
 
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
@@ -2067,7 +2201,19 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	}
 	// 包级变量以单个包级函数调用作初值的证据，以及被关注名字的引用完整性：关注集合为
 	// 无体汇编声明名与这些初值涉及的变量和函数。测试文件不参与解析，其引用由两端全仓构建覆盖。
-	varInits, nameRefs := packageVarInitReferences(set, files, info, source.declared[pkg])
+	varInits, nameRefs, names := packageVarInitReferences(set, files, info, source.declared[pkg], source.packageText)
+	// AMD64 复用直接初始化时按需建立的唯一声明表。ARM64 的守卫是常量，须单独查声明。
+	if source.dualAssembly && arch == "arm64" && source.packageText != nil && names == nil {
+		names = uniquePackageNames(files)
+	}
+	if names != nil && (source.amd64Only || source.dualAssembly) &&
+		dispatchSites(set, files, sizes, info, names, source.packageText, items, varInits) {
+		if source.amd64Only {
+			finishDispatchSites(items, nil)
+		} else if arch == "arm64" {
+			dispatchBaselines(pkg, source, sizes, names, items)
+		}
+	}
 	h.VarInits = append(h.VarInits, varInits...)
 	h.NameReferences = append(h.NameReferences, nameRefs...)
 
@@ -2527,9 +2673,29 @@ func collectHosts(root string, out *result) hostFacts {
 	addGap := func(file string, err error) {
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
 	}
-	packages, keys := collectActivePackages(root, out, &h)
+	packages, keys, packageText := collectActivePackages(root, out, &h)
+	active := map[hostScope]bool{}
+	if out.Arch == "amd64,arm64" {
+		for k, targets := range packages {
+			for _, ids := range targets {
+				if len(ids) == 1 && packageText[ids[0]] {
+					active[k] = true
+					break
+				}
+			}
+		}
+	}
+	hasDual := false
 	for _, k := range keys {
+		before := len(h.Diagnostics)
 		source := parsePackageFiles(root, k, out, packages[k], &h, addGap)
+		// 有文件未能解析时，无法证明声明唯一或引用完整。
+		if len(h.Diagnostics) == before {
+			source.packageText = packageText
+			source.amd64Only = out.Arch == "amd64" && k.arch == "amd64"
+			source.dualAssembly = active[hostScope{k.dir, "amd64"}] && active[hostScope{k.dir, "arm64"}]
+			hasDual = hasDual || source.dualAssembly
+		}
 		var ids []string
 		for _, list := range packages[k] {
 			ids = append(ids, list...)
@@ -2539,6 +2705,9 @@ func collectHosts(root string, out *result) hostFacts {
 			h.Packages = append(h.Packages, source.pkg)
 		}
 		extractFileHosts(k, source, &h)
+	}
+	if hasDual {
+		matchDispatchPairs(h.Functions)
 	}
 	slices.Sort(h.Inactive)
 	return h

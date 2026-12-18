@@ -2261,7 +2261,7 @@ def _stage2_scope_items(blockers: List[str]) -> List[Dict[str, Any]]:
     if "cgo_strategy_needed" in blockers:
         items.append(_pending_item(
             "dep_cgo_strategy", "依赖分析",
-            "项目含 CGO 或独立 C/C++ 源码，其中存在 x86 专属 intrinsics 或内联汇编。ARM 侧如何替代？",
+            "项目含 CGO、GNU 汇编或独立 C/C++ 源码。请依据构建范围及架构相关代码的实际检查结果选择适配方式。",
             [
                 {"id": "neon", "label": "改写为 NEON intrinsics（推荐）"},
                 {"id": "ksl", "label": "改用鲲鹏加速库 KSL"},

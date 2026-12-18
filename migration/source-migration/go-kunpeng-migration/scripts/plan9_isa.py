@@ -411,6 +411,38 @@ def _cpu_queries(names, rules):
     return queries
 
 
+def _feature_fields(entries, queries, rules):
+    """按常量选择值索引可单独查询的特性位，不改变指令的通用输入与输出。"""
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("缺少 CPU 特性位表")
+    fields = {}
+    for item in entries:
+        if not isinstance(item, dict) or set(item) != {"op", "selector", "value", "unused_inputs", "bits"}:
+            raise ValueError("无效的 CPU 特性位字段")
+        op, selector, value = item["op"], item["selector"], item["value"]
+        unused, bits = item["unused_inputs"], item["bits"]
+        query = queries.get(op) if isinstance(op, str) else None
+        if (not query or rules[op, ()].operation == FORMULA_UNKNOWN
+                or type(value) is not int or not 0 <= value < 2**32
+                or selector not in query["reads"] or not isinstance(unused, list)
+                or unused != [r for r in query["reads"] if r != selector]
+                or not isinstance(bits, dict) or not bits):
+            raise ValueError(f"无效的 CPU 特性位输入 {op}")
+        key = op, selector, value
+        if key in fields:
+            raise ValueError(f"重复的 CPU 特性位选择值 {key}")
+        found = fields[key] = {}
+        for reg, names in bits.items():
+            if reg not in query["writes"] or not isinstance(names, dict) or not names:
+                raise ValueError(f"无效的 CPU 特性位输出 {reg}")
+            for index, name in names.items():
+                if (not isinstance(index, str) or not re.fullmatch(r"[0-9]|[12][0-9]|3[01]", index)
+                        or not isinstance(name, str) or not name.strip() or name in found.values()):
+                    raise ValueError(f"无效的 CPU 特性位 {reg}[{index}]")
+                found[reg, int(index)] = name
+    return fields
+
+
 def _raw_encodings(entries, rules):
     """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位及立即数。"""
     forms = {
@@ -452,6 +484,7 @@ try:
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
+    CPU_FEATURE_FIELDS = _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES)
     VECTOR_FORMS = _TABLE["vector_forms"]
     VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
     REPEAT = _TABLE["repeat"]

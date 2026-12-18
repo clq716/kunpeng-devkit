@@ -509,11 +509,30 @@ def _equal_lane_width(ins):
     return None
 
 
+def _compares_to_zero(flow, ident):
+    """比较的一方在全部路径上是足宽的零向量时，位扫描定位的是分类命中。"""
+    ins = flow.code[ident]
+    for index in (ins.get("lane_effect") or {}).get("inputs", ()):
+        register = ins["operands"][index].get("register")
+        if not register:
+            continue
+        # 不能过滤入口值，也不能把写 X 的结果当作整个 Y 的值。
+        definitions = flow.flow.defs(ident, flow.unit(register))
+        if definitions and all(
+            d in flow.code and not flow.code[d]["gaps"] and flow.code[d].get("constant_result") == 0
+            and flow.code[d].get("write_width_bits", 0) >= ins["width_bits"] for d in definitions
+        ):
+            return True
+    return False
+
+
 def _equality_source(flow, ident, register):
     """反向查找位扫描源寄存器的相等判断来源：向量相等比较，或两条数据流的异或。"""
     for definition, _, path in backward(flow, ident, register, 5):
         ins = flow.code[definition]
         if bits := _equal_lane_width(ins):
+            if _compares_to_zero(flow, definition):
+                return None
             return {"kind": "vector", "bits": bits, "instruction": definition, "path": path}
         # 与立即数异或是掩码取反，不是两条数据流的比较；只有两个操作数都是寄存器或内存的异或才算。
         if (
@@ -581,9 +600,12 @@ def _compare_equal_facts(flow):
     for ident in flow.order:
         ins = flow.code[ident]
         if bits := _equal_lane_width(ins):
+            if _compares_to_zero(flow, ident):
+                continue
             kind = "vector"
         elif (
-            _operation(ins) in ("compare", "test") and len(ins["operands"]) == 2
+            # TEST 的按位与为零不等于两操作数相等。保留其指令事实，不能认领双流比较。
+            _operation(ins) == "compare" and len(ins["operands"]) == 2
             and all(operand.get("kind") in ("register", "memory") for operand in ins["operands"])
         ):
             # 与立即数比较（如掩码对全 1）不是两条数据流的比较。

@@ -26,10 +26,12 @@
   ],
   "anti_patterns": [
     "do-not-reintroduce-the-auto-lowered-whole-block-arm64-asm-as-a-drop-in-it-was-marked-not-shippable-and-pulled-back",
-    "do-not-forget-the-1-5-byte-literal-header-when-bounding-dst-reserve-at-least-5-bytes-before-emitting",
-    "do-not-compute-len-minus-1-in-unsigned-width-before-the-zero-length-check-it-underflows-and-yields-a-5-byte-header",
+    "do-not-require-extra-slack-or-write-any-header-byte-before-checking-the-exact-header-plus-body-capacity",
+    "do-not-narrow-length-minus-one-before-checking-the-inclusive-range-1-through-4294967296",
+    "do-not-bind-overlapping-source-and-destination-slices",
+    "do-not-cast-unaligned-byte-pointers-to-wider-integer-pointers-or-access-beyond-either-slice",
     "do-not-copy-amd64-scaled-index-addressing-disp-base-index-star-1-to-arm64-it-fails-to-assemble-synthesize-with-add-first",
-    "do-not-let-the-body-copy-call-clobber-lit-len-or-dst-cursor-in-plan9-asm-they-must-be-callee-saved-or-recomputed-after-the-call",
+    "do-not-ship-out-of-line-copy-calls-or-lose-the-length-and-output-cursor-during-lowering",
     "do-not-add-an-sve-tier-without-920b-abba-evidence-a-straight-copy-body-shows-no-predicted-form-win"
   ],
   "compiler": "c2plan9"
