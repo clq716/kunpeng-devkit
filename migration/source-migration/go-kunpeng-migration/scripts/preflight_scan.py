@@ -1537,7 +1537,7 @@ def scan_project(
         actionable_amd64_asms=agg["actionable_amd64_asms"],
         amd64_count=len(agg["amd64_asms"]), total_amd64_lines=agg["total_amd64_lines"],
         simd_count=len(agg["simd_asms"]), actionable_lines=agg["actionable_lines"],
-        cgo_files=fs["cgo_files"], standalone_cpp_files=cinfo["standalone_cpp_files"],
+        cgo_files=cgo_files, standalone_cpp_files=cinfo["standalone_cpp_files"],
         sonic_native_c_adapt_files=cinfo["sonic_native_c_adapt_files"],
         avo_generators=fs["avo_generators"], sonic_native=fs["sonic_native"],
         ai_migration_required=ai_migration_required, blockers=confirmation_blockers,

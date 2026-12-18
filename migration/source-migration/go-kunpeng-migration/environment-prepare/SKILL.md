@@ -13,6 +13,8 @@ metadata:
 
 检测是全量的（`host.tools` 记录所有工具的实况），判定与安装按本次涉及的迁移路线裁剪：预检把涉及路线写进 `preflight.json` 的 `project.routing.involved_routes`，`tool_installer.py` 只安装 baseline 工具与这些路线需要的工具。路线到工具的映射见 [route-tools.json](assets/route-tools.json)。
 
+CGO 路线与工具计划共用 `project.cgo.files`。仅在目标构建条件下确认不生效的文件保留在 `project.cgo.build_inactive_files`，不计入路线。仅有 `ignore` 生成文件时不得列出 CGO 路线。另有生效的 `linux && cgo` 文件时必须列出并只统计生效项。判定失败的候选仍按需处理 CGO。
+
 ## 执行命令
 
 ```bash
