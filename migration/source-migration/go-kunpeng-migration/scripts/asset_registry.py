@@ -13,6 +13,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from plan9_isa import COUNTER_READS, CPU_QUERIES
 
 PLATFORM_REVIEW = "review-platform"
+CONTROL_FLOW_REVIEW = "review-control-flow"
+REVIEW_ROUTES = frozenset((PLATFORM_REVIEW, CONTROL_FLOW_REVIEW))
 BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
@@ -1562,8 +1564,8 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for b in briefs:
         raw_sym = b.get("symbol", "").lstrip("·")
-        if b.get("migration_route") == PLATFORM_REVIEW:
-            # 名称中的档位后缀不能证明查询的字段、时序和消费者相同。
+        if b.get("migration_route") in REVIEW_ROUTES:
+            # 档位后缀不能证明平台操作或尚未还原的路径等价。
             b.update(variant_family=raw_sym, variant_role="primary", skip_reason="")
             continue
         fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
@@ -1657,6 +1659,12 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
     fp = row.get("fingerprints") or {}
     host = row.get("go_host") or {}
     pattern = fp.get("memory_pattern") or ""
+    opaque = fp.get("has_opaque_control_flow")
+    if opaque is None:
+        # 旧摘要只保存六条缺口，未还原的可达数据指令也说明路径可能已被截断。
+        visible = (row.get("gaps") or {}).get("items") or []
+        opaque = (any(gap.get("reason") == "opaque-control-flow" for gap in visible)
+                  or bool({"BYTE", "WORD", "LONG", "QUAD", "DWORD"}.intersection(fp.get("opcodes") or [])))
     return {
         "function_id": row.get("function_id"),
         "symbol": row.get("symbol", ""),
@@ -1670,6 +1678,7 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "natural_loop_count": fp.get("natural_loop_count") or 0,
         "instruction_count": fp.get("instruction_count") or 0,
         "has_indirect_jump": fp.get("has_indirect_jump") or False,
+        "has_opaque_control_flow": opaque,
         "has_calls": fp.get("has_calls") or False,
         "has_early_exit": fp.get("has_early_exit") or False,
         "mem_pattern": pattern,
@@ -1724,6 +1733,11 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     magic_names: Set[str] = {str(m.get("meaning") or "") for m in magic_list if isinstance(m, dict) and m.get("meaning")}
     opcodes: Set[str] = {str(op).upper() for op in (fn_info.get("opcodes") or [])}
     review = _platform_review(opcodes)
+    review_route = PLATFORM_REVIEW
+    if fn_info.get("has_opaque_control_flow"):
+        review_route = CONTROL_FLOW_REVIEW
+        review = ("Unresolved control flow. Check the source disassembly, successors and observable writes. "
+                  + review).rstrip()
     loop_count = int(fn_info.get("natural_loop_count") or 0)
     insn_count = int(fn_info.get("instruction_count") or 0)
     has_indirect_jump = bool(fn_info.get("has_indirect_jump"))
@@ -1838,15 +1852,17 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     if not routes:
         routes.append("short-scalar-plan9" if short_scalar else "c2plan9-isa-synthesize")
     if review:
-        routes = [PLATFORM_REVIEW, *local_routes]
+        routes = [review_route, *local_routes]
     if fn_info.get("gc_pointer_writes"):
         routes.insert(0, "WARN:move-gc-pointer-writes-to-go")
 
     if review:
         tiers = []
-        m_route = c_route = PLATFORM_REVIEW
+        m_route = c_route = review_route
         m_reason = review + " Keep this entry pending until verified."
-        c_reason = "Read platform counterparts for context only. A matching signature does not prove equivalence."
+        c_reason = ("Read references for context only until the missing paths are verified."
+                    if review_route == CONTROL_FLOW_REVIEW else
+                    "Read platform counterparts for context only. A matching signature does not prove equivalence.")
     else:
         tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
         m_route, m_reason = _select_migration_route(

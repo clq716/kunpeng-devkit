@@ -1,18 +1,23 @@
 # Plan 9 函数摘要的路线、参考与候选阅读
 
-读 `*_briefs.md` 时用本篇区分三件事：`migration_route` 说明怎样产出 ARM64 汇编，`c_seed_route` 说明编写 C 时参照什么，`bindable`、`manual_candidates`、`pending_bindings`、`advisory_sites` 说明局部可以复用到什么程度。适用性的含义见 [operator-libraries.md](operator-libraries.md) 第 2 节，命令见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
+`migration_route` 选实施路线，`c_seed_route` 选 C 参考。局部复用见第 2 节，适用性见 [算子库](operator-libraries.md) 第 2 节，命令见[操作说明](plan9-operator-workflow.md)。
 
 ## 1. 实施路线与算法参考分开选择
 
 | `migration_route` | 成立条件 | 对应的 `c_seed_route` |
 | :--- | :--- | :--- |
+| `review-control-flow` | 可达路径有未还原的控制转移，按下文复核 | `review-control-flow`，保留待处理 |
 | `review-platform` | 可达指令涉及平台查询或计数器，须先[复核平台语义](plan9-source-disposition.md) | `review-platform`，保留待处理 |
 | `standard-kernel` | 内核为 `full` | `standard-kernel`：已选内核的 C 源码与档位 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium` | `upstream-c`：同一份上游 C |
-| `short-scalar-plan9` | 不超过 45 行的标量叶子 | 按下一张表 |
+| `short-scalar-plan9` | 不超过 45 条指令且无不透明转移的标量叶子 | 按下一张表 |
 | `c2plan9-primitive` | 有受管绑定 | 按下一张表 |
 | `c2plan9-skeleton` | 骨架为 `partial` 或 `full` | 按下一张表 |
 | `c2plan9-isa-synthesize` | 以上都不成立 | 按下一张表 |
+
+遇到 `review-control-flow`，用同一构建上下文的源端反汇编对照指令、分支目标、读写范围与每个返回点。若还涉及平台操作，仍须复核平台语义。缺失路径未查明前不得整核替换、合并变体或决定目标档位。已证的局部绑定只适用于原站点。
+
+正例。原始字节已完整还原并验证后继，再按可达操作选择路线。反例。只见加载参数和首条 `BYTE`，随后汇编未解析。此时 `SCALAR`、`register-only` 和写入数 0 仅描述可见部分，禁止推断整函数是无写回的短叶。
 
 除平台复核外，按下表独立选择参考来源。
 
@@ -23,11 +28,11 @@
 | `go-pure-fallback` | `pure_go_fallback` 非空且 `fallback_status.verdict` 为 `located` |
 | `c2plan9-isa-synthesize` | 以上都没有，`c_seed_reason` 以 `No algorithm reference` 开头 |
 
-`go-pure-fallback` 只表示把 Go 参考译成 freestanding C 再经 `c2plan9.py` 编译。Go 代码是阅读材料和差分对照，交付物仍是 ARM64 汇编。没有参考时必须据 `briefs.json` 与分析目录里的操作、区域和出口实现。单个局部站点不改变参考：有受管绑定的函数照样列出整函数的参考位置。
+`go-pure-fallback` 要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `briefs.json` 与分析目录中的操作、区域和出口实现。局部绑定不改变整函数参考。
 
-`Call path: no caller in this build context` 只说明当前构建下没有调用方：先查更高 GOAMD64 档位和其他构建标签下的调用方，不得据此放弃迁移。
+`Call path: no caller in this build context` 只说明本构建无调用方。须查更高 GOAMD64 档位和其他标签，不得放弃迁移。
 
-`go_references` 按角色列出续写（`post-call-logic`）、互补分支（`alternate-branch-logic`）、调用方基线（`caller-baseline`、`wrapper-baseline`）和分发变量的其他取值（`alternative-implementation`），只说明调用点前后的逻辑。`other_build_implementations` 是其他构建条件下的同名实现。两者都不能选出整函数基线，`c_seed_reason` 只把它们列为阅读线索。
+`go_references` 标出调用后续写、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。均只作阅读线索，不能作为整函数基线。
 
 旧摘要可能只有 `pure_go_fallback` 而没有 `fallback_status`。这种回退没有资格记录，可能来自续写：复算时保留文件与函数名作线索，`c_seed_reason` 写明 `re-extract`，重新提取后才有可用的入口基线。
 
@@ -63,4 +68,6 @@ Markdown 默认最多各显示 10 行冲突和 10 行候选，完整候选与反
 
 ## 4. 同族变体
 
-`brief.py` 生成摘要与 `asset_registry.py match --brief-json` 复算共用同一套规则：`review-platform` 入口逐一保留，其他入口在同文件内剥离 x86 档位后缀归为一族，`redundant-x86-tier` 的两个路线字段都是 `skip-redundant-x86-tier`。复算只在完整文档（`briefs` 行数等于 `function_count`）上按分组重算角色；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。`safe`、`unsafe`、`overrun` 等语义不同的变体各自独立，见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
+`brief.py` 与 `asset_registry.py match --brief-json` 逐一保留 `review-platform` 和 `review-control-flow`。其他入口在同文件内去掉 x86 档位后缀分族，语义不同的 `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
+
+`redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组。单行或缺成员时不增加跳过结论，也不沿用旧角色。
