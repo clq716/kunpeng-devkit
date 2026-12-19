@@ -19,7 +19,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from script_common import hash_file_sha256, load_json_dict, now_iso  # noqa: E402
+from script_common import hash_file_sha256, load_json_dict, now_iso, strip_c_style_comments  # noqa: E402
 
 # 非项目源码目录：不复制到迁移工作副本，也不纳入原始源码基线哈希（文档源：references/migration-workspace.md）。
 EXCLUDED_DIRS = frozenset({
@@ -654,23 +654,27 @@ def _assembly_code(text):
     注释、空行与文件头的生成信息不计；辅助函数和只读常量各自作为独立符号。
     """
     code, current = {}, None
-    for line in text.splitlines():
-        line = line.split("//", 1)[0].strip()
+    for line in strip_c_style_comments(text).splitlines():
+        line = line.strip()
         if not line:
             continue
         match = _SYMBOL_LINE.match(line)
         if match:
             kind, name, rest = match.groups()
             current = name
-            code[name] = {"decl": " ".join(match.group(3).split()), "body": []}
+            # DATA 可位于 GLOBL 前。后续声明不能覆盖已收集的数据或同名声明。
+            code.setdefault(name, {"decl": [], "body": []})["decl"].append((kind, " ".join(rest.split())))
             continue
+        # 字面量里的空格也是数据。含引号时保守地保留整行内部的空白。
+        if '"' not in line and "'" not in line:
+            line = " ".join(line.split())
         match = _DATA_LINE.match(line)
         if match:
-            code.setdefault(match.group(1), {"decl": "", "body": []})["body"].append(" ".join(line.split()))
+            code.setdefault(match.group(1), {"decl": [], "body": []})["body"].append(line)
             current = None
             continue
         if current is not None:
-            code[current]["body"].append(" ".join(line.split()))
+            code[current]["body"].append(line)
     return code
 
 

@@ -55,6 +55,7 @@ from prepare import PreparationError, classify_constraints  # noqa: E402
 from script_common import (  # noqa: E402
     amd64_target_state,
     arch_filename_component,
+    extract_text_symbols,
     is_amd64_recall_candidate,
     isolated_go_environment,
     load_json_dict,
@@ -835,7 +836,7 @@ def scan_asm_file(
     except OSError:
         txt = ""
     lines = txt.splitlines()
-    text_syms = re.findall(r"(?m)^\s*TEXT\s+([^\s(]+)", txt)
+    text_syms = extract_text_symbols(txt)
     tags = extract_build_tags(txt)
     isa_tags = [name for name, pat in ISA_PATTERNS.items() if pat.search(txt)]
     if not isa_tags:
@@ -1176,11 +1177,25 @@ def _scan_asm_targets(
         if sibling is None:
             continue
         entry["sibling_arm64_file"] = sibling_rel
-        missing = sorted(set(entry.get("text_symbols") or []) - set(sibling.get("text_symbols") or []))
-        if missing:
-            # 同名文件缺少目标符号：其他函数不能证明目标已实现
+        amd_syms = entry.get("text_symbols") or []
+        sib_syms = sibling.get("text_symbols") or []
+        if not amd_syms:
+            # 差集为空可能只是本端没有可见 TEXT 符号（空文件、注释吞没）：空集不构成覆盖证据
             entry["has_sibling_arm64"] = False
-            entry["sibling_unverified_reason"] = "sibling missing symbols: " + ", ".join(missing[:4])
+            entry["sibling_unverified_reason"] = (
+                "sibling coverage unproven: no visible TEXT symbols on either side"
+                if not sib_syms
+                else "sibling coverage unproven: no visible TEXT symbols on amd64 side")
+            continue
+        missing = sorted(set(amd_syms) - set(sib_syms))
+        if missing:
+            # 同名文件缺少目标符号：其他函数不能证明目标已实现；超过 4 个时给出总数与省略数量
+            shown = missing[:4]
+            entry["has_sibling_arm64"] = False
+            entry["sibling_unverified_reason"] = (
+                f"sibling missing symbols: {len(missing)} total, showing {len(shown)} "
+                f"({len(missing) - len(shown)} omitted; trace via text_symbols on both sides): "
+                + ", ".join(shown))
             continue
         sibling_state = amd64_target_state(sibling)
         if sibling_state == "unverified" or sibling.get("arm64_active") is not True:

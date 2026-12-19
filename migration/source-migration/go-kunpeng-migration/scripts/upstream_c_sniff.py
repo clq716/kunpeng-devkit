@@ -23,17 +23,13 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
-from script_common import extract_build_tags  # noqa: E402
+from script_common import extract_build_tags, extract_text_symbols, strip_c_style_comments  # noqa: E402
 
 C_SUFFIXES = (".c", ".cc", ".cpp", ".cxx")
 COMMON_GEN_SUBDIRS = ("_c", "c", "csrc", "src", "asm", "gen", "_gen", "_src")
 SKIP_DIRS = frozenset({".git", ".svn", ".hg", "vendor", "testdata", "node_modules"}) | EXCLUDED_DIRS
 
-_C_COMMENT_OR_STR_RE = re.compile(
-    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/'
-)
 _C_REF_RE = re.compile(r'([A-Za-z0-9_./-]+\.(?:c|cc|cpp|cxx))\b')
-_TEXT_SYM_RE = re.compile(r"(?m)^\s*TEXT\s+([^\s(]+)")
 _ARCH_SUFFIX_RE = re.compile(
     r"(?:_?(?:avx512\w*|avx2|avx|sse\d*|bmi2|bmi|amd64|x86_64|x64|asm))+$",
     re.I,
@@ -46,18 +42,6 @@ _C_FUNC_DEF_RE = re.compile(
 )
 _C_KEYWORDS = frozenset({"if", "for", "while", "switch", "return", "sizeof", "typeof", "else", "_Static_assert"})
 _GEN_TOOLS = ("c2goasm", "asm2plan9s", "clang", "gcc")
-
-
-def _strip_c_comments_keep_lines(text: str) -> str:
-    """剔除 C 源码中的单行与块注释但保留原换行数，保证行号统计准确且不误伤字符串字面量。"""
-    def _repl(match: re.Match) -> str:
-        """将命中的注释替换成等量换行符，字符串原样保留。"""
-        tok = match.group(0)
-        if tok.startswith(("//", "/*")):
-            return " " + "\n" * tok.count("\n")
-        return tok
-
-    return _C_COMMENT_OR_STR_RE.sub(_repl, text)
 
 
 def _normalize_sym(name: str) -> str:
@@ -128,10 +112,10 @@ def _x86_patterns():
 def c_arch_signals(text: str) -> Tuple[bool, bool, List[str]]:
     """返回 x86 词法特征、内联汇编及字面量本地包含路径，不推断预处理条件。"""
     headers, tokens = _x86_patterns()
-    source = _strip_c_comments_keep_lines(text.replace("\\\n", ""))
+    source = strip_c_style_comments(text.replace("\\\n", ""))
     includes = _INCLUDE_RE.findall(source)
     has_header = any(headers.fullmatch(local or system) for local, system in includes)
-    code = _C_COMMENT_OR_STR_RE.sub(" ", source)
+    code = strip_c_style_comments(source, mask_literals=True)
     return (has_header or bool(tokens.search(code)), bool(_INLINE_ASM_RE.search(code)),
             [local for local, _ in includes if local])
 
@@ -174,7 +158,7 @@ def classify_c_source(root: Path, path: Path, text: str, tracked_set: Optional[S
 
 def _extract_c_functions(text: str) -> List[Dict[str, Any]]:
     """提取 C 源码顶层函数定义（函数名、行号、static 标志与精简签名）。"""
-    stripped = _strip_c_comments_keep_lines(text)
+    stripped = strip_c_style_comments(text)
     funcs: List[Dict[str, Any]] = []
     seen: Set[Tuple[str, int]] = set()
     for m in _C_FUNC_DEF_RE.finditer(stripped):
@@ -468,7 +452,7 @@ def sniff_asm_upstream_c(
 
     asm_text = asm_path.read_text(encoding="utf-8", errors="ignore")
     if text_symbols is None:
-        text_symbols = _TEXT_SYM_RE.findall(asm_text)
+        text_symbols = extract_text_symbols(asm_text)
 
     tracked = list_git_tracked_relpaths(root)
     tracked_set: Optional[Set[str]] = set(tracked) if tracked is not None else None

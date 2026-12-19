@@ -1,8 +1,8 @@
 """Go 鲲鹏迁移脚本共享基础工具库（纯标准库，无命令行入口，Python 3.9+）。
 
 集中维护多个脚本复用的确定性基础能力：JSON 容错读写、原子落盘、时间戳与 slug、
-文件哈希、Go 版本与构建标签头注释解析、SVE VL 选择解析、可执行文件查找、
-进程组超时控制与 Clang 向量化诊断解析。
+文件哈希、Go 版本与构建标签头注释解析、汇编 TEXT 符号提取、SVE VL 选择解析、
+可执行文件查找、进程组超时控制与 Clang 向量化诊断解析。
 """
 
 from __future__ import annotations
@@ -29,7 +29,10 @@ ROUTE_TOOLS_DEFAULT = (
 _GO_SEMVER_RE = re.compile(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?")
 _BUILD_TAG_RE = re.compile(r"^//(?:go:build|\s*\+build)\s+")
 _LEGACY_BUILD_TAG_RE = re.compile(r"^//\s*\+build\s+")
-_TEXT_SYM_RE = re.compile(r"(?m)^\s*TEXT\s+([^\s(]+)")
+_C_STYLE_TOKEN_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)'
+)
+_TEXT_SYM_RE = re.compile(r"(?m)^[ \t]*TEXT[ \t]+([^\s(;]+)")
 _VEC_REMARK_RE = re.compile(
     r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s*remark:\s*(?P<msg>.+?)\s*"
     r"\[-Rpass(?P<kind>|-missed|-analysis)=loop-vectorize\]\s*$"
@@ -243,6 +246,22 @@ def extract_build_tags(text: str) -> List[str]:
     return tag_lines
 
 
+def strip_c_style_comments(text: str, *, mask_literals: bool = False) -> str:
+    """处理 C 与 Plan 9 共用的注释、字符串和字符字面量，保留行号及词法间隔。"""
+    def replace(match: re.Match) -> str:
+        token = match.group(0)
+        if mask_literals or token.startswith(("//", "/*")):
+            return " " + "\n" * token.count("\n")
+        return token
+
+    return _C_STYLE_TOKEN_RE.sub(replace, text)
+
+
+def extract_text_symbols(text: str) -> List[str]:
+    """按行提取直接可见的 TEXT，保留名字原文、顺序和重复项。宏与条件由提取器核验。"""
+    return _TEXT_SYM_RE.findall(strip_c_style_comments(text, mask_literals=True))
+
+
 def inspect_asm_header(text: str) -> Dict[str, Any]:
     """解析 Plan 9 汇编文件的头部生成器标记、双构建标签合规性与导出 TEXT 符号列表。"""
     head_lines, tag_lines = scan_header_comments(text)
@@ -257,7 +276,7 @@ def inspect_asm_header(text: str) -> Dict[str, Any]:
     has_go_build = any(t.startswith("//go:build") for t in tag_lines)
     has_legacy_build = any(_LEGACY_BUILD_TAG_RE.match(t) for t in tag_lines)
     syms: List[str] = []
-    for raw in _TEXT_SYM_RE.findall(text):
+    for raw in extract_text_symbols(text):
         clean = raw.split("·")[-1].strip()
         if clean and clean not in syms:
             syms.append(clean)
