@@ -190,6 +190,17 @@ static inline uint64x2_t kp_madd_even_u32_neon(uint64x2_t acc, uint32x4_t a, uin
     return vmlal_u32(acc, vget_low_u32(even), vget_high_u32(even));
 }
 
+static inline uint8x16_t kp_xor3_u8x16_neon(uint8x16_t a, uint8x16_t b, uint8x16_t c) {
+    return veorq_u8(veorq_u8(a, b), c);
+}
+
+static inline uint8x16x2_t kp_xor3_u8x32_neon(uint8x16x2_t a, uint8x16x2_t b, uint8x16x2_t c) {
+    uint8x16x2_t out;
+    out.val[0] = kp_xor3_u8x16_neon(a.val[0], b.val[0], c.val[0]);
+    out.val[1] = kp_xor3_u8x16_neon(a.val[1], b.val[1], c.val[1]);
+    return out;
+}
+
 static inline uint8x16_t kp_xor_shuffle_bytes_neon(uint8x16_t a, uint8x16_t b, uint8x16_t index) {
     /* PSHUFB ignores bits 4..6 and zeros the output byte when bit 7 is set. */
     return vqtbl1q_u8(veorq_u8(a, b), vandq_u8(index, vdupq_n_u8(0x8f)));

@@ -1,4 +1,25 @@
-# 单站点骨架直调
+# 整核入口与单站点骨架直调
+
+## 整核入口
+
+摘要选定 `standard-kernel` 且实现档位声明 `c_func` 时，使用本节。核对原始指令图、唯一声明、完整 ABI0 帧和当前源文件。一个已证站点须覆盖单个来源的全部指令，允许有分支。任何出口或副作用未确认时不得整核替换。
+
+```json
+{"sources":["<function_id>"],"direct_asset":"<内核 ID>","target":{"asm_file":"<包>/unit_arm64.s","march":"armv8-a","tier":"scalar"}}
+```
+
+按实现填写 `tier`，省略时用默认档。`validate` 与 `materialize` 从唯一站点、声明和档位补齐 `kernel` 区域、完整证据及 C 入口。显式计划也必须用同一入口。禁止提供 `c_file`、包装器或宏覆盖。保留 Go 声明，只有实现明确声明 `native_int_result` 且签名与槽位均已核实时，单个 8 字节 `int` 结果才可由 `int64` 实现。
+
+正例。64 位正向或反向位扫描在零值路径上用 64 覆盖未定义结果，两路合流后完整返回，按方向分别核对[最低位](../../../assets/plan9-arm64/operators/u64-lowest-set-index.json)或[最高位](../../../assets/plan9-arm64/operators/u64-highest-set-index.json)。反例。直接返回零输入的扫描结果，或零值改写为其他常量，都不得使用这两个实现。
+
+遇到定长搬运时核对源、目标参数槽与每个字节的去向。选用[整段 32 字节反序](../../../assets/plan9-arm64/operators/reverse-bytes-32.json)前，必须确认调用方能连续读取源 32 字节、写入目标 4 个 64 位字，指针对齐满足声明。长度参数不控制原入口的访问范围，禁止擅自缩短。声明不能证明范围时，回查调用点再生成。
+
+正例。所有读取先于首次写入，目标第 i 个字节取自源第 31−i 个字节。负例。只翻转字内顺序、重复读取一字或提前写入。核对机器指令的读写次序，差分覆盖未对齐源、原位、双向部分重叠和页边界。默认标量，按目标机上的分离、原位与部分重叠基准和调用分布决定是否改用 NEON 档。
+
+整核按每个档位记录 C 文件、非系统头、参数与来源，归档后独立重建。同一实现用于多个原始符号时，逐一验证每个符号的证据与帧。禁止借用另一入口的来源或变更编译依赖。
+
+## 单站点骨架直调
+
 
 候选带 `entry_point` 且骨架声明 `entry_contracts` 时使用。只获得模式证据或 `partial` 结论不足以选定入口。找不到唯一入口时保留已证站点，补证或按[其他路线](plan9-brief-routes.md)实施。
 
@@ -6,12 +27,20 @@
 
 - 用当前活动文件、唯一宿主声明和完整 ABI0 帧核验参数、结果槽与目标同型。每个位宽只允许一个入口，必须同时匹配签名。
 - 只接受一个有完整指令次序的源函数、单块、单站点。证据覆盖全部指令。检查调用处对齐、可读写范围、别名和所有可见副作用，不得依据裸地址、名称或一次运行猜测。
-- 逐个核对要求的结果。只允许无返回或单个固定宽度无符号整数或布尔值同型直接返回，禁止截宽、转换或重读。
+- 逐个核对要求的结果。只允许无返回或按契约返回单个同型定宽整数或布尔值，禁止截宽、转换或重读。
 - 内存操作按需读[原子按位更新](../../../assets/plan9-arm64/optimizations/playbooks/atomic-bitwise-update.md)、[原子加](../../../assets/plan9-arm64/optimizations/playbooks/atomic-add.md)、[原子比较交换](../../../assets/plan9-arm64/optimizations/playbooks/atomic-cas.md)或[原子交换](../../../assets/plan9-arm64/optimizations/playbooks/atomic-exchange.md)。不得将整数写入用于 Go 指针或绕开写屏障。
 
 ## 计划与物化
 
-按[生成记录](plan9-plan-records.md)填写 `sources`、`target`、`c_func` 和唯一 `function` 区域，注明 `skeleton`、资产、操作、`site_id` 与全部 `evidence`。省略 `c_file`、`result` 和 `consumer`。
+核实调用条件后，可在 [schema 2 计划](plan9-plan-records.md) 的 `entries` 中用最短写法。将下列占位值替换为摘要里的实际 ID、输出文件和已选档位。
+
+```json
+{"sources":["<function_id>"],"direct_asset":"<骨架 ID>","target":{"asm_file":"<包>/unit_arm64.s","march":"armv8-a"}}
+```
+
+`validate` 与 `materialize` 按当前资产重算唯一的 `entry_point` 与 `entry_site_id`。从宿主声明、站点和来源补齐签名、名称、适配函数和全部证据，仍执行完整的入口校验。可另列已证的 `forward_sources` 或 `address_sources`。禁止混入手写字段。无唯一站点或证据已变时须重新提取并复核。
+
+需要显式指定适配函数名时使用[完整写法](plan9-plan-records.md)。填写 `sources`、`target`、`c_func` 和唯一 `function` 区域，注明 `skeleton`、资产、操作、`site_id` 与全部 `evidence`。省略 `c_file`、`result` 和 `consumer`。
 
 物化按登记头的真实声明生成适配 C，只允许一次直调，原序传入全部原参数。无返回时检查状态写回，有返回时直接返回该次调用结果。禁止手写替代、包装器、覆盖宏或额外传入编译选项。
 

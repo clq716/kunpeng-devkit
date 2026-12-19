@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "highest-set-bit-index",
+  "emits": "highest-set-bit-index",
+  "match": {"scan": "bsr", "guard": "branch", "zero": "copy", "out": "copy", "exit": "return"},
+  "where": [
+    ["eq", "$guard.event", "$scan.zero_branch"],
+    ["eq", "$zero.event", "$scan.zero_write"],
+    ["eq", "$out.event", "$scan.merged_store"],
+    ["eq", "$exit.event", "$scan.merged_return"]
+  ],
+  "emit": {
+    "width": "$scan.width",
+    "zero_value": "$zero.constant"
+  }
+}

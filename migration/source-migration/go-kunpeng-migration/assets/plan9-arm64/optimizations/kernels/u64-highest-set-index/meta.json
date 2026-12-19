@@ -3,6 +3,7 @@
   "id": "u64-highest-set-index",
   "operator_id": "u64-highest-set-index",
   "go_sig": "func HighestSetIndex64(value uint64) int64",
+  "native_int_result": true,
   "default_tier": "scalar",
   "default_tier_order": [
     "scalar"
@@ -10,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "c_func": "HighestSetIndex64Scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true

@@ -3,6 +3,7 @@
   "id": "u64-lowest-set-index",
   "operator_id": "u64-lowest-set-index",
   "go_sig": "func LowestSetIndex64(value uint64) int64",
+  "native_int_result": true,
   "default_tier": "scalar",
   "default_tier_order": [
     "scalar"
@@ -10,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "c_func": "LowestSetIndex64Scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true

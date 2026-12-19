@@ -218,9 +218,9 @@ def main():
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
     parser.set_defaults(arm64=[], module=None, revision=None)
     args = parser.parse_args()
-    # 摘要只短暂保留单个函数的查询索引。让短命对象先释放，减少反复遍历整包长寿命图。
+    # 明细和摘要都按函数释放查询索引，减少循环回收时对整包长寿命图的反复遍历。
     thresholds = gc.get_threshold()
-    batch = args.summary_only and gc.isenabled() and 0 < thresholds[0] < 10_000
+    batch = gc.isenabled() and 0 < thresholds[0] < 10_000
     try:
         if batch:
             gc.set_threshold(10_000, *thresholds[1:])

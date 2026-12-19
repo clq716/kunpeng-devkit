@@ -12,7 +12,7 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import frame_bytes
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, ZEROING, integer_immediate, lookup, operation_of, packed_compare, unit
 
@@ -872,6 +872,90 @@ def _param_kind(slot, address):
 _POINTER_KINDS = {"pointer", "slice-data"}
 
 
+def _byte_transfer_facts(flow, frame):
+    """单块内逐字节追踪从参数读取到写回的映射。只有读完再写且完整使用所有定义才形成站点。"""
+    fn = flow.function
+    if (len(flow.blocks) != 1 or not flow.order or not frame or not frame.get("complete")
+            or frame.get("results") or len(frame.get("params", [])) != 2
+            or not plain_entry(fn) or fn.get("caller_live_out") or frame_bytes(fn) != 0
+            or not matches_arg_size(fn, max(s["offset"] + s["size"] for s in frame["params"]))):
+        return []
+    tail = flow.code[flow.order[-1]]
+    if (_operation(tail) != "return" or tail.get("operands") or tail.get("gaps")
+            or flow.successors(fn["entry"]) != [("", "return")]):
+        return []
+    pointers, words, output = {}, {}, {}
+    consumed, inputs = set(), set()
+    source = target = None
+    for ident in flow.order[:-1]:
+        op = flow.code[ident]
+        kind, width = _operation(op), op.get("width_bits")
+        if (op.get("gaps") or kind not in ("copy", "bswap") or width not in (32, 64)
+                or op.get("write_width_bits") != width or "SP" in op["writes"]):
+            return []
+        size = width // 8
+        accesses = op["memory"]
+        if kind == "bswap":
+            reg = flow.single_register_write(ident)
+            defs = flow.defs(ident, reg) if reg in GPRS else []
+            if accesses or len(defs) != 1 or len(words.get(defs[0], ())) != size:
+                return []
+            words[ident] = words[defs[0]][::-1]
+            consumed.add(defs[0])
+            continue
+        if len(accesses) != 1 or len(op["operands"]) != 2 or accesses[0].get("width_bits") != width:
+            return []
+        access = accesses[0]
+        addr = access["address"]
+        offset = address_offset(addr)
+        if not simple_address(addr) or offset < 0:
+            return []
+        read = access["access"] == "read"
+        reg = flow.single_register_write(ident) if read else op["operands"][0].get("register")
+        if reg not in GPRS or reg == "SP" or access.get("operand") != (0 if read else 1):
+            return []
+        slot = _frame_slot(frame, "params", addr)
+        if slot:
+            if not read or output or width != 64 or _param_kind(slot, addr) not in _POINTER_KINDS:
+                return []
+            pointers[ident] = offset
+            continue
+        if addr.get("symbol") or addr.get("base") not in GPRS:
+            return []
+        bases = flow.defs(ident, addr["base"])
+        if len(bases) != 1 or bases[0] not in pointers:
+            return []
+        consumed.add(bases[0])
+        slot = pointers[bases[0]]
+        span = range(offset, offset + size)
+        if read:
+            if output or (source is not None and slot != source) or inputs.intersection(span):
+                return []
+            source = slot
+            words[ident] = tuple(span)
+            inputs.update(span)
+        elif access["access"] == "write":
+            defs = flow.defs(ident, reg)
+            if (len(defs) != 1 or len(words.get(defs[0], ())) != size or output.keys() & set(span)
+                    or (target is not None and target != slot)):
+                return []
+            target = slot
+            consumed.add(defs[0])
+            output.update(zip(span, words[defs[0]]))
+        else:
+            return []
+    count = len(output)
+    if (not count or source == target or consumed != pointers.keys() | words.keys()
+            or inputs != set(range(count)) or inputs != output.keys() or inputs != set(output.values())):
+        return []
+    step = output[1] - output[0]
+    if any(x != output[0] + i * step for i, x in output.items()):
+        return []
+    return [{"operation": "contiguous-byte-transfer", "anchor": flow.order[0], "certainty": "observed",
+             "source_fp": source, "destination_fp": target, "byte_count": count, "byte_step": step,
+             "reads_before_writes": True, "evidence": [flow.short(ident) for ident in flow.order]}]
+
+
 def _global_symbol(symbol):
     return symbol.get("pseudo") == "SB" and bool(symbol.get("name"))
 
@@ -1368,6 +1452,45 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls):
     return None
 
 
+def _returned_address(flow, ident):
+    """仅证明结果写点的 SB 地址来源，不由取址推断符号类型或目标 ABI。"""
+    if flow.arch != "amd64":
+        return None
+    for _ in range(_LIMITS["address_hops"]):
+        ins = flow.code[ident]
+        if ins["gaps"] or len(ins["operands"]) != 2 or ins.get("write_width_bits") != 64:
+            break
+        source = ins["operands"][0]
+        if _operation(ins) == "address":
+            symbol = source.get("symbol") or {}
+            if (simple_address(source, allow_immediate=True) and not source.get("base")
+                    and _global_symbol(symbol)):
+                return {"instruction": flow.short(ident), "symbol": dict(symbol), "offset": address_offset(source)}
+            break
+        if (_operation(ins) != "copy" or ins["width_bits"] != 64 or ins.get("extension")
+                or source.get("kind") != "register" or _reads_destination(ins)):
+            break
+        value = flow.unit(source["register"])
+        definitions = flow.flow.defs(ident, value)
+        if len(definitions) != 1:
+            break
+        ident = next(iter(definitions))
+        if ident not in flow.code or flow.single_register_write(ident) != value:
+            break
+    return None
+
+
+def symbol_returns(fn, flow, frame):
+    """计划复算仅在有取址证据时重查写点，复用当前图的值流与槽位识别。"""
+    frame = applicable_frame(fn, frame)
+    if not frame or not frame.get("results") or not any(
+        _operation(ins) == "address" and ins["operands"] and _global_symbol(ins["operands"][0].get("symbol") or {})
+        for block in fn["blocks"] for ins in block["instructions"]
+    ):
+        return []
+    return [s for s in _sinks(FunctionFlow(fn, flow), frame)["abi_returns"] if s.get("symbol_address")]
+
+
 def _sinks(flow, frame):
     """分类全部可观察写入：ABI 返回槽写入、经指针参数的业务状态写入，以及带变址的表访问。"""
     result = {"abi_returns": [], "state_writes": [], "indexed_accesses": []}
@@ -1384,9 +1507,12 @@ def _sinks(flow, frame):
             if slot:
                 if "write" in access["access"]:
                     start, inside, beyond = _slot_range(slot, address, access["width_bits"])
-                    result["abi_returns"].append({"instruction": flow.short(ident), "result": slot["name"],
-                                                  "offset": start, "width_bits": access["width_bits"],
-                                                  "slot_bits": slot["size"] * 8})
+                    store = {"instruction": flow.short(ident), "result": slot["name"],
+                             "offset": start, "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8}
+                    if start == 0 and store["slot_bits"] == store["width_bits"] == 64:
+                        if origin := _returned_address(flow, ident):
+                            store["symbol_address"] = origin
+                    result["abi_returns"].append(store)
                     if beyond:
                         result.setdefault("slot_overflows", []).append(
                             {"instruction": flow.short(ident), "slot": slot["name"], "group": "results",
@@ -1676,6 +1802,7 @@ def analyze(function, flow, frame=None):
         return {"facts": [], "regions": [], "sinks": _empty_sinks(), "exits": empty}
     ff = FunctionFlow(function, flow)
     facts = _hash_facts(ff, frame) + _first_difference_facts(ff) + _code_pack_facts(ff) + _compare_equal_facts(ff)
+    facts += _byte_transfer_facts(ff, frame)
     regions, sinks, loops = build_regions(function, ff, facts, frame)
     facts += _search_facts(ff, frame, loops) + _accumulate_facts(ff, frame, loops) + _lookup_facts(ff)
     seen = defaultdict(int)

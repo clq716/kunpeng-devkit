@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "structure-entry-address",
+  "pattern_kind": "abi-structure",
+  "when_to_use": "A zero-frame ABI0 leaf returns the unmodified address of a unique same-package assembly body in this batch. Verify the linked address and its consumers.",
+  "files": ["kernel.s.tmpl"]
+}

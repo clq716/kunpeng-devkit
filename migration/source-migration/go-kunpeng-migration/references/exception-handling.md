@@ -22,7 +22,7 @@
 | `plan9-cfg/prepare.py` 在弱网/离线环境失败 | 禁止静默降级；转读 [offline-dependencies.md](../environment-prepare/references/offline-dependencies.md)。 | 指向主机已有 `Go >= 1.23` 或 tarball 并传 `--build-go` |
 | `c2plan9.py` 缺标准 `clang` 或 `objdump` | 使用系统标准 Clang 与 `objdump` 即可；阶段 1 的 `tool_installer.py` 已尝试自动安装，缺失时先看 `reports/tool_install_report.json` 的失败原因与登记表（[tool-registry.md](../environment-prepare/references/tool-registry.md)），仍缺则在阶段 3 确认后手动安装（如 `apt install clang`）。 | 登记或安装 Clang 后重跑预检与 `c2plan9.py` |
 | `c2plan9.py` 编译 C 报未定义外调（`memcpy`/`memset` 等）或汇编校验失败 | 检查头文件是否包含 `atoms/primitives/mem_ops.h`、`go_layout_probe.py` 结构体偏移、以及 `--go-sig` 是否精确匹配 Go 声明，禁止手改输出 `WORD` 掩盖问题。 | 修正 C 代码用 `kp_memcpy_inline` 等内联原语与签名后重编 |
-| 无现成算子匹配或 `briefs` 无上游 C / 纯 Go 回退 | 不阻塞，严禁编造逻辑；结合 `*_briefs.md`、`atoms/isa-mapping.csv` 与 `atoms/primitives/*.h` 编写 freestanding C 再送 `c2plan9.py`。 | 验证通过后可把新算子模式补录到 `operators/` 供后续复用 |
+| 无现成算子匹配或 `briefs` 无上游 C / 纯 Go 回退 | 不阻塞，严禁编造逻辑；结合 `briefs.md`、`atoms/isa-mapping.csv` 与 `atoms/primitives/*.h` 编写 freestanding C 再送 `c2plan9.py`。 | 验证通过后可把新算子模式补录到 `operators/` 供后续复用 |
 | 阶段 4 的计划校验、受控生成、按源符号登记或差分清单报错 | 按 [plan9-failure-handling.md](../source-migration-scan/references/plan9/plan9-failure-handling.md) 逐项处理；不得跳过计划校验另写整核，不得手改生成记录。 | 修正后重跑对应命令 |
 | Sonic Native `asm2arm_build.py` 缺 clang（`--go-frame`）或 SVE `--vl` | 仅 Sonic Native 专有链依赖该工具链；阶段 1 不自动安装它。阶段 3 确认后执行 `asm2arm_build.py setup`，由 asm2arm_tool 仓库里的 `build_tool.sh`（`scripts/` 子目录）安装依赖与 LLVM，不得自行构建 LLVM；仍缺则查登记表或改选 `skill-builtin` 路线。 | 补齐工具链或切换 `skill-builtin` 后重跑预检 |
 | `plan9_verify_entries.py` 噪声大 | 用 `run` 加 `--rounds-adaptive` 重测 1 次；`quick-verify` 内部固定自适应，不需要该开关。 | 不得退回纯 Go |

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "reverse-bytes-32",
+  "aliases": [],
+  "title": "Reverse exactly 32 bytes after reading the complete source",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/reverse-bytes-32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "contiguous-byte-transfer",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "fixed-32-bytes",
+    "alias": "arbitrary-overlap",
+    "effects": "read-write",
+    "result": "reverse-entire-span",
+    "dependency": "read-all-before-write"
+  },
+  "go_sig": "func ReverseBytes32(dst []uint64, src []byte)",
+  "applicability": {
+    "requires_operations": ["contiguous-byte-transfer"],
+    "requires_facts": {
+      "source_fp": 24,
+      "destination_fp": 0,
+      "byte_count": 32,
+      "byte_step": -1,
+      "reads_before_writes": true
+    },
+    "requires_observable": ["all-exits-return"],
+    "forbids": ["calls", "indirect-jump", "gc-pointer-writes"],
+    "coverage": "full"
+  },
+  "match_rules": {"priority": 100},
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": ["byte-ramp", "unaligned-source", "same-base", "partial-overlap-both-ways", "guard-page-4KB"],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": ["atoms/primitives/codec_ops.h"]
+}

@@ -3162,7 +3162,7 @@ def _publish_build_record(
         target[key] = next(iter(values)) if len(values) == 1 else "mixed"
     if mode == "batch":
         go_decl = result["output_go"]
-        inputs["batch_manifest"] = {"path": str(args.batch), "sha256": _sha256_file(Path(args.batch))}
+        inputs["batch_manifest"] = {"path": str(Path(args.batch).resolve()), "sha256": _sha256_file(Path(args.batch))}
         # 计划摘要只从核对过的物化记录取得；清单里手写的计划摘要不能进入构建记录。
         linkage = result.get("linkage") or {}
         for key in ("plan_digest", "briefs_digest", "registry_digest", "forward_template_sha256"):
@@ -3959,7 +3959,8 @@ def verify_direct_inputs(spec, source_digest, dependencies):
     expected = spec.get("headers")
     headers = [(Path(d["path"]).name, d.get("sha256")) for d in dependencies
                if d.get("kind") not in ("source", "system-header")]
-    if (not expected or not source_digest or source_digest != spec.get("c_sha256")
+    if (not isinstance(expected, dict) or (not expected and not spec.get("kernel"))
+            or not source_digest or source_digest != spec.get("c_sha256")
             or len(headers) != len(expected) or dict(headers) != expected):
         raise ValueError(f"direct entry {spec.get('go_name')}: C source or registered header dependencies changed")
 
@@ -4187,7 +4188,7 @@ def _emit_batch_output(
 
 
 def _emit_batch_forwarders(manifest, linkage, summaries, text_all, go_decls):
-    """一个编译主体可有独立的 ABI0 转发入口，不重复编译或重复计入 C 性能指标。"""
+    """一个编译主体可有独立的 ABI0 跳转和取址入口，不重复编译或重复计入 C 性能指标。"""
     if not any("forwarders" in v for v in manifest["variants"]):
         return []
     import plan9_plan
@@ -4195,7 +4196,7 @@ def _emit_batch_forwarders(manifest, linkage, summaries, text_all, go_decls):
     template = manifest.get("forward_template")
     try:
         if linkage and linkage.get("plan_digest"):
-            if "forward_replay" in manifest or template != plan9_plan.forward_template().read_text(encoding="utf-8"):
+            if "forward_replay" in manifest or template != plan9_plan.forward_templates(manifest["variants"]):
                 raise TranspileError("forwarder template changed after materialize")
             sources = linkage["entry_sources"]
             linkage["forward_template_sha256"] = plan9_plan.forward_template_sha256(template)
@@ -4212,11 +4213,14 @@ def _emit_batch_forwarders(manifest, linkage, summaries, text_all, go_decls):
 
     compiled = {s["go_name"]: s for s in summaries}
     for row in rows:
-        body = compiled[row["forward_to"]]
-        text = template.replace("{{FUNCTION}}", row["go_name"]).replace("{{TARGET}}", body["go_name"])
+        kind = "address" if "address_of" in row else "jump"
+        body = compiled[row.get("address_of") or row["forward_to"]]
+        source = template[kind] if isinstance(template, dict) else template
+        text = source.replace("{{FUNCTION}}", row["go_name"]).replace("{{TARGET}}", body["go_name"])
         text_all.extend(text.replace("{{ARGSIZE}}", str(body["argsize"])).split("\n"))
         go_decls.append(row["go_sig"])
-        row.update(word_count=1, march=body["march"], opt_level=body["opt_level"], target_triple=body["target_triple"])
+        # 取同包符号地址的 MOVD 展开为 ADRP、ADD，另有返回槽写与 RET。
+        row.update(word_count=4 if kind == "address" else 1, march=body["march"], opt_level=body["opt_level"], target_triple=body["target_triple"])
     return rows
 
 
@@ -4277,6 +4281,7 @@ def transpile_batch(
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
         v_target = v.get("target", default_target)
+        trace_start = len(_BUILD_TRACE) if _BUILD_TRACE is not None else 0
         unit, health, chosen_opt, opt_cmp, march = _lower_batch_variant(
             idx, v, c_path, manifest, cli_opt_level, shared_cflags,
             default_local_calls, default_jump_tables, default_check_proto, v_target,
@@ -4290,6 +4295,10 @@ def transpile_batch(
                 "give each variant a distinct go_sig so the combined .s does not redeclare TEXT/GLOBL"
             )
         seen_go_names[go_name] = idx
+        if _BUILD_TRACE is not None:
+            # 同一个 C 源可生成多个入口。auto 的各档尝试和回退重试都归到已核对的唯一 Go 符号。
+            for item in _BUILD_TRACE[trace_start:]:
+                item["go_name"] = go_name
         rodata_all.extend(unit["rodata_lines"])
         text_lines, deduped = _dedupe_batch_helpers(unit, emitted_helpers_by_fp)
         text_all.extend(text_lines)
@@ -4323,7 +4332,7 @@ def transpile_batch(
         "linkage": linkage,
         "variant_count": len(variants),
         "deduped_helpers": deduped_helpers,
-        "total_words": sum(s["word_count"] for s in summaries) + len(forwarders),
+        "total_words": sum(s["word_count"] for s in summaries) + sum(r["word_count"] for r in forwarders),
         "go_asm_verified": go_asm_verified,
         "variants": summaries,
     }

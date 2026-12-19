@@ -109,6 +109,36 @@
       }
     },
     {
+      "name": "kp_xor3_u8x16_neon",
+      "signature": "uint8x16_t kp_xor3_u8x16_neon(uint8x16_t a, uint8x16_t b, uint8x16_t c)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-xor-three"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 128},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "vector-xor-three",
+        "parameters": ["a", "b", "c"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_xor3_u8x32_neon",
+      "signature": "uint8x16x2_t kp_xor3_u8x32_neon(uint8x16x2_t a, uint8x16x2_t b, uint8x16x2_t c)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-xor-three"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 256},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "vector-xor-three",
+        "parameters": ["a", "b", "c"],
+        "result": "result"
+      }
+    },
+    {
       "name": "kp_xor_shuffle_bytes_neon",
       "signature": "uint8x16_t kp_xor_shuffle_bytes_neon(uint8x16_t a, uint8x16_t b, uint8x16_t index)",
       "tier": "neon",

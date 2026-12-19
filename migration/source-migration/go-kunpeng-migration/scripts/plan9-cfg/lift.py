@@ -19,8 +19,7 @@ _ROLE_POSITION = {"src": 0, "src2": 1, "src3": 2}
 _INFIX = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "mul": "*"}
 _CARRY = {"adc": ("+", "CF"), "sbb": ("-", "CF"), "adcx": ("+", "CF"), "adox": ("+", "OF")}
 _SHIFT = {"shl": "<<", "shr": ">>u", "sar": ">>s"}
-_FUNCTION = {"bswap": "bswap", "popcnt": "popcnt", "tzcnt": "tzcnt", "lzcnt": "lzcnt",
-             "bsf": "bsf", "bsr": "bsr", "bextr": "bextr", "bzhi": "bzhi"}
+_FUNCTION = {"bswap", "popcnt", "tzcnt", "lzcnt", "bsf", "bsr", "bextr", "bzhi"}
 # 向量类别的中缀形式，键去掉 `packed-` 前缀。
 _PACKED = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "and-not": "&~", "not": "~", "abs": "abs",
            "min-unsigned": "min.u", "min-signed": "min.s", "max-unsigned": "max.u", "max-signed": "max.s",
@@ -97,8 +96,14 @@ def _list(items, limit=LIST_LIMIT):
 
 def _symbol(symbol):
     name = symbol.get("name", "")
+    if symbol.get("linkage") == "package":
+        name = symbol.get("package", "") + "·" + name
+    if symbol.get("static"):
+        name += "<>"
+    if symbol.get("abi"):
+        name += f"<{symbol['abi']}>"
     if symbol.get("offset"):
-        name += f"+{symbol['offset']}"
+        name += f"{symbol['offset']:+d}"
     return name + f"({symbol['pseudo']})" if symbol.get("pseudo") else name
 
 
@@ -351,7 +356,10 @@ class _Projector:
             rhs = (f"{'zext' if extension == 'zero' else 'sext'}.{width}->{op['write_width']}({src})"
                    if extension else src)
         elif kind == "address":
-            rhs = f"&mem[{self._address(op)}]"
+            # 符号立即数不访问内存。普通 LEA 仍需显示寄存器值与变址。
+            symbol = next((a["symbol"] for a in op["operands"]
+                           if a.get("kind") == "immediate" and a.get("symbol")), None)
+            rhs = f"&{_symbol(symbol)}" if symbol else f"&mem[{self._address(op)}]"
         elif kind in _INFIX:
             rhs = "#0" if kind == "xor" and old == src else f"{old} {_INFIX[kind]} {src}"
         elif kind in _CARRY:
@@ -369,7 +377,9 @@ class _Projector:
         elif kind in ("not", "neg"):
             rhs = f"{'~' if kind == 'not' else '-'}{old}"
         elif kind in _FUNCTION:
-            rhs = f"{_FUNCTION[kind]}.{width}({old or src})"
+            # BSF/BSR 的零源路径可能保留旧目标，但实际扫描的始终是显式源。
+            args = [self._qualified(op, role) for role in ("src", "src2") if role in op]
+            rhs = f"{kind}.{width}({', '.join(args) if args else old or '?'})"
         elif kind == "andn":
             rhs = f"~{src} & {self._qualified(op, 'src2')}"
         elif kind in ("inc", "dec"):
@@ -622,6 +632,8 @@ class _Projector:
             notes.append("may trap " + ", ".join(op["traps"]))
         if op.get("result_requires_nonzero"):
             notes.append("result valid only if source != 0")
+        if op.get("zero_write"):
+            notes.append(f"source == 0 replaced by #{op['zero_value']} at {op['zero_write']}")
         if op.get("nonzero_guards"):
             notes.append("source != 0 on incoming edges from " + ", ".join(op["nonzero_guards"]))
         notes += self._flags(op, shown, set(op.get("undefined_flags", ())))

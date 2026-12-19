@@ -10,7 +10,7 @@
 | 原子库 `atoms` | `atoms/primitives/` | 9 组 freestanding C99/ACLE 原语头 + `.json` 清单 | `c2plan9.py` 自动 `-I` 挂载，供内核/骨架 `#include` |
 | 原子库 `atoms` | `atoms/abi-patterns/` | 7 套 `structure-*` ABI0 模板与 `flush-icache/` | 核对转发、短叶及缓存同步 |
 | 算子库 `operators` | `operators/<id>.json` | 整核、参数化骨架和待实现契约 | `brief.py` 与 `asset_registry.py match` 召回并判断适用性 |
-| 优化库 `optimizations` | `optimizations/kernels/` | 101 套零宿主独立 C 内核（含标量/NEON/SVE/hw 档位） | 候选适用性为 `full` 时直接送 `c2plan9.py` |
+| 优化库 `optimizations` | `optimizations/kernels/` | 独立 C 内核（含标量/NEON/SVE/hw 档位） | 候选适用性为 `full` 时直接送 `c2plan9.py` |
 | 优化库 `optimizations` | `optimizations/skeletons/` | `meta.json` 的 `header` 指向实际头文件 | 在计划中核对站点与参数后局部复用 |
 | 优化库 `optimizations` | `optimizations/playbooks/` | 领域调优手册与 `index.json` 规则 | 需要复杂算法重构思路时选读对应 1 篇 |
 | 优化待办台账 | `optimizations/BACKLOG.md` | 缺口记录与待回填算子清单 | 沉淀新算子或补齐历史缺失实现时认领 |
@@ -40,7 +40,7 @@
 - `assets/plan9-analysis/` 的 JSON 描述架构、指令、行为和关系。算子用 `applicability.requires_patterns` 引用模式名。局部绑定仍需核对可读边界、别名和副作用。
 - 算子的 `applicability`：`requires_isa`（源函数必须出现的 ISA 标签）、`requires_operations`（必须具备的操作事实）、`conflict_operations`（出现即冲突）、`operations`（只用于召回）、`table_elem_bits`（哈希索引的表项位宽，如 `{"min": 32}`）、`requires_facts`（事实属性必须取某值，如 `{"scan": "forward"}`）、`coverage`（`full` 或 `partial`）、`forbids`（`gc-pointer-writes`、`calls`、`indirect-jump`）。
 - 原语函数的 `operations` 列出操作事实，`requires` 约束属性，`analysis_binding` 指定模式及其输入输出，其 `site_parameters` 把参数与同一站点的属性对应，如 `{"mask":"masks"}`。ARM64 的 `kp_hash4_crc32c` 需要 `crc`，`kp_crc32c_3way_hw` 同时需要 `crc` 和 `crypto`。
-- `binding_role` 与 `analysis_binding` 同级，缺省 `managed-region`。`advisory-inline` 只提示已核对的站点：证据在同候选的 `advisory_sites`，不进 `bindable`、`manual_candidates` 和 `primitive:` 路线，不占用操作。
+- `binding_role` 与 `analysis_binding` 同级，缺省 `managed-region`。`advisory-inline` 只提示已核对的站点：证据在同候选的 `advisory_sites`，不进 `bindable`、`manual_candidates` 和 `primitive:` 路线，不占用操作。多个提示共享操作时按候选和站点顺序保留不重叠的完整窗口，其余列入 `pending_bindings`（`overlap`），不影响受管绑定。
 
 - 正例（Good）：LZ 骨架声明 `"table_elem_bits": {"min": 32}`，源函数的哈希表是 16 位时判为 `incompatible`，摘要给出表宽冲突。
 - 反例（Bad）：只凭函数名里有 `lz77` 就把骨架当作可以整体实例化；在 `applicability` 里使用上面没有列出的键；按助记符或指令条数推断角色。

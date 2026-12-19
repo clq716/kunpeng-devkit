@@ -2,7 +2,7 @@
 """驱动 `plan9-cfg` 提取器从选定 Plan 9 汇编生成控制流图（CFG）与代码属性图（CPG）。
 
 对输入文件做防软链与前后 SHA-256 一致性校验，并使用目录文件描述符与 `flock`
-原子发布 `cfg.json`、`cfg.md` 与 `cpg.json`。
+发布 `cfg.json`、`cfg.md` 与 `cpg.json`。--for-plan 在 analysis/<tag> 暂存并发布计划所需的图和摘要。
 """
 
 import argparse
@@ -196,6 +196,32 @@ def verify_replay_build(cpg, requested):
                          + "; ".join(differences) + "); extract the CPG again")
 
 
+def verify_asm_peers(project, work_dir, cpg, directories):
+    """依赖同包目标唯一性时，按提取上下文复核图外 .s。无遗漏时不启动额外进程。"""
+    from prepare import classify_constraints
+
+    missing = []
+    for parent in sorted(directories):
+        reject_symlinks(project / parent)
+        for path in sorted((project / parent).glob("*.s")):
+            rel = path.relative_to(project).as_posix()
+            if rel not in cpg["source_sha256"]:
+                reject_symlinks(path)
+                if path.is_file():
+                    missing.append(rel)
+    if not missing:
+        return
+    context = build_context(cpg)
+    selected = classify_constraints(
+        project, work_dir, "go", missing, tags=",".join(context["tags"]), go_version=context["go_version"],
+        amd64_level=context["amd64_level"], cgo=context["cgo"],
+    )
+    for rel in missing:
+        if (selected["verdicts"].get(rel) in (None, "unknown")
+                or (selected["active"].get(rel) or {}).get("amd64") is not False):
+            raise ValueError(f"missing or unverified assembly {rel}; extract all active AMD64 files in the package")
+
+
 def verify_replay_sources(project, cpg):
     """带源码重放前核对源码输入，全部通过才允许读取源码片段；返回是否核对了全部包文件与摘要。
 
@@ -366,6 +392,9 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     for path in destinations.values():
         reject_symlinks(path)
 
+    for_plan = getattr(args, "for_plan", False)
+    if for_plan and (graph_only or not tag or not args.amd64):
+        raise ValueError("--for-plan requires --tag and at least one --amd64 input")
     selected = selected_files(project, args)
     if not selected:
         return {"status": "not_applicable", "reason": "no_files_selected", "selected_files": 0}
@@ -411,13 +440,13 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     expected = requested_build(args)
     expected["go_version"] = _go_version(goversion)
     unresolved_count = validate_result(graph, selected, checksums, expected)
-    if not graph_only:
+    if not graph_only and not for_plan:
         markdown = render(graph)
         cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
         cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     # cpg.py 只转发生效汇编的宿主记录并在建图时取走 go_host_facts；包内 Go 文件集另行带出，供带源码重放核对。
     packages = (graph.get("go_host_facts") or {}).get("packages") or []
-    cpg = build_cpg(graph, syntax_nodes=not graph_only or syntax_nodes)
+    cpg = build_cpg(graph, syntax_nodes=not for_plan and (not graph_only or syntax_nodes))
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
     verify_headers(project, cpg)
@@ -434,12 +463,7 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         raise ValueError("a selected source changed during extraction; graph artifacts were not published")
     if graph_only:
         return cpg
-    publish(work, {
-        "cfg.json": cfg_bytes,
-        "cfg.md": markdown.encode("utf-8"),
-        "cpg.json": json.dumps(cpg, ensure_ascii=False).encode("utf-8"),
-    }, tag=tag)
-    return {
+    summary = {
         "status": graph["status"],
         "goarch": graph["goarch"],
         "selected_files": len(checksums),
@@ -447,11 +471,24 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         "functions": len(items(graph, "functions")),
         "diagnostics": len(items(graph, "diagnostics")),
         "unresolved_transfers": unresolved_count,
-        "json": str(destinations["cfg.json"]),
-        "markdown": str(destinations["cfg.md"]),
-        "cpg": str(destinations["cpg.json"]),
         "cpg_status": cpg["cpg_status"],
     }
+    if for_plan:
+        import brief
+        from analysis_report import export
+
+        dest = work / "analysis" / tag
+        export(cpg, project, dest, brief.build_briefs, brief.render_markdown, consume=True, save_cpg=True)
+        return dict(summary, cpg=str(dest / "cpg.json"), briefs=str(dest / "briefs.json"),
+                    markdown=str(dest / "briefs.md"), index=str(dest / "index.json"))
+
+    publish(work, {
+        "cfg.json": cfg_bytes,
+        "cfg.md": markdown.encode("utf-8"),
+        "cpg.json": json.dumps(cpg, ensure_ascii=False).encode("utf-8"),
+    }, tag=tag)
+    return dict(summary, json=str(destinations["cfg.json"]), markdown=str(destinations["cfg.md"]),
+                cpg=str(destinations["cpg.json"]))
 
 
 def main():
@@ -472,6 +509,9 @@ def main():
     parser.add_argument("--baseline-tag", default=DEFAULT_BASELINE_TAG,
                         help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
+    parser.add_argument("--for-plan", action="store_true",
+                        help="Build replayable CPG, briefs and evidence under analysis/<tag> without rendering CFG; "
+                             "requires --tag and at least one --amd64 file")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
     args = parser.parse_args()
     try:

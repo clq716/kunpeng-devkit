@@ -26,7 +26,7 @@ except ImportError:
     sniff_asm_upstream_c = None
 
 from asset_registry import (  # noqa: E402
-    PLATFORM_REVIEW, REVIEW_ROUTES,
+    ADDRESS_REVIEW, PLATFORM_REVIEW, REVIEW_ROUTES,
     annotate_variant_families, collect_magic_constants, compare_go_signatures, finalize_variant_routes,
     fn_info_from_brief_row, load_registry, match_function, weak_hint, weak_hint_kind,
 )
@@ -1030,6 +1030,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             purpose = "reading material and test oracle, not the deliverable"
             if b.get("migration_route") in REVIEW_ROUTES:
                 purpose = ("context only, verify platform semantics" if b["migration_route"] == PLATFORM_REVIEW
+                           else "context only, verify symbol identity" if b["migration_route"] == ADDRESS_REVIEW
                            else "context only, verify missing paths")
             lines.append(f"- **Go References** by role ({purpose}): {refs}")
         fallback = b["pure_go_fallback"]
@@ -1114,6 +1115,12 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             mc = ", ".join(f"{m['meaning']}({m['value']})" for m in fp["magic_constants"])
             lines.append(f"- **Magic Constants**: {mc}")
         sinks = b["sinks"]
+        for store in sinks.get("abi_returns", []):
+            if origin := store.get("symbol_address"):
+                symbol = origin["symbol"]
+                lines.append(f"- **Symbol address**: `{symbol['name']}` ({symbol.get('linkage', '?')}, "
+                             f"package={symbol.get('package') or '?'}, SB offset={origin['offset']}) "
+                             f"`{origin['instruction']}` to `{store['instruction']}`. Verify target and ABI.")
         observable = b["observable"]
         lines.append(
             f"- **Observable writes**: ABI returns={sinks['abi_return_count']} state writes={sinks['state_write_count']} "

@@ -6,7 +6,7 @@
 
 | 数据 | 位置 | 写入方 |
 | :--- | :--- | :--- |
-| 函数摘要 | `reports/<slug>_briefs.json`、`.md` | `plan9-cfg/brief.py` |
+| 图与摘要 | `analysis/<slug>/` | `run.py --for-plan` |
 | 实现计划 | `build/csrc/<包>/plan.json` | 模型 |
 | 批次清单 | `build/csrc/<包>/<包名>__<输出名>_batch.json`、`materialize.json` | `plan9_plan.py materialize` |
 | 生成记录 | `reports/plan9/<包>/<输出名>.build.json` | `c2plan9.py --build-record` |
@@ -19,7 +19,7 @@
 
 ```json
 {
-  "schema_version": 2, "package": "<包>", "briefs": "reports/<slug>_briefs.json", "cpg": "cpg/<slug>/cpg.json",
+  "schema_version": 2, "package": "<包>", "briefs": "analysis/<slug>/briefs.json", "cpg": "analysis/<slug>/cpg.json",
   "include_dirs": ["build/layout"],
   "entries": [{
     "target": {"symbol": "hash", "asm_file": "<包>/x_arm64.s", "go_sig": "func hash(v uint32) uint32", "march": "armv8-a+crc+simd"},
@@ -46,7 +46,7 @@
 | `target.asm_file` | 须在 `package` 本层 |
 | `regions[].source` | `kernel`、`skeleton`、`primitive`、`project-reference`、`self-written` |
 | `regions[].evidence` | 须在切片内且含站点锚点。多站点用 `site_id` 区分 |
-| `c_func`、`c_file` | [单站点直调](plan9-direct-entry.md)只填 C 入口名，其他局部复用须提供源路径 |
+| `c_func`、`c_file` | [直调短计划](plan9-direct-entry.md)自动补入口名。其他局部复用须填源路径 |
 | `result`、`consumer` | 原语和骨架必填结果去向。单站点直调省略 |
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`，有循环携带值须写 `carried` |
 | `override` | 放弃适用资产须填资产、依据和指令 |

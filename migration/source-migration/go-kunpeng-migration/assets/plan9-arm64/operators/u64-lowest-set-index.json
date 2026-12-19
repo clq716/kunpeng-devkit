@@ -17,9 +17,17 @@
     "bounds": "bounded",
     "result": "bit-index",
     "effects": "read-only",
-    "dependency": "independent-elements"
+    "dependency": "single-value"
   },
   "go_sig": "func LowestSetIndex64(value uint64) int64",
+  "applicability": {
+    "requires_operations": ["lowest-set-bit-index"],
+    "requires_patterns": ["lowest-set-bit-index"],
+    "requires_facts": {"width": 64, "zero_value": 64},
+    "requires_observable": ["all-exits-return"],
+    "forbids": ["calls", "indirect-jump", "gc-pointer-writes"],
+    "coverage": "full"
+  },
   "match_rules": {
     "name_tokens": [
       "lowestsetindex",

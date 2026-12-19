@@ -613,6 +613,10 @@ def verify_archive(reports):
             return resolved.relative_to(source_dir).as_posix()
         return archived.get(str(resolved))
 
+    def archived_input(original):
+        relative = located(original)
+        return root / relative if relative in digests else None
+
     def check(original, relative, digest, label):
         if relative is None or relative not in digests or not (root / relative).is_file():
             problems.append(f"{label}未归档：{original}")
@@ -668,7 +672,7 @@ def verify_archive(reports):
                     direct = directs[relative]
                     if not direct.get("plan_digest") or direct["plan_digest"] != data["inputs"].get("plan_digest"):
                         raise ValueError("直调批次计划摘要不一致")
-                    plan9_plan.verify_direct_entries(direct, data)
+                    plan9_plan.verify_direct_entries(direct, data, locate=archived_input)
                     verified.add(relative)
                 except (AttributeError, TypeError, KeyError, ValueError) as exc:
                     problems.append(f"{record.name}：直调记录不匹配：{exc}")

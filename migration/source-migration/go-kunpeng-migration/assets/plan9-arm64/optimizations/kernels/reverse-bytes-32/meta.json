@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "reverse-bytes-32",
+  "operator_id": "reverse-bytes-32",
+  "go_sig": "func ReverseBytes32(dst []uint64, src []byte)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "ReverseBytes32Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "c_func": "ReverseBytes32NEON",
+      "march": "armv8-a+simd",
+      "requires": ["simd"],
+      "uses_atoms": []
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

@@ -880,7 +880,7 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
 
 
 def build_cpg(cfg, *, syntax_nodes=True):
-    """由 CFG 和宿主信息组装 CPG。syntax_nodes=False 只供内部分析使用。
+    """由 CFG 和宿主信息组装 CPG。syntax_nodes=False 供内部分析与迁移计划重放使用。
 
     轻量图省略语法节点及指令后继边。导出完整图或使用 ValueFlow.successors 前必须按默认参数重建。
     """

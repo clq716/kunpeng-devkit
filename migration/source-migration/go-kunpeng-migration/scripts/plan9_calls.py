@@ -36,6 +36,13 @@ def matches_arg_size(fn, expected):
             and (not sep or literal_immediate("$" + suffix) == size))
 
 
+def plain_entry(function):
+    """不省略有特殊调用约定、附加元数据或缺失指令次序的入口信息。"""
+    return (function.get("complete_instruction_order") is True
+            and function.get("has_stack_metadata") is False and not function.get("macro_incomplete")
+            and set(function.get("text_flags") or ()) <= LEAF_ALLOWED)
+
+
 def direct_symbol(ins):
     """仅接受零偏移、无基址和变址的具名 SB 目标。"""
     if len(ins["operands"]) != 1:

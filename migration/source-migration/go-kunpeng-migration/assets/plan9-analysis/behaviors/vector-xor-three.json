@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "id": "vector-xor-three",
+  "emits": "vector-xor-three",
+  "match": {"head": "packed-xor", "tail": "packed-xor"},
+  "where": [
+    ["eq", "$head.result", "$tail.lhs"],
+    ["precedes", "$head.event", "$tail.event", "adjacent"],
+    ["in", "$head.width", [128, 256]],
+    ["eq", "$head.write_width", "$head.width"],
+    ["eq", "$tail.width", "$head.width"],
+    ["eq", "$tail.write_width", "$head.width"],
+    ["ne", "$head.lhs", "$head.rhs"],
+    ["ne", "$tail.lhs", "$tail.rhs"],
+    ["ne", "$tail.rhs", "$head.lhs"],
+    ["ne", "$tail.rhs", "$head.rhs"]
+  ],
+  "emit": {
+    "a": "$head.lhs",
+    "b": "$head.rhs",
+    "c": "$tail.rhs",
+    "width": "$head.width",
+    "result": "$tail.result",
+    "start": "$head.event",
+    "event": "$tail.event"
+  }
+}

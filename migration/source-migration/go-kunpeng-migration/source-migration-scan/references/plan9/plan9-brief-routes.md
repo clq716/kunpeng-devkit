@@ -1,14 +1,15 @@
 # Plan 9 路线与候选
 
-`migration_route` 选实施路线，`c_seed_route` 选 C 参考。局部复用见第 2 节，适用性见 [算子库](operator-libraries.md) 第 2 节，命令见[操作说明](plan9-operator-workflow.md)。
+`migration_route` 选实施路线，`c_seed_route` 选 C 参考。见第 2 节、[算子库](operator-libraries.md)第 2 节及[操作说明](plan9-operator-workflow.md)。
 
 ## 1. 实施路线与参考
 
 | `migration_route` | 成立条件 | 对应的 `c_seed_route` |
 | :--- | :--- | :--- |
 | `review-control-flow` | 未还原控制转移或[直接外跳](plan9-external-jumps.md) | `review-control-flow`，保留待处理 |
-| `review-platform` | 可达指令涉及平台查询或计数器，须先[复核平台语义](plan9-source-disposition.md) | `review-platform`，保留待处理 |
-| `standard-kernel` | 内核为 `full` | `standard-kernel`：已选内核的 C 源码与档位 |
+| `review-platform` | 平台查询或计数器，先[复核](plan9-source-disposition.md) | 同左，待处理 |
+| `review-symbol-address` | 结果写入[符号地址](plan9-symbol-address.md) | 同左，待处理 |
+| `standard-kernel` | 内核 `full`，见[整核入口](plan9-direct-entry.md#整核入口) | `standard-kernel`：已选内核的 C 源码与档位 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium` | `upstream-c`：同一份上游 C |
 | `c2plan9-skeleton` | 有 `entry_point`，先核对[直调前提](plan9-direct-entry.md) | 见下表 |
 | `short-scalar-plan9` | 不超过 45 条指令且无循环的标量叶函数，按 C 批次生成 | 见下表 |
@@ -57,7 +58,7 @@
 
 ## 3. 默认列表与隐藏的候选
 
-Markdown 默认最多各显示 10 行冲突和 10 行候选，完整候选与反证在 `briefs.json` 的 `candidates` 和分析目录的 `matches.json`。
+Markdown 各列前 10 行冲突与候选，详见 `briefs.json` 的 `candidates` 和分析目录的 `matches.json`。
 
 - `Key conflicts`：语义召回且判为 `incompatible` 的候选，不得使用。
 - `Candidates`：先列可执行绑定，再列可用站点与可补证的候选，同级按适用性、分数、ID 排序，与输入顺序无关。
@@ -69,6 +70,6 @@ Markdown 默认最多各显示 10 行冲突和 10 行候选，完整候选与反
 
 ## 4. 同族变体
 
-`brief.py` 与 `asset_registry.py match --brief-json` 逐一保留 `review-platform` 和 `review-control-flow`。其他入口在同文件内去掉 x86 档位后缀分族，语义不同的 `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
+`brief.py` 与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
 
 `redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组。单行或缺成员时不增加跳过结论，也不沿用旧角色。

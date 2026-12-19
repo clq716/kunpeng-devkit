@@ -17,7 +17,7 @@ from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_asse
 from cpg import live_sets
 from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
-from plan9_regions import applicable_frame, has_write_origin
+from plan9_regions import applicable_frame, has_write_origin, symbol_returns
 
 
 ROOT = default_assets_dir().parent / "plan9-analysis"
@@ -25,16 +25,21 @@ ROOT = default_assets_dir().parent / "plan9-analysis"
 WHOLE_REGISTER = len(SEGMENT_BITS)
 
 
-def write_json(path, data):
+def write_json(path, data, *, stream=True):
+    # 单函数明细逐份编码。全项目索引和摘要仍流式写出，避免整包字符串驻留。
     with path.open("w", encoding="utf-8") as out:
-        json.dump(data, out, ensure_ascii=False, indent=2, sort_keys=True)
+        if stream:
+            json.dump(data, out, ensure_ascii=False, indent=2, sort_keys=True)
+        else:
+            out.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
         out.write("\n")
 
 
 def _lines(path, records):
     with path.open("w", encoding="utf-8") as out:
+        encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode
         for item in records:
-            out.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n")
+            out.write(encode(item) + "\n")
 
 
 def assets_digest():
@@ -362,7 +367,7 @@ def _gaps(fn, host, row, ops):
     gaps.extend({"operation": op["id"], "reason": "possible-arithmetic-trap", "traps": op["traps"]}
                 for op in ops if op.get("traps"))
     gaps.extend({"operation": op["id"], "reason": "result-requires-nonzero-source"}
-                for op in ops if op.get("result_requires_nonzero"))
+                for op in ops if op.get("result_requires_nonzero") and not op.get("zero_write"))
     gaps.extend({"operation": op["id"], "reason": "dynamic-string-access-range"} for op in ops if op.get("repeat"))
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
     if not (applicable_frame(fn, host.get("frame")) or {}).get("complete"):
@@ -385,9 +390,11 @@ def _gaps(fn, host, row, ops):
     return gaps
 
 
-def binding_mismatches(current, rows, registry):
+def binding_mismatches(current, rows, registry, hosts=None, kernels=None):
     """从按当前指令语义重建的图核对绑定输入。"""
-    pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")}
+    pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")
+               or any(s.get("symbol_address") for s in (row.get("sinks") or {}).get("abi_returns", []))}
+    pending.update(kernels or {})
     if current is not None:
         report = Report(None, current, per_function=True)
         for fn in current["functions"]:
@@ -399,7 +406,21 @@ def binding_mismatches(current, rows, registry):
                 continue
             pending.discard(fid)
             fresh = {}
-            report.match_sites(fn, fresh, report.take_flow(fn), registry)
+            flow = report.take_flow(fn)
+            if kernels and fid in kernels:
+                # 整核替换还需从当前图复核出口和全部效果，不能只信摘要列出的站点。
+                from brief import _build_single_brief
+                fresh = _build_single_brief(fn, (hosts or {}).get(fid) or {}, {}, registry, None, {},
+                                            flow, [], {}, [], report)
+                if (fresh["matched_standard_kernel"] != kernels[fid] or fresh["migration_route"] != "standard-kernel"
+                        or fresh["operations"] != rows[fid].get("operations")):
+                    yield fid, "whole kernel"
+            else:
+                report.match_sites(fn, fresh, flow, registry)
+            if hosts is not None:
+                recorded = [s for s in (rows[fid].get("sinks") or {}).get("abi_returns", []) if s.get("symbol_address")]
+                if recorded != symbol_returns(fn, flow, (hosts.get(fid) or {}).get("frame")):
+                    yield fid, "symbol_address"
             for key, empty in (("pattern_sites", []), ("binding_facts", {})):
                 if rows[fid].get(key, empty) != fresh[key]:
                     yield fid, key
@@ -565,7 +586,7 @@ class Report:
             ("relations", trace),
             ("residuals", remaining), ("coverage", coverage), ("gaps", gaps), ("summary", summary),
         ):
-            write_json(output / (name + ".json"), value)
+            write_json(output / (name + ".json"), value, stream=False)
         with (output / "lifted.txt").open("w", encoding="utf-8", newline="\n") as out:
             out.write(view.text)
         self.entries.append(summary)
@@ -620,24 +641,31 @@ class Report:
         }
 
 
+def _publish_item(source, target):
+    run.reject_symlinks(target)
+    if source.is_dir() and target.exists():
+        if not target.is_dir():
+            raise NotADirectoryError(str(target))
+        for child in source.iterdir():
+            _publish_item(child, target / child.name)
+    else:
+        # 暂存目录由本次导出独占。首次发布整个函数目录，重跑按文件更新并保留其他内容。
+        os.replace(source, target)
+
+
 def _publish(staged, dest):
-    """逐文件原子替换，索引最后发布。重跑只更新本工具生成的文件。"""
+    """持有目标目录锁，明细发布成功后才更新索引。"""
     dest.mkdir(parents=True, exist_ok=True)
     lock = os.open(dest, run.OPEN_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for source in sorted(staged.rglob("*"), key=lambda item: item.name == "index.json"):
-            target = dest / source.relative_to(staged)
-            run.reject_symlinks(target)
-            if source.is_dir():
-                target.mkdir(exist_ok=True)
-            else:
-                os.replace(source, target)
+        for source in sorted(staged.iterdir(), key=lambda item: item.name == "index.json"):
+            _publish_item(source, dest / source.name)
     finally:
         os.close(lock)
 
 
-def export(graph, project, dest, builder, renderer=None, *, consume=False):
+def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False):
     """阶段 4 与独立入口共用一次摘要分析，并在全部明细生成后发布索引。"""
     dest = run.absolute_directory(dest.absolute(), "--analysis-dir", False)
     if project and (dest.is_relative_to(project) or project.is_relative_to(dest)):
@@ -648,6 +676,12 @@ def export(graph, project, dest, builder, renderer=None, *, consume=False):
     work.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=work, prefix=".analysis-") as temp:
         stage = Path(temp)
+        if save_cpg:
+            # 只保存已核验的提取结果。摘要分析按函数释放原图，须在消费第一条记录前暂存。
+            if not graph.get("edges"):
+                raise ValueError("no graph edges for plan replay")
+            with (stage / "cpg.json").open("w", encoding="utf-8") as out:
+                json.dump(graph, out, ensure_ascii=False, separators=(",", ":"))
         report = Report(stage, graph, per_function=consume)
         doc = builder(graph, project, report=report, consume=consume)
         index = report.index(doc)

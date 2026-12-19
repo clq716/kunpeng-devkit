@@ -2,7 +2,7 @@
 
 from collections import defaultdict, deque
 
-from plan9_calls import unknown_memory
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
@@ -518,6 +518,47 @@ def _nonzero_edge(ops, edge, reg, width):
     return outcome is not None and outcome != (edge["kind"] == "taken")
 
 
+def _zero_replacement(function, operations):
+    """验证零输入时的确定覆盖。非零走直达边，零走常量复制边，两路仅在返回槽写回时合流。"""
+    if len(operations) != 5 or not operations[0].get("result_requires_nonzero"):
+        return
+    scan, branch, fill, store, ret = operations
+    width = scan["width"]
+    if (not width or any(op["gaps"] or op.get("used_by_caller") or op.get("traps") for op in operations)
+            or [op["kind"] for op in operations[1:]] != ["branch", "copy", "copy", "return"]
+            or any(len(op["operands"]) != 2 or op["width"] != width or op["write_width"] != width
+                   for op in (scan, fill, store))
+            or ret["operands"] or frame_bytes(function) != 0 or not matches_arg_size(function, 2 * (width // 8))
+            or not plain_entry(function)):
+        return
+    start, zero, join = scan["block"], fill["block"], store["block"]
+    edges = function["edges"]
+    if (start != function["entry"] or branch["block"] != start or ret["block"] != join
+            or len({start, zero, join}) != 3 or len(edges) != 4 or any(e.get("unresolved_reason") for e in edges)
+            or {(e["from"], e["kind"], e.get("to", "")) for e in edges} != {
+                (start, "taken", join), (start, "fallthrough", zero), (zero, "next", join), (join, "return", "")}):
+        return
+    code = branch["opcode"][1:]
+    if (condition_holds(code, {"ZF": 1}) is not False or condition_holds(code, {"ZF": 0}) is not True
+            or branch.get("undefined_flag_inputs") or "ZF" not in scan["writes"]
+            or branch["reads"] != {"ZF": [scan["writes"]["ZF"]]}):
+        return
+    source, dest = scan["operands"]
+    reg = dest.get("register")
+    output = store["operands"][1]
+    if (reg not in GPRS or reg == "SP" or not _fp_address(source) or offset(source) != 0
+            or scan.get("memory") != "read" or access_width(scan, explicit=True) != width
+            or store.get("memory") != "write" or access_width(store, explicit=True) != width
+            or not _fp_address(output) or offset(output) != width // 8
+            or "memory" in fill or "constant" not in fill or fill["operands"][1].get("register") != reg
+            or store["operands"][0].get("register") != reg
+            or not scan.get("result") or not fill.get("result")
+            or store["reads"].get(reg) != sorted([scan["result"], fill["result"]])):
+        return
+    scan.update(zero_branch=branch["id"], zero_write=fill["id"], merged_store=store["id"],
+                merged_return=ret["id"], zero_value=fill["constant"])
+
+
 def _scan_guards(function, operations):
     """只认所有可达前驱分别证明的同一寄存器。入口、块内改写和未解析路径均不假设。"""
     scans = []
@@ -568,6 +609,7 @@ def lower(function, flow, edges):
     if any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations):
         _scalar_addresses(function, operations)
     _constants(operations)
+    _zero_replacement(function, operations)
     _scan_guards(function, operations)
     return operations, edges
 

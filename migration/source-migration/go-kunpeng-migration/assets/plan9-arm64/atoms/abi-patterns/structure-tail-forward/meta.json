@@ -3,5 +3,13 @@
   "id": "structure-tail-forward",
   "pattern_kind": "abi-structure",
   "when_to_use": "An ABI0 symbol transfers directly to one same-package implementation with an identical Go frame. Preserve both entry names.",
+  "signed_integer_view": {
+    "widths": [32, 64],
+    "skeletons": [
+      "atomic-add-signed", "atomic-add-unsigned",
+      "atomic-cas-bool", "atomic-cas-old",
+      "atomic-exchange-old", "atomic-exchange-store"
+    ]
+  },
   "files": ["kernel.s.tmpl"]
 }

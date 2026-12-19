@@ -14,7 +14,8 @@ from plan9_isa import COUNTER_READS, CPU_QUERIES
 
 PLATFORM_REVIEW = "review-platform"
 CONTROL_FLOW_REVIEW = "review-control-flow"
-REVIEW_ROUTES = frozenset((PLATFORM_REVIEW, CONTROL_FLOW_REVIEW))
+ADDRESS_REVIEW = "review-symbol-address"
+REVIEW_ROUTES = frozenset((PLATFORM_REVIEW, CONTROL_FLOW_REVIEW, ADDRESS_REVIEW))
 BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
@@ -1063,7 +1064,18 @@ def _kernel_applicability(
     conflicts: List[str] = []
     contract = op.get("semantic_contract") or {}
     declared = (meta or {}).get("go_sig") or op.get("go_sig")
-    signature = compare_go_signatures(fn_info.get("go_sig"), declared)
+    actual = fn_info.get("go_sig")
+    signature = compare_go_signatures(actual, declared)
+    # 仅实现明确允许时，接受布局已证实的有符号本机字返回值。入参及其他返回类型仍严格比较。
+    if signature["verdict"] == "incompatible" and (meta or {}).get("native_int_result") is True:
+        mine, theirs = parse_go_signature(actual), parse_go_signature(declared)
+        observed = fn_info.get("observable") or {}
+        results = observed.get("results") or []
+        if (mine["params"] == theirs["params"] and mine["results"] == ["int"] and theirs["results"] == ["int64"]
+                and observed.get("frame_complete") is True and len(results) == 1
+                and results[0].get("size") == 8 and results[0].get("type") == "int"):
+            signature = {"verdict": "compatible", "differences": []}
+            checks.append("native_int_result:64")
     checks.append(f"signature:{signature['verdict']}")
     conflicts.extend(signature["differences"])
     checks.append("effects")
@@ -1138,6 +1150,7 @@ def _structure_applicability(
                 sig = compare_go_signatures(fn_info.get("go_sig"), contract["go_sig"])
                 if sig["verdict"] == "compatible":
                     selected["entry_point"] = name
+                    selected["entry_site_id"] = site.get("site_id")
                 else:
                     key = "unchecked" if sig["verdict"] == "unknown" else "conflicts"
                     outcome[key].append(f"entry_contracts: {sig['detail']}")
@@ -1430,8 +1443,7 @@ def _binding_for_site(site, fid, fact, spec, width=None):
 def resolve_bindings(primitives, facts, evidence, registry):
     """同一计算供多处查表使用时只计一次。不同替换共享指令时整组保留，避免切断数据流。
 
-    可选角色的站点同样经 `_binding_for_site` 核对，核对通过的只列入 `advisory_sites`，
-    不占用操作，也不参与冲突裁决；条件不成立的仍留在 `pending_bindings` 并写明原因。
+    提示不参与受管绑定的裁决。同一操作最多提示一次，未选的重叠窗口保留完整证据。
     """
     sites = {}
     for fact in facts:
@@ -1460,20 +1472,23 @@ def resolve_bindings(primitives, facts, evidence, registry):
                     item.setdefault("pending_bindings", []).append(binding)
                     continue
                 key = item["id"], fid
-                if advisory:
-                    if key in advised:
-                        advised[key].setdefault("site_ids", [advised[key]["site_id"]]).append(site["site_id"])
-                    else:
-                        advised[key] = binding
-                        item["advisory_sites"].append(binding)
-                    continue
-                if key in claims:
-                    previous = claims[key][1]
+                group = advised if advisory else claims
+                if key in group:
+                    previous = group[key][1]
                     previous.setdefault("site_ids", [previous["site_id"]]).append(site["site_id"])
                     continue
-                claims[key] = item, binding
-                for oid in binding["operations"]:
-                    owners[oid].append(item["id"])
+                group[key] = item, binding
+                if not advisory:
+                    for oid in binding["operations"]:
+                        owners[oid].append(item["id"])
+    # 沿用候选和站点的顺序，保留完整窗口，不将共享的中间操作拆给两个提示。
+    hinted = set()
+    for item, binding in advised.values():
+        if hinted.isdisjoint(binding["operations"]):
+            item["advisory_sites"].append(binding)
+            hinted.update(binding["operations"])
+        else:
+            item.setdefault("pending_bindings", []).append(dict(binding, reason="overlap"))
     conflicts = {oid: keys for oid, keys in owners.items() if len(keys) > 1}
     for item, binding in claims.values():
         if any(oid in conflicts for oid in binding["operations"]):
@@ -1756,6 +1771,8 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "has_indirect_jump": fp.get("has_indirect_jump") or False,
         "external_jump_targets": fp.get("external_jump_targets") or [],
         "has_opaque_control_flow": opaque,
+        "returns_symbol_address": any(item.get("symbol_address")
+                                      for item in (row.get("sinks") or {}).get("abi_returns") or []),
         "has_calls": fp.get("has_calls") or False,
         "has_early_exit": fp.get("has_early_exit") or False,
         "mem_pattern": pattern,
@@ -1811,6 +1828,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     opcodes: Set[str] = {str(op).upper() for op in (fn_info.get("opcodes") or [])}
     review = _platform_review(opcodes)
     review_route = PLATFORM_REVIEW
+    if not review and fn_info.get("returns_symbol_address"):
+        review_route = ADDRESS_REVIEW
+        review = "A result stores a symbol address. Verify linkage, offset, target ABI and consumers."
     external_targets = fn_info.get("external_jump_targets") or []
     if external_targets:
         review_route = CONTROL_FLOW_REVIEW
@@ -1943,7 +1963,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         tiers = []
         m_route = c_route = review_route
         m_reason = review + " Keep this entry pending until verified."
-        c_reason = ("Read references for context only until the missing paths are verified."
+        c_reason = ("Verify symbol identity before translating or substituting a reference."
+                    if review_route == ADDRESS_REVIEW else
+                    "Read references for context only until the missing paths are verified."
                     if review_route == CONTROL_FLOW_REVIEW else
                     "Read platform counterparts for context only. A matching signature does not prove equivalence.")
     else:
@@ -2177,7 +2199,17 @@ def _validate_kernel_signature(operator_id: str, operator: Dict[str, Any], meta:
         errors.append(f"Kernel operator `{operator_id}` go_sig is not a single Go signature: {operator.get('go_sig')!r}")
         return
     if isinstance(meta, dict):
-        if parse_go_signature(meta.get("go_sig")) is None:
+        declaration = parse_go_signature(meta.get("go_sig"))
+        if ("native_int_result" in meta and (type(meta["native_int_result"]) is not bool
+                or (meta["native_int_result"] and (declaration or {}).get("results") != ["int64"]))):
+            errors.append(f"Kernel {operator_id} native_int_result requires a boolean and a single int64 result")
+        tiers = meta.get("tiers") or {}
+        if isinstance(tiers, dict) and any(isinstance(v, dict) and "c_func" in v for v in tiers.values()):
+            for name, tier in tiers.items():
+                if not isinstance(tier, dict) or not isinstance(tier.get("c_func"), str) or not re.fullmatch(
+                        r"[A-Za-z_][A-Za-z0-9_]*", tier["c_func"]):
+                    errors.append(f"Kernel {operator_id} tier {name} requires a C entry name in c_func")
+        if declaration is None:
             errors.append(f"Kernel `{operator_id}` meta.json go_sig is not a single Go signature: {meta.get('go_sig')!r}")
         elif compare_go_signatures(operator["go_sig"], meta["go_sig"])["verdict"] != "compatible":
             errors.append(

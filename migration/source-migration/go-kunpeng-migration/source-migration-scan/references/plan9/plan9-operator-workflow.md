@@ -6,20 +6,18 @@
 
 ## 1. 提取 CPG 与函数摘要
 
-按已确认的 `asm_judgment_context` 恢复阶段 1 的 `ASM_CONTEXT` 数组。预检优先用匹配版本的 Go >= 1.23，完整版本须精确匹配。缺少匹配时可用宿主提取器，遇到无法核实的实验标签必须补齐工具链、重扫并重新确认。不得直接改报告或改用更高版本消除错误。
+按已确认的 `asm_judgment_context` 恢复阶段 1 的 `ASM_CONTEXT` 数组。预检优先用完整版本匹配的 Go >= 1.23。缺少匹配时可用宿主提取器，遇到无法核实的实验标签必须补齐工具链、重扫并重新确认。不得直接改报告或改用更高版本消除错误。
 
 ```bash
 S="$SKILL_DIR/scripts"
 python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
-python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
+python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
-python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
-  --project-root "$PROJECT_ROOT" --output-json "$WORK_DIR/reports/${TARGET_SLUG}_briefs.json" \
-  --analysis-dir "$WORK_DIR/analysis/$TARGET_SLUG" \
-  --output-md "$WORK_DIR/reports/${TARGET_SLUG}_briefs.md"
 ```
 
-先读 `*_briefs.md`，禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
+同包生效文件逐个传 `--amd64`，每包使用独立标签。仅在成功后读取 `analysis/<slug>/briefs.md` 和同目录的图与明细。失败时停止本包，不沿用旧结果。需要完整 CFG 时去掉 `--for-plan` 单独运行。
+
+禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
 - `Go References`、`Caller`、`Dispatch` 区分续写、互补分支、调用方基线和分发变量。`Entry baseline` 仅供差分，缺失原因见括号。
 - 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`，核对 `bindings`，保留 `residuals.json` 的计算。
