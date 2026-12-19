@@ -1969,6 +1969,10 @@ class _LowerCtx:
         """逐条遍历函数体：标签与循环深度直落，普通指令依次过禁止项检查、栈调整、rodata 引用与分支翻译。"""
         i = 0
         n_items = len(body_items)
+        # 只越过零长度的标签和循环深度信息。PCALIGN 可能插入指令，必须保留原控制流。
+        n_exec = n_items
+        while n_exec and body_items[n_exec - 1][0] in ("label", "loop_depth"):
+            n_exec -= 1
         while i < n_items:
             kind, val = body_items[i]
             if kind == "loop_depth":
@@ -1994,7 +1998,7 @@ class _LowerCtx:
             if (
                 self._translate_stack_adjust(insn)
                 or self._translate_rodata_ref(insn)
-                or self._translate_branch_or_fail(insn, i, n_items)
+                or self._translate_branch_or_fail(insn, i, n_exec)
             ):
                 i += 1
                 continue
@@ -2166,16 +2170,15 @@ class _LowerCtx:
             return True
         raise TranspileError(f"Unsupported :lo12: relocation expression: {insn!r}")
 
-    def _translate_branch_or_fail(self, insn: str, idx: int, n_items: int) -> bool:
-        """翻译分支与 ret；函数体末尾指向尾声的 ret 直接吞掉不落行；未识别返回 False。"""
+    def _translate_branch_or_fail(self, insn: str, idx: int, n_exec: int) -> bool:
+        """翻译分支与 ret；结构性末条返回（其后仅余标签或对齐伪指令）直接吞掉不落行；未识别返回 False。"""
         if insn.split(None, 1)[0].lower() == "br":
             raise TranspileError(f"Indirect branch without validated jump table forbidden: {insn!r}")
         br = try_translate_branch(insn, self.local_labels, self.epilogue_label)
         if br is None:
             return False
-        if self.sig_info is not None and idx == n_items - 1 and br.strip() == f"B {self.epilogue_label}":
-            return True
-        if self.sig_info is None and idx == n_items - 1 and br.strip() == "\tRET":
+        # 只省原始返回，避免显式跳转目标与内部尾声标签同名时被误删。
+        if idx == n_exec - 1 and insn.strip().lower() == "ret":
             return True
         self.plan9_ops.append(("raw", br))
         return True
@@ -3942,6 +3945,25 @@ def _variant_opt_level(v: Dict[str, Any], manifest: Dict[str, Any], cli_opt_leve
     return v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "auto"
 
 
+def _include_flags(directories, flags=()):
+    """物化和批次编译共用头文件搜索顺序，归档回放不追加工具自带路径。"""
+    includes = [f"-I{directory}" for directory in directories]
+    default = _default_primitives_cflag()
+    if default and default not in flags and default not in includes:
+        includes.append(default)
+    return includes
+
+
+def verify_direct_inputs(spec, source_digest, dependencies):
+    """只接受登记的适配 C 与项目无关的固定头；与原始路径无关，可用于隔离重建。"""
+    expected = spec.get("headers")
+    headers = [(Path(d["path"]).name, d.get("sha256")) for d in dependencies
+               if d.get("kind") not in ("source", "system-header")]
+    if (not expected or not source_digest or source_digest != spec.get("c_sha256")
+            or len(headers) != len(expected) or dict(headers) != expected):
+        raise ValueError(f"direct entry {spec.get('go_name')}: C source or registered header dependencies changed")
+
+
 def _load_batch_manifest(
     manifest_path: Path,
     cli_include_dirs: Optional[List[Path]],
@@ -3957,13 +3979,8 @@ def _load_batch_manifest(
         return p if p.is_absolute() else (base_dir / p).resolve()
 
     shared_cflags: List[str] = list(manifest.get("cflags") or []) + list(cli_cflags or [])
-    for inc in manifest.get("include_dirs") or []:
-        shared_cflags.append(f"-I{res_path(inc)}")
-    for inc in cli_include_dirs or []:
-        shared_cflags.append(f"-I{inc}")
-    default_prim = _default_primitives_cflag()
-    if default_prim and default_prim not in shared_cflags:
-        shared_cflags.append(default_prim)
+    directories = [res_path(inc) for inc in manifest.get("include_dirs") or []]
+    shared_cflags.extend(_include_flags(directories + list(cli_include_dirs or []), shared_cflags))
     return manifest, res_path, shared_cflags
 
 
@@ -4023,6 +4040,15 @@ def _lower_batch_variant(
     v_jt = bool(v.get("allow_jump_tables", default_jump_tables))
     v_check_proto = bool(v.get("check_c_proto", default_check_proto))
     vcflags = _variant_cflags(shared_cflags, v)
+    if "direct_entry" in v:
+        cmd = _build_clang_base_cmd(clang_path, march, "O3", vcflags, target=v_target,
+                                    mtune=mtune, align_loops=align_loops)
+        with tempfile.TemporaryDirectory(prefix="direct-headers-") as tmp:
+            deps = _collect_dependencies(cmd, c_path, Path(tmp))
+        try:
+            verify_direct_inputs(v["direct_entry"], _sha256_file(c_path), deps)
+        except ValueError as exc:
+            raise TranspileError(str(exc)) from exc
 
     chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
         c_path=c_path,
@@ -4233,6 +4259,8 @@ def transpile_batch(
     default_check_proto = manifest.get("check_c_proto", True) if cli_check_c_proto is None else cli_check_c_proto
     default_target = cli_target if cli_target is not None else manifest.get("target")
 
+    if cli_cflags and any("direct_entry" in v for v in variants):
+        raise TranspileError("direct entry: additional compiler flags may change the selected implementation")
     _validate_batch_variants(
         variants, res_path, shared_cflags, manifest, cli_opt_level,
         default_local_calls, default_jump_tables,

@@ -84,7 +84,8 @@ def unknown_memory(ins):
 
 def memory_barrier(ins):
     """指令自身构成内存屏障：访问未知或排序未决。已声明的访存由调用方另行判断。"""
-    return bool(_reasons(ins) - _VALUE_GAPS)
+    # 获取同一前缀在建图和静态 IR 中的语义。内存交换即使没有 LOCK 也构成屏障。
+    return ins.get("operation", ins.get("kind")) in ("lock-prefix", "atomic-exchange") or bool(_reasons(ins) - _VALUE_GAPS)
 
 
 def mark_normal_returns(function, blocks, by_source, reached):

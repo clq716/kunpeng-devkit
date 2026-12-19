@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "atomic-cas-bool",
+  "emits": "atomic-cas-bool",
+  "match": {"word": "locked-compare-exchange", "out": "set", "exit": "return"},
+  "where": [
+    ["eq", "$out.zf_in", "$word.success"],
+    ["eq", "$out.predicate", "equal"],
+    ["eq", "$out.width", 8],
+    ["eq", "$out.memory", "write"],
+    ["eq", "$out.fp_offset", "$word.return_offset"],
+    ["eq", "$exit.previous_event", "$out.event"],
+    ["precedes", "$word.event", "$out.event", "adjacent"],
+    ["precedes", "$out.event", "$exit.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$word.width",
+    "address": "$word.address",
+    "value": "$word.value",
+    "previous": "$word.previous",
+    "event": "$word.event",
+    "expected": "$word.expected",
+    "success": "$word.success"
+  }
+}

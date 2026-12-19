@@ -1,0 +1,29 @@
+{
+  "schema_version": 2,
+  "id": "locked-or-word",
+  "emits": "locked-or-word",
+  "match": {"op": "or", "addr": "copy", "val": "copy", "lock": "lock-prefix"},
+  "where": [
+    ["eq", "$op.memory", "read-write"],
+    ["eq", "$op.width", "$op.write_width"],
+    ["in", "$op.width", [8, 32, 64]],
+    ["eq", "$op.direct_base", "$addr.result"],
+    ["eq", "$op.src", "$val.result"],
+    ["eq", "$op.prefix_event", "$lock.event"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.width", 64],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$val.fp_offset", 8],
+    ["eq", "$val.width", "$op.width"],
+    ["eq", "$val.memory", "read"],
+    ["precedes", "$addr.event", "$val.event", "adjacent"],
+    ["precedes", "$val.event", "$lock.event", "adjacent"],
+    ["precedes", "$lock.event", "$op.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$op.width",
+    "address": "$addr.result",
+    "value": "$val.result",
+    "event": "$op.event"
+  }
+}

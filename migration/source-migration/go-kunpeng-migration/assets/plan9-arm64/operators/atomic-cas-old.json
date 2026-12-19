@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "atomic-cas-old",
+  "aliases": [],
+  "title": "Atomic compare-and-swap returning the old value",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/atomic-cas-old",
+  "playbook_ref": "optimizations/playbooks/atomic-cas.md",
+  "semantic_contract": {
+    "operation": "atomic-cas-old",
+    "traits": [
+      "atomic-rmw",
+      "sequentially-consistent",
+      "return-old-value"
+    ],
+    "ordering": "sequentially-consistent",
+    "alignment": "natural",
+    "widths": [
+      32,
+      64
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "atomic-cas-old"
+    ],
+    "requires_patterns": [
+      "atomic-cas-old"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 76
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-zero",
+      "all-ones",
+      "alternating-bits",
+      "high-bit",
+      "untouched-neighbours",
+      "contended-update",
+      "returned-equals-pre-write-value",
+      "cas-success-writes-new",
+      "cas-failure-returns-old-without-write"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

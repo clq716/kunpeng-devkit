@@ -7,6 +7,8 @@ from plan9_isa import (
     CONDITIONS, GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
 )
+from plan9_gc_safety import offset, simple_address
+from plan9_provenance import uses_high_byte
 from plan9_relations import access_width, memory_events, vector_transfer
 
 
@@ -192,6 +194,17 @@ def _operation(ins, block, entry, flow):
                 op[key] = op.get("loaded")
             else:
                 op[key] = _input(op, operand)
+    if op["kind"] in ("atomic-exchange", "exchange-add") and not op["gaps"] and not uses_high_byte(op):
+        # 两者都把读出的同宽旧值交给寄存器。只有交换把原寄存器值直接存回内存。
+        register = op["operands"][0]
+        op["src"] = _input(op, register)
+        op["result"] = writes.get(unit(register["register"]))
+        if op["kind"] == "atomic-exchange":
+            op["store"] = op["src"]
+    elif op["kind"] == "compare-exchange" and not op["gaps"]:
+        op["old"] = _input(op, {"register": "AX"})
+        op["result"] = writes.get("AX")
+        op["zf_out"] = writes.get("ZF")
     _vector_inputs(op)
     _mask_extract(op)
     if op["kind"] in WIDE_PRODUCTS and not op["gaps"]:
@@ -208,6 +221,57 @@ def _operation(ins, block, entry, flow):
     if accesses:
         op["events"] = memory_events(op)
     return op
+
+
+def _fp_address(operand):
+    return simple_address(operand) and not operand.get("base") and operand.get("symbol", {}).get("pseudo") == "FP"
+
+
+def _scalar_addresses(function, operations):
+    """区分等宽 FP 加载、纯基址读改写与其他访问。机器前缀必须有原始语句次序证据。"""
+    previous = None
+    for op in operations:
+        prev, previous = previous, op
+        if prev and op["kind"] == "return" and prev["block"] == op["block"]:
+            op["previous_event"] = prev["id"]
+        if (op["gaps"] or op.get("used_by_caller") or not op["width"]
+                or op["width"] != op["write_width"] or uses_high_byte(op)):
+            continue
+        args = op["operands"]
+        if ("memory" not in op and op.get("result") and len(args) == 2
+                and all(a.get("register") in GPRS and a["register"] != "SP" for a in args)):
+            op["local_result"] = op["result"]
+            continue
+        if access_width(op, explicit=True) != op["width"]:
+            continue
+        pos = op["accesses"][0].get("operand")
+        if (op["kind"] == "set" and op["memory"] == "write" and pos == 0 and len(args) == 1
+                and _fp_address(args[0]) and CONDITIONS.get(op["opcode"][3:], (None,))[0] == "ZF==1"):
+            op["fp_offset"] = offset(args[0])
+            op["predicate"] = "equal"
+            op["zf_in"] = _input(op, {"register": "ZF"})
+            continue
+        if len(args) != 2:
+            continue
+        src, dst = args
+        if (op["memory"] == "read" and pos == 0 and op["roles"] == ["read", "write"]
+                and _fp_address(src)
+                and dst.get("register") in GPRS and dst["register"] != "SP"):
+            op["fp_offset"] = offset(src)
+            op["fp_end"] = op["fp_offset"] + op["width"] // 8
+        elif (op["memory"] == "write" and pos == 1 and op["roles"] == ["read", "write"]
+              and _fp_address(dst)
+              and src.get("register") in GPRS and src["register"] != "SP"):
+            op["fp_offset"] = offset(dst)
+        elif (op["memory"] == "read-write" and pos == 1
+              and (op["roles"] == ["read", "read-write"] or op["kind"] in ("atomic-exchange", "exchange-add"))
+              and src.get("register") in GPRS and simple_address(dst) and dst.get("base") in GPRS
+              and src["register"] != "SP" and dst["base"] != "SP" and not dst.get("symbol")
+              and not offset(dst) and op.get("base")):
+            op["direct_base"] = op["base"]
+            if (function.get("complete_instruction_order") is True and prev and prev["block"] == op["block"]
+                    and prev["kind"] == "lock-prefix" and not prev["gaps"]):
+                op["prefix_event"] = prev["id"]
 
 
 def _constants(ops):
@@ -501,6 +565,8 @@ def lower(function, flow, edges):
             op = by_id[short(definition)]
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
     _unknown_inputs(by_id, edges)
+    if any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations):
+        _scalar_addresses(function, operations)
     _constants(operations)
     _scan_guards(function, operations)
     return operations, edges

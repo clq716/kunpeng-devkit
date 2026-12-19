@@ -497,13 +497,18 @@ def export_csrc(csrc_dir, reports):
         output = None
         replay = None
         if data.get("variants"):
-            if "forward_template" in data or any("forwarders" in v for v in data["variants"]):
+            direct = any("direct_entry" in v for v in data["variants"])
+            forward = "forward_template" in data or any("forwarders" in v for v in data["variants"])
+            if forward or direct:
                 import plan9_plan
 
                 inputs = (doc or {}).get("inputs") or {}
                 if (not data.get("plan_digest") or data["plan_digest"] != inputs.get("plan_digest")
                         or (inputs.get("batch_manifest") or {}).get("sha256") != _hash_file(manifest)):
-                    raise ValueError(f"转发批次缺少匹配的生成记录或批次已修改：{rel}")
+                    raise ValueError(f"转发或直调批次缺少匹配的生成记录或批次已修改：{rel}")
+                if direct:
+                    plan9_plan.verify_direct_entries(data, doc)
+            if forward:
                 replay = plan9_plan.forward_snapshot(data, doc)
                 if not replay:
                     raise ValueError(f"转发批次缺少转发记录：{rel}")
@@ -614,6 +619,7 @@ def verify_archive(reports):
         elif digest and digests[relative] != digest:
             problems.append(f"{label}归档后与生成时不同：{original}")
 
+    directs = {}
     forwards = {}
     verified = set()
     for batch in doc.get("batch_manifests") or []:
@@ -626,6 +632,8 @@ def verify_archive(reports):
         except (OSError, ValueError) as exc:
             problems.append(f"归档的批次清单无法解析：{batch['manifest']}：{exc}")
             continue
+        if any("direct_entry" in v for v in data.get("variants") or []):
+            directs[batch["manifest"]] = data
         if ("forward_replay" in data or "forward_template" in data
                 or any("forwarders" in v for v in data.get("variants") or [])):
             forwards[batch["manifest"]] = (batch, data)
@@ -653,6 +661,17 @@ def verify_archive(reports):
         if batch:
             relative = located(batch)
             check(batch, relative, None, f"{record.name}：批次清单")
+            if relative in directs:
+                import plan9_plan
+
+                try:
+                    direct = directs[relative]
+                    if not direct.get("plan_digest") or direct["plan_digest"] != data["inputs"].get("plan_digest"):
+                        raise ValueError("直调批次计划摘要不一致")
+                    plan9_plan.verify_direct_entries(direct, data)
+                    verified.add(relative)
+                except (AttributeError, TypeError, KeyError, ValueError) as exc:
+                    problems.append(f"{record.name}：直调记录不匹配：{exc}")
             if relative in forwards:
                 import plan9_plan
 
@@ -677,6 +696,7 @@ def verify_archive(reports):
                 if dependency.get("kind") == SYSTEM_KIND or not dependency.get("path"):
                     continue
                 check(dependency["path"], located(dependency["path"]), dependency.get("sha256"), f"{record.name}：依赖")
+    problems.extend(f"{rel}：缺少匹配的直调记录" for rel in sorted(directs.keys() - verified))
     problems.extend(f"{rel}：缺少匹配的转发记录" for rel in sorted(forwards.keys() - verified))
     return problems
 

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "atomic-add-unsigned",
+  "aliases": [],
+  "title": "Atomic add returning the new value with unsigned delta",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/atomic-add-unsigned",
+  "playbook_ref": "optimizations/playbooks/atomic-add.md",
+  "semantic_contract": {
+    "operation": "atomic-add-new",
+    "traits": [
+      "atomic-rmw",
+      "sequentially-consistent",
+      "return-new-value",
+      "unsigned-delta"
+    ],
+    "ordering": "sequentially-consistent",
+    "alignment": "natural",
+    "widths": [
+      32,
+      64
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "atomic-add-new"
+    ],
+    "requires_patterns": [
+      "atomic-add-new"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 79
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-zero",
+      "all-ones",
+      "alternating-bits",
+      "high-bit",
+      "untouched-neighbours",
+      "contended-update",
+      "returned-equals-post-write-value",
+      "modular-wraparound"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

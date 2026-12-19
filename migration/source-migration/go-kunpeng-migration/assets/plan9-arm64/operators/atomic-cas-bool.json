@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "atomic-cas-bool",
+  "aliases": [],
+  "title": "Atomic compare-and-swap reporting success",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/atomic-cas-bool",
+  "playbook_ref": "optimizations/playbooks/atomic-cas.md",
+  "semantic_contract": {
+    "operation": "atomic-cas-bool",
+    "traits": [
+      "atomic-rmw",
+      "sequentially-consistent",
+      "return-success-flag"
+    ],
+    "ordering": "sequentially-consistent",
+    "alignment": "natural",
+    "widths": [
+      32,
+      64
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "atomic-cas-bool"
+    ],
+    "requires_patterns": [
+      "atomic-cas-bool"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 76
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-zero",
+      "all-ones",
+      "alternating-bits",
+      "high-bit",
+      "untouched-neighbours",
+      "contended-update",
+      "success-only-on-equal",
+      "failure-returns-false-without-write",
+      "old-equals-new-rewrites-same-value"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

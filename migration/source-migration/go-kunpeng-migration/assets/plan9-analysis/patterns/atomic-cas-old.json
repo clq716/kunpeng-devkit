@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "atomic-cas-old",
+  "emits": "atomic-cas-old",
+  "match": {"word": "locked-compare-exchange", "out": "copy", "exit": "return"},
+  "where": [
+    ["eq", "$out.store", "$word.previous"],
+    ["eq", "$out.width", "$word.width"],
+    ["eq", "$out.memory", "write"],
+    ["eq", "$out.fp_offset", "$word.return_offset"],
+    ["eq", "$exit.previous_event", "$out.event"],
+    ["precedes", "$word.event", "$out.event", "adjacent"],
+    ["precedes", "$out.event", "$exit.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$word.width",
+    "address": "$word.address",
+    "value": "$word.value",
+    "previous": "$word.previous",
+    "event": "$word.event",
+    "expected": "$word.expected",
+    "success": "$word.success"
+  }
+}

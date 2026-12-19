@@ -7,7 +7,7 @@
 | 数据 | 位置 | 写入方 |
 | :--- | :--- | :--- |
 | 函数摘要 | `reports/<slug>_briefs.json`、`.md` | `plan9-cfg/brief.py` |
-| 实现计划 | `build/csrc/<包>/plan.json` | 模型（`plan9_plan.py validate`） |
+| 实现计划 | `build/csrc/<包>/plan.json` | 模型 |
 | 批次清单 | `build/csrc/<包>/<包名>__<输出名>_batch.json`、`materialize.json` | `plan9_plan.py materialize` |
 | 生成记录 | `reports/plan9/<包>/<输出名>.build.json` | `c2plan9.py --build-record` |
 | 入口映射 | `reports/migration_state.json` 的 `required_targets[].symbol_map` | `state_manager.py entry --source-symbol` |
@@ -15,7 +15,7 @@
 
 ## 2. plan.json
 
-每个 C 函数生成一入口，可认领多源。注入标记用原语 `id`。
+每个 C 入口可认领多源。标记用原语 `id`。
 
 ```json
 {
@@ -46,36 +46,37 @@
 | `target.asm_file` | 须在 `package` 本层 |
 | `regions[].source` | `kernel`、`skeleton`、`primitive`、`project-reference`、`self-written` |
 | `regions[].evidence` | 须在切片内且含站点锚点。多站点用 `site_id` 区分 |
-| `result`、`consumer` | 绑定原语或骨架时必填，写明结果流向 |
+| `c_func`、`c_file` | [单站点直调](plan9-direct-entry.md)只填 C 入口名，其他局部复用须提供源路径 |
+| `result`、`consumer` | 原语和骨架必填结果去向。单站点直调省略 |
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`，有循环携带值须写 `carried` |
 | `override` | 放弃适用资产须填资产、依据和指令 |
 
-整核须 `full` 且独占入口，骨架须 `partial` 或 `full`。受管原语须命中本站点 `bindings`，可选原语须命中复算的 `advisory_sites`，放弃免填 `override`。每站最多绑定一个库区域，挂起或未列出站点禁绑。
+整核须 `full` 且独占，骨架须 `partial` 或 `full`。受管原语须命中本站 `bindings`，可选须命中复算的 `advisory_sites`，放弃免填 `override`。每站限绑一区域，挂起或未列出禁绑。
 
-`validate` 按当前资产从 CPG 重建依赖。漏宽读、旧绑定或图不符须重提并刷新摘要，不得删改消费者。
+用当前资产和 CPG 重建依赖。漏宽读、旧绑定或图不符须重提并刷新摘要，不得删改消费者。
 
-相邻双字加减须按[进借位传递](plan9-word-arithmetic.md)核对操作数和结果。
+双字加减查[进借位传递](plan9-word-arithmetic.md)。
 
 ## 3. 校验与生成
 
 ```bash
 S="$SKILL_DIR/scripts"
-python3 -B "$S/plan9_plan.py" validate --work-dir "$WORK_DIR" --plan build/csrc/<包>/plan.json
-python3 -B "$S/plan9_plan.py" materialize --work-dir "$WORK_DIR" --plan build/csrc/<包>/plan.json \
-  --project-root "$PROJECT_ROOT" --clang <clang 路径>
+python3 -B "$S/plan9_plan.py" materialize --work-dir "$WORK_DIR" --plan "build/csrc/<包>/plan.json" \
+  --project-root "$PROJECT_ROOT" --clang "<clang 路径>" || exit 1
 python3 -B "$S/c2plan9.py" --batch "$WORK_DIR/build/csrc/<包>/<包名>__<输出名>_batch.json" \
   --go "$PROJECT_GO" --build-record "$WORK_DIR/reports/plan9/<包>/<输出名>.build.json"
+# 只诊断改用 validate，不传 --clang，不编译
 ```
 
 | 步骤 | 核对项 | 失败 |
 | :--- | :--- | :--- |
-| `validate` | 来源、签名、包、区域证据、资产、`-march`、站点、自写读写和检查 | 1 差异，2 读取失败 |
-| `materialize` | AST 核对原语消费、骨架包含和调用。整核用库源 | 1 不写清单 |
+| `materialize` | 校验来源、签名、包、区域证据、资产、`-march`、站点、自写读写和检查。AST 核对原语消费、骨架包含和调用。整核用库源 | 失败或待核实均拒绝，不写清单 |
+| `validate` | 独立诊断计划，检查 `pending` | 1 差异，2 读取失败 |
 | `--build-record` | 签名、变体、宏、包含目录、工具链、源与头文件及计划摘要 | 不写记录 |
 
-`target` 汇总各入口 `march`、`opt_level`、`target_triple`，值不一写 `mixed`。`native` 指 Clang 默认目标。标签、声明路径据实填。`compiles` 含 `auto` 试编译。
+`target` 的 `march`、`opt_level`、`target_triple` 不一致写 `mixed`。`native` 为 Clang 默认目标。`compiles` 含 `auto` 试编译。
 
-写记录时，`--cflag` 和各级 `cflags` 中 `-march=`、`-O…`、`--target=` 或 `-target` 的末次直接赋值须与每次编译一致。`opt_level=Os` 可传 `-Os`，传 `-Ofast` 报错。`-mcpu` 等见 `compiles[].argv`，不展开响应文件。
+`--cflag` 和各级 `cflags` 中 `-march=`、`-O…`、`--target=` 或 `-target` 的末次直接赋值须与每次编译一致。`opt_level=Os` 可传 `-Os`，传 `-Ofast` 报错。`-mcpu` 等见 `compiles[].argv`，不展开响应文件。
 
 ## 4. 登记与归档
 
@@ -94,6 +95,6 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$P
 - 阶段 5 核对记录、汇编、计划摘要与 C 源。阶段 6 递归归档清单和依赖，核对完整性与摘要。
 - 混合文件须单独核实登记 CPU 查询。未证明仅用于平台分派不得跳过。
 
-正例。引用摘要指令，自写循环列出写入、携带值与检查。反例。只含头文件或丢弃结果却称复用、改 C 沿用旧记录、重复绑定。
+正例。自写循环列写入、携带值、检查和证据。反例。改 C 沿用旧记录，或丢弃结果却称复用。
 
 见[算子工作流](plan9-operator-workflow.md)和[失败处理](plan9-failure-handling.md)。

@@ -19,15 +19,15 @@
     "atoms/primitives/mem_ops.h"
   ],
   "anti_patterns": [
-    "no SIMD/SVE tier for single-word atomic RMW: fetch-and needs acquire-release ordering on one address and vector lanes have no atomic pair",
-    "never drop the MVN complement before an LSE LDCLR-based lowering; LDCLR clears complement bits, so the raw mask clears exactly the wrong bits and flips the bitwise semantics",
-    "never replace the exclusive pair with a plain load-AND-store fast path; that reintroduces the lost-update race the atomic closes",
-    "no memory access may be inserted between the exclusive load and the exclusive store; abandon the sequence with clrex on the failure exit",
-    "do not hoist the exclusive load out of the retry loop; each retry must re-read the cell",
-    "assume natural alignment is mandatory: x86 tolerates unaligned LOCK AND, ARM64 exclusive accesses fault",
-    "do not model these atomics as unordered: the LOCK prefix and the LDAXR/STLXR pair carry acquire-release semantics; upstream once documented them as no-ordering and had to redocument",
-    "in hand-written Plan 9 stubs, NOSPLIT|NOFRAME with a zero frame is only valid when no callee-save register (BP) is used; a BP-clobbering stub must declare a nonzero frame or go vet rejects it, and a blanket NOSPLIT annotation change on these stubs was fully rolled back upstream",
-    "do not hand-roll fused composite atomics (increment-unless-zero, decrement-unless-one style) on top of these word atomics; an upstream cleanup removed two such fused helpers because the doubled contract surface outweighed the isolated benchmark win"
+    "单字原子读改写只用 scalar，禁止用 SIMD 或 SVE 替代。",
+    "用 LDCLR 实现 AND 时，操作数必须是按目标位宽逐位取反的 ~mask。直接传 mask 会写入 old & ~mask。",
+    "禁止拆成普通读、计算、写。必须原子更新并返回本次成功写入前的旧值。",
+    "独占加载和存储之间不得插入其他访存。若独占加载后放弃存储并退出，必须执行 CLREX。",
+    "独占存储失败必须从加载重试，禁止复用上一次的旧值。",
+    "必须证明地址自然对齐。32 位要求 4 字节，64 位要求 8 字节。",
+    "保留 __ATOMIC_SEQ_CST 顺序一致性。即使写入相同值，也不得省略原子读改写。",
+    "手写汇编须按实际寄存器保存和栈使用声明帧，禁止直接套用 NOSPLIT|NOFRAME。修改后运行 go vet。",
+    "禁止将有额外条件、附加写入或无返回值的函数直接绑定到这个返回旧值的内核。"
   ],
   "width_parameterization": {
     "widths": [

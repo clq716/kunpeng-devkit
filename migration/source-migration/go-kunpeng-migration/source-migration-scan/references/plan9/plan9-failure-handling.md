@@ -13,9 +13,9 @@
 
 | 触发条件 | 处理动作 | 恢复或出口 |
 | :--- | :--- | :--- |
-| `plan9_plan.py validate` 报区域、证据指令或签名不符（退出码 1） | 按失败项里的入口与区域回到摘要，用 `brief.py --function --region` 核对指令；入口签名与源函数不同时补 `wrapper` | 修正计划后重新 `validate`；不得把证据改成不存在的位置 |
+| 计划校验失败或有 `pending` | 回到对应入口、区域，用 `brief.py --function --region` 核对指令。签名不同时补 `wrapper`。用带 `--project-root` 的 `validate` 定位待核实项 | 禁止伪造证据。修正后重新 `materialize`，成功才编译 |
 | `plan9_plan.py materialize` 报 `result-discarded`、`included-only` 或骨架未被调用 | 让原语结果进入下标、状态或返回值；确实不消费就不绑定该资产 | 修正 C 源后重新 `materialize` |
-| `validate` 退出码 2 | 计划文件缺失或 JSON 无法解析，按 stderr 的路径与原因修正 | 重新运行 `validate` |
+| `validate` 或 `materialize` 退出码 2 | 计划文件缺失或 JSON 无法解析，按 stderr 的路径与原因修正 | 重新运行原命令 |
 | `c2plan9.py` 编译失败 | 没有生成记录落盘。按 `exception-handling.md` 排查 C 源、头文件与签名。若目标 Clang 不接受标签后直接声明，改用 `reduce: ;` 再声明，核对跳转与变量作用域 | 修正 C 源，重验计划并重新生成，成功才写出 `.build.json` |
 | `state_manager.py entry` 报 `needs --build-record`、`stale generation record` 或 `has no entry` | 汇编或 C 源在生成记录之后改动，或入口不是经记录的流程生成：重新 `materialize` 并用带 `--build-record` 的 `c2plan9.py` 生成 | 不得手改生成记录里的摘要 |
 | `entry` 报 `not listed on target` | `--source-symbol` 不在该目标文件的符号表里，用 `state_manager.py next-batch` 的输出核对符号名 | 修正后重新登记 |
@@ -27,7 +27,7 @@
 | `gate` 报 `assembly changed after generation record` 或 `C source ... changed after generation` | 生成记录与当前产物不一致，重新生成、重新验证并重新登记 | 门禁放行前不得导出补丁 |
 | 阶段 6 闭合报 `the C source archive cannot rebuild the kernels` | 归档缺少批次清单引用的输入、包含目录或生成记录里的依赖：确认 `build/csrc` 与 `build/layout` 完整后重新执行 `migration_workspace.py patch` | 核对通过后再闭合 |
 
-- 正例（Good）：`validate` 失败后用 `brief.py --function --region` 找到正确的证据指令，改计划再跑。
+- 正例（Good）：`validate` 诊断报失败后用 `brief.py --function --region` 找到正确的证据指令，改计划重新 `materialize`。
 - 反例（Bad）：把证据改成不存在的指令 ID；手改 `.build.json` 里的摘要；用只比较空输出的差分清单申请放行。
 
 ## 差分清单与入口命中

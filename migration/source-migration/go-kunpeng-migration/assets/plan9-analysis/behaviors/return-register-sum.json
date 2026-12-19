@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "return-register-sum",
+  "emits": "return-register-sum",
+  "match": {"sum": "add", "out": "copy", "exit": "return"},
+  "where": [
+    ["eq", "$sum.width", "$sum.write_width"],
+    ["in", "$sum.width", [32, 64]],
+    ["eq", "$out.store", "$sum.local_result"],
+    ["eq", "$out.memory", "write"],
+    ["eq", "$out.width", "$sum.width"],
+    ["eq", "$out.fp_offset", 16],
+    ["eq", "$exit.previous_event", "$out.event"],
+    ["precedes", "$sum.event", "$out.event", "adjacent"],
+    ["precedes", "$out.event", "$exit.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$sum.width",
+    "left": "$sum.old",
+    "right": "$sum.src",
+    "result": "$sum.local_result",
+    "event": "$sum.event"
+  }
+}

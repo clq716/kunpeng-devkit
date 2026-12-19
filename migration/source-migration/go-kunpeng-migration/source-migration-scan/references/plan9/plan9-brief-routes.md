@@ -1,8 +1,8 @@
-# Plan 9 函数摘要的路线、参考与候选阅读
+# Plan 9 路线与候选
 
 `migration_route` 选实施路线，`c_seed_route` 选 C 参考。局部复用见第 2 节，适用性见 [算子库](operator-libraries.md) 第 2 节，命令见[操作说明](plan9-operator-workflow.md)。
 
-## 1. 实施路线与算法参考分开选择
+## 1. 实施路线与参考
 
 | `migration_route` | 成立条件 | 对应的 `c_seed_route` |
 | :--- | :--- | :--- |
@@ -10,10 +10,11 @@
 | `review-platform` | 可达指令涉及平台查询或计数器，须先[复核平台语义](plan9-source-disposition.md) | `review-platform`，保留待处理 |
 | `standard-kernel` | 内核为 `full` | `standard-kernel`：已选内核的 C 源码与档位 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium` | `upstream-c`：同一份上游 C |
-| `short-scalar-plan9` | 不超过 45 条指令且无循环的标量叶函数，按 C 批次生成 | 按下一张表 |
-| `c2plan9-primitive` | 有受管绑定 | 按下一张表 |
-| `c2plan9-skeleton` | 骨架为 `partial` 或 `full` | 按下一张表 |
-| `c2plan9-isa-synthesize` | 以上都不成立 | 按下一张表 |
+| `c2plan9-skeleton` | 有 `entry_point`，先核对[直调前提](plan9-direct-entry.md) | 见下表 |
+| `short-scalar-plan9` | 不超过 45 条指令且无循环的标量叶函数，按 C 批次生成 | 见下表 |
+| `c2plan9-primitive` | 有受管绑定 | 见下表 |
+| `c2plan9-skeleton` | 骨架为 `partial` 或 `full` | 见下表 |
+| `c2plan9-isa-synthesize` | 以上都不成立 | 见下表 |
 
 遇到 `review-control-flow`，用同一构建上下文的源端反汇编对照指令、分支、读写与返回点。涉及平台操作须复核平台语义。补证前禁止整核替换、合并变体或选档。已证绑定限原站点。
 

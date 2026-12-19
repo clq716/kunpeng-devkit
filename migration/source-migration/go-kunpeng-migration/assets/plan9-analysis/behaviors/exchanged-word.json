@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "id": "exchanged-word",
+  "emits": "exchanged-word",
+  "match": {"op": "atomic-exchange", "addr": "copy", "val": "copy"},
+  "where": [
+    ["eq", "$op.memory", "read-write"],
+    ["eq", "$op.width", "$op.write_width"],
+    ["in", "$op.width", [8, 32, 64]],
+    ["eq", "$op.direct_base", "$addr.result"],
+    ["eq", "$op.store", "$val.result"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.width", 64],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$val.fp_offset", 8],
+    ["eq", "$val.width", "$op.width"],
+    ["eq", "$val.memory", "read"],
+    ["precedes", "$addr.event", "$val.event", "adjacent"],
+    ["precedes", "$val.event", "$op.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$op.width",
+    "address": "$addr.result",
+    "value": "$val.result",
+    "previous": "$op.result",
+    "event": "$op.event"
+  }
+}

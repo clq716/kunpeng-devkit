@@ -11,8 +11,17 @@
     "LOCK CMPXCHGQ",
     "LOCK ANDL",
     "LOCK ANDQ",
+    "LOCK ANDB",
     "LOCK ORL",
-    "LOCK ORQ"
+    "LOCK ORQ",
+    "LOCK ORB",
+    "LOCK XORL",
+    "LOCK XORQ",
+    "LOCK XADDL",
+    "LOCK XADDQ",
+    "XCHGB",
+    "XCHGL",
+    "XCHGQ"
   ],
   "tiers": [
     "scalar"
@@ -91,6 +100,87 @@
     {
       "name": "kp_or_u64",
       "signature": "uint64_t kp_or_u64(uint64_t *addr, uint64_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "8-byte natural"
+    },
+    {
+      "name": "kp_and_u8",
+      "signature": "uint8_t kp_and_u8(uint8_t *addr, uint8_t mask)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "1-byte natural"
+    },
+    {
+      "name": "kp_or_u8",
+      "signature": "uint8_t kp_or_u8(uint8_t *addr, uint8_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "1-byte natural"
+    },
+    {
+      "name": "kp_xor_u32",
+      "signature": "uint32_t kp_xor_u32(uint32_t *addr, uint32_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_xor_u64",
+      "signature": "uint64_t kp_xor_u64(uint64_t *addr, uint64_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "8-byte natural"
+    },
+    {
+      "name": "kp_exchange_u32",
+      "signature": "uint32_t kp_exchange_u32(uint32_t *addr, uint32_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_exchange_u64",
+      "signature": "uint64_t kp_exchange_u64(uint64_t *addr, uint64_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "8-byte natural"
+    },
+    {
+      "name": "kp_exchange_u8",
+      "signature": "uint8_t kp_exchange_u8(uint8_t *addr, uint8_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "1-byte natural"
+    },
+    {
+      "name": "kp_fetch_add_u32",
+      "signature": "uint32_t kp_fetch_add_u32(uint32_t *addr, uint32_t delta)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_fetch_add_u64",
+      "signature": "uint64_t kp_fetch_add_u64(uint64_t *addr, uint64_t delta)",
       "tier": "scalar",
       "guard_page_safe": true,
       "atomic": true,

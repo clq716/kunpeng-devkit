@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "atomic-exchange-store",
+  "aliases": [],
+  "title": "Atomic exchange without returning the old value",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/atomic-exchange-store",
+  "playbook_ref": "optimizations/playbooks/atomic-exchange.md",
+  "semantic_contract": {
+    "operation": "atomic-exchange-store",
+    "traits": [
+      "atomic-rmw",
+      "sequentially-consistent",
+      "no-return"
+    ],
+    "ordering": "sequentially-consistent",
+    "alignment": "natural",
+    "widths": [
+      8,
+      32,
+      64
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "atomic-exchange-store"
+    ],
+    "requires_patterns": [
+      "atomic-exchange-store"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 8,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 77
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-zero",
+      "all-ones",
+      "alternating-bits",
+      "high-bit",
+      "untouched-neighbours",
+      "contended-update",
+      "old-value-discarded"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

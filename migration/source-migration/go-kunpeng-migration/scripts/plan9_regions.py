@@ -1272,6 +1272,21 @@ def _stack_depth(flow, ident):
     return None
 
 
+def _restored_slot(flow, ident, offset, restored_calls):
+    """所有路径均从入口或正常返回到达同一逻辑帧。只证明地址范围，不转发调用前的槽值。"""
+    if not restored_calls:
+        return None
+    origins = flow.flow.defs(ident, "SP")
+    if not origins or not origins <= restored_calls | {flow.function["id"]}:
+        return None
+    if len(origins) == 1:
+        source = next(iter(origins))
+        if source in restored_calls:
+            return {"offset": offset, "sp_after_call": flow.short(source)}
+        return None
+    return {"offset": offset}
+
+
 def _stack_local(flow, ident, access, local_bytes, restored_calls):
     """反向累计相对入口 SP 的位移区间。只有整个区间的全部访问都在帧内才归为局部。"""
     address = access["address"]
@@ -1290,10 +1305,9 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls):
             return None
         if _stack_depth(flow, ident) is not None:
             return {"offset": offset}
-        origins = flow.flow.defs(ident, "SP")
-        if len(origins) == 1 and origins <= restored_calls:
-            return {"offset": offset, "sp_after_call": flow.short(next(iter(origins)))}
-        return None
+        if "stack_delta" in access:
+            return None
+        return _restored_slot(flow, ident, offset, restored_calls)
     low = high = address.get("offset", 0)
     base = address.get("base")
     if base == "SP":
@@ -1304,8 +1318,12 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls):
             if delta <= depth and low >= min(delta, 0) and (low - depth) * 8 + bits <= local_bytes * 8:
                 return {"offset": low - depth}
             return None
-        if delta:
+        if "stack_delta" in access:
             return None
+        if 0 <= low and low * 8 + bits <= local_bytes * 8:
+            slot = _restored_slot(flow, ident, low, restored_calls)
+            if slot is not None:
+                return slot
     if not local_bytes:
         return None
     for _ in range(_LIMITS["address_hops"]):

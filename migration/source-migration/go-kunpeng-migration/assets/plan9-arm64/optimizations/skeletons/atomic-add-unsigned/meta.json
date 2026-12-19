@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "atomic-add-unsigned",
+  "operator_id": "atomic-add-unsigned",
+  "header": "atomic-add-unsigned.h",
+  "entry_points": [
+    "kp_add_unsigned_u32",
+    "kp_add_unsigned_u64"
+  ],
+  "domain": "memory",
+  "traits": [
+    "atomic-rmw",
+    "sequentially-consistent",
+    "return-new-value",
+    "unsigned-delta"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "unaligned-memory",
+    "separate-load-store",
+    "different-width",
+    "reread-memory"
+  ],
+  "compiler": "c2plan9",
+  "align_loops": 1,
+  "entry_contracts": {
+    "kp_add_unsigned_u32": {
+      "width": 32,
+      "go_sig": "func Add(addr *uint32, delta uint32) uint32"
+    },
+    "kp_add_unsigned_u64": {
+      "width": 64,
+      "go_sig": "func Add(addr *uint64, delta uint64) uint64"
+    }
+  }
+}

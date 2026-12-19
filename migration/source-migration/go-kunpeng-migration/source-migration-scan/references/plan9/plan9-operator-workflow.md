@@ -31,7 +31,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 ## 2. 实现计划与编译
 
 1. 所有 ARM64 入口都写入 `$WORK_DIR/build/csrc/<包>/plan.json`，列明源函数、区域实现来源及证据指令。
-2. 依次执行 `plan9_plan.py validate`、`materialize` 和 `c2plan9.py --batch`，命令见 [生成记录](plan9-plan-records.md)。校验失败按入口和区域修正计划。
+2. 运行 `plan9_plan.py materialize`，内部先完整校验。失败或有 `pending` 须停止并按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断可用 `validate`。见[生成记录](plan9-plan-records.md)。
 3. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。
 
 | 内核类型 | `-march` 选型 | 说明 |

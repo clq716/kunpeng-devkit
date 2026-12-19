@@ -1,100 +1,24 @@
-# mem-or-atomic: word-width atomic bitwise OR (fetch-or)
+# mem-or-atomic 单字原子 OR，返回旧值
 
-## Semantics contract
+## 适用条件
 
-Atomic OR over one aligned word (32-bit or 64-bit): set every bit in the
-operand, leave all other bits untouched, and return the previously stored
-value (fetch-or semantics). This matches the Go atomic word-OR family
-(`OrUint32(addr *uint32, val uint32)`-shaped helpers) and the x86 baseline
-`LOCK ORQ/ORL AX, 0(BX)`.
+- 原子读取旧值 `old`，写入 `old | val`，返回 `old`。操作数位为 1 时置位，为 0 时保留原位。即使操作数为 0，也必须执行原子读改写。
+- 当前入口为 `func OrU32(cell *[1]uint32, val uint32) uint32`。32 位和 64 位共用 `KP_OR_DEFINE_WIDTH`，切换位宽时必须同步调整唯一导出入口、Go 签名和参数布局。
+- 证明地址自然对齐，32 位要求 4 字节，64 位要求 8 字节。无法证明时保留待审。
+- 名称只提示候选。禁止用单独的 `or` 或 `or` 加位宽判定。排除 CAS、加减、AND、XOR、按位取反和普通读写。必须核实原子操作、地址、位宽、操作数来源和返回槽。
+- 单独的 `LOCK ORL` 或 `LOCK ORQ` 内存更新没有提供旧值返回证据。无返回值的入口必须另选签名匹配的实现，禁止直接绑定本内核。
 
-Ordering is acquire-release, sequential consistency for a single word
-read-modify-write: the x86 LOCK prefix, the ARM64 LDAXR/STLXR pair, and
-every LSE `AL` variant all carry it. Upstream once documented this family
-as unordered and later redocumented it as acquire-release; keep the
-guarantee, callers build flag setting and lazy publication on it. An asm
-signature without a return slot is a caller convention; the RMW still
-computes the old value, so the C contract returns it as a superset.
+## ARM64 实现
 
-## ARM64 implementation pattern
+使用 `__atomic_fetch_or(cell, val, __ATOMIC_SEQ_CST)`，保留顺序一致性。不得降为普通读写或弱化内存顺序。即使目标指令带获取和释放语义，也须按完整操作核验。
 
-Two routes selected at runtime by the ATOMICS (LSE) capability flag:
+- 默认 `armv8-a` 以独占循环实现。每轮用 `LDAXR` 读取并保留旧值，用另一寄存器计算 `old | val`，用 `STLXR` 尝试写入。失败必须从加载重试，成功只返回这一轮的旧值。
+- 独占加载与存储之间不得插入其他访存。若加载后放弃存储并退出，必须执行 `CLREX`。严禁将加载移出循环。
+- 仅在已确认目标支持 LSE 时才可用 `LDSETAL`。直接传入 `val`，保留指令返回的旧值。禁止对操作数取反，也不得用 `ORN` 替代 `ORR`。
+- 只用标量原子操作。禁止用 SIMD、普通读写或附加条件更新替代。手写入口按实际寄存器保存和栈使用声明帧，修改后执行 `go vet`。
 
-1. LSE route: one instruction on the raw operand. `LDORALW R1, (R0), R2`
-   (Go assembler mnemonic for the ARMv8.1 atomic set instruction
-   LDSETALW; 64-bit: `LDORALD`) performs `mem = mem | R1` and returns the
-   old value in R2. Unlike the AND family there is no complement step.
-2. Fallback route: an exclusive retry loop.
+## 验证
 
-```
-load_store_loop:
-        LDAXRW  (R0), R2        // exclusive load, acquire
-        ORRW    R1, R2          // R2 = old | val (the new value)
-        STLXRW  R2, (R0), R3    // exclusive store attempt
-        CBNZ    R3, load_store_loop
-        // R2 = new value at exit; a caller needing the old value must save
-        // it before the ORR (the LSE route returns it in R2)
-```
-
-On any abandoned exit, clear the exclusive monitor (`CLREX`). One
-parameterized kernel or primitive set must serve every word width (only
-the W/D suffix, the ORRW instruction, and the alignment constant differ);
-per-width copies are forbidden. `__atomic_fetch_or(cell, val,
-__ATOMIC_SEQ_CST)` emits this exact shape inline on aarch64 when outline
-atomics are disabled; keep the kernel freestanding and let the compiler
-own the loop and LSE lowering.
-
-## Hazards and anti-patterns
-
-- The complement trap is inverted for OR: the AND family needs `MVN`
-  before LDCLR, but carrying that MVN (or an ORN form) into the OR route
-  computes `mem |= ~val` and corrupts every unmasked bit; differential
-  tests must include a mixed 0/1 operand separating the two.
-- x86 tolerates unaligned `LOCK OR`; ARM64 exclusive accesses fault on
-  unaligned addresses, so the contract requires natural 4/8-byte alignment
-  and amd64 ports must verify it instead of relying on x86 behavior.
-- Never insert a memory access between the exclusive load and the
-  exclusive store, and never hoist the load out of the retry loop; each
-  retry re-reads the cell, and a monitor rejection is a spurious failure
-  to retry, not a semantic mismatch.
-- Do not fall back to a plain load-OR-store when an atomic is required:
-  that reopens the lost-update race. Vector lanes have no atomic pair:
-  no SIMD/SVE tier exists for this operator.
-- Hand-written Plan 9 stubs around atomics: `NOSPLIT|NOFRAME` with a zero
-  frame is valid only when the body uses caller-save registers only (BX,
-  AX on amd64). A stub that parks a value in BP must declare a nonzero
-  frame, otherwise `go vet` reports the frame pointer clobbered before
-  saving. A blanket NOSPLIT annotation change on these stubs was rolled
-  back upstream; keep frame declarations conservative and re-run vet on
-  any annotation edit.
-- Atomic OR, atomic AND, and atomic CAS are different operators. Do not
-  build clear-bit logic or compare-exchange loops from OR here, and never
-  let OR-style names route to the AND or CAS operators or vice versa.
-- Do not hand-roll fused composite helpers (increment-unless-zero,
-  decrement-unless-one style) on these word atomics: an upstream cleanup
-  removed two such helpers over their doubled contract surface.
-
-## Routing scope
-
-Match the `orUint32/orUint64` helper family plus `fetch-or`-style RMW
-names. Matching uses compound stems only (`fetchor`, `atomicor`,
-`atomicfetchor`, `compoundor`, `bitor` paired with a width token); a bare
-`or` token or a bare `["or", width]` pair is forbidden because `or` hides
-inside ordinary words (`order`, `priority`, `monitor`, `prior`,
-`senior`). The full `oruint64/oruint32/oruintptr` spellings are matched
-with prefix guards against those words. The width-paired stems also
-complete inside `fetch-and-add/or/xor` spellings, so those operation words
-are excluded and stay with their own operators: `fetchor` is this
-operator, `fetchand` belongs to the AND operator, `fetchadd` to the
-additive family, `fetchxor` to the XOR asset. CAS stems (`cas`,
-`compareandswap`, `cmpxchg`, `swap`, `exchange`) are excluded on both
-sides so the three atomic operators cannot hijack each other.
-
-## Test focus
-
-Differential oracle: the pure Go fallback. Exercise set-only-target bits,
-old-value return, operand 0 (read-only no-op) and all ones (set whole
-word), both alignments, unaligned-address fault on ARM64, retry under a
-concurrent neighbor-word writer, monitor cleanup on the abandoned path,
-raw-operand LSE correctness against the complemented variant, and
-idempotence of applying the same operand twice.
+- 正例用 `old = 0xA5` 和 `val = 0x0F`，写入 `0xAF` 并返回 `0xA5`。反例将取反后的操作数传给 `LDSET`，结果低字节为 `0xF5`。返回 `0xAF` 也错误。
+- 以 Go 参考实现对照两种位宽，覆盖零值、全 1、混合位、重复同一操作数、对齐不足时拒绝匹配和相邻字不变。检查零操作数下仍有原子读改写。
+- 在同一字上并发设置不同位，核对最终值和各次返回值符合某个串行次序。检查实际汇编的访问宽度、重试目标、旧值返回和 LSE 操作数。

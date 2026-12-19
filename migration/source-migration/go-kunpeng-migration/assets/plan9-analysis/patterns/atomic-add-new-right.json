@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "atomic-add-new-right",
+  "emits": "atomic-add-new",
+  "match": {"word": "locked-fetch-add", "sum": "return-register-sum"},
+  "where": [
+    ["eq", "$sum.right", "$word.previous"],
+    ["eq", "$sum.left", "$word.saved"],
+    ["eq", "$sum.width", "$word.width"],
+    ["precedes", "$word.event", "$sum.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$word.width",
+    "address": "$word.address",
+    "value": "$word.value",
+    "previous": "$word.previous",
+    "event": "$word.event",
+    "result": "$sum.result"
+  }
+}

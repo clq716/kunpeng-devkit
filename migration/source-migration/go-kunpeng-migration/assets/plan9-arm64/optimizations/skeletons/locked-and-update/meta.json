@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "locked-and-update",
+  "operator_id": "locked-and-update",
+  "header": "locked-and-update.h",
+  "entry_points": [
+    "kp_update_and_u8",
+    "kp_update_and_u32",
+    "kp_update_and_u64"
+  ],
+  "domain": "memory",
+  "traits": [
+    "atomic-rmw",
+    "sequentially-consistent",
+    "no-return"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "unaligned-memory",
+    "return-old-value",
+    "separate-load-store",
+    "different-width",
+    "reuse-flags"
+  ],
+  "compiler": "c2plan9",
+  "align_loops": 1,
+  "entry_contracts": {
+    "kp_update_and_u8": {
+      "width": 8,
+      "go_sig": "func Update(addr *uint8, val uint8)"
+    },
+    "kp_update_and_u32": {
+      "width": 32,
+      "go_sig": "func Update(addr *uint32, val uint32)"
+    },
+    "kp_update_and_u64": {
+      "width": 64,
+      "go_sig": "func Update(addr *uint64, val uint64)"
+    }
+  }
+}

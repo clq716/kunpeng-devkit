@@ -332,7 +332,7 @@ class _Projector:
         """返回 (左侧, 右侧, 正文已写出的单元, 正文已表达的标志输入, 附加说明)；左侧为空时右侧就是整条正文。
         返回 None 表示不给公式。写出的标志不在这里列出，统一由 `_flags` 按是否有读者决定显示或省略。"""
         kind, width, memory = op["kind"], op["width"], op.get("memory")
-        rmw = memory == "read-write" and kind != "exchange"
+        rmw = memory == "read-write" and not op.get("result")
         bits = op["accesses"][0]["width_bits"] if op.get("accesses") else 0
         data = {unit for unit in op["writes"] if unit not in FLAGS}
         src = self._qualified(op, "src")
@@ -408,6 +408,8 @@ class _Projector:
         elif kind in ("set", "select"):
             condition = self._condition(op)
             flag_reads |= {flag for flag in op["reads"] if flag in FLAGS}
+            if kind == "set" and memory == "write":
+                return None, f"store{bits}[{self._address(op)}] := bool({condition})", data, flag_reads, extra
             rhs = condition if kind == "set" else f"{condition} ? {src} : {old}"
         elif kind == "clear-carry":
             return None, "CF := 0", written, flag_reads, []
@@ -436,6 +438,22 @@ class _Projector:
         elif kind in ("zero-upper", "zero-all-vectors"):
             written |= data
             return None, f"{kind} {_pack(data)}", written, flag_reads, []
+        elif kind in ("atomic-exchange", "exchange-add", "compare-exchange"):
+            if not lhs or "src" not in op or (kind == "compare-exchange" and old is None):
+                return None
+            extra.append("events " + ", ".join(event["id"] for event in op["events"]))
+            if width < 64:
+                extra.append("preserve high bits" if width == 8 else "zero upper 32 bits" if kind != "compare-exchange"
+                             else "preserve upper AX on success, zero upper AX on failure")
+            location = f"mem[{self._address(op)}]"
+            if kind == "atomic-exchange":
+                return lhs, f"atomic_exchange{bits}({location}, {src})", data, flag_reads, extra
+            prefix = "locked_" if op.get("prefix_event") else ""
+            if kind == "exchange-add":
+                extra.append("store low bits of sum, set flags from sum")
+                return lhs, f"{prefix}fetch_add{bits}({location}, {src})", data, flag_reads, extra
+            extra.append(f"flags from {old} - previous, store new value only if ZF")
+            return lhs, f"{prefix}compare_exchange_old{bits}({location}, {old}, {src})", data, flag_reads, extra
         elif kind == "exchange" and len(op["writes"]) == 2:
             written |= data
             first, second = sorted(op["writes"])

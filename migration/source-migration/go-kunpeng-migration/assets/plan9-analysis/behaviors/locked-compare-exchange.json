@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "id": "locked-compare-exchange",
+  "emits": "locked-compare-exchange",
+  "match": {"op": "compare-exchange", "addr": "copy", "old": "copy", "val": "copy", "lock": "lock-prefix"},
+  "where": [
+    ["eq", "$op.memory", "read-write"],
+    ["eq", "$op.width", "$op.write_width"],
+    ["in", "$op.width", [32, 64]],
+    ["eq", "$op.direct_base", "$addr.result"],
+    ["eq", "$op.src", "$val.result"],
+    ["eq", "$op.prefix_event", "$lock.event"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.width", 64],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$val.width", "$op.width"],
+    ["eq", "$val.memory", "read"],
+    ["precedes", "$lock.event", "$op.event", "adjacent"],
+    ["eq", "$op.old", "$old.result"],
+    ["eq", "$old.memory", "read"],
+    ["eq", "$old.fp_offset", 8],
+    ["eq", "$old.width", "$op.width"],
+    ["eq", "$val.fp_offset", "$old.fp_end"],
+    ["precedes", "$addr.event", "$old.event", "adjacent"],
+    ["precedes", "$old.event", "$val.event", "adjacent"],
+    ["precedes", "$val.event", "$lock.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$op.width",
+    "address": "$addr.result",
+    "value": "$val.result",
+    "expected": "$old.result",
+    "previous": "$op.result",
+    "success": "$op.zf_out",
+    "return_offset": "$val.fp_end",
+    "event": "$op.event"
+  }
+}

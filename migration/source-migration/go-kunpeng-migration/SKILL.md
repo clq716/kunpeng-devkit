@@ -16,7 +16,7 @@ metadata:
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
-6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`）。名称、ISA 与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py validate` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
+6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`）。名称、ISA 与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py materialize` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
    `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据，严禁跳过计划校验另写未登记的整核。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。`--allow-partial` 只在设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
@@ -175,8 +175,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
      两个浮点切片逐元素运算先查[双输入读写顺序](source-migration-scan/references/plan9/plan9-fp-pair.md)，标量加、乘先查[站点与广播约束](source-migration-scan/references/plan9/plan9-fp-map.md)。逐位一致的浮点变换先核对[跨架构舍入与尾部](assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)第 3 节。滚动哈希匹配须按[流式续调与差分](assets/plan9-arm64/optimizations/playbooks/lz77-hash-matcher.md)验证部分接收和刷新。
      定宽读写或返回匹配掩码时，按[调用方与数据布局](source-migration-scan/references/plan9/plan9-fixed-width-calls.md)核对步长、尾组和实际分派。窄整数或双返回须核对 [ABI0 写宽和布局](source-migration-scan/references/plan9/go-runtime-abi.md)第 7 节。
-   - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层。短标量叶函数也要按批次生成。遇到跨函数直接跳转，先查[转发条件](source-migration-scan/references/plan9/plan9-external-jumps.md)。
-     `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。
+   - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先完成与 `validate` 相同的完整校验），成功后才用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层。短标量叶函数也要按批次生成。遇到跨函数直接跳转，先查[转发条件](source-migration-scan/references/plan9/plan9-external-jumps.md)。
+     `materialize` 失败或仍有 `pending` 时必须停止。按入口与区域修正后重新物化，禁止沿用旧清单或绕过校验另写整核。只诊断计划时可用 `plan9_plan.py validate`。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ... --build-record <生成记录>`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
      用 `go_verify_gate.py render-diff --entry <符号>` 生成差分驱动，允许 ULP 容差的浮点输出用 `render-float-diff`，量化结果须精确比较。可重复声明入口。每次调用候选入口前须执行 `hitCount(t, hits, "<符号>")`。每个驱动都是独立文件，设置不同的 `--test-name` 后可同包使用。
      `pkg` 传入 `--diff-manifest <清单> --diff-mode <stream|fixed-size|float-ulp>` 时，每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数。禁止跳过用例、提前返回或只声明不计数。旧清单兼容范围见下方工作流。
@@ -244,6 +244,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 阶段 1 自动安装失败、`tool_install_report.json` 有失败项，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
 | 阶段 1 自动安装失败或预检仍报 `ai_migration` 缺失，需手动补装 | [ai-migration-download.md](environment-prepare/references/ai-migration-download.md) |
 | 手动下载安装工具前确认版本、真实资产名、架构与校验和，或要增改下载源 | [download-verification.md](environment-prepare/references/download-verification.md)、[tool-sources.json](environment-prepare/assets/tool-sources.json) |
+| 骨架候选提供唯一 `entry_point`，需要验证整个入口并生成适配 C | [单站点直调](source-migration-scan/references/plan9/plan9-direct-entry.md) |
 | 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）、候选适用性与资产的适用条件字段 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
 | 入口不能由内核整核替换、多个源符号要归并成一个入口，或要写 `plan.json`、读生成记录、按源符号登记 | [plan9-plan-records.md](source-migration-scan/references/plan9/plan9-plan-records.md) |
 | 阶段 4 的计划校验、受控生成、按源符号登记或差分清单报错，或需要确认某个入口是否仍需迁移 | [plan9-failure-handling.md](source-migration-scan/references/plan9/plan9-failure-handling.md) |

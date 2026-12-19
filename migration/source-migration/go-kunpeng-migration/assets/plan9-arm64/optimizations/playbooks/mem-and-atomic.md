@@ -1,100 +1,24 @@
-# mem-and-atomic: word-width atomic bitwise AND (fetch-and)
+# mem-and-atomic 单字原子 AND，返回旧值
 
-## Semantics contract
+## 适用条件
 
-Atomic AND over one aligned word (32-bit or 64-bit): clear every bit set in
-the mask, leave all other bits untouched, and return the previously stored
-value (fetch-and semantics). This matches the Go atomic word-AND family
-(`AndUint64(addr *uint64, val uint64)`-shaped helpers) and the x86 baseline
-`LOCK ANDQ/ANDL AX, 0(BX)`.
+- 原子读取旧值 `old`，写入 `old & mask`，返回 `old`。掩码位为 1 时保留原位，为 0 时清零。即使掩码全为 1，也必须执行原子读改写。
+- 当前入口为 `func AndU64(cell *[1]uint64, mask uint64) uint64`。32 位和 64 位共用 `KP_AND_DEFINE_WIDTH`，切换位宽时必须同步调整唯一导出入口、Go 签名和参数布局。
+- 证明地址自然对齐，32 位要求 4 字节，64 位要求 8 字节。无法证明时保留待审。
+- 名称只提示候选。禁止用单独的 `and` 或 `and` 加位宽判定。排除 CAS、加减、OR、XOR、按位取反和普通读写。必须核实原子操作、地址、位宽、掩码来源和返回槽。
+- 单独的 `LOCK ANDL` 或 `LOCK ANDQ` 内存更新没有提供旧值返回证据。无返回值的入口必须另选签名匹配的实现，禁止直接绑定本内核。
 
-Ordering is acquire-release, sequential consistency for a single word
-read-modify-write. The x86 LOCK prefix and the ARM64 LDAXR/STLXR pair (and
-every LSE `AL` variant) all carry this ordering. Do not weaken it: callers
-build flag clearing, mask updates, and lazy teardown on this guarantee.
-An asm source whose signature returns nothing is a caller convention; the
-RMW still computes the old value, so the C contract returns it as a superset.
+## ARM64 实现
 
-## ARM64 implementation pattern
+使用 `__atomic_fetch_and(cell, mask, __ATOMIC_SEQ_CST)`，保留顺序一致性。不得降为普通读写或弱化内存顺序。即使目标指令带获取和释放语义，也须按完整操作核验。
 
-Two-route dispatch selected at runtime by the ATOMICS (LSE) capability flag:
+- 默认 `armv8-a` 以独占循环实现。每轮用 `LDAXR` 读取并保留旧值，用另一寄存器计算 `old & mask`，用 `STLXR` 尝试写入。失败必须从加载重试，成功只返回这一轮的旧值。
+- 独占加载与存储之间不得插入其他访存。若加载后放弃存储并退出，必须执行 `CLREX`。严禁将加载移出循环。
+- 仅在已确认目标支持 LSE 时才可用 `LDCLRAL`。它写入 `old & ~operand`，因此须先按操作位宽逐位取反得到 `operand = ~mask`，并保留指令返回的旧值。
+- 只用标量原子操作。禁止用 SIMD、普通读写或附加条件更新替代。手写入口按实际寄存器保存和栈使用声明帧，修改后执行 `go vet`。
 
-1. LSE route: invert the mask, then one instruction does the whole RMW.
-   ARM64 LSE has no atomic-AND instruction; `LDCLR` performs
-   `mem = mem & ~Rn`, so `MVN R1, R2` first and `LDCLRALD R2, (R0), R3`
-   (32-bit: `LDCLRALW`) yields `mem &= mask`. R3 returns the old value.
-2. Fallback route: an exclusive retry loop.
+## 验证
 
-```
-load_store_loop:
-        LDAXR   (R0), R2        // exclusive load, acquire
-        AND     R1, R2          // R2 = old & mask (the new value)
-        STLXR   R2, (R0), R3    // exclusive store attempt
-        CBNZ    R3, load_store_loop
-        // R2 = new value at loop exit; a fetch-and caller needing the old
-        // value must save it before the AND (the LSE route returns it in R3)
-```
-
-On any abandoned exit, clear the exclusive monitor (`CLREX`) so no stale
-exclusive state survives into later unrelated code. One parameterized
-kernel or primitive set must serve every word width (only the W/D suffix,
-the ANDW instruction, and the alignment constant differ); per-width copies
-are forbidden.
-
-Compiler path: `__atomic_fetch_and(cell, mask, __ATOMIC_SEQ_CST)` emits this
-exact shape inline on aarch64 when outline atomics are disabled. Keep the
-kernel freestanding and let the compiler own the loop and the LSE lowering.
-
-## Hazards and anti-patterns
-
-- The mask complement is the top porting trap: skipping `MVN` before an
-  LSE `LDCLR`-based lowering clears exactly the wrong bits and flips the
-  operation into `mem &= ~mask`. Differential tests must include a mask
-  that distinguishes AND from AND-NOT (mixed 0/1 pattern).
-- x86 tolerates unaligned `LOCK AND`; ARM64 exclusive accesses fault on
-  unaligned addresses. The contract requires natural 4/8-byte alignment,
-  and ports from amd64 must verify alignment instead of relying on x86
-  behavior.
-- Never insert a memory access between the exclusive load and the exclusive
-  store, and never hoist the load out of the retry loop. Each retry must
-  re-read the cell; a monitor rejection from another core's write is a
-  spurious failure to retry, not a semantic mismatch.
-- Do not fall back to a plain load-AND-store when an atomic is required:
-  that reopens the lost-update race. Vector lanes have no atomic pair, so
-  there is no SIMD/SVE tier for this operator.
-- Hand-written Plan 9 stubs around atomics: `NOSPLIT|NOFRAME` with a zero
-  frame is valid only when the body uses caller-save registers only (BX, AX
-  on amd64). A stub that parks a value in BP must declare a nonzero frame,
-  otherwise `go vet` reports the frame pointer clobbered before saving. A
-  blanket NOSPLIT annotation change on these stubs was attempted and fully
-  rolled back upstream; keep frame declarations conservative and re-run
-  vet on any annotation edit.
-- Atomic AND and atomic CAS are different operators. Do not build
-  clear-bit-flip loops from CAS here, and never let AND-style names route
-  to the CAS operator or vice versa.
-- Do not hand-roll fused composite helpers (increment-unless-zero,
-  decrement-unless-one style) on top of these word atomics: an upstream
-  cleanup removed two such fused helpers after isolated benchmarks stopped
-  justifying the doubled contract surface. Express them with plain word
-  atomics.
-
-## Routing scope
-
-Match the `andUint64/andUint32` helper family plus `fetch-and`-style RMW
-names. Matching uses compound stems only (`fetchand`, `atomicand`,
-`atomicfetchand`, `andand`, `bitand` paired with a width token); a bare
-`and` token or a bare `["and", width]` pair is forbidden because the word
-`and` appears inside `CompareAndSwap*` names and inside ordinary words
-(`rand`, `band`, `thousand`, `operand`). The width-paired stems also
-complete inside `fetch-and-add/or/xor/sub/not` spellings, so those operation
-words are excluded and stay with their own operators. CAS stems (`cas`,
-`compareandswap`, `cmpxchg`, `swap`, `exchange`) are excluded on both sides
-so the two atomic operators cannot hijack each other.
-
-## Test focus
-
-Differential oracle: the pure Go fallback. Exercise mask-clears-only-target
-bits, old-value return, mask 0 (clear whole word) and all ones (read-only
-no-op), boundary values, both alignments, unaligned-address fault on ARM64,
-retry under a concurrent neighbor-word writer, monitor cleanup on the
-abandoned path, and idempotence of applying the same mask twice.
+- 正例用 `old = 0xA5` 和 `mask = 0x0F`，写入 `0x05` 并返回 `0xA5`。反例将原掩码直接传给 `LDCLR` 会写入 `0xA0`。返回 `0x05` 也错误。
+- 以 Go 参考实现对照两种位宽，覆盖零值、全 1、混合位、重复同一掩码、对齐不足时拒绝匹配和相邻字不变。检查全 1 掩码下仍有原子读改写。
+- 在同一字上并发清不同位，核对最终值和各次返回值符合某个串行次序。检查实际汇编的访问宽度、重试目标、旧值返回和 LSE 操作数。

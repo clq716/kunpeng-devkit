@@ -50,6 +50,7 @@ from asset_registry import (  # noqa: E402
 )
 import plan9_calls  # noqa: E402
 import plan9_regions  # noqa: E402
+from script_common import hash_file_sha256 as _sha256  # noqa: E402
 
 SCHEMA_VERSION = 2
 SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written")
@@ -76,15 +77,14 @@ class PlanError(ValueError):
     """计划无法读取或结构不合法。"""
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def _read_json(path: Path) -> Dict[str, Any]:
+def _read_json(path: Path, digests: Dict[Path, str]) -> Dict[str, Any]:
+    """给实际解析的字节取摘要，避免核验后重新解析另一份文件。"""
     if not path.is_file():
         raise PlanError(f"file not found: {path}")
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        digests[path] = hashlib.sha256(data).hexdigest()
+        doc = json.loads(data.decode("utf-8"))
     except ValueError as exc:
         raise PlanError(f"invalid JSON in {path}: {exc}") from exc
     if not isinstance(doc, dict):
@@ -335,16 +335,17 @@ def _preprocessor_conditions(lines: List[str]) -> Dict[int, List[str]]:
     return inside
 
 
-def _clang_ast_command(clang: str, march: str, include_dirs: List[Path], defines: List[str], c_file: Path) -> List[str]:
+def _clang_flags(clang: str, march: str, include_dirs: List[Path], defines: List[str]) -> List[str]:
     """与 c2plan9 相同的基准编译参数：内置原语头目录总是可用，再接有序包含目录与宏。"""
     import c2plan9
 
-    cflags: List[str] = []
-    primitives = c2plan9._default_primitives_cflag()
-    if primitives:
-        cflags.append(primitives)
-    cflags += [f"-I{directory}" for directory in include_dirs] + list(defines)
-    return c2plan9._build_clang_base_cmd(clang, march, "O3", cflags, allow_local_calls=True) + [
+    cflags = c2plan9._include_flags(include_dirs)
+    cflags.extend(defines)
+    return c2plan9._build_clang_base_cmd(clang, march, "O3", cflags, allow_local_calls=True)
+
+
+def _clang_ast_command(clang: str, march: str, include_dirs: List[Path], defines: List[str], c_file: Path) -> List[str]:
+    return _clang_flags(clang, march, include_dirs, defines) + [
         "-fsyntax-only", "-Xclang", "-ast-dump=json", str(c_file),
     ]
 
@@ -401,6 +402,41 @@ def _call_target(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if referenced.get("kind") == "FunctionDecl":
             return referenced
     return None
+
+
+_DIRECT_RESULTS = frozenset({"void", "_Bool", "uint8_t", "uint16_t", "uint32_t", "uint64_t"})
+
+
+def _forwards_parameters(call: Dict[str, Any], caller: Dict[str, Any]) -> bool:
+    """单条同型调用须原序传入全部参数，有结果时直接返回本次调用的值。"""
+    chain = call["chain"]
+    result = call["node"].get("type") or {}
+    raw = result.get("qualType")
+    if (raw not in _DIRECT_RESULTS or len(chain[0].get("inner") or []) != 1
+            or not call["callee_type"] or caller.get("type", {}).get("qualType") != call["callee_type"]):
+        return False
+    if raw == "void":
+        if len(chain) != 2:
+            return False
+    elif len(chain) != 3 or chain[1].get("kind") != "ReturnStmt":
+        return False
+    elif raw != "_Bool":
+        import c2plan9
+
+        # 函数声明可能只保留 typedef 拼写，用调用表达式的底层类型再核对符号和位宽。
+        canon = result.get("desugaredQualType", "")
+        if not canon.startswith("unsigned ") or c2plan9.classify_c_type(canon) != c2plan9.classify_c_type(raw):
+            return False
+    params = [item["id"] for item in caller["inner"] if item.get("kind") == "ParmVarDecl"]
+    args = call["node"]["inner"][1:]
+    if len(args) != len(params):
+        return False
+    for arg, param in zip(args, params):
+        while arg.get("kind") == "ParenExpr" or (arg.get("kind") == "ImplicitCastExpr" and arg.get("castKind") == "LValueToRValue"):
+            arg = arg["inner"][0]
+        if arg.get("kind") != "DeclRefExpr" or arg["referencedDecl"].get("id") != param:
+            return False
+    return True
 
 
 def asset_references(
@@ -503,7 +539,7 @@ def asset_references(
                     "name": target_decl.get("name") or "", "decl": target_decl.get("id"),
                     "definition_matched": bool(callee_definition)
                     and _decl_chain_root(target_decl.get("id")) == _decl_chain_root(callee_definition["node"].get("id")),
-                    "node": node, "chain": chain + [node],
+                    "node": node, "chain": chain + [node], "callee_type": target_decl.get("type", {}).get("qualType"),
                     "function": name, "file": definition["file"], "line": place["line"],
                     "conditional": next((node["kind"] for node in chain if node.get("kind") in _CONDITIONAL
                                          or (node.get("kind") == "BinaryOperator" and node.get("opcode") in ("&&", "||"))), ""),
@@ -570,6 +606,7 @@ def asset_references(
             "conditional": call["conditional"],
             "unconditional": not call["conditional"] and call["function"] in uncond_functions,
             "definition_matched": call["definition_matched"],
+            "forwards_parameters": _forwards_parameters(call, definitions[call["function"]]["node"]),
         })
     for symbol in symbols:
         state = report["symbols"][symbol]
@@ -676,8 +713,6 @@ def forward_snapshot(manifest, record):
 
 def _proven_forward(functions, hosts, rows, fid, body, target):
     """只使用当前图解析的唯一目标及实际 Go 帧。入口与目标均须保留原符号。"""
-    import c2plan9
-
     source, dest = functions.get(fid), functions.get(body)
     if not source or not dest or dest["name"] != target["symbol"] or len(source["blocks"]) != 1:
         return False
@@ -689,32 +724,39 @@ def _proven_forward(functions, hosts, rows, fid, body, target):
             or Path(source["file"]).parent != Path(dest["file"]).parent
             or plan9_calls.external_jump_targets(dest)):
         return False
+    if (hosts.get(fid) or {}).get("package") != (hosts.get(body) or {}).get("package"):
+        return False
+    layout = _entry_layout(source, hosts.get(fid), rows.get(fid), target)
+    return layout is not None and layout == _entry_layout(dest, hosts.get(body), rows.get(body), target)
+
+
+def _entry_layout(fn, host, row, target):
+    """转发与单站点直调都要求当前图、摘要、唯一宿主、帧布局和目标签名一致。"""
+    import c2plan9
+
+    if not fn or not host or not row or not isinstance(target.get("go_sig"), str):
+        return None
     try:
         width = c2plan9.parse_go_signature(target["go_sig"])["argsize"]
     except c2plan9.TranspileError:
-        return False
-    layouts = []
-    for fn in (source, dest):
-        symbol = fn["symbol"]
-        host = hosts.get(fn["id"]) or {}
-        frame = plan9_regions.applicable_frame(fn, host.get("frame"))
-        row = rows[fn["id"]]
-        saved = row.get("go_host") or {}
-        if (symbol.get("linkage") != "package" or symbol.get("static") or symbol.get("package")
-                or symbol.get("offset") or fn.get("macro_incomplete") or fn.get("has_stack_metadata") is not False
-                or fn.get("goarch") != "amd64" or host.get("role") != "declaration"
-                or host.get("goarch") != "amd64" or host.get("assembly") != [fn["id"]]
-                or not host.get("package") or host["package"] != hosts[fid]["package"]
-                or row.get("file") != fn["file"] or row.get("symbol") != fn["name"]
-                or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package"))
-                or not frame or not frame.get("complete") or host.get("name") != fn["name"]
-                or compare_go_signatures(host.get("signature"), target["go_sig"])["verdict"] != "compatible"):
-            return False
-        end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
-        if end != width or not plan9_calls.matches_arg_size(fn, width):
-            return False
-        layouts.append([[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")])
-    return layouts[0] == layouts[1]
+        return None
+    symbol = fn["symbol"]
+    frame = plan9_regions.applicable_frame(fn, host.get("frame"))
+    saved = row.get("go_host") or {}
+    if (symbol.get("linkage") != "package" or symbol.get("static") or symbol.get("package")
+            or symbol.get("offset") or fn.get("macro_incomplete") or fn.get("has_stack_metadata") is not False
+            or fn.get("goarch") != "amd64" or host.get("role") != "declaration"
+            or host.get("goarch") != "amd64" or host.get("assembly") != [fn["id"]]
+            or not host.get("package")
+            or row.get("file") != fn["file"] or row.get("symbol") != fn["name"]
+            or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package"))
+            or not frame or not frame.get("complete") or host.get("name") != fn["name"]
+            or compare_go_signatures(host.get("signature"), target["go_sig"])["verdict"] != "compatible"):
+        return None
+    end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
+    if end != width or not plan9_calls.matches_arg_size(fn, width):
+        return None
+    return [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
 
 
 class _Validator:
@@ -723,10 +765,18 @@ class _Validator:
     def __init__(self, work_dir: Path, plan: Dict[str, Any], project_root: Optional[Path] = None):
         self.work_dir = work_dir
         self.plan = plan
+        self.digests: Dict[Path, str] = {}
         self.project_root = project_root
         self.failures: List[Dict[str, Any]] = []
         self.pending: List[Dict[str, Any]] = []
         self.reports: List[Dict[str, Any]] = []
+
+    @classmethod
+    def from_file(cls, work_dir, path, project_root):
+        digests = {}
+        validator = cls(work_dir, _read_json(path, digests), project_root)
+        validator.digests = digests
+        return validator
 
     def fail(self, entry: str, region: str, source: str, expected: str, actual: Any, evidence: Any = None) -> None:
         self.failures.append({
@@ -764,11 +814,12 @@ class _Validator:
         self.check_plan_shape()
         briefs_path = self.work_dir / self.plan["briefs"]
         cpg_path = self.work_dir / self.plan["cpg"]
-        briefs = _read_json(briefs_path)
-        cpg = _read_json(cpg_path)
+        briefs = _read_json(briefs_path, self.digests)
+        cpg = _read_json(cpg_path, self.digests)
         rows = {row["function_id"]: row for row in briefs.get("briefs") or []}
         functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
         inactive = {item.get("function_id") for item in briefs.get("inactive") or [] if item.get("build_active") is False}
+        registry_sha256 = registry_digest()
         self.registry = load_registry()
         # 用当前资产逐函数复算一次：骨架与原语候选拿当前声明重判适用性，计划不能沿用旧摘要里的
         # 绑定结论、适用性与 ISA 档位；kernel 候选维持摘要结论。
@@ -786,14 +837,15 @@ class _Validator:
             sys.path.insert(0, cfg_dir)
         from analysis_report import binding_mismatches
         from cpg import graph_for_analysis
-        current = graph_for_analysis(cpg, syntax_nodes=False)
+        # CPG 只属于本次校验。入口检查已读过原图，后续只需源文件清单和重建后的函数。
+        current = graph_for_analysis(cpg, consume=True, syntax_nodes=False)
         for fid, missing in binding_mismatches(current, rows, self.registry):
             self.fail("-", "-", fid, "binding evidence consistent with the current CPG",
                       f"{missing}; regenerate briefs from the current extraction")
 
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
-        self.check_transfers(current, rows, functions, claimed, cpg)
+        self.check_source_entries(current, rows, functions, claimed, cpg)
         queries = self.plan.get("query_sources", [])
         if queries:
             if len(queries) != len(set(queries)):
@@ -814,8 +866,12 @@ class _Validator:
                 continue
             if function_id not in claimed and function_id not in queries:
                 self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
+        # 不让完整图、摘要或函数证据跨入编译阶段。只保留生成记录所需的来源。
+        self.origins = {fid: {"file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
+                        for fid, row in rows.items() if fid in claimed}
         inputs = {
-            "briefs_sha256": _sha256(briefs_path), "cpg_sha256": _sha256(cpg_path), "registry_sha256": registry_digest(),
+            "briefs_sha256": self.digests[briefs_path], "cpg_sha256": self.digests[cpg_path],
+            "registry_sha256": registry_sha256,
         }
         return {
             "schema_version": self.plan["schema_version"],
@@ -828,7 +884,7 @@ class _Validator:
             "pending": self.pending,
         }
 
-    def check_transfers(self, current, rows, functions, claimed, cpg):
+    def check_source_entries(self, current, rows, functions, claimed, cpg):
         """外跳没有本地写点。不能只靠写点覆盖就让空 C 函数认领这些来源。"""
         for fid in sorted(claimed):
             targets = plan9_calls.external_jump_targets(functions.get(fid, {}))
@@ -836,19 +892,21 @@ class _Validator:
             if targets or recorded:
                 self.fail("-", "-", fid, "review-control-flow: prove a direct transfer with forward_sources",
                           targets or recorded)
-        if not any("forward_sources" in e for e in self.plan["entries"]):
+        transfers = any("forward_sources" in e for e in self.plan["entries"])
+        if not transfers and not any(r.get("entry_point") for rep in self.reports for r in rep["regions"]):
             return
         if len(self.plan["entries"]) != len(self.reports):
             return  # 入口形状错误已经报告，不能将后续证明错配给其他入口。
+        requirement = "forward_sources" if transfers else "entry_contracts"
         if self.project_root is None:
-            self.defer("-", "-", "forward_sources", "current source evidence", "missing --project-root")
+            self.defer("-", "-", requirement, "current source evidence", "missing --project-root")
         else:
             from run import verify_replay_sources
             try:
                 if not verify_replay_sources(self.project_root, cpg):
                     raise ValueError("source file set or source digest missing")
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                self.fail("-", "-", "forward_sources", "verify current Go and assembly inputs", str(exc))
+                self.fail("-", "-", requirement, "verify current Go and assembly inputs", str(exc))
         fresh = {fn["id"]: fn for fn in (current or {}).get("functions", []) if fn.get("build_active")}
         hosts = {}
         for host in (current or {}).get("go_hosts", []):
@@ -859,6 +917,8 @@ class _Validator:
             aliases = entry.get("forward_sources", [])
             target = entry["target"]
             name = target["symbol"]
+            if any(r.get("entry_point") for r in report["regions"]):
+                self.check_direct_entry(entry, report, fresh, hosts, rows)
             if not isinstance(aliases, list) or not all(isinstance(fid, str) and fid for fid in aliases):
                 self.fail(name, "-", "forward_sources", "a list of source function IDs", aliases)
                 continue
@@ -875,6 +935,21 @@ class _Validator:
                 claimed.add(fid)
                 names.add(alias)
                 report.setdefault("forwarders", []).append({"go_name": alias, "source": fid, "target_source": body})
+
+    def check_direct_entry(self, entry, report, functions, hosts, rows):
+        """直调骨架需要完整单块、原始参数和所有指令。禁止把尾部的匹配扩展到整个函数。"""
+        sources = entry["sources"]
+        fid = sources[0] if len(sources) == 1 else None
+        fn = functions.get(fid) or {}
+        blocks = fn.get("blocks") or []
+        target = entry["target"]
+        regions = entry["regions"]
+        if (not fn or fn["name"] != target["symbol"] or len(blocks) != 1 or len(regions) != 1
+                or len(report["regions"]) != 1 or regions[0].get("region") != FUNCTION_REGION
+                or not fn.get("complete_instruction_order") or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
+                or set(regions[0].get("evidence") or []) != _instruction_ids(fn)
+                or _entry_layout(fn, hosts.get(fid), rows.get(fid), target) is None):
+            self.fail(target["symbol"], "-", "entry_contracts", "one complete source block with the original Go frame, no c_file, wrapper or macros", sources)
 
     def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
         target = entry.get("target") or {}
@@ -1233,6 +1308,8 @@ class _Validator:
                       {"site": site["site_id"], "applicability": outcome["applicability"]},
                       {"conflicts": outcome["conflicts"], "unchecked": outcome["unchecked"]})
         else:
+            if outcome.get("entry_point"):
+                verdict["entry_point"] = outcome["entry_point"]
             verdict["notes"].append(f"site {site['site_id']} satisfies the skeleton declaration on its own")
 
     def check_bindings(self, name: str, label: str, source: str, region: Dict[str, Any], verdict: Dict[str, Any]) -> None:
@@ -1418,9 +1495,50 @@ def _reference_problems(name: str, region: Dict[str, Any], asset: str, function:
     return problems, status
 
 
+def verify_direct_entries(manifest, record):
+    """按每一项的源 ID、实际编译输入和头文件摘要复核直调，不以另一个入口的依赖替代。"""
+    import c2plan9
+
+    for variant in manifest.get("variants") or []:
+        if "direct_entry" not in variant:
+            continue
+        spec = variant["direct_entry"]
+        name = spec["go_name"]
+        entries = [e for e in record.get("entries") or [] if e.get("go_name") == name]
+        origins = (record.get("entry_sources") or {}).get(name) or []
+        if (len(entries) != 1 or entries[0].get("go_sig") != variant["go_sig"].strip()
+                or entries[0].get("c_func") != variant["c_func"] or entries[0].get("march") != variant["march"]
+                or origins != [spec["origin"]] or spec["origin"].get("symbol") != name):
+            raise PlanError(f"direct entry {name}: missing or inconsistent source or signature")
+        source = entries[0].get("c_source")
+        compiles = [c for c in record.get("compiles") or [] if c.get("c_source") == source]
+        if not source or Path(source).name != Path(variant["input"]).name or not compiles:
+            raise PlanError(f"direct entry {name}: missing compiler invocation")
+        for item in compiles:
+            c2plan9.verify_direct_inputs(spec, item.get("c_sha256"), item.get("dependencies") or [])
+
+
+def _direct_adapter(header, function, variant, clang, include_dirs):
+    """从已选头的真实原型生成单条直调，入口仍须通过 Clang 调用关系核对。"""
+    import c2plan9
+
+    flags = _clang_flags(clang, variant["march"], include_dirs, c2plan9._variant_cflags([], variant))
+    protos, _ = c2plan9._inspect_c_source(header, flags + ["-x", "c"], header.read_text(encoding="utf-8"))
+    proto = protos.get(function)
+    if (not proto or not proto["is_static"] or not proto["is_inline"] or proto["return_raw"] not in _DIRECT_RESULTS
+            or compare_go_signatures(c2plan9.derive_go_signature(proto), variant["go_sig"])["verdict"] != "compatible"):
+        raise PlanError(f"missing or incompatible direct entry in {header.name}: {function}")
+    names = [f"arg{i}" for i in range(len(proto["params"]))]
+    declarations = ", ".join(f"{raw} {arg}" for arg, (_, raw, _) in zip(names, proto["params"]))
+    result = proto["return_raw"]
+    prefix = "" if result == "void" else "return "
+    return (f'#include "{header.name}"\n'
+            f'{result} {variant["c_func"]}({declarations or "void"}) {{ {prefix}{function}({", ".join(names)}); }}\n')
+
+
 def _materialize_entry(
     entry: Dict[str, Any], registry: Dict[str, Any], work_dir: Path, out_dir: Path, clang: str,
-    rows: Dict[str, Dict[str, Any]], include_dirs: List[Path],
+    checked_regions: List[Dict[str, Any]], include_dirs: List[Path],
 ) -> Dict[str, Any]:
     """把一个入口整理成批次变体：注入受控调用，按 Clang AST 核对绑定资产的实际引用，返回变体、区域记录或问题列表。"""
     target = entry["target"]
@@ -1432,6 +1550,8 @@ def _materialize_entry(
     import c2plan9
 
     march = target["march"]
+    if not isinstance(entry.get("c_func"), str) or not IDENTIFIER.fullmatch(entry["c_func"]):
+        return {"problems": [{"entry": name, "expected": "a C function identifier", "actual": entry.get("c_func")}]}
     variant = {"c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": entry.get("defines") or {}}
     if entry.get("strict_fp"):
         # 浮点环境属于入口语义。AST、生成与仅凭归档的重建必须接收同一组选项。
@@ -1483,12 +1603,6 @@ def _materialize_entry(
             "assets_used": used, "files": [source], "regions": record, "extra_includes": [], "generated": None,
         }
 
-    c_file = Path(entry["c_file"])
-    c_file = c_file if c_file.is_absolute() else work_dir / c_file
-    if not c_file.is_file():
-        problems.append({"entry": name, "expected": "an existing C source", "actual": str(c_file)})
-        return {"problems": problems}
-    text = c_file.read_text(encoding="utf-8", errors="replace")
     primitives = {str(region.get("asset")).partition(".")[2]: str(region.get("asset")) for region in regions if region.get("source") == "primitive"}
     skeletons: Dict[str, Path] = {}
     for region in regions:
@@ -1498,7 +1612,40 @@ def _materialize_entry(
                 problems.append({"entry": name, "region": region.get("region"), "expected": "skeleton header", "actual": region.get("asset")})
             else:
                 skeletons[str(region.get("asset"))] = header
-    source_path, generated, headers = c_file, None, set()
+    site = checked_regions[0] if len(checked_regions) == 1 else {}
+    function = site.get("entry_point")
+    if function:
+        meta = registry["optimizations"]["skeletons"][site["asset"]]
+        if "align_loops" in meta:
+            flag = f"-falign-loops={meta['align_loops']}"
+            if c2plan9._clang_supports_cflag(clang, tuple(c2plan9.resolve_target_args(None)), flag):
+                variant.setdefault("cflags", []).append(flag)
+    generated = None
+    direct_headers = []
+    if "c_file" not in entry:
+        header = skeletons.get(site.get("asset"))
+        if not header or not function or len(regions) != 1:
+            return {"problems": [{"entry": name, "expected": "a C source or a verified direct skeleton", "actual": None}]}
+        try:
+            text = _direct_adapter(header, function, variant, clang, include_dirs)
+        except (OSError, PlanError, c2plan9.TranspileError) as exc:
+            return {"problems": [{"entry": name, "expected": "a compatible static inline entry", "actual": str(exc)}]}
+        # 与原语注入的输出分目录。同一符号不能覆盖另一条适配源码。
+        c_file = generated = out_dir / "generated" / "direct" / f"{name}.c"
+        generated.parent.mkdir(parents=True, exist_ok=True)
+        generated.write_text(text, encoding="utf-8")
+        direct_headers = [Path(registry["base_dir"]) / atom for atom in meta.get("uses_atoms", []) if atom.endswith(".h")]
+        variant["direct_entry"] = {
+            "go_name": name, "c_sha256": _sha256(c_file),
+            "headers": {f.name: _sha256(f) for f in [header, *direct_headers]},
+        }
+    else:
+        c_file = Path(entry["c_file"])
+        c_file = c_file if c_file.is_absolute() else work_dir / c_file
+        if not c_file.is_file():
+            return {"problems": [{"entry": name, "expected": "an existing C source", "actual": str(c_file)}]}
+        text = c_file.read_text(encoding="utf-8", errors="replace")
+    source_path, headers = c_file, set()
     if primitives:
         stripped = strip_c_comments(text)
         for function, asset in sorted(primitives.items()):
@@ -1553,6 +1700,8 @@ def _materialize_entry(
         helpers_called = sorted(function for function in helpers
                                 if any(call["reachable"] for call in (report["symbols"].get(function) or {}).get("calls") or []))
         called, condition_only, rejected = [], False, []
+        contracts = registry["optimizations"]["skeletons"][asset].get("entry_contracts")
+        expected = [r.get("entry_point") for r in checked_regions if r.get("asset") == asset]
         for function in sorted(roots):
             state = report["symbols"].get(function) or {}
             live = [call for call in state.get("calls") or [] if call["reachable"]]
@@ -1572,6 +1721,11 @@ def _materialize_entry(
                 continue
             if not all(call.get("definition_matched") for call in live):
                 rejected.append(f"{function}: a reachable call does not resolve to the declaration chain of the definition at line {definitions[0]['line']}")
+                continue
+            if contracts and (expected != [function] or len(live) != 1 or live[0]["function"] != entry["c_func"]
+                              or not live[0]["unconditional"] or not live[0]["forwards_parameters"]
+                              or compare_go_signatures(target["go_sig"], contracts[function]["go_sig"])["verdict"] != "compatible"):
+                rejected.append(f"{function}: expected one direct call to {expected} forwarding all original parameters and any result")
                 continue
             called.append(function)
             if not any(call["unconditional"] for call in live):
@@ -1597,14 +1751,15 @@ def _materialize_entry(
         return {"problems": problems}
     return {
         "variant": {**variant, "input": source_path},
-        "assets_used": used, "files": [c_file] + ([generated] if generated else []) + list(skeletons.values()),
+        "assets_used": used, "files": [c_file] + ([generated] if generated and generated != c_file else []) + list(skeletons.values()) + direct_headers,
         "regions": record, "extra_includes": entry_includes[:1] + [header.parent for header in skeletons.values()], "generated": generated,
     }
 
 
 def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str) -> Dict[str, Any]:
     """校验计划后按输出文件生成批次清单；绑定资产未被实际消费或来源不一致时中止，不写出清单。"""
-    result = validate(work_dir, plan_path, project_root)
+    validator = _Validator.from_file(work_dir, plan_path, project_root)
+    result = validator.run()
     if not result["passed"]:
         return {"status": "rejected", "validation": result}
     if result["pending"]:
@@ -1612,11 +1767,10 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             {"entry": item["entry"], "region": item["region"], "expected": "every pending item verified before materialize (run validate with --project-root)",
              "actual": item["actual"]} for item in result["pending"]
         ]}
-    plan = _read_json(plan_path)
-    registry = load_registry()
+    plan = validator.plan
+    registry = validator.registry
     package = plan["package"]
     # 每个入口的来源按源文件、源符号与语义变体记录，登记时据此计算覆盖，不靠拆名字。
-    rows = {row["function_id"]: row for row in _read_json(work_dir / plan["briefs"]).get("briefs") or []}
     entry_sources = {}
     for entry, report in zip(plan["entries"], result["entries"]):
         target = entry["target"]
@@ -1625,7 +1779,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         mapping.update({f["go_name"]: [f["source"]] for f in report.get("forwarders", [])})
         for symbol, sources in mapping.items():
             group[symbol] = [
-                {"function_id": source, "file": rows[source].get("file", ""), "symbol": rows[source]["symbol"].lstrip("·"),
+                {"function_id": source, **validator.origins[source],
                  "variant": str(target.get("variant") or "")} for source in sources
             ]
     out_dir = Path(plan.get("csrc_dir") or Path("build/csrc") / package)
@@ -1634,7 +1788,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     outputs: Dict[str, Dict[str, Any]] = {}
     include_dirs = _resolve_include_dirs(plan, work_dir)
     for entry, report in zip(plan["entries"], result["entries"]):
-        outcome = _materialize_entry(entry, registry, work_dir, out_dir, clang, {}, include_dirs)
+        outcome = _materialize_entry(entry, registry, work_dir, out_dir, clang, report["regions"], include_dirs)
         # 问题里同时给出 Go 入口符号与 C 入口函数，便于直接定位到适配 C。
         problems.extend(
             {"entry": entry["target"]["symbol"], "c_func": entry.get("c_func"), "region": "-", **problem}
@@ -1654,6 +1808,13 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         group["extra_includes"].extend(path for path in outcome.get("extra_includes") or [] if path not in group["extra_includes"])
         if outcome.get("generated"):
             group["generated"].append(outcome["generated"])
+    if not problems:
+        changed = [str(path) for path, digest in validator.digests.items() if not path.is_file() or _sha256(path) != digest]
+        if registry_digest() != result["inputs"]["registry_sha256"]:
+            changed.append("registry")
+        if changed:
+            problems.append({"entry": "-", "region": "-", "expected": "unchanged plan, briefs, CPG and registry",
+                             "actual": changed})
     if problems:
         return {"status": "rejected", "validation": result, "problems": problems}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1671,6 +1832,10 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "registry_digest": result["inputs"]["registry_sha256"],
             "variants": [{**item, "input": os.path.relpath(item["input"], out_dir)} for item in group["variants"]],
         }
+        for variant in manifest["variants"]:
+            if "direct_entry" in variant:
+                spec = variant["direct_entry"]
+                spec["origin"], = entry_sources[asm_file][spec["go_name"]]
         aliases = forward_entries(manifest["variants"], entry_sources[asm_file])
         if aliases:
             manifest["forward_template"] = forward_template().read_text(encoding="utf-8")
@@ -1704,7 +1869,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
 
 def validate(work_dir: Path, plan_path: Path, project_root: Optional[Path] = None) -> Dict[str, Any]:
     """校验一份计划，返回包含逐区域结论、覆盖明细、失败项与待补信息的结果。"""
-    return _Validator(work_dir, _read_json(plan_path), project_root).run()
+    return _Validator.from_file(work_dir, plan_path, project_root).run()
 
 
 def _main() -> int:

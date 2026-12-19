@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "locked-and-update",
+  "emits": "locked-and-update",
+  "match": {"word": "locked-and-word", "exit": "return"},
+  "where": [
+    ["eq", "$exit.previous_event", "$word.event"],
+    ["precedes", "$word.event", "$exit.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$word.width",
+    "address": "$word.address",
+    "value": "$word.value",
+    "event": "$word.event"
+  }
+}

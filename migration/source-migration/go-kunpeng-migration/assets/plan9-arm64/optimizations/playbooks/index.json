@@ -4,6 +4,68 @@
   "playbooks": [
     {
       "schema_version": 1,
+      "id": "atomic-add",
+      "file": "atomic-add.md",
+      "traits": ["atomic-rmw", "sequentially-consistent"],
+      "recommended_tiers": ["scalar"],
+      "uses_atoms": ["atoms/primitives/mem_ops.h"],
+      "match_rules": {
+        "skeleton_ids": ["atomic-add-signed", "atomic-add-unsigned"],
+        "default_tiers": ["scalar"]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "atomic-cas",
+      "file": "atomic-cas.md",
+      "traits": ["atomic-rmw", "sequentially-consistent"],
+      "recommended_tiers": ["scalar"],
+      "uses_atoms": ["atoms/primitives/mem_ops.h"],
+      "match_rules": {
+        "skeleton_ids": ["atomic-cas-old", "atomic-cas-bool"],
+        "default_tiers": ["scalar"]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "atomic-exchange",
+      "file": "atomic-exchange.md",
+      "traits": ["atomic-rmw", "sequentially-consistent"],
+      "recommended_tiers": ["scalar"],
+      "uses_atoms": ["atoms/primitives/mem_ops.h"],
+      "match_rules": {
+        "skeleton_ids": ["atomic-exchange-store", "atomic-exchange-old"],
+        "default_tiers": ["scalar"]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "atomic-bitwise-update",
+      "file": "atomic-bitwise-update.md",
+      "traits": [
+        "atomic-rmw",
+        "sequentially-consistent",
+        "no-return"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "skeleton_ids": [
+          "locked-and-update",
+          "locked-or-update",
+          "locked-xor-update"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "barrett-reduce-i16",
       "file": "barrett-reduce-i16.md",
       "traits": [
@@ -1130,7 +1192,7 @@
         "atomic-rmw",
         "lse-dispatch",
         "llsc-retry",
-        "acquire-release",
+        "sequential-consistency",
         "fetch-and",
         "mask-complement"
       ],
@@ -1293,7 +1355,7 @@
         "atomic-rmw",
         "lse-dispatch",
         "llsc-retry",
-        "acquire-release",
+        "sequential-consistency",
         "fetch-or",
         "raw-operand-lse"
       ],

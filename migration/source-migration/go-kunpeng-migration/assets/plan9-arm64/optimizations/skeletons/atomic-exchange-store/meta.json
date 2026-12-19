@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "atomic-exchange-store",
+  "operator_id": "atomic-exchange-store",
+  "header": "atomic-exchange-store.h",
+  "entry_points": [
+    "kp_store_exchange_u8",
+    "kp_store_exchange_u32",
+    "kp_store_exchange_u64"
+  ],
+  "domain": "memory",
+  "traits": [
+    "atomic-rmw",
+    "sequentially-consistent",
+    "no-return"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "unaligned-memory",
+    "return-old-value",
+    "separate-load-store",
+    "different-width",
+    "reuse-flags"
+  ],
+  "compiler": "c2plan9",
+  "align_loops": 1,
+  "entry_contracts": {
+    "kp_store_exchange_u8": {
+      "width": 8,
+      "go_sig": "func Exchange(addr *uint8, val uint8)"
+    },
+    "kp_store_exchange_u32": {
+      "width": 32,
+      "go_sig": "func Exchange(addr *uint32, val uint32)"
+    },
+    "kp_store_exchange_u64": {
+      "width": 64,
+      "go_sig": "func Exchange(addr *uint64, val uint64)"
+    }
+  }
+}

@@ -1,15 +1,6 @@
-/* Freestanding scalar kernel: word-width atomic bitwise AND (fetch-and).
- * One parameterized design covers both word widths: the acquire-release
- * exclusive read-modify-write skeleton is identical and only the cell width
- * differs. 64-bit is the compiled entry contract; the 32-bit variant is
- * generated from the same macro and is promoted to entry when the 32-bit
- * contract is instantiated (swap which function is non-static, keep this
- * file structure otherwise unchanged).
- * Single-word atomics never vectorize: there is deliberately no SIMD tier,
- * and the exclusive pair must stay retry-only with no other memory access
- * between its load and store halves. clang emits ldaxr/and/stlxr (plus clrex
- * on the abandoned exit) inline for aarch64 when outline atomics are off;
- * armv8.1-a LSE targets lower the same builtin to MVN + LDCLRAL{W,D}.
+/* 原子 fetch-and。32 位与 64 位共用宏，当前导出 64 位入口。
+ * 保留 __ATOMIC_SEQ_CST。独占存储失败须从加载重试。
+ * 若目标支持 LSE，LDCLR 需要按同位宽逐位取反的 ~mask。
  */
 #include <stdint.h>
 
@@ -28,15 +19,8 @@
 KP_AND_DEFINE_WIDTH(u32, uint32_t)
 KP_AND_DEFINE_WIDTH(u64, uint64_t)
 
-/* Entry contract: clear every bit set in mask inside one 64-bit cell while
- * leaving all other bits untouched, and return the previously stored value.
- * cell must reference a naturally 8-byte aligned word: ARM64 exclusive
- * accesses fault on unaligned addresses where x86 tolerated unaligned LOCK
- * AND. On armv8.1-a this lowers to MVN + LDCLRALD; dropping the complement
- * inverts the operation into an atomic bit-clear of the raw mask. Baseline
- * armv8-a lowers to an exclusive retry loop that re-reads the cell on every
- * iteration; contention is resolved by retrying, never by hoisting the load
- * or widening the loop body.
+/* cell 必须按 8 字节对齐。原子写入 old & mask 并返回 old。
+ * mask 的 1 位保留原位，0 位清零。全 1 仍须执行原子读改写。
  */
 uint64_t kp_and_u64_cell(uint64_t *cell, uint64_t mask) {
     return kp_and_u64_impl(cell, mask);

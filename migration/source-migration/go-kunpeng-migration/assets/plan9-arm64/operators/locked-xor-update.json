@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "locked-xor-update",
+  "aliases": [],
+  "title": "Atomic XOR update without a returned value",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/locked-xor-update",
+  "playbook_ref": "optimizations/playbooks/atomic-bitwise-update.md",
+  "semantic_contract": {
+    "operation": "locked-xor-update",
+    "traits": [
+      "atomic-rmw",
+      "sequentially-consistent",
+      "no-return"
+    ],
+    "ordering": "sequentially-consistent",
+    "alignment": "natural",
+    "widths": [
+      32,
+      64
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "locked-xor-update"
+    ],
+    "requires_patterns": [
+      "locked-xor-update"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 76
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-zero",
+      "all-ones",
+      "alternating-bits",
+      "high-bit",
+      "untouched-neighbours",
+      "contended-update"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

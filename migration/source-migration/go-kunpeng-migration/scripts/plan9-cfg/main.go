@@ -71,6 +71,8 @@ type function struct {
 	ArgsSizeOmitted bool `json:"args_size_omitted,omitempty"`
 	// 单跳入口不能丢弃栈图或其他运行时元数据。旧图没有这个字段。
 	HasStackMetadata bool `json:"has_stack_metadata"`
+	// 未过滤指令之间的伪指令时，才能从同块相邻推断机器前缀紧邻。
+	CompleteOrder bool `json:"complete_instruction_order,omitempty"`
 
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
@@ -384,6 +386,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	labels := map[int][]label{}
 	rawContinuation := map[int]bool{}
 	prevRaw := false
+	f.CompleteOrder = true
 	for _, stmt := range text.Body {
 		switch s := stmt.(type) {
 		case *ast.Label:
@@ -400,8 +403,10 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			switch op {
 			case "FUNCDATA", "PCDATA":
 				f.HasStackMetadata = true
+				f.CompleteOrder = false
 				continue
 			case "PCALIGN", "PCALIGNMAX":
+				f.CompleteOrder = false
 				continue
 			}
 			ins = append(ins, s)

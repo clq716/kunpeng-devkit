@@ -671,14 +671,29 @@ def skeleton_functions(header: Path, meta: Dict[str, Any]) -> Tuple[Set[str], Se
     text = re.sub(r"__attribute__\s*\(\([^)]*\)\)", "", strip_c_comments(header.read_text(encoding="utf-8")))
     names = set(re.findall(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{", text))
     names -= {"while", "for", "if", "switch", "return", "sizeof", "defined"}
-    if "entry_points" not in meta:
+    if "entry_points" not in meta and "entry_contracts" not in meta:
         return names, names
-    entries = meta["entry_points"]
+    entries = meta.get("entry_points")
     if (not isinstance(entries, list) or not entries
             or not all(isinstance(x, str) and x in names for x in entries)
             or len(entries) != len(set(entries))):
         raise ValueError(f"{header}: entry_points must name distinct functions defined in the header")
+    if "entry_contracts" in meta:
+        _entry_contracts(meta)
     return names, set(entries)
+
+
+def _entry_contracts(meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """单站点直调入口以位宽和宿主签名选择。声明缺项或重叠时不能任取一个入口。"""
+    if "align_loops" in meta and (type(meta["align_loops"]) is not int or meta["align_loops"] not in (1, 16, 32, 64)):
+        raise ValueError(f"{meta.get('id')}: direct entry align_loops must be 1, 16, 32 or 64")
+    contracts = meta.get("entry_contracts")
+    if (not isinstance(contracts, dict) or not contracts or set(contracts) != set(meta.get("entry_points") or [])
+            or not all(isinstance(item, dict) and type(item.get("width")) is int and item["width"] > 0
+                       and parse_go_signature(item.get("go_sig")) for item in contracts.values())
+            or len({item["width"] for item in contracts.values()}) != len(contracts)):
+        raise ValueError(f"{meta.get('id')}: entry_contracts must provide distinct widths and Go signatures for all entry_points")
+    return contracts
 
 
 def primitive_entry(registry: Dict[str, Any], asset: str) -> Optional[Dict[str, Any]]:
@@ -1110,11 +1125,30 @@ def _structure_applicability(
             "remaining": remaining,
         }
     outcome = _evaluate_constraints(spec, fn_info, facts, isa_tags)
+    selected = {}
+    if "entry_contracts" in meta:
+        scoped = _site_facts(facts, _covered_operations(op))
+        site = scoped[0] if len(scoped) == 1 else {}
+        if not _observed(site) or len(set(site["evidence"])) != fn_info.get("instruction_count"):
+            outcome["unchecked"].append("entry_contracts: one site covering every reachable instruction required")
+        else:
+            for name, contract in _entry_contracts(meta).items():
+                if not _value_matches(site.get("width"), contract["width"]):
+                    continue
+                sig = compare_go_signatures(fn_info.get("go_sig"), contract["go_sig"])
+                if sig["verdict"] == "compatible":
+                    selected["entry_point"] = name
+                else:
+                    key = "unchecked" if sig["verdict"] == "unknown" else "conflicts"
+                    outcome[key].append(f"entry_contracts: {sig['detail']}")
+                break
+            else:
+                outcome["conflicts"].append("entry_contracts: no entry for this width")
     if outcome["conflicts"]:
         return {"applicability": "incompatible", "checks": outcome["passed"], "conflicts": outcome["conflicts"], "unchecked": [], "remaining": remaining}
     if outcome["unchecked"]:
         return {"applicability": "insufficient", "checks": outcome["passed"], "conflicts": [], "unchecked": outcome["unchecked"], "remaining": remaining}
-    return {"applicability": "partial", "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
+    return {**selected, "applicability": "partial", "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
 
 
 def skeleton_site_applicability(
@@ -1473,6 +1507,11 @@ def _select_migration_route(
         )
     if ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
         return "upstream-c", f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
+    for item in skeletons:
+        if item.get("entry_point") and item["applicability"] == "partial":
+            return "c2plan9-skeleton", (
+                f"Check the preconditions for {item['id']} and call {item['entry_point']} with the original parameters."
+            )
     if short_scalar:
         return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); compile scalar C through a verified c2plan9 batch"
     bindable = [item["id"] for item in primitives or [] if item.get("bindings")]
@@ -2044,7 +2083,7 @@ def _validate_optimizations(
                 hdr = doc.get("header")
                 if not hdr or not (sub / hdr).is_file():
                     errors.append(f"Missing skeleton header `{hdr}` in {sub.relative_to(base)}")
-                elif "entry_points" in doc:
+                elif "entry_points" in doc or "entry_contracts" in doc:
                     try:
                         skeleton_functions(sub / hdr, doc)
                     except (OSError, ValueError) as exc:

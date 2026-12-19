@@ -453,30 +453,28 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             edges.append({"kind": "contains", "from": bid, "to": lid})
         pairs = repeat_pairs(b["instructions"]) if function["goarch"] == "amd64" else {}
         for pos, ins in enumerate(b["instructions"]):
-            if "operands" not in ins or "id" not in ins:
+            if "operands" not in ins or "id" not in ins or "line" not in ins:
                 raise ValueError("extractor has no typed assembly AST; rebuild the current plan9-cfg helper")
             is_last = pos + 1 == len(b["instructions"])
             flow = by_source[name][0]["kind"] if is_last and by_source[name] else ""
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
-            # 快速摘要仍保留全部指令语义、调用、控制流和数据流。仅省略导出用的语法节点及挂接边。
-            loc = _location(function, ins)
             if "encoding_evidence" in ins:
                 _emit_encoding(function, ins, nodes, edges)
-            if syntax_nodes:
-                nodes.append({
-                    "kind": "instruction", "id": ins["id"], **loc,
-                    "column": ins.get("column", 0), "op": ins["op"],
-                    **({"macro_id": ins["macro_id"]} if ins.get("macro_id") else {}),
-                })
-                edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
+            # 分析按块内指令顺序和函数 CFG 查询后继。编码证据、调用和数据流仍须保留。
+            if not syntax_nodes:
+                continue
+            nodes.append({
+                "kind": "instruction", "id": ins["id"], **_location(function, ins),
+                "column": ins.get("column", 0), "op": ins["op"],
+                **({"macro_id": ins["macro_id"]} if ins.get("macro_id") else {}),
+            })
+            edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
             if pos:
                 edges.append(
                     {"kind": "cfg_instruction", "from": b["instructions"][pos - 1]["id"], "to": ins["id"]}
                 )
-            if not syntax_nodes:
-                continue
             for idx, operand in enumerate(ins["operands"]):
                 oid = f"{ins['id']}/o{idx}"
                 nodes.append({"kind": "operand", "id": oid, "syntax": operand})
@@ -568,12 +566,11 @@ def _prepare_function(function, graph, inactive, syntax_nodes):
         return
     for e in function["edges"]:
         if e.get("to"):
-            edges.append({
-                "kind": "cfg_instruction",
-                "from": blocks[e["from"]]["instructions"][-1]["id"],
-                "to": blocks[e["to"]]["instructions"][0]["id"],
-                "transfer": e["kind"],
-            })
+            # 两端都必须有指令，即使不导出指令级后继边也检查端点。
+            src = blocks[e["from"]]["instructions"][-1]["id"]
+            dst = blocks[e["to"]]["instructions"][0]["id"]
+            if syntax_nodes:
+                edges.append({"kind": "cfg_instruction", "from": src, "to": dst, "transfer": e["kind"]})
     if function["goarch"] == "amd64":
         track_mxcsr(i for b in order for i in blocks[b]["instructions"])
     mark_normal_returns(function, blocks, by_source, reached)
@@ -883,7 +880,10 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
 
 
 def build_cpg(cfg, *, syntax_nodes=True):
-    """由 Go 提取器输出的 CFG 与宿主信息组装完整 CPG，串联 Go 调用、GC 指针写分析与完整性状态。"""
+    """由 CFG 和宿主信息组装 CPG。syntax_nodes=False 只供内部分析使用。
+
+    轻量图省略语法节点及指令后继边。导出完整图或使用 ValueFlow.successors 前必须按默认参数重建。
+    """
     hosts = cfg.pop("go_host_facts")
     graph = {
         **cfg,

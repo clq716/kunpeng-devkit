@@ -82,7 +82,7 @@ def memory_events(op):
         events.append(read)
     if op["memory"] in ("write", "read-write"):
         write = dict(fields, id=op["id"] + ":write", memory="write")
-        if not high_byte and op["memory"] == "write" and "store" in op:
+        if not high_byte and "store" in op and (op["memory"] == "write" or op["kind"] == "atomic-exchange"):
             write["store"] = op["store"]
         events.append(write)
     return events

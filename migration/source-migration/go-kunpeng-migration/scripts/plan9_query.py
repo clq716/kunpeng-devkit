@@ -12,7 +12,8 @@ from plan9_relations import ORDER_SCOPES
 FIELDS = {
     **dict.fromkeys("src old result base index loaded store lhs rhs src2 src3 cf_in cf_out of_in of_out df_out".split(), "value"),
     **dict.fromkeys("source destination count direction multiplicand product_lo product_hi".split(), "value"),
-    "prefix_event": "event",
+    "prefix_event": "event", "previous_event": "event", "fp_offset": "number", "fp_end": "number",
+    "direct_base": "value", "local_result": "value", "zf_out": "value", "zf_in": "value",
     **dict.fromkeys("constant src_constant old_constant constant_result width write_width lane_bits scale offset source_lane_bits select_bit".split(), "number"),
     "memory": "memory", "event": "event", "predicate": "predicate",
 }

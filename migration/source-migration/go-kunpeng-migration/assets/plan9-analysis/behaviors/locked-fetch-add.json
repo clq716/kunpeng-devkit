@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "id": "locked-fetch-add",
+  "emits": "locked-fetch-add",
+  "match": {"op": "exchange-add", "addr": "copy", "val": "copy", "save": "copy", "lock": "lock-prefix"},
+  "where": [
+    ["eq", "$op.memory", "read-write"],
+    ["eq", "$op.width", "$op.write_width"],
+    ["in", "$op.width", [32, 64]],
+    ["eq", "$op.direct_base", "$addr.result"],
+    ["eq", "$op.src", "$val.result"],
+    ["eq", "$op.prefix_event", "$lock.event"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.width", 64],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$val.width", "$op.width"],
+    ["eq", "$val.memory", "read"],
+    ["precedes", "$lock.event", "$op.event", "adjacent"],
+    ["eq", "$val.fp_offset", 8],
+    ["eq", "$save.src", "$val.result"],
+    ["eq", "$save.width", "$op.width"],
+    ["eq", "$save.write_width", "$op.width"],
+    ["precedes", "$addr.event", "$val.event", "adjacent"],
+    ["precedes", "$val.event", "$save.event", "adjacent"],
+    ["precedes", "$save.event", "$lock.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$op.width",
+    "address": "$addr.result",
+    "value": "$val.result",
+    "saved": "$save.local_result",
+    "previous": "$op.result",
+    "event": "$op.event"
+  }
+}

@@ -384,10 +384,15 @@ def _generation_record_link(
             import plan9_plan
 
             manifest = json.loads(Path(output["batch_manifest"]["path"]).read_text(encoding="utf-8"))
-            if plan9_plan.forward_snapshot(manifest, record) and record.get("entry_sources") != output.get("entry_sources"):
-                problems.append("forwarder source mapping differs from the materialized batch")
+            direct = any("direct_entry" in v for v in manifest.get("variants") or [])
+            if direct:
+                plan9_plan.verify_direct_entries(manifest, record)
+            forwarding = plan9_plan.forward_snapshot(manifest, record)
+            if (forwarding or direct) and record.get("entry_sources") != output.get("entry_sources"):
+                kind = "forwarder" if forwarding else "direct entry"
+                problems.append(f"{kind} source mapping differs from the materialized batch")
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
-            problems.append(f"invalid forwarder generation record: {exc}")
+            problems.append(f"invalid forwarder or direct entry generation record: {exc}")
     for compiled in record.get("compiles") or []:
         source = Path(str(compiled.get("c_source") or ""))
         if not source.is_file():
