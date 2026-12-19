@@ -54,7 +54,7 @@ def job(tmp_path, monkeypatch):
                               command=[sys.executable, "-B", "-c", ""])
 
 
-def test_observe_does_not_block_or_start_jobs(job, monkeypatch):
+def test_observe_does_not_block_or_start_jobs(job, monkeypatch, capsys):
     job.observe_seconds = 1
     job.command = []
     handle = os.open(job.root, os.O_RDONLY | os.O_DIRECTORY)
@@ -65,6 +65,7 @@ def test_observe_does_not_block_or_start_jobs(job, monkeypatch):
         fcntl.flock(handle, fcntl.LOCK_EX)
         assert guard.run(job) == 0
         assert not list(job.root.iterdir())
+        assert not capsys.readouterr().err
     finally:
         os.close(handle)
 
@@ -80,7 +81,38 @@ def test_observe_alerts_while_space_remains(job, monkeypatch, key, remaining):
         guard.run(job)
 
 
-def test_separate_tmp_growth_alarm(monkeypatch):
+@pytest.mark.parametrize("profile,key", [("local", "guest"), ("local", "host"), ("kunpeng", "guest")])
+def test_capacity_alert_keeps_baseline_and_last_interval(job, monkeypatch, capsys, profile, key):
+    job.profile = profile
+    job.command, job.observe_seconds = [], 60
+    start = dict(FREE, host=50 * guard.GIB) if profile == "local" else FREE
+    drop = LIMITS[profile]["max_growth_gib"] * guard.GIB
+    middle = dict(start, **{key: start[key] - drop + 1})
+    last = dict(start, **{key: start[key] - drop})
+    samples = iter([start, middle, last])
+    monkeypatch.setattr(guard, "sample", lambda paths: next(samples))
+    monkeypatch.setattr(guard.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError, match="dropped"):
+        guard.run(job)
+    event = json.loads(capsys.readouterr().err)
+    assert event["event"] == "capacity_alert" and key in event["reason"]
+    assert [event[k]["bytes"] for k in ("initial", "previous", "current")] == [start, middle, last]
+    assert all(event[k]["unix_time"] > 0 for k in ("initial", "previous", "current"))
+    assert not list(job.root.iterdir())
+
+
+def test_capacity_alert_before_first_healthy_sample(job, monkeypatch, capsys):
+    job.command, job.observe_seconds = [], 1
+    low = dict(FREE, MemAvailable=0)
+    monkeypatch.setattr(guard, "sample", lambda paths: low)
+    with pytest.raises(RuntimeError, match="memory"):
+        guard.run(job)
+    event = json.loads(capsys.readouterr().err)
+    assert event["initial"] is None and event["previous"] is None
+    assert event["current"]["bytes"] == low
+
+
+def test_separate_tmp_growth_alarm(monkeypatch, capsys):
     from types import SimpleNamespace
     paths = {k: SimpleNamespace(stat=lambda d=d: SimpleNamespace(st_dev=d))
              for k, d in (("guest", 1), ("system_tmp", 2))}
@@ -89,6 +121,9 @@ def test_separate_tmp_growth_alarm(monkeypatch):
     monkeypatch.setattr(guard.time, "sleep", lambda seconds: None)
     with pytest.raises(RuntimeError, match="temporary filesystem free space dropped"):
         guard.observe(paths, LIMITS["local"], 2)
+    alert = json.loads(capsys.readouterr().err)
+    assert alert["initial"] == alert["previous"]
+    assert alert["current"]["bytes"]["system_tmp"] == FREE["system_tmp"] - guard.GIB
 
 
 @pytest.mark.parametrize("extra", [["0"], ["-1"], ["1", "--wait-lock", "1"], ["1", "--check"],

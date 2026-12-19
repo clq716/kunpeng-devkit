@@ -87,21 +87,32 @@ def stop_group(proc):
 
 def observe(paths, limits, seconds):
     """Watch shared capacity across detached sessions. Never signal an unrelated process."""
-    before = sample(paths)
-    check(before, limits)
-    deadline = time.monotonic() + seconds
     tmp_budget = limits.get("max_tmp_growth_gib")
     if paths["system_tmp"].stat().st_dev == paths["guest"].stat().st_dev:
         tmp_budget = None
+    initial = previous = None
     while True:
+        current = {"unix_time": time.time(), "bytes": sample(paths)}
+        now = current["bytes"]
+        before = initial["bytes"] if initial else None
+        try:
+            check(now, limits, before)
+            if before and tmp_budget and before["system_tmp"] - now["system_tmp"] >= tmp_budget * GIB:
+                raise RuntimeError(f"system temporary filesystem free space dropped by at least {tmp_budget} GiB")
+        except RuntimeError as exc:
+            # Only the last interval and the cumulative change are needed. Do not
+            # walk directories, wait for another sample or delay the notification.
+            print(json.dumps({"event": "capacity_alert", "reason": str(exc), "initial": initial,
+                              "previous": previous, "current": current}), file=sys.stderr)
+            raise
+        if initial is None:
+            initial = current
+            deadline = time.monotonic() + seconds
+        previous = current
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return 0
         time.sleep(min(remaining, limits["interval_seconds"]))
-        now = sample(paths)
-        check(now, limits, before)
-        if tmp_budget and before["system_tmp"] - now["system_tmp"] >= tmp_budget * GIB:
-            raise RuntimeError(f"system temporary filesystem free space dropped by at least {tmp_budget} GiB")
 
 
 def run(args):
