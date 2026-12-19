@@ -380,6 +380,14 @@ def _generation_record_link(
         info["assets_used"] = [dict(item) for item in output.get("assets_used") or [] if item.get("entry") == symbol]
         info["materialize_record"] = output["materialize_record"]
         info["batch_manifest"] = output["batch_manifest"]
+        try:
+            import plan9_plan
+
+            manifest = json.loads(Path(output["batch_manifest"]["path"]).read_text(encoding="utf-8"))
+            if plan9_plan.forward_snapshot(manifest, record) and record.get("entry_sources") != output.get("entry_sources"):
+                problems.append("forwarder source mapping differs from the materialized batch")
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+            problems.append(f"invalid forwarder generation record: {exc}")
     for compiled in record.get("compiles") or []:
         source = Path(str(compiled.get("c_source") or ""))
         if not source.is_file():

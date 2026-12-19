@@ -385,14 +385,11 @@ def _gaps(fn, host, row, ops):
     return gaps
 
 
-def binding_mismatches(graph, rows, registry):
-    """按当前规则从 AST 重建依赖，标出缺失或与摘要不符的绑定输入。"""
-    from cpg import graph_for_analysis
-
-    current = graph_for_analysis(graph)
+def binding_mismatches(current, rows, registry):
+    """从按当前指令语义重建的图核对绑定输入。"""
     pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")}
     if current is not None:
-        report, flow = Report(None, current), ValueFlow(current)
+        report = Report(None, current, per_function=True)
         for fn in current["functions"]:
             if fn.get("goarch") != "amd64" or fn.get("build_active") is False:
                 continue
@@ -402,7 +399,7 @@ def binding_mismatches(graph, rows, registry):
                 continue
             pending.discard(fid)
             fresh = {}
-            report.match_sites(fn, fresh, flow, registry)
+            report.match_sites(fn, fresh, report.take_flow(fn), registry)
             for key, empty in (("pattern_sites", []), ("binding_facts", {})):
                 if rows[fid].get(key, empty) != fresh[key]:
                     yield fid, key
@@ -458,6 +455,8 @@ class Report:
             self.specs = plan9_patterns.analysis_bindings(self.program, registry)
             self.declared_sites = _declared_sites(registry)
         ops, edges = static_ir.lower(fn, flow, self.edges[fn["id"]])
+        if self.pending is not None:
+            self.edges = None
         trace = {}
         facts, diagnostics = plan9_patterns.match(self.program, ops, function=fn, trace=trace)
         row["pattern_kinds"] = sorted({f["kind"] for f in facts})

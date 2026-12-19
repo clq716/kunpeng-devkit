@@ -6,6 +6,7 @@
     "mulx": [1, 2]
   },
   "result_requires_nonzero": ["bsf", "bsr"],
+  "zero_flag_from_result": ["add", "sub", "adc", "sbb", "and", "or", "xor", "neg", "inc", "dec"],
   "traps": {
     "div": ["divide-by-zero", "quotient-overflow"],
     "idiv": ["divide-by-zero", "quotient-overflow"]

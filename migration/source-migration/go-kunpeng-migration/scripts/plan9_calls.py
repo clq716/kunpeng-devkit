@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 
 from plan9_gc_safety import simple_address
-from plan9_isa import FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS, unit
+from plan9_isa import FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS, literal_immediate, unit
 
 # 单个函数反查依赖时允许的节点访问次数。超过即撤回全部返回定义，并显式报告。
 DEPENDENCY_BUDGET = 400_000
@@ -23,6 +23,17 @@ def frame_bytes(function):
     except ValueError:
         return None
     return value if value >= 0 else None
+
+
+def matches_arg_size(fn, expected):
+    """区分合法省略、旧图遗漏及与显式参数区矛盾的帧。"""
+    size = fn.get("args_size")
+    omitted = fn.get("args_size_omitted", False)
+    _, sep, suffix = (fn.get("frame") or "").partition("-")
+    if omitted is True:
+        return "args_size" not in fn and not sep
+    return (omitted is False and type(size) is int and size == expected
+            and (not sep or literal_immediate("$" + suffix) == size))
 
 
 def direct_symbol(ins):
@@ -99,6 +110,21 @@ def mark_normal_returns(function, blocks, by_source, reached):
                 frame_intact = False
     for ins in direct:
         ins["call_effect"] = {"restores_frame_base": frame_intact}
+
+
+def external_jump_targets(function):
+    """列出当前函数可达路径上直接跳往 SB 符号的目标。解析到本包函数也须核验转发。"""
+    if not function.get("edges"):
+        return []  # 仅指令指纹的输入可以没有块 ID。
+    reached = function.get("reachable_blocks")
+    if reached is None:
+        # 旧图缺少可达表时仅排除明确不可达的来源。缺少块 ID 仍需提示复核。
+        excluded = {b["id"] for b in function.get("blocks", ()) if "id" in b and b.get("reachable") is False}
+        reached = {e.get("from") for e in function["edges"]} - excluded
+    reached = set(reached)
+    return sorted({"".join(e["target"].split()) for e in function.get("edges", ())
+                   if e.get("kind") in ("jump", "taken") and e.get("target_kind") == "symbol"
+                   and e.get("target") and e.get("from") in reached})
 
 
 def local_transfer(function, ins):

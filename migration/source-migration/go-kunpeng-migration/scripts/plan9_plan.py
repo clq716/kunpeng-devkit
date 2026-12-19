@@ -48,6 +48,7 @@ from asset_registry import (  # noqa: E402
     skeleton_functions,
     strip_c_comments,
 )
+import plan9_calls  # noqa: E402
 import plan9_regions  # noqa: E402
 
 SCHEMA_VERSION = 2
@@ -599,6 +600,123 @@ def _usage_summary(state: Dict[str, Any]) -> str:
 # 计划校验
 # ---------------------------------------------------------------------------
 
+def forward_template():
+    return default_assets_dir() / "atoms/abi-patterns/structure-tail-forward/kernel.s.tmpl"
+
+
+def forward_template_sha256(template):
+    return hashlib.sha256(template.encode("utf-8")).hexdigest()
+
+
+def forward_entries(variants, sources):
+    """核对两侧的独立来源，生成物化、编译、登记和离线重建共用的转发关系。"""
+    if not any("forwarders" in v for v in variants):
+        return []
+    import c2plan9
+
+    try:
+        names = [c2plan9.parse_go_signature(v["go_sig"])["go_name"] for v in variants]
+    except c2plan9.TranspileError as exc:
+        raise PlanError(f"invalid forwarder signature: {exc}") from exc
+    reserved = set(names)
+    if not isinstance(sources, dict) or len(names) != len(reserved):
+        raise PlanError("duplicate forward target")
+    rows = []
+    for body, variant in zip(names, variants):
+        specs = variant.get("forwarders", [])
+        if not isinstance(specs, list):
+            raise PlanError("expected a list of forwarders")
+        for spec in specs:
+            alias = spec.get("go_name") if isinstance(spec, dict) else None
+            if not isinstance(alias, str) or not alias.isascii() or not IDENTIFIER.fullmatch(alias) or alias in reserved:
+                raise PlanError(f"invalid or duplicate forwarder {alias!r}")
+            reserved.add(alias)
+            for symbol, key in ((body, "target_source"), (alias, "source")):
+                claim = sources.get(symbol) or []
+                if (not isinstance(claim, list) or len(claim) != 1 or not isinstance(claim[0], dict)
+                        or not spec.get(key) or claim[0].get("function_id") != spec[key]
+                        or claim[0].get("symbol") != symbol):
+                    raise PlanError(f"forwarder {alias}: unique entry_sources required for {symbol}")
+            if spec["source"] == spec["target_source"]:
+                raise PlanError(f"forwarder {alias} cannot target itself")
+            signature = "func " + alias + variant["go_sig"][variant["go_sig"].index("("):].strip()
+            rows.append({"go_name": alias, "go_sig": signature, "forward_to": body,
+                         "source": spec["source"], "target_source": spec["target_source"]})
+    return rows
+
+
+def forward_snapshot(manifest, record):
+    """核对构建记录中的每个跳转，只归档重建必需的声明、关系和模板摘要。"""
+    sources = record.get("entry_sources") or {}
+    expected = forward_entries(manifest.get("variants") or [], sources)
+    entries = record.get("entries") or []
+    actual = [e for e in entries if "forward_to" in e]
+    recorded = (record.get("inputs") or {}).get("forward_template_sha256")
+    if not expected and not actual and not recorded and "forward_template" not in manifest:
+        return None
+    template = manifest.get("forward_template")
+    if (not isinstance(template, str) or not template or forward_template_sha256(template) != recorded
+            or len(actual) != len(expected) or not expected):
+        raise PlanError("forwarder template or entry count differs from the generation record")
+    by_name = {e["go_name"]: e for e in entries}
+    bodies = [v["go_sig"].strip() for v in manifest["variants"]]
+    if len(by_name) != len(entries) or [e.get("go_sig") for e in entries if "forward_to" not in e] != bodies:
+        raise PlanError("duplicate symbol or changed target signature in forwarder generation record")
+    used = set()
+    for row in expected:
+        name, body = row["go_name"], row["forward_to"]
+        if body not in by_name or any(by_name.get(name, {}).get(k) != v for k, v in row.items()):
+            raise PlanError(f"forwarder {name} does not match the recorded target or source")
+        used.update((name, body))
+    return {"entries": [{k: v for k, v in e.items() if k in ("go_name", "go_sig", "forward_to", "source", "target_source")}
+                        for e in entries],
+            "entry_sources": {name: sources[name] for name in sorted(used)},
+            "inputs": {"forward_template_sha256": recorded}}
+
+
+def _proven_forward(functions, hosts, rows, fid, body, target):
+    """只使用当前图解析的唯一目标及实际 Go 帧。入口与目标均须保留原符号。"""
+    import c2plan9
+
+    source, dest = functions.get(fid), functions.get(body)
+    if not source or not dest or dest["name"] != target["symbol"] or len(source["blocks"]) != 1:
+        return False
+    instructions = source["blocks"][0]["instructions"]
+    if len(instructions) != 1 or fid == body or not isinstance(target.get("go_sig"), str):
+        return False
+    ins = instructions[0]
+    if (ins.get("callee") != body or not plan9_calls.forwards_call(source, ins)
+            or Path(source["file"]).parent != Path(dest["file"]).parent
+            or plan9_calls.external_jump_targets(dest)):
+        return False
+    try:
+        width = c2plan9.parse_go_signature(target["go_sig"])["argsize"]
+    except c2plan9.TranspileError:
+        return False
+    layouts = []
+    for fn in (source, dest):
+        symbol = fn["symbol"]
+        host = hosts.get(fn["id"]) or {}
+        frame = plan9_regions.applicable_frame(fn, host.get("frame"))
+        row = rows[fn["id"]]
+        saved = row.get("go_host") or {}
+        if (symbol.get("linkage") != "package" or symbol.get("static") or symbol.get("package")
+                or symbol.get("offset") or fn.get("macro_incomplete") or fn.get("has_stack_metadata") is not False
+                or fn.get("goarch") != "amd64" or host.get("role") != "declaration"
+                or host.get("goarch") != "amd64" or host.get("assembly") != [fn["id"]]
+                or not host.get("package") or host["package"] != hosts[fid]["package"]
+                or row.get("file") != fn["file"] or row.get("symbol") != fn["name"]
+                or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package"))
+                or not frame or not frame.get("complete") or host.get("name") != fn["name"]
+                or compare_go_signatures(host.get("signature"), target["go_sig"])["verdict"] != "compatible"):
+            return False
+        end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
+        if end != width or not plan9_calls.matches_arg_size(fn, width):
+            return False
+        layouts.append([[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")])
+    return layouts[0] == layouts[1]
+
+
 class _Validator:
     """逐入口、逐区域核对计划，收集失败项与待补信息。"""
 
@@ -667,12 +785,15 @@ class _Validator:
         if cfg_dir not in sys.path:
             sys.path.insert(0, cfg_dir)
         from analysis_report import binding_mismatches
-        for fid, missing in binding_mismatches(cpg, rows, self.registry):
+        from cpg import graph_for_analysis
+        current = graph_for_analysis(cpg, syntax_nodes=False)
+        for fid, missing in binding_mismatches(current, rows, self.registry):
             self.fail("-", "-", fid, "binding evidence consistent with the current CPG",
                       f"{missing}; regenerate briefs from the current extraction")
 
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
+        self.check_transfers(current, rows, functions, claimed, cpg)
         queries = self.plan.get("query_sources", [])
         if queries:
             if len(queries) != len(set(queries)):
@@ -706,6 +827,54 @@ class _Validator:
             "failures": self.failures,
             "pending": self.pending,
         }
+
+    def check_transfers(self, current, rows, functions, claimed, cpg):
+        """外跳没有本地写点。不能只靠写点覆盖就让空 C 函数认领这些来源。"""
+        for fid in sorted(claimed):
+            targets = plan9_calls.external_jump_targets(functions.get(fid, {}))
+            recorded = ((rows.get(fid) or {}).get("fingerprints") or {}).get("external_jump_targets")
+            if targets or recorded:
+                self.fail("-", "-", fid, "review-control-flow: prove a direct transfer with forward_sources",
+                          targets or recorded)
+        if not any("forward_sources" in e for e in self.plan["entries"]):
+            return
+        if len(self.plan["entries"]) != len(self.reports):
+            return  # 入口形状错误已经报告，不能将后续证明错配给其他入口。
+        if self.project_root is None:
+            self.defer("-", "-", "forward_sources", "current source evidence", "missing --project-root")
+        else:
+            from run import verify_replay_sources
+            try:
+                if not verify_replay_sources(self.project_root, cpg):
+                    raise ValueError("source file set or source digest missing")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.fail("-", "-", "forward_sources", "verify current Go and assembly inputs", str(exc))
+        fresh = {fn["id"]: fn for fn in (current or {}).get("functions", []) if fn.get("build_active")}
+        hosts = {}
+        for host in (current or {}).get("go_hosts", []):
+            for fid in host.get("assembly", ()):
+                hosts[fid] = host if fid not in hosts else None
+        names = {e["target"]["symbol"] for e in self.plan["entries"] if (e.get("target") or {}).get("symbol")}
+        for entry, report in zip(self.plan["entries"], self.reports):
+            aliases = entry.get("forward_sources", [])
+            target = entry["target"]
+            name = target["symbol"]
+            if not isinstance(aliases, list) or not all(isinstance(fid, str) and fid for fid in aliases):
+                self.fail(name, "-", "forward_sources", "a list of source function IDs", aliases)
+                continue
+            for fid in aliases:
+                srcs = entry.get("sources") or []
+                body = srcs[0] if len(srcs) == 1 else None
+                alias = fresh.get(fid, {}).get("name", "")
+                if (fid in claimed or fid not in rows or body not in rows or entry.get("wrapper")
+                        or alias in names or not alias.isascii() or not IDENTIFIER.fullmatch(alias)
+                        or not _proven_forward(fresh, hosts, rows, fid, body, target)):
+                    self.fail(name, "-", fid, "forward_sources: unique same-package zero-frame ABI0 jump to this body",
+                              alias or "unresolved")
+                    continue
+                claimed.add(fid)
+                names.add(alias)
+                report.setdefault("forwarders", []).append({"go_name": alias, "source": fid, "target_source": body})
 
     def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
         target = entry.get("target") or {}
@@ -1449,19 +1618,22 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     # 每个入口的来源按源文件、源符号与语义变体记录，登记时据此计算覆盖，不靠拆名字。
     rows = {row["function_id"]: row for row in _read_json(work_dir / plan["briefs"]).get("briefs") or []}
     entry_sources = {}
-    for entry in plan["entries"]:
-        target = entry.get("target") or {}
-        entry_sources.setdefault(str(target.get("asm_file")), {})[str(target.get("symbol"))] = [
-            {"function_id": source, "file": rows[source].get("file", ""), "symbol": rows[source].get("symbol", "").lstrip("·"),
-             "variant": str(target.get("variant") or "")}
-            for source in entry.get("sources") or [] if source in rows
-        ]
+    for entry, report in zip(plan["entries"], result["entries"]):
+        target = entry["target"]
+        group = entry_sources.setdefault(target["asm_file"], {})
+        mapping = {target["symbol"]: entry["sources"]}
+        mapping.update({f["go_name"]: [f["source"]] for f in report.get("forwarders", [])})
+        for symbol, sources in mapping.items():
+            group[symbol] = [
+                {"function_id": source, "file": rows[source].get("file", ""), "symbol": rows[source]["symbol"].lstrip("·"),
+                 "variant": str(target.get("variant") or "")} for source in sources
+            ]
     out_dir = Path(plan.get("csrc_dir") or Path("build/csrc") / package)
     out_dir = out_dir if out_dir.is_absolute() else work_dir / out_dir
     problems: List[Dict[str, Any]] = []
     outputs: Dict[str, Dict[str, Any]] = {}
     include_dirs = _resolve_include_dirs(plan, work_dir)
-    for entry in plan["entries"]:
+    for entry, report in zip(plan["entries"], result["entries"]):
         outcome = _materialize_entry(entry, registry, work_dir, out_dir, clang, {}, include_dirs)
         # 问题里同时给出 Go 入口符号与 C 入口函数，便于直接定位到适配 C。
         problems.extend(
@@ -1471,6 +1643,10 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         if "variant" not in outcome:
             continue
         group = outputs.setdefault(entry["target"]["asm_file"], {"variants": [], "assets_used": [], "files": [], "regions": [], "extra_includes": [], "generated": []})
+        if report.get("forwarders"):
+            outcome["variant"]["forwarders"] = report["forwarders"]
+            template = forward_template()
+            outcome["files"].append(template)
         group["variants"].append(outcome["variant"])
         group["assets_used"].extend(outcome["assets_used"])
         group["regions"].extend(outcome.get("regions") or [])
@@ -1495,10 +1671,13 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "registry_digest": result["inputs"]["registry_sha256"],
             "variants": [{**item, "input": os.path.relpath(item["input"], out_dir)} for item in group["variants"]],
         }
+        aliases = forward_entries(manifest["variants"], entry_sources[asm_file])
+        if aliases:
+            manifest["forward_template"] = forward_template().read_text(encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         manifests.append({
             "asm_file": asm_file, "manifest": str(manifest_path), "manifest_sha256": _sha256(manifest_path),
-            "entries": [item["go_sig"] for item in group["variants"]], "assets_used": group["assets_used"],
+            "entries": [item["go_sig"] for item in group["variants"] + aliases], "assets_used": group["assets_used"],
             "regions": group["regions"], "generated": [str(path) for path in group["generated"]],
             "entry_sources": entry_sources.get(str(asm_file), {}),
             "compile_options": {

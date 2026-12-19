@@ -1,21 +1,15 @@
 """按 ISA 已登记的常量选择值与位号，核验单块布尔特性查询的读写证据。"""
 
 import plan9_isa as isa
-from plan9_calls import _eligible_frame
+from plan9_calls import _eligible_frame, matches_arg_size
 from plan9_gc_safety import offset, simple_address
 from plan9_regions import applicable_frame
 
 
 def _result_name(fn, frame):
     results = frame.get("results") or []
-    size = fn.get("args_size")
-    omitted = fn.get("args_size_omitted", False)
-    if not ((omitted is True and "args_size" not in fn)
-            or (omitted is False and type(size) is int and size == 1)):
+    if not matches_arg_size(fn, 1):
         raise ValueError("expected an omitted argument area or exactly one byte")
-    _, sep, suffix = fn["frame"].partition("-")
-    if sep and (omitted or isa.literal_immediate("$" + suffix) != size):
-        raise ValueError("conflicting TEXT argument area")
     if frame.get("complete") is not True or frame.get("params") != [] or len(results) != 1:
         raise ValueError("expected a complete ABI0 frame with no arguments and one result")
     slot = results[0]

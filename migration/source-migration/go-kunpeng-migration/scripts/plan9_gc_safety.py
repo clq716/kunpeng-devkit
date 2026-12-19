@@ -94,20 +94,23 @@ def annotate_gc_pointer_writes(graph, flow=None):
                 hosts[target].append((host["id"], slots))
     if not hosts:
         return
-    flow = flow if flow is not None else ValueFlow(graph)
-    for function in graph["functions"]:
+    # 槽位来自 ABI0 帧。只对有槽位的函数取可达指令，反查时仍保留所有到达该指令的定义。
+    targets = [fn for fn in graph["functions"] if fn["goarch"] in MOVE and fn["id"] in hosts
+               and fn.get("symbol", {}).get("abi", "") in ("", "ABI0")]
+    if not targets:
+        return
+
+    def instructions(fn):
+        return (ins for block in fn["blocks"] if block.get("reachable") for ins in block["instructions"])
+
+    if flow is None:
+        # origins 只查询 defs，递归也只会落到当前函数的 code 内，无需为整包的控制流等边建表。
+        sites = {ins["id"] for fn in targets for ins in instructions(fn)}
+        flow = ValueFlow({"edges": (e for e in graph["edges"] if e["kind"] == "reaching_def" and e["to"] in sites)})
+        del sites
+    for function in targets:
         arch = function["goarch"]
-        if arch not in MOVE or function["id"] not in hosts:
-            continue
-        if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
-            # 槽位元数据按 ABI0 的 FP 布局给出；寄存器 ABI 的入口不套用，避免把 FP 相对访问错归到参数槽。
-            continue
-        code = {
-            ins["id"]: ins
-            for block in function["blocks"]
-            if block.get("reachable")
-            for ins in block["instructions"]
-        }
+        code = {ins["id"]: ins for ins in instructions(function)}
         for host_id, slots in hosts[function["id"]]:
             seeds = defaultdict(set)
             for ins in code.values():

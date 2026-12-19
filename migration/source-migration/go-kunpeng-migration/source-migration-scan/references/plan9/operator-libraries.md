@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | 原子库 `atoms` | `atoms/isa-mapping.csv` | 527 条 amd64 → ARM64 Plan 9 指令映射 | 运行 `scripts/isa_lookup.py <OP>` 按需查询 |
 | 原子库 `atoms` | `atoms/primitives/` | 9 组 freestanding C99/ACLE 原语头 + `.json` 清单 | `c2plan9.py` 自动 `-I` 挂载，供内核/骨架 `#include` |
-| 原子库 `atoms` | `atoms/abi-patterns/` | 7 套 `structure-*` ABI0 模板与 `flush-icache/` | 编写 `<= 45` 行短叶或缓存同步例程时参照 |
+| 原子库 `atoms` | `atoms/abi-patterns/` | 7 套 `structure-*` ABI0 模板与 `flush-icache/` | 核对转发、短叶及缓存同步 |
 | 算子库 `operators` | `operators/<id>.json` | 整核、参数化骨架和待实现契约 | `brief.py` 与 `asset_registry.py match` 召回并判断适用性 |
 | 优化库 `optimizations` | `optimizations/kernels/` | 101 套零宿主独立 C 内核（含标量/NEON/SVE/hw 档位） | 候选适用性为 `full` 时直接送 `c2plan9.py` |
 | 优化库 `optimizations` | `optimizations/skeletons/` | `meta.json` 的 `header` 指向实际头文件 | 在计划中核对站点与参数后局部复用 |

@@ -495,7 +495,19 @@ def export_csrc(csrc_dir, reports):
         data = _read_json(archived_path) or {}
         doc = records.get(str(manifest.resolve()))
         output = None
+        replay = None
         if data.get("variants"):
+            if "forward_template" in data or any("forwarders" in v for v in data["variants"]):
+                import plan9_plan
+
+                inputs = (doc or {}).get("inputs") or {}
+                if (not data.get("plan_digest") or data["plan_digest"] != inputs.get("plan_digest")
+                        or (inputs.get("batch_manifest") or {}).get("sha256") != _hash_file(manifest)):
+                    raise ValueError(f"转发批次缺少匹配的生成记录或批次已修改：{rel}")
+                replay = plan9_plan.forward_snapshot(data, doc)
+                if not replay:
+                    raise ValueError(f"转发批次缺少转发记录：{rel}")
+                data["forward_replay"] = replay
             # 输入与包含目录改写成归档内的位置；包含目录的顺序取自实际编译参数，包含默认追加的原语头目录。
             data["variants"] = [
                 {**variant, "input": os.path.relpath(dest / layout.input_location(manifest.parent / variant["input"]), archived_path.parent)}
@@ -526,7 +538,8 @@ def export_csrc(csrc_dir, reports):
             "manifest": rel,
             "output_s": data.get("output_s"),
             "plan_digest": data.get("plan_digest"),
-            "entries": [str(variant.get("go_sig") or "") for variant in data.get("variants") or []],
+            "entries": ([e["go_sig"] for e in replay["entries"]] if replay else
+                        [str(variant.get("go_sig") or "") for variant in data.get("variants") or []]),
             "include_dirs": [layout.roots[directory] for directory in _compile_include_order(doc) if directory in layout.roots],
             "output": output,
             "regenerate": (
@@ -601,6 +614,8 @@ def verify_archive(reports):
         elif digest and digests[relative] != digest:
             problems.append(f"{label}归档后与生成时不同：{original}")
 
+    forwards = {}
+    verified = set()
     for batch in doc.get("batch_manifests") or []:
         path = root / batch["manifest"]
         if not path.is_file():
@@ -611,6 +626,9 @@ def verify_archive(reports):
         except (OSError, ValueError) as exc:
             problems.append(f"归档的批次清单无法解析：{batch['manifest']}：{exc}")
             continue
+        if ("forward_replay" in data or "forward_template" in data
+                or any("forwarders" in v for v in data.get("variants") or [])):
+            forwards[batch["manifest"]] = (batch, data)
         base = path.parent
         for include in data.get("include_dirs") or []:
             if not (base / include).resolve().is_dir():
@@ -633,7 +651,25 @@ def verify_archive(reports):
             continue
         batch = str(((data.get("inputs") or {}).get("batch_manifest") or {}).get("path") or "")
         if batch:
-            check(batch, located(batch), None, f"{record.name}：批次清单")
+            relative = located(batch)
+            check(batch, relative, None, f"{record.name}：批次清单")
+            if relative in forwards:
+                import plan9_plan
+
+                summary, archived_batch = forwards[relative]
+                try:
+                    snapshot = plan9_plan.forward_snapshot(archived_batch, data)
+                    digest = (data.get("inputs") or {}).get("plan_digest")
+                    if (not snapshot or snapshot != archived_batch.get("forward_replay")
+                            or not digest or digest != archived_batch.get("plan_digest")
+                            or digest != summary.get("plan_digest")
+                            or summary.get("entries") != [e["go_sig"] for e in snapshot["entries"]]):
+                        raise ValueError("转发记录、入口或计划摘要不一致")
+                    verified.add(relative)
+                except (AttributeError, TypeError, KeyError, ValueError) as exc:
+                    problems.append(f"{record.name}：转发记录不匹配：{exc}")
+            elif (data.get("inputs") or {}).get("forward_template_sha256"):
+                problems.append(f"{record.name}：缺少转发批次")
         for compiled in data.get("compiles") or []:
             if compiled.get("c_source"):
                 check(compiled["c_source"], located(compiled["c_source"]), compiled.get("c_sha256"), f"{record.name}：C 源")
@@ -641,6 +677,7 @@ def verify_archive(reports):
                 if dependency.get("kind") == SYSTEM_KIND or not dependency.get("path"):
                     continue
                 check(dependency["path"], located(dependency["path"]), dependency.get("sha256"), f"{record.name}：依赖")
+    problems.extend(f"{rel}：缺少匹配的转发记录" for rel in sorted(forwards.keys() - verified))
     return problems
 
 

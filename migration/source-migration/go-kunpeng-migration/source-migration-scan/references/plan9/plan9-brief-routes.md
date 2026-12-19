@@ -6,20 +6,20 @@
 
 | `migration_route` | 成立条件 | 对应的 `c_seed_route` |
 | :--- | :--- | :--- |
-| `review-control-flow` | 可达路径有未还原的控制转移，按下文复核 | `review-control-flow`，保留待处理 |
+| `review-control-flow` | 未还原控制转移或[直接外跳](plan9-external-jumps.md) | `review-control-flow`，保留待处理 |
 | `review-platform` | 可达指令涉及平台查询或计数器，须先[复核平台语义](plan9-source-disposition.md) | `review-platform`，保留待处理 |
 | `standard-kernel` | 内核为 `full` | `standard-kernel`：已选内核的 C 源码与档位 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium` | `upstream-c`：同一份上游 C |
-| `short-scalar-plan9` | 不超过 45 条指令且无不透明转移的标量叶子 | 按下一张表 |
+| `short-scalar-plan9` | 不超过 45 条指令且无循环的标量叶函数，按 C 批次生成 | 按下一张表 |
 | `c2plan9-primitive` | 有受管绑定 | 按下一张表 |
 | `c2plan9-skeleton` | 骨架为 `partial` 或 `full` | 按下一张表 |
 | `c2plan9-isa-synthesize` | 以上都不成立 | 按下一张表 |
 
-遇到 `review-control-flow`，用同一构建上下文的源端反汇编对照指令、分支目标、读写范围与每个返回点。若还涉及平台操作，仍须复核平台语义。缺失路径未查明前不得整核替换、合并变体或决定目标档位。已证的局部绑定只适用于原站点。
+遇到 `review-control-flow`，用同一构建上下文的源端反汇编对照指令、分支、读写与返回点。涉及平台操作须复核平台语义。补证前禁止整核替换、合并变体或选档。已证绑定限原站点。
 
 正例。原始字节已完整还原并验证后继，再按可达操作选择路线。反例。只见加载参数和首条 `BYTE`，随后汇编未解析。此时 `SCALAR`、`register-only` 和写入数 0 仅描述可见部分，禁止推断整函数是无写回的短叶。
 
-除平台复核外，按下表独立选择参考来源。
+除上述两条复核路线外，按下表独立选择参考来源。
 
 | `c_seed_route` | 成立条件 |
 | :--- | :--- |

@@ -11,7 +11,7 @@ Go 标准汇编器缺失以下三类指令支持：
 
 所有 `> 45` 行、含循环或 SIMD 的内核通过 freestanding C + `scripts/c2plan9.py`（标准 Clang + ELF64 `.text`/`.rodata` 解析）生成 Plan 9 `WORD $0x...` 与 `DATA`/`GLOBL RODATA` 常量池，再由 `go tool asm` 校验语法。VLA SVE 传 `--march armv8-a+sve`，无需指定 `--vl`。
 
-禁止手算编码直接嵌入；仅 `<= 45` 行无循环短叶可直接手写 Go 原生标量或 NEON 助记符。
+禁止手算编码直接嵌入。用 Go 助记符核对生成结果，短叶也须留存受控批次记录。
 
 ## 2. `WORD` 汇编体正确性边界
 

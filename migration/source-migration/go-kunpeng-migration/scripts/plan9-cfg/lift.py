@@ -604,6 +604,8 @@ class _Projector:
             notes.append("may trap " + ", ".join(op["traps"]))
         if op.get("result_requires_nonzero"):
             notes.append("result valid only if source != 0")
+        if op.get("nonzero_guards"):
+            notes.append("source != 0 on incoming edges from " + ", ".join(op["nonzero_guards"]))
         notes += self._flags(op, shown, set(op.get("undefined_flags", ())))
         notes += [f"{flag} unknown here" for flag in op.get("unknown_flags", ())]
         if op.get("undefined_flag_inputs"):

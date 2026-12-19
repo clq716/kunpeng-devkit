@@ -19,7 +19,7 @@ Go 汇编文件是平台特定的。文件名含 `_amd64.s` 的汇编文件用�
 
 按 [plan9-operator-workflow.md](../../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 生成并验证对应的 `*_arm64.s`，严禁回退为纯 Go 实现。
 
-`x86` 汇编文件要经 `plan9-cfg` 提取 CPG 后按三库资产匹配，用 `c2plan9.py` 编译 freestanding C 产出 `*_arm64.s`；只有 `<= 45` 行无循环短叶可参照 `atoms/abi-patterns/` 手写。新增文件与对应 Go 声明都要带 `//go:build arm64` 与 `// +build arm64`（包内有 `noasmtest`/`purego` 兜底文件时写成互斥标签），原 `*_amd64.s` 保持不动。
+`x86` 汇编文件要经 `plan9-cfg` 提取 CPG 后按三库资产匹配，用 `c2plan9.py` 编译 freestanding C 产出 `*_arm64.s`。短叶同样须由受控批次产出，模板仅供核对。新增文件与对应 Go 声明都要带 `//go:build arm64` 与 `// +build arm64`（包内有 `noasmtest`/`purego` 兜底文件时写成互斥标签），原 `*_amd64.s` 保持不动。
 
 ## GENERIC-02：CGO 代码中使用 x86 AVX intrinsics
 

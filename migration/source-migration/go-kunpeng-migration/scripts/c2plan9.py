@@ -3162,7 +3162,7 @@ def _publish_build_record(
         inputs["batch_manifest"] = {"path": str(args.batch), "sha256": _sha256_file(Path(args.batch))}
         # 计划摘要只从核对过的物化记录取得；清单里手写的计划摘要不能进入构建记录。
         linkage = result.get("linkage") or {}
-        for key in ("plan_digest", "briefs_digest", "registry_digest"):
+        for key in ("plan_digest", "briefs_digest", "registry_digest", "forward_template_sha256"):
             if linkage.get(key):
                 inputs[key] = linkage[key]
         if linkage.get("materialize_record"):
@@ -4160,6 +4160,40 @@ def _emit_batch_output(
     return go_asm_verified
 
 
+def _emit_batch_forwarders(manifest, linkage, summaries, text_all, go_decls):
+    """一个编译主体可有独立的 ABI0 转发入口，不重复编译或重复计入 C 性能指标。"""
+    if not any("forwarders" in v for v in manifest["variants"]):
+        return []
+    import plan9_plan
+
+    template = manifest.get("forward_template")
+    try:
+        if linkage and linkage.get("plan_digest"):
+            if "forward_replay" in manifest or template != plan9_plan.forward_template().read_text(encoding="utf-8"):
+                raise TranspileError("forwarder template changed after materialize")
+            sources = linkage["entry_sources"]
+            linkage["forward_template_sha256"] = plan9_plan.forward_template_sha256(template)
+        else:
+            # 归档只含重建证据，不签发原任务的计划摘要。独立批次不能自报来源。
+            replay = manifest.get("forward_replay")
+            if (os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") != "1" or not replay
+                    or plan9_plan.forward_snapshot(manifest, replay) != replay):
+                raise TranspileError("forwarders require verified materialize records or an exported replay batch")
+            sources = replay["entry_sources"]
+        rows = plan9_plan.forward_entries(manifest["variants"], sources)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        raise TranspileError(f"invalid forwarder evidence: {exc}") from exc
+
+    compiled = {s["go_name"]: s for s in summaries}
+    for row in rows:
+        body = compiled[row["forward_to"]]
+        text = template.replace("{{FUNCTION}}", row["go_name"]).replace("{{TARGET}}", body["go_name"])
+        text_all.extend(text.replace("{{ARGSIZE}}", str(body["argsize"])).split("\n"))
+        go_decls.append(row["go_sig"])
+        row.update(word_count=1, march=body["march"], opt_level=body["opt_level"], target_triple=body["target_triple"])
+    return rows
+
+
 def transpile_batch(
     manifest_path: Path,
     clang_path: str,
@@ -4238,6 +4272,7 @@ def transpile_batch(
             "go_sig": unit["signature"], "c_source": str(c_path), "target_triple": _target_triple(v_target),
         })
 
+    forwarders = _emit_batch_forwarders(manifest, linkage, summaries, text_all, go_decls)
     go_asm_verified = _emit_batch_output(
         manifest_path=manifest_path,
         clang_path=clang_path,
@@ -4252,7 +4287,7 @@ def transpile_batch(
         go_bin=go_bin,
     )
 
-    return {
+    res = {
         "mode": "batch",
         "output": str(output_s),
         "output_go": str(output_go) if output_go else None,
@@ -4260,10 +4295,14 @@ def transpile_batch(
         "linkage": linkage,
         "variant_count": len(variants),
         "deduped_helpers": deduped_helpers,
-        "total_words": sum(s["word_count"] for s in summaries),
+        "total_words": sum(s["word_count"] for s in summaries) + len(forwarders),
         "go_asm_verified": go_asm_verified,
         "variants": summaries,
     }
+    if forwarders:
+        # 转发入口记录仅在存在时输出；原有 variants 数与 C 指标不变。
+        res["forwarders"] = forwarders
+    return res
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -4360,7 +4399,7 @@ def main() -> int:
                 "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "target_triple", "local_helpers", "word_count",
             )}
             for item in result.get("variants") or []
-        ]
+        ] + list(result.get("forwarders") or [])
 
         if args.batch:
             res = transpile_batch(

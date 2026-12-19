@@ -32,6 +32,7 @@ from asset_registry import (  # noqa: E402
 )
 from cpg import graph_for_analysis  # noqa: E402
 import run  # noqa: E402
+from plan9_calls import external_jump_targets  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
@@ -248,7 +249,7 @@ CANDIDATE_LIMIT = 10
 
 
 def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """提取单个 amd64 汇编函数的 ISA、访存模式、循环控制、GC 指针写、魔数与 SIMD 惯用法特征。
+    """提取单个 amd64 汇编函数的 ISA、访存模式、循环控制、GC 指针写、魔数、SIMD 惯用法与外跳目标特征。
 
     ABI 参数与返回槽的读写属于调用约定流量，不计入函数的业务访存模式。
     宿主帧只对 ABI0 入口适用；寄存器 ABI 的入口不按 ABI0 布局过滤访存。
@@ -329,6 +330,7 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
         "indexed_memory": indexed_mem,
         "loop_count": len(loop_regions),
         "has_indirect_jump": has_indirect_jump,
+        "external_jump_targets": external_jump_targets(fn),
         "has_calls": has_calls,
         "cross_block_vecs": sorted(cross_block_vecs),
         "has_early_exit": has_early_exit,
@@ -709,6 +711,7 @@ def _build_single_brief(
             "natural_loop_count": fp["loop_count"],
             "has_early_exit": fp["has_early_exit"],
             "has_indirect_jump": fp["has_indirect_jump"],
+            "external_jump_targets": fp["external_jump_targets"],
             "has_opaque_control_flow": any(gap.get("reason") == "opaque-control-flow" for gap in gaps),
             "has_calls": fp["has_calls"],
             "amd64_idioms": fp["amd64_idioms"],
@@ -1105,6 +1108,8 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             f"blocks={fp['block_count']} insns={fp['instruction_count']} loops={fp['natural_loop_count']} "
             f"early_exit={fp['has_early_exit']} indirect_jmp={fp['has_indirect_jump']} | mem=`{fp['memory_pattern']}`"
         )
+        if fp.get("external_jump_targets"):
+            lines.append("- External jump targets: " + ", ".join(f"`{t}`" for t in fp["external_jump_targets"]))
         if fp["magic_constants"]:
             mc = ", ".join(f"{m['meaning']}({m['value']})" for m in fp["magic_constants"])
             lines.append(f"- **Magic Constants**: {mc}")

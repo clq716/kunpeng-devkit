@@ -1474,7 +1474,7 @@ def _select_migration_route(
     if ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
         return "upstream-c", f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
     if short_scalar:
-        return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); direct Plan 9 ARM64 or c2plan9 scalar C"
+        return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); compile scalar C through a verified c2plan9 batch"
     bindable = [item["id"] for item in primitives or [] if item.get("bindings")]
     if bindable:
         return "c2plan9-primitive", (
@@ -1715,6 +1715,7 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "natural_loop_count": fp.get("natural_loop_count") or 0,
         "instruction_count": fp.get("instruction_count") or 0,
         "has_indirect_jump": fp.get("has_indirect_jump") or False,
+        "external_jump_targets": fp.get("external_jump_targets") or [],
         "has_opaque_control_flow": opaque,
         "has_calls": fp.get("has_calls") or False,
         "has_early_exit": fp.get("has_early_exit") or False,
@@ -1771,6 +1772,12 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     opcodes: Set[str] = {str(op).upper() for op in (fn_info.get("opcodes") or [])}
     review = _platform_review(opcodes)
     review_route = PLATFORM_REVIEW
+    external_targets = fn_info.get("external_jump_targets") or []
+    if external_targets:
+        review_route = CONTROL_FLOW_REVIEW
+        review = ("External jump " + ", ".join(f"`{t}`" for t in external_targets[:4])
+                  + " leaves this function. Verify the target, ABI, results and side effects. "
+                  "Do not replace the jump with an empty RET. " + review).strip()
     if fn_info.get("has_opaque_control_flow"):
         review_route = CONTROL_FLOW_REVIEW
         review = ("Unresolved control flow. Check the source disassembly, successors and observable writes. "
@@ -1868,7 +1875,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         if item["applicability"] == "partial" and item["header"] not in matched_atoms:
             matched_atoms.append(item["header"])
 
-    short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not fn_info.get("has_calls")
+    short_scalar = insn_count <= 45 and not has_simd and not loop_count and not has_indirect_jump and not fn_info.get("has_calls")
     conflicts = {} if fast_path else resolve_bindings(primitives, facts, fn_info.get("binding_facts") or {}, registry)
     # 可选角色只提示站点，不进入 bindable、manual_candidates 或 primitive 路线。
     advisory = {item["id"] for item in primitives if binding_role(primitive_entry(registry, item["id"])) == ADVISORY_INLINE}

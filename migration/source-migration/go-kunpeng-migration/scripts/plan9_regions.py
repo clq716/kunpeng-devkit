@@ -1417,7 +1417,7 @@ def _exit_returns(flow, frame):
 
     正向必经分析：块入口"一定已写"的字节是各前驱出口的交集，函数入口为空集；块内写入并入出口。
     每个结果槽用位图记录，只覆盖了槽内一部分的写回不算写全。
-    跳出函数的尾调用由被调方写结果，无法静态确认，单列为 tail_exits。栈帧不完整时不做判断。
+    单列跳出函数的指令。缺帧、无正常出口或仍须核对外跳目标时，不推断结果已写全。
     """
     slots = (frame or {}).get("results") or []
     results = [slot["name"] for slot in slots]
@@ -1431,10 +1431,24 @@ def _exit_returns(flow, frame):
         "tail_exits": [],
         "all_exits_return": None,
     }
-    if not summary["frame_complete"] or not flow.code:
+    if not flow.code:
         return summary
     reachable = [block for block in flow.blocks if block in flow.reachable]
     instructions = {block: flow.blocks[block]["instructions"] for block in reachable}
+    # 可达前驱和外跳只取决于控制流，不随写入集合变化。CALL 的返回路径由 next 边表示。
+    previous = defaultdict(list)
+    tails = set()
+    for edge in flow.function.get("edges") or []:
+        src, dst = edge["from"], edge.get("to")
+        if src not in instructions:
+            continue
+        if dst in instructions:
+            previous[dst].append(src)
+        elif edge["kind"] in ("jump", "taken") and dst not in flow.blocks:
+            tails.add(src)
+    summary["tail_exits"] = [flow.short(instructions[b][-1]["id"]) for b in reachable if b in tails and instructions[b]]
+    if not summary["frame_complete"]:
+        return summary
     whole = {slot["name"]: (1 << slot["size"]) - 1 for slot in slots}
     written = {
         block: [(name, ((1 << inside) - 1) << start)
@@ -1444,11 +1458,6 @@ def _exit_returns(flow, frame):
                 for start, inside, _ in [_slot_range(slot, access["address"], access["width_bits"])] if inside]
         for block in reachable
     }
-    # 只统计可达前驱：不可达块即使有边指向可达块，也不在任何从入口出发的路径上。
-    previous = defaultdict(list)
-    for edge in flow.function.get("edges") or []:
-        if edge.get("to") in instructions and edge.get("from") in instructions:
-            previous[edge["to"]].append(edge["from"])
     # 乐观初值：先假设每块出口都已写全，迭代中收缩到真实的一定已写字节。
     covered = {block: dict(whole) for block in reachable}
 
@@ -1462,38 +1471,33 @@ def _exit_returns(flow, frame):
         return certain
 
     def after_block(block):
-        """返回 (块出口一定已写的字节, 是否有跳出函数的边)。"""
-        certain, tail = before_block(block), False
+        certain = before_block(block)
         for name, mask in written[block]:
             certain[name] = certain.get(name, 0) | mask
-        for target, kind in flow.successors(block):
-            # 跳出函数的转移由被调方写结果：正常返回以外的目标不算本函数的出口条件。
-            if target not in covered and kind not in ("return", "trap", "unresolved"):
-                tail = True
-        return certain, tail
+        return certain
 
     changed = True
     while changed:
         changed = False
         for block in reachable:
-            certain, _ = after_block(block)
+            certain = after_block(block)
             if certain != covered[block]:
                 covered[block] = certain
                 changed = True
     for block in reachable:
-        certain, tail = after_block(block)
-        if tail:
-            summary["tail_exits"].append(flow.short(instructions[block][-1]["id"]))
         # RET 总是基本块的最后一条指令，块内其余写入都在它之前。
         if instructions[block] and instructions[block][-1].get("flow") == "return":
             summary["exits"].append({
                 "instruction": flow.short(instructions[block][-1]["id"]),
-                "missing": sorted(name for name, mask in whole.items() if certain.get(name, 0) != mask),
+                "missing": sorted(name for name, mask in whole.items() if covered[block].get(name, 0) != mask),
             })
     summary["exits"].sort(key=lambda exit_: (int(exit_["instruction"].split("/")[0][1:]), int(exit_["instruction"].rsplit("/i", 1)[1])))
-    summary["all_exits_return"] = all(not exit_["missing"] for exit_ in summary["exits"])
     # 没有写全的槽保留它的写回指令与槽内区间，供逐槽核对。
     incomplete = {name for exit_ in summary["exits"] for name in exit_["missing"]}
+    if incomplete:
+        summary["all_exits_return"] = False
+    elif summary["exits"] and not tails:
+        summary["all_exits_return"] = True
     summary["partial_writes"] = [
         {"instruction": flow.short(ident), "result": slot["name"], "offset": start, "width_bits": inside * 8,
          "slot_bits": slot["size"] * 8}

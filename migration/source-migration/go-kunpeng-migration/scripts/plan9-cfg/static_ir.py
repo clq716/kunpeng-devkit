@@ -3,7 +3,10 @@
 from collections import defaultdict, deque
 
 from plan9_calls import unknown_memory
-from plan9_isa import GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, integer_immediate, packed_compare, unit
+from plan9_isa import (
+    CONDITIONS, GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
+    condition_holds, integer_immediate, packed_compare, unit,
+)
 from plan9_relations import access_width, memory_events, vector_transfer
 
 
@@ -414,6 +417,74 @@ def _unknown_inputs(by_id, edges):
             effect["unknown_memory_writes"] = True
 
 
+def _flags_if_zero(op, reg, width):
+    """假设扫描源为零，计算紧邻条件分支前可以确定的标志。只比较同一寄存器的低位。"""
+    bits = op["width"]
+    if bits not in (32, 64) or bits > width or op["gaps"]:
+        return {}
+    args = op["operands"]
+    if op["kind"] in ZERO_FLAG_FROM_RESULT and op.get("result") and op["result"] == op["writes"].get(reg):
+        return {"ZF": 1, "SF": 0}
+    if op["kind"] == "test" and any(a.get("register") == reg for a in args):
+        return {"ZF": 1, "SF": 0, "CF": 0, "OF": 0}
+    if op["kind"] != "compare" or len(args) != 2 or args[0].get("register") != reg:
+        return {}
+    rhs = integer_immediate(args[1])
+    if rhs is None or not -(1 << 31) <= rhs < (1 << 31):
+        return {}
+    # Plan 9 CMP 按左减右置位。0 - 最小有符号值是唯一溢出情形。
+    rhs %= 1 << bits
+    return {"ZF": int(rhs == 0), "SF": (-rhs >> (bits - 1)) & 1,
+            "CF": int(rhs != 0), "OF": int(rhs == 1 << (bits - 1))}
+
+
+def _nonzero_edge(ops, edge, reg, width):
+    if len(ops) < 2 or edge["kind"] not in ("taken", "fallthrough"):
+        return False
+    producer, branch = ops[-2:]
+    if branch["kind"] != "branch" or branch["gaps"]:
+        return False
+    code = branch["opcode"][1:]
+    _, flags = CONDITIONS.get(code, (None, ()))
+    if (not flags or branch.get("undefined_flag_inputs")
+            or any(f not in producer["writes"] or branch["reads"].get(f) != [producer["writes"][f]] for f in flags)):
+        return False
+    # 若输入为零时恰好不能走此边，则沿该边执行扫描时可排除零。
+    outcome = condition_holds(code, _flags_if_zero(producer, reg, width))
+    return outcome is not None and outcome != (edge["kind"] == "taken")
+
+
+def _scan_guards(function, operations):
+    """只认所有可达前驱分别证明的同一寄存器。入口、块内改写和未解析路径均不假设。"""
+    scans = []
+    for op in operations:
+        if not op.get("result_requires_nonzero"):
+            continue
+        if op.get("src_constant", 0) % (1 << op["width"]):
+            op.pop("result_requires_nonzero")
+        elif (not op["gaps"] and op["block"] != function["entry"] and op.get("src")
+              and op["operands"] and op["operands"][0].get("kind") == "register"):
+            scans.append(op)
+    if not scans:
+        return
+    blocks, incoming = defaultdict(list), defaultdict(list)
+    for op in operations:
+        blocks[op["block"]].append(op)
+    for edge in function["edges"]:
+        if edge["from"] in blocks:
+            if edge.get("unresolved_reason") or edge["kind"] == "unresolved":
+                return
+            incoming[edge.get("to")].append(edge)
+    for op in scans:
+        reg = op["operands"][0].get("register")
+        edges = incoming[op["block"]]
+        if reg not in GPRS or not edges or blocks[op["block"]][0] is not op:
+            continue
+        if all(_nonzero_edge(blocks[e["from"]], e, reg, op["width"]) for e in edges):
+            op["nonzero_guards"] = [blocks[e["from"]][-1]["id"] for e in edges]
+            op.pop("result_requires_nonzero")
+
+
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
@@ -431,9 +502,7 @@ def lower(function, flow, edges):
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
     _unknown_inputs(by_id, edges)
     _constants(operations)
-    for op in operations:
-        if op.get("result_requires_nonzero") and op.get("src_constant", 0) % (1 << op["width"]):
-            op.pop("result_requires_nonzero")
+    _scan_guards(function, operations)
     return operations, edges
 
 

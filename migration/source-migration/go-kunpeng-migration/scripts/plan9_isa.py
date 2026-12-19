@@ -52,7 +52,7 @@ _ALIASES.update({name: _ARCH["vector_unit"] + name[1:] for name in _VECTORS})
 
 
 def _condition(row):
-    """校验用于显示的条件式和指令实际读取的有序标志。条件式不执行。"""
+    """校验条件式和指令实际读取的有序标志。文本不执行，受限语法可由 condition_holds 判值。"""
     text = row.get("predicate")
     atom = r"[A-Z]{2}(?:==|!=)(?:[01]|[A-Z]{2})"
     if not isinstance(text, str) or not re.fullmatch(rf"{atom}(?:[&|]{atom})?", text):
@@ -68,6 +68,22 @@ _GROUPS = {
     "flags": FLAGS,
     "low-vectors": tuple(_ARCH["vector_unit"] + str(n) for n in range(_ARCH["legacy_vector_count"])),
 }
+
+
+def condition_holds(code, values):
+    """只对标志齐全且值为 0 或 1 的已校验条件式判值，否则返回未知。"""
+    text, flags = CONDITIONS.get(code, (None, ()))
+    if not text or any(f not in values for f in flags) or any(v not in (0, 1) for v in values.values()):
+        return None
+
+    def holds(atom):
+        left, op, right = re.split(r"(==|!=)", atom)
+        rhs = int(right) if right in ("0", "1") else values[right]
+        return values[left] == rhs if op == "==" else values[left] != rhs
+
+    if "&" in text:
+        return all(map(holds, text.split("&")))
+    return any(map(holds, text.split("|")))
 
 
 def unit(name):
@@ -506,6 +522,9 @@ OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
     "repeat-prefix", "repeat-copy", "repeat-fill", "expand", "compress", "truncate", "extract"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
+ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])
+if not ZERO_FLAG_FROM_RESULT or ZERO_FLAG_FROM_RESULT - OPERATIONS:
+    raise ValueError("零标志约束引用了未知操作")
 RESULT_REQUIRES_NONZERO = frozenset(_TABLE["result_requires_nonzero"])
 if not RESULT_REQUIRES_NONZERO or RESULT_REQUIRES_NONZERO - OPERATIONS:
     raise ValueError("非零输入约束引用了未声明的操作")
