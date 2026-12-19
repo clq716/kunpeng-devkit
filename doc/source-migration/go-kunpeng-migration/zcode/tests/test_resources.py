@@ -44,13 +44,61 @@ def test_thresholds(profile):
         guard.check(dict(start, guest=start["guest"] - limits["max_growth_gib"] * guard.GIB), limits, start)
 
 
+@pytest.mark.parametrize("cap,swap", [("max", "0"), ("0", "0"), (str(2 * guard.GIB), "0"),
+                                        (str(guard.GIB), "max"), (str(guard.GIB), "1")])
+def test_bounded_requires_both_enforced_limits(tmp_path, cap, swap):
+    scope = tmp_path / "job.scope"
+    scope.mkdir()
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/job.scope\n")
+    (scope / "memory.max").write_text(cap)
+    (scope / "memory.swap.max").write_text(swap)
+    with pytest.raises(ValueError, match="Memory"):
+        guard.bounded_limits(LIMITS["local"], proc, tmp_path)
+
+
+def test_bounded_preserves_global_reserves_and_unbounded_floor(tmp_path):
+    proc = tmp_path / "cgroup"
+    proc.write_text("0::/job.scope\n")
+    scope = tmp_path / "job.scope"
+    scope.mkdir()
+    with pytest.raises(OSError):
+        guard.bounded_limits(LIMITS["local"], proc, tmp_path)
+    (scope / "memory.max").write_text(str(guard.GIB * 3 // 4))
+    (scope / "memory.swap.max").write_text("0")
+    limits = guard.bounded_limits(LIMITS["local"], proc, tmp_path)
+    assert limits["go_jobs"] == 1 and limits["bounded_start_gib"] == 3.25
+    start = dict(FREE, MemAvailable=guard.GIB * 13 // 4)
+    guard.check(start, limits)
+    with pytest.raises(RuntimeError, match="memory"):
+        guard.check(start, LIMITS["local"])
+    for key in ("SwapFree", "guest", "system_tmp", "host"):
+        with pytest.raises(RuntimeError):
+            guard.check(dict(start, **{key: 0}), limits)
+    with pytest.raises(RuntimeError, match="memory"):
+        guard.check(dict(start, MemAvailable=start["MemAvailable"] - 1), limits)
+    with pytest.raises(RuntimeError, match="memory"):
+        guard.check(dict(start, MemAvailable=2 * guard.GIB - 1), limits, start)
+    proc.write_text("0::/other.service\n")
+    with pytest.raises(ValueError, match="scope"):
+        guard.bounded_limits(LIMITS["local"], proc, tmp_path)
+
+
+@pytest.mark.parametrize("extra", [["--profile", "kunpeng", "--check"], ["--observe-seconds", "1"]])
+def test_bounded_rejects_observer_and_remote(tmp_path, extra):
+    cmd = [sys.executable, "-B", str(guard.__file__), "--root", str(tmp_path),
+           "--work-dir", str(tmp_path), "--bounded", *extra]
+    result = subprocess.run(cmd, text=True, capture_output=True)
+    assert result.returncode == 2 and "--bounded only" in result.stderr
+
+
 @pytest.fixture
 def job(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(guard, "host_volume", lambda: None)
     monkeypatch.setattr(guard, "sample", lambda paths: FREE)
     return argparse.Namespace(profile="local", root=tmp_path, work_dir=tmp_path, check=False, wait_lock=0,
-                              observe_seconds=None,
+                              observe_seconds=None, bounded=False,
                               command=[sys.executable, "-B", "-c", ""])
 
 

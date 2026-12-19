@@ -50,6 +50,23 @@ def sample(paths):
     return {**memory, **{k: shutil.disk_usage(p).free for k, p in paths.items()}}
 
 
+def bounded_limits(limits, proc=Path("/proc/self/cgroup"), root=Path("/sys/fs/cgroup")):
+    """Budget a local job only when the kernel enforces both scope limits."""
+    groups = [Path(row[3:]) for row in proc.read_text().splitlines() if row.startswith("0::")]
+    if (len(groups) != 1 or not groups[0].is_absolute() or ".." in groups[0].parts
+            or groups[0].suffix != ".scope"):
+        raise ValueError("bounded jobs require a cgroup v2 scope")
+    group = root / groups[0].relative_to("/")
+    config = limits["bounded"]
+    raw = (group / "memory.max").read_text().strip()
+    if not raw.isdecimal() or not 0 < int(raw) <= config["max_mib"] * (1 << 20):
+        raise ValueError("the scope needs an enforced MemoryMax within the local budget")
+    if (group / "memory.swap.max").read_text().strip() != "0":
+        raise ValueError("the scope needs MemorySwapMax=0")
+    floor = limits["reserve_gib"]["memory"] + int(raw) / GIB + config["margin_mib"] / 1024
+    return dict(limits, bounded_start_gib=floor, go_jobs=config["go_jobs"])
+
+
 def check(now, limits, initial=None):
     reserve = limits["reserve_gib"]
     growth = limits["max_growth_gib"]
@@ -61,7 +78,9 @@ def check(now, limits, initial=None):
             raise RuntimeError(f"{key} free space below {minimum} GiB")
         if initial is not None and initial[key] - now[key] >= growth * GIB:
             raise RuntimeError(f"{key} free space dropped by at least {growth} GiB during this run")
-    threshold = limits["start_memory_gib"] if initial is None else reserve["memory"]
+    threshold = reserve["memory"]
+    if initial is None:
+        threshold = limits.get("bounded_start_gib", limits["start_memory_gib"])
     if now["MemAvailable"] < threshold * GIB:
         raise RuntimeError(f"available memory below {threshold} GiB")
     if now["SwapTotal"] and now["SwapFree"] < reserve["swap"] * GIB and now["MemAvailable"] < limits["start_memory_gib"] * GIB:
@@ -144,6 +163,9 @@ def run(args):
             if result.returncode == 1:
                 raise RuntimeError("shared lock wait expired") from exc
             result.check_returncode()
+        if args.bounded:
+            limits = bounded_limits(limits)
+            print("Verified local memory scope, start GiB", limits["bounded_start_gib"], file=sys.stderr)
         before = sample(paths)
         print("Plan 9 free GiB", args.profile, {k: round(v / GIB, 2) for k, v in before.items()},
               "host mount", host, file=sys.stderr)
@@ -176,6 +198,8 @@ def interrupted(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bounded", action="store_true",
+                        help="local job in a verified cgroup v2 scope with MemoryMax and MemorySwapMax=0")
     parser.add_argument("--profile", choices=("local", "kunpeng"), default="local")
     parser.add_argument("--root", required=True, type=Path, help="shared external coordination and scratch directory")
     parser.add_argument("--work-dir", required=True, type=Path, help="existing task output directory")
@@ -187,6 +211,8 @@ def main():
                       help="observe capacity for N seconds without a command or lock; exit 75 on pressure")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- command [args...]")
     args = parser.parse_args()
+    if args.bounded and (args.profile != "local" or args.observe_seconds is not None):
+        parser.error("--bounded only supports local jobs and checks")
     if args.wait_lock < 0:
         parser.error("--wait-lock must be nonnegative")
     if args.command[:1] == ["--"]:
