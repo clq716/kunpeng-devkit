@@ -11,8 +11,8 @@
 
 1. 替代 x86 `PMOVMSKB`：使用 `simd_scan_ops.h` 的 `kp_movemask_neon`（`vshrn_n_u16` 将全零或全一的比较结果按每字节 4 位打包），确认掩码非零后再用 `kp_movemask_first_idx` 提取命中偏移（仅 `vshrn` + `fmov` 两条向量微操作）。
 2. 多字符集合分类：使用 `kp_classify_nibble_tbl_neon` 双半字节 `vqtbl1q_u8` 查表一次判断多类结构符（空白、引号、转义、逗号），替代多轮 `vceqq` 拼接。
-3. 计数与位图统计：`CountByte` 用 255 轮分块 8 位累加后一次水平求和（`kp_count_byte_neon`），`Popcount` 用 64B 展开 `vcntq_u8`（`kp_popcount_neon`）或 SVE VLA 归约。
-4. SVE 适用性：阶段 4 优先按算子先验直出 `neon` 等默认档位；高吞吐计数、查找、多字节比较与列式过滤若在阶段 5 ABBA 实测未占优，再补测 `sve` 档对比；短输入（`< 64B`）通过 Go 侧内联/标量快路径规避调用开销。
+3. 命中数与位统计分开处理。逐字节相等计数或重复写同一字节时，先核对[字节计数与填充](../../../../source-migration-scan/references/plan9/plan9-byte-count-fill.md)的谓词、返回类型和写入范围。统计置位总数用 `kp_popcount_neon` 或 SVE VLA 归约。
+4. 先用默认档位实测。高吞吐计数、查找、多字节比较与列式过滤未占优时，有对应硬件再补测 SVE。短输入单列调用开销，先在同一汇编入口处理尾部，不得把被测长度切回 Go 后报告汇编收益。
 
 ## 3. 差分验证与基准验收
 

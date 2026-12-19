@@ -16,7 +16,7 @@
 | `plan9_plan.py validate` 报区域、证据指令或签名不符（退出码 1） | 按失败项里的入口与区域回到摘要，用 `brief.py --function --region` 核对指令；入口签名与源函数不同时补 `wrapper` | 修正计划后重新 `validate`；不得把证据改成不存在的位置 |
 | `plan9_plan.py materialize` 报 `result-discarded`、`included-only` 或骨架未被调用 | 让原语结果进入下标、状态或返回值；确实不消费就不绑定该资产 | 修正 C 源后重新 `materialize` |
 | `validate` 退出码 2 | 计划文件缺失或 JSON 无法解析，按 stderr 的路径与原因修正 | 重新运行 `validate` |
-| `c2plan9.py` 编译失败 | 没有生成记录落盘；按 `exception-handling.md` 排查 C 源、头文件与签名 | 修正后重跑，成功才写出 `.build.json` |
+| `c2plan9.py` 编译失败 | 没有生成记录落盘。按 `exception-handling.md` 排查 C 源、头文件与签名。若目标 Clang 不接受标签后直接声明，改用 `reduce: ;` 再声明，核对跳转与变量作用域 | 修正 C 源，重验计划并重新生成，成功才写出 `.build.json` |
 | `state_manager.py entry` 报 `needs --build-record`、`stale generation record` 或 `has no entry` | 汇编或 C 源在生成记录之后改动，或入口不是经记录的流程生成：重新 `materialize` 并用带 `--build-record` 的 `c2plan9.py` 生成 | 不得手改生成记录里的摘要 |
 | `entry` 报 `not listed on target` | `--source-symbol` 不在该目标文件的符号表里，用 `state_manager.py next-batch` 的输出核对符号名 | 修正后重新登记 |
 | `entry` 报 `safety boundaries` | 安全边界后缀不同的源符号不能共用一个入口，按边界拆成两个入口 | 重新登记 |

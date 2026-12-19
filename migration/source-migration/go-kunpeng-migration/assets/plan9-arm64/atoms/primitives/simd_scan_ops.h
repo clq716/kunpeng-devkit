@@ -96,26 +96,62 @@ static inline int64_t kp_count_byte_scalar(const uint8_t *p, int64_t n, uint8_t 
 }
 
 #if defined(__ARM_NEON)
-/* 255-round chunked 8-bit accumulation avoids widening overhead per vector. */
+/* Each lane counts at most one match per round. Widen before adding
+ * independent accumulators, even when all 255 contributions match. */
 static inline int64_t kp_count_byte_neon(const uint8_t *p, int64_t n, uint8_t needle) {
     if (n <= 0) return 0;
-    uint8x16_t vn = vdupq_n_u8(needle);
+    const uint8x16_t vn = vdupq_n_u8(needle);
     int64_t total = 0;
-    int64_t i = 0;
-    while (i + 16 <= n) {
-        uint8x16_t acc = vdupq_n_u8(0);
-        int rounds = 0;
-        while (i + 16 <= n && rounds < 255) {
-            uint8x16_t eq = vceqq_u8(vld1q_u8(p + i), vn);
-            acc = vsubq_u8(acc, eq);
-            i += 16;
-            rounds++;
+    /* Leave one count per lane for the last one to three vectors. */
+    while (n >= 3 * 64) {
+        int64_t rounds = n / 64;
+        if (rounds > 254) rounds = 254;
+        uint8x16_t a = vdupq_n_u8(0), b = a, c = a, d = a;
+        n -= rounds * 64;
+        do {
+            a = vsubq_u8(a, vceqq_u8(vld1q_u8(p), vn));
+            b = vsubq_u8(b, vceqq_u8(vld1q_u8(p + 16), vn));
+            c = vsubq_u8(c, vceqq_u8(vld1q_u8(p + 32), vn));
+            d = vsubq_u8(d, vceqq_u8(vld1q_u8(p + 48), vn));
+            p += 64;
+        } while (--rounds);
+        if (n < 64) {
+            if (n >= 16) a = vsubq_u8(a, vceqq_u8(vld1q_u8(p), vn));
+            if (n >= 32) b = vsubq_u8(b, vceqq_u8(vld1q_u8(p + 16), vn));
+            if (n >= 48) c = vsubq_u8(c, vceqq_u8(vld1q_u8(p + 32), vn));
+            p += n & 48;
+            n &= 15;
         }
-        total += (int64_t)vaddlvq_u8(acc);
+        uint16x8_t ab = vpadalq_u8(vpaddlq_u8(a), b);
+        uint16x8_t cd = vpadalq_u8(vpaddlq_u8(c), d);
+        total += vaddlvq_u16(vaddq_u16(ab, cd));
     }
-    for (; i < n; i++) {
-        total += (p[i] == needle);
+    /* Less than three full groups. Accumulate at most eleven per lane. */
+    if (n >= 16) {
+        uint8x16_t acc = vdupq_n_u8(0);
+        for (int group = 0; group < 2 && n >= 64; group++) {
+            uint8x16_t a = vceqq_u8(vld1q_u8(p), vn);
+            uint8x16_t b = vceqq_u8(vld1q_u8(p + 16), vn);
+            uint8x16_t c = vceqq_u8(vld1q_u8(p + 32), vn);
+            uint8x16_t d = vceqq_u8(vld1q_u8(p + 48), vn);
+            acc = vsubq_u8(acc, vaddq_u8(vaddq_u8(a, b), vaddq_u8(c, d)));
+            p += 64;
+            n -= 64;
+        }
+        if (n >= 16) acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p), vn));
+        if (n >= 32) acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p + 16), vn));
+        if (n >= 48) acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p + 32), vn));
+        total += vaddlvq_u8(acc);
+        p += n & 48;
+        n &= 15;
     }
+    if (n >= 8) {
+        uint8x8_t eq = vceq_u8(vld1_u8(p), vget_low_u8(vn));
+        total += vaddlv_u8(vshr_n_u8(eq, 7));
+        p += 8;
+        n -= 8;
+    }
+    for (int64_t i = 0; i < (n & 7); i++) total += (p[i] == needle);
     return total;
 }
 #endif
