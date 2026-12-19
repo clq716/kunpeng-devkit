@@ -25,5 +25,6 @@
     "Returning the matched length without the initial second offset",
     "Widening a tail read or loading a later pair before the current pair compares equal"
   ],
+  "entry_review": "核对所有调用。结束地址减八不得回绕，含空切片的调用也必须检查。由第二游标控制的每次实际加载，两个地址都必须能读到完整的八字节或单字节。不得假定游标有序或扩大尾部读取。",
   "compiler": "c2plan9"
 }

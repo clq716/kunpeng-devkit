@@ -708,10 +708,17 @@ def loop_alignment(meta: Dict[str, Any]) -> Optional[int]:
     return meta.get("align_loops")
 
 
+def entry_review(meta: Dict[str, Any]) -> str:
+    """骨架与内核可省略调用条件。声明时必须提供非空说明。"""
+    review = meta.get("entry_review")
+    if "entry_review" in meta and (not isinstance(review, str) or not review.strip()):
+        raise ValueError(f"{meta.get('id')}: entry_review must describe the remaining caller checks")
+    return review or ""
+
+
 def _entry_contracts(meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """单站点直调入口以位宽和宿主签名选择。声明缺项或重叠时不能任取一个入口。"""
-    if "entry_review" in meta and (not isinstance(meta["entry_review"], str) or not meta["entry_review"].strip()):
-        raise ValueError(f"{meta.get('id')}: entry_review must describe the remaining caller checks")
+    entry_review(meta)
     if meta.get("entry_flow", "straight-line") not in ("straight-line", "retry-on-failure"):
         raise ValueError(f"{meta.get('id')}: unknown direct entry_flow")
     loop_alignment(meta)
@@ -2162,6 +2169,12 @@ def _validate_optimizations(
             for atom in doc.get("uses_atoms") or []:
                 if not (base / atom).is_file():
                     errors.append(f"Missing atom `{atom}` referenced by {meta.relative_to(base)}")
+            if kind == "kernel" or "entry_contracts" not in doc:
+                # 骨架声明逐入口合约时，skeleton_functions 会经 _entry_contracts 同步检查。
+                try:
+                    entry_review(doc)
+                except ValueError as exc:
+                    errors.append(str(exc))
             if kind == "kernel":
                 for tname, tinfo in (doc.get("tiers") or {}).items():
                     if isinstance(tinfo, dict):

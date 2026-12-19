@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["[]float64", 24, 24]],
+  "results": [["float64", 48, 8]],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-l1-distance-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "s"], ["MOVQ", {"fp": 24}, "t"], ["MOVQ", {"fp": 8}, "count"], ["CMPQ", {"fp": 32}, "count"],
+        ["CMOVQLE", {"fp": 32}, "count"], ["PXOR", {"xmm": "acc"}, {"xmm": "acc"}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["XORQ", "pos", "pos"], ["MOVQ", "count", "rest"], ["ANDQ", 1, "rest"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "pairs"}
+      ],
+      "pairs": [
+        ["MOVUPS", {"at": "t", "index": "pos", "scale": 8}, {"xmm": "right"}],
+        ["MOVUPS", {"at": "s", "index": "pos", "scale": 8}, {"xmm": "left"}],
+        ["MOVAPS", {"xmm": "right"}, {"xmm": "tmp"}], ["SUBPD", {"xmm": "left"}, {"xmm": "right"}],
+        ["SUBPD", {"xmm": "tmp"}, {"xmm": "left"}], ["MAXPD", {"xmm": "left"}, {"xmm": "right"}],
+        ["ADDPD", {"xmm": "right"}, {"xmm": "acc"}], ["ADDQ", 2, "pos"], ["LOOP"],
+        {"taken": "pairs", "fallthrough": "check"}
+      ],
+      "check": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["PXOR", {"xmm": "right"}, {"xmm": "right"}],
+        ["PXOR", {"xmm": "left"}, {"xmm": "left"}],
+        {"next": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "t", "index": "pos", "scale": 8}, {"xmm": "right"}],
+        ["MOVSD", {"at": "s", "index": "pos", "scale": 8}, {"xmm": "left"}], ["MOVAPD", {"xmm": "right"}, {"xmm": "tmp"}],
+        ["SUBSD", {"xmm": "left"}, {"xmm": "right"}], ["SUBSD", {"xmm": "tmp"}, {"xmm": "left"}],
+        ["MAXSD", {"xmm": "left"}, {"xmm": "right"}], ["ADDSD", {"xmm": "right"}, {"xmm": "acc"}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["MOVAPS", {"xmm": "acc"}, {"xmm": "tmp"}], ["SHUFPD", 1, {"xmm": "tmp"}, {"xmm": "tmp"}],
+        ["ADDSD", {"xmm": "acc"}, {"xmm": "tmp"}], ["MOVSD", {"xmm": "tmp"}, {"fp": 48}], ["RET"],
+        {"return": ""}
+      ]
+    },
+    "ordered-linf-distance-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "s"], ["MOVQ", {"fp": 24}, "t"], ["MOVQ", {"fp": 8}, "count"], ["CMPQ", {"fp": 32}, "count"],
+        ["CMOVQLE", {"fp": 32}, "count"], ["PXOR", {"xmm": "acc"}, {"xmm": "acc"}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["XORQ", "pos", "pos"], ["MOVQ", "count", "rest"], ["ANDQ", 1, "rest"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "pairs"}
+      ],
+      "pairs": [
+        ["MOVUPS", {"at": "t", "index": "pos", "scale": 8}, {"xmm": "right"}],
+        ["MOVUPS", {"at": "s", "index": "pos", "scale": 8}, {"xmm": "left"}],
+        ["MOVAPS", {"xmm": "right"}, {"xmm": "tmp"}], ["SUBPD", {"xmm": "left"}, {"xmm": "right"}],
+        ["SUBPD", {"xmm": "tmp"}, {"xmm": "left"}], ["MAXPD", {"xmm": "left"}, {"xmm": "right"}],
+        ["MAXPD", {"xmm": "right"}, {"xmm": "acc"}], ["ADDQ", 2, "pos"], ["LOOP"],
+        {"taken": "pairs", "fallthrough": "check"}
+      ],
+      "check": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["PXOR", {"xmm": "right"}, {"xmm": "right"}],
+        ["PXOR", {"xmm": "left"}, {"xmm": "left"}],
+        {"next": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "t", "index": "pos", "scale": 8}, {"xmm": "right"}],
+        ["MOVSD", {"at": "s", "index": "pos", "scale": 8}, {"xmm": "left"}], ["MOVAPD", {"xmm": "right"}, {"xmm": "tmp"}],
+        ["SUBSD", {"xmm": "left"}, {"xmm": "right"}], ["SUBSD", {"xmm": "tmp"}, {"xmm": "left"}],
+        ["MAXSD", {"xmm": "left"}, {"xmm": "right"}], ["MAXSD", {"xmm": "right"}, {"xmm": "acc"}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["MOVAPS", {"xmm": "acc"}, {"xmm": "tmp"}], ["SHUFPD", 1, {"xmm": "tmp"}, {"xmm": "tmp"}],
+        ["MAXSD", {"xmm": "acc"}, {"xmm": "tmp"}], ["MOVSD", {"xmm": "tmp"}, {"fp": 48}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

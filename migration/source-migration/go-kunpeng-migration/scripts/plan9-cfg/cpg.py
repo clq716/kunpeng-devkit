@@ -879,6 +879,16 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     return build_cpg(cfg, syntax_nodes=syntax_nodes)
 
 
+def dispatch_targets(call):
+    """缺失或 null 表示无已知目标。禁止将字符串拆成字符或把坏记录当成无目标。"""
+    values = call.get("targets")
+    if values is None:
+        return ()
+    if not isinstance(values, list) or not all(isinstance(fid, str) and fid for fid in values):
+        raise ValueError("function_value_dispatches.targets must be a list of nonempty function IDs")
+    return dict.fromkeys(values)
+
+
 def build_cpg(cfg, *, syntax_nodes=True):
     """由 CFG 和宿主信息组装 CPG。syntax_nodes=False 供内部分析与迁移计划重放使用。
 
@@ -932,7 +942,7 @@ def build_cpg(cfg, *, syntax_nodes=True):
             did = f"{host['id']}/dispatch/{call['line']}/{call['column']}"
             graph["nodes"].append({"kind": "go_dispatch", "id": did, **call})
             graph["edges"].append({"kind": "contains", "from": host["id"], "to": did})
-            for target in call.get("targets", []):
+            for target in dispatch_targets(call):
                 graph["edges"].append({"kind": "may_dispatch", "from": did, "to": target})
         for use in host.get("function_value_uses", []):
             uid = f"{host['id']}/value/{use['line']}/{use['column']}"

@@ -20,5 +20,6 @@
     "Extending large offsets to five-byte tokens",
     "Merging or reversing ordered stores"
   ],
+  "entry_review": "核对所有调用的实际可写空间。按有符号低 32 位分支累计每次减 64 和可能减 60 对应的三字节，再加末次写入的两或三字节。实现未检查目的切片长度。",
   "compiler": "c2plan9"
 }

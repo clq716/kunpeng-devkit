@@ -449,7 +449,7 @@ def binding_mismatches(current, rows, registry, hosts=None, kernels=None):
                 # 整核替换还需从当前图复核出口和全部效果，不能只信摘要列出的站点。
                 from brief import _build_single_brief
                 fresh = _build_single_brief(fn, (hosts or {}).get(fid) or {}, {}, registry, None, {},
-                                            flow, [], {}, [], report)
+                                            flow, {}, {}, report)
                 if (fresh["matched_standard_kernel"] != kernels[fid] or fresh["migration_route"] != "standard-kernel"
                         or fresh["operations"] != rows[fid].get("operations")):
                     yield fid, "whole kernel"

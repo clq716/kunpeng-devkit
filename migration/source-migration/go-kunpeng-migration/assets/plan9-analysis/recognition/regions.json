@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "whole_profiles": ["byte-windows.json", "broadcast-f64.json", "pair-f64.json", "sum-f64.json", "abs-sum-f64.json"],
+  "whole_profiles": ["byte-windows.json", "broadcast-f64.json", "pair-f64.json", "sum-f64.json", "abs-sum-f64.json", "distance-f64.json"],
   "limits": {
     "evidence_sites": 8,
     "hash_multiplier_min": 65536,

@@ -30,7 +30,7 @@ from asset_registry import (  # noqa: E402
     annotate_variant_families, collect_magic_constants, compare_go_signatures, finalize_variant_routes,
     fn_info_from_brief_row, load_registry, match_function, weak_hint, weak_hint_kind,
 )
-from cpg import graph_for_analysis  # noqa: E402
+from cpg import dispatch_targets, graph_for_analysis  # noqa: E402
 import run  # noqa: E402
 from plan9_calls import external_jump_targets  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
@@ -360,51 +360,94 @@ def _caller_guards(call: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
-def _host_uses(fn_id: str, hosts: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """汇总调用该汇编入口的 Go 函数、经函数值分发的调用、把它当值使用的位置和解析不到的间接调用。"""
-    out: Dict[str, List[Dict[str, Any]]] = {"callers": [], "dispatch": [], "value_uses": [], "unknown_calls": []}
+def _index_host_uses(hosts, package_value_uses, active, *, details=True):
+    """每个活动入口按调用类别记录引用。纯摘要只需要类别是否存在。"""
+    index = {}
+
+    def add(target, kind, host, record):
+        if target in active:
+            records = index.setdefault(target, {}).setdefault(kind, [])
+            if details:
+                records.append((host, record))
+
     for host in hosts:
-        touched = False
-        for call in host.get("calls") or []:
-            if call.get("target") != fn_id:
-                continue
-            baseline = host.get("baseline_counterpart") or {}
-            out["callers"].append({
-                "function": host["name"], "receiver": host.get("receiver", ""), "file": host["file"], "line": call["line"],
-                "guards": _caller_guards(call),
-                "arguments": call.get("arguments") or [],
-                "results": call.get("results") or [],
-                "returned": bool(call.get("returned")),
-                "closure_variable": call.get("variable") or "",
-                "alternate_calls": call.get("alternate_calls") or [],
-                "continuation": [
-                    {"kind": step["kind"], "line": step["line"], "text": step["text"][:160]}
-                    for step in (call.get("continuation") or [])[:5]
-                ],
-                "continuation_calls": call.get("continuation_calls") or [],
-                "baseline_file": baseline.get("file", ""),
-            })
-        for call in host.get("function_value_dispatches") or []:
-            if fn_id in call.get("targets") or []:
-                baseline = host.get("baseline_counterpart") or {}
-                out["dispatch"].append({
-                    "function": host["name"], "file": host["file"], "line": call["line"], "variable": call["variable"],
-                    "guards": _caller_guards(call), "continuation_calls": call.get("continuation_calls") or [],
-                    "baseline_file": baseline.get("file", ""),
-                })
-        for use in host.get("function_value_uses") or []:
-            if use.get("target") == fn_id:
-                touched = True
-                out["value_uses"].append({
-                    "file": host["file"], "function": host["name"], "line": use["line"], "use": use["use"],
-                    "variable": use.get("variable", ""), "text": use["text"][:120],
-                })
-        if touched:
-            out["unknown_calls"].extend(
-                {"file": host["file"], "function": host["name"], "callee": call["callee"], "line": call["line"]}
-                for call in host.get("unresolved_calls") or []
-            )
+        for call in host.get("calls") or ():
+            add(call.get("target"), "callers", host, call)
+        for call in host.get("function_value_dispatches") or ():
+            for target in dispatch_targets(call):
+                add(target, "dispatch", host, call)
+        unresolved = host.get("unresolved_calls") if details else None
+        seen = set()
+        for use in host.get("function_value_uses") or ():
+            target = use.get("target")
+            add(target, "value_uses", host, use)
+            if unresolved and target in active and target not in seen:
+                # 一个宿主多次取同一函数值，其未知调用只追加一次。
+                add(target, "unknown_calls", host, unresolved)
+                seen.add(target)
+    for use in package_value_uses:
+        add(use.get("target"), "value_uses", None, use)
+    return index
+
+
+def _host_uses(found):
+    """按宿主顺序构造调用与函数值使用记录，包级使用排在最后。"""
+    out: Dict[str, List[Dict[str, Any]]] = {"callers": [], "dispatch": [], "value_uses": [], "unknown_calls": []}
+    for host, call in found.get("callers") or ():
+        baseline = host.get("baseline_counterpart") or {}
+        out["callers"].append({
+            "function": host["name"], "receiver": host.get("receiver", ""), "file": host["file"], "line": call["line"],
+            "guards": _caller_guards(call),
+            "arguments": call.get("arguments") or [],
+            "results": call.get("results") or [],
+            "returned": bool(call.get("returned")),
+            "closure_variable": call.get("variable") or "",
+            "alternate_calls": call.get("alternate_calls") or [],
+            "continuation": [
+                {"kind": step["kind"], "line": step["line"], "text": step["text"][:160]}
+                for step in (call.get("continuation") or [])[:5]
+            ],
+            "continuation_calls": call.get("continuation_calls") or [],
+            "baseline_file": baseline.get("file", ""),
+        })
+    for host, call in found.get("dispatch") or ():
+        baseline = host.get("baseline_counterpart") or {}
+        out["dispatch"].append({
+            "function": host["name"], "file": host["file"], "line": call["line"], "variable": call["variable"],
+            "guards": _caller_guards(call), "continuation_calls": call.get("continuation_calls") or [],
+            "baseline_file": baseline.get("file", ""),
+        })
+    for host, use in found.get("value_uses") or ():
+        out["value_uses"].append({
+            "file": use.get("file", "") if host is None else host["file"],
+            "function": "" if host is None else host["name"], "line": use["line"], "use": use["use"],
+            "variable": use.get("variable", ""), "text": use["text"][:120],
+        })
+    for host, unresolved in found.get("unknown_calls") or ():
+        out["unknown_calls"].extend(
+            {"file": host["file"], "function": host["name"], "callee": call["callee"], "line": call["line"]}
+            for call in unresolved
+        )
     return out
+
+
+def _call_status(
+    found: Dict[str, List[Any]],
+    init_calls: List[Dict[str, Any]], init_candidates: List[Dict[str, Any]],
+) -> str:
+    """按摘要的调用状态优先级归纳调用路径：直调、包级 init 调用、函数值分发与纯函数值使用依次判定。"""
+    if "callers" in found:
+        return "direct"
+    if init_calls:
+        return "package-init-call"
+    if init_candidates:
+        return "package-init-call-candidate"
+    if "dispatch" in found:
+        return "function-value-dispatch"
+    if "value_uses" in found:
+        return "function-value-only"
+    # 当前构建配置下找不到调用方，不等于入口无用：可能受更高 GOAMD64 档位或其他构建标签保护。
+    return "no-caller-in-build-context"
 
 
 def _key_regions(regions: List[Dict[str, Any]], function_id: str) -> Tuple[List[Dict[str, Any]], int]:
@@ -625,14 +668,16 @@ def _build_single_brief(
     project_root: Optional[Path],
     sniff_cache: Dict[str, Dict[str, Any]],
     flow: ValueFlow,
-    hosts: List[Dict[str, Any]],
+    found_uses: Dict[str, List[Any]],
     references: Dict[str, Dict[str, Any]],
-    package_value_uses: List[Dict[str, Any]],
     report=None,
     source_checked: bool = False,
     same_line: Set[Tuple[str, int]] = frozenset(),
 ) -> Dict[str, Any]:
-    """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。"""
+    """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。
+
+    summary-only 且不写明细时跳过宿主调用明细行，调用状态仍按索引照常判定。
+    """
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
     go_name = host.get("name") or fn.get("name", "").lstrip("·")
     sig = host.get("signature", "")
@@ -641,14 +686,11 @@ def _build_single_brief(
     analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
     facts = analysis["facts"]
     regions, region_count = _key_regions(analysis["regions"], fn["id"])
-    uses = _host_uses(fn["id"], hosts)
-    uses["value_uses"].extend(
-        {"file": use.get("file", ""), "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
-        for use in package_value_uses if use.get("target") == fn["id"]
-    )
     # 直调初值与未定调用候选按目标 ID 从本端 host 取：两个构建各自提取，另一端的记录不会混入。
     init_calls = host.get("var_init_calls") or []
     init_candidates = host.get("init_call_candidates") or []
+    call_status = _call_status(found_uses, init_calls, init_candidates)
+    uses = _host_uses(found_uses)
     go_references, fallback, fallback_status, other_build = _go_references(
         host, references, project_root, source_checked, same_line)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。
@@ -656,19 +698,6 @@ def _build_single_brief(
     gaps = body.get("gaps") or []
     sinks = analysis["sinks"]
     state_params = sorted({str(item["through_param"]) for item in sinks["state_writes"] if item["through_param"]})
-    if uses["callers"]:
-        call_status = "direct"
-    elif init_calls:
-        call_status = "package-init-call"
-    elif init_candidates:
-        call_status = "package-init-call-candidate"
-    elif uses["dispatch"]:
-        call_status = "function-value-dispatch"
-    elif uses["value_uses"]:
-        call_status = "function-value-only"
-    else:
-        # 当前构建配置下找不到调用方，不等于入口无用：可能受更高 GOAMD64 档位或其他构建标签保护。
-        call_status = "no-caller-in-build-context"
 
     row: Dict[str, Any] = {
         "function_id": fn["id"],
@@ -824,7 +853,6 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
     for host in hosts:
         for fid in host.get("assembly", []):
             host_by_fn[fid] = host
-    package_value_uses = cpg.get("package_function_value_uses") or []
     # 仅有指纹、没有图边的输入仍可生成摘要。
     local_indexes = consume and report is not None and report.pending is not None
     flow = None
@@ -843,6 +871,9 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
     functions = cpg.get("functions", [])
     if summary_only and (report is None or not consume):
         raise ValueError("summary requires a report and an exclusive graph")
+    active = {fn["id"] for fn in functions if fn.get("goarch") == "amd64" and fn.get("build_active") is not False}
+    host_uses = _index_host_uses(hosts, cpg.get("package_function_value_uses") or (), active,
+                                 details=not summary_only or report.path is not None)
     if local_indexes:
         # 处理顺序保持不变，完成一项即可释放函数体。宿主调用关系已由包级图计算。
         pending = cpg.pop("functions")
@@ -856,7 +887,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
             continue
         row = _build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
-            report.take_flow(fn) if local_indexes else flow, hosts, references, package_value_uses,
+            report.take_flow(fn) if local_indexes else flow, host_uses.pop(fn["id"], {}), references,
             report, source_checked, same_line,
         )
         briefs.append(report.summary_entry(row) if summary_only else row)

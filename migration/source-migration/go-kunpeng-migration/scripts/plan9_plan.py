@@ -41,6 +41,7 @@ from asset_registry import (  # noqa: E402
     binding_role,
     compare_go_signatures,
     default_assets_dir,
+    entry_review,
     fn_info_from_brief_row,
     load_registry,
     loop_alignment,
@@ -977,20 +978,21 @@ def _direct_spec(entry, rows, selections, registry):
 
 
 def _required_reviews(entries, registry):
-    """资产标注了指令和帧无法说明的调用前提。转发和取址也须独立说明。"""
+    """资产标注了指令和帧无法说明的调用前提。整核与骨架共用同一判定，转发和取址也须独立说明。"""
     required = {}
     for entry in entries:
         for region in entry.get("regions") or ():
-            if not isinstance(region, dict) or region.get("source") != "skeleton":
+            if not isinstance(region, dict) or region.get("source") not in ("skeleton", "kernel"):
                 continue
-            meta = registry["optimizations"]["skeletons"].get(str(region.get("asset")), {})
-            if not meta.get("entry_review"):
+            table = registry["optimizations"]["skeletons" if region["source"] == "skeleton" else "kernels"]
+            review = entry_review(table.get(str(region.get("asset")), {}))
+            if not review:
                 continue
             for key in ("sources", "forward_sources", "address_sources"):
                 ids = entry.get(key, [])
                 for fid in ids if isinstance(ids, list) else ():
                     if isinstance(fid, str):
-                        required.setdefault(fid, {})[region["asset"]] = meta["entry_review"]
+                        required.setdefault(fid, {})[region["asset"]] = review
     return required
 
 

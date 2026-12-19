@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "ordered-l1-distance-f64",
+  "aliases": [],
+  "title": "Ordered binary64 L1 distance",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-l1-distance-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-l1-distance-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "shorter-slice",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "two sums, high + low",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 2,
+    "step": "max(t-s, s-t), odd tail in low lane",
+    "maximum": "second operand on equal or unordered"
+  },
+  "go_sig": "func L1Dist(s, t []float64) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-l1-distance-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-l1-distance-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow",
+      "unequal-lengths",
+      "overlap",
+      "overwritten-nan"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-distance-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}
