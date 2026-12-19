@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "vector-fp-add-map-lhs",
+  "emits": "vector-fp-add-map",
+  "match": {"body": "fp-add-store", "load": "memory-access", "dup": "low-lane-broadcast"},
+  "where": [
+    ["eq", "$load.memory", "read"],
+    ["eq", "$load.width", "$body.width"],
+    ["eq", "$load.result", "$body.lhs"],
+    ["precedes", "$load.event", "$body.write", "block"],
+    ["eq", "$dup.result", "$body.rhs"],
+    ["eq", "$dup.width", "$body.width"],
+    ["eq", "$dup.lane_bits", "$body.lane_bits"],
+    ["precedes", "$dup.event", "$body.calculate", "function"]
+  ],
+  "emit": {
+    "lhs": "$body.lhs",
+    "rhs": "$body.rhs",
+    "input_value": "$load.result",
+    "input_base": "$load.base",
+    "output_base": "$body.output_base",
+    "lane_bits": "$body.lane_bits",
+    "width": "$body.width",
+    "result": "$body.result",
+    "read": "$load.event",
+    "calculate": "$body.calculate",
+    "write": "$body.write",
+    "broadcast": "$dup.event",
+    "broadcast_value": "$dup.result",
+    "low_lane_source": "$dup.source"
+  }
+}

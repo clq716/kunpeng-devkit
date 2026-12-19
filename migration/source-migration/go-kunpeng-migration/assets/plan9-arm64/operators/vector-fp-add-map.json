@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-add-map",
+  "aliases": [],
+  "title": "FP32/FP64 elementwise add with vector writeback",
+  "domain": "numeric-vector",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/vector-fp-add-map",
+  "playbook_ref": "optimizations/playbooks/numeric-vector-search.md",
+  "semantic_contract": {
+    "operation": "vector-fp-add-map",
+    "traits": [
+      "elementwise-add",
+      "broadcast-adapter",
+      "forward-overlap"
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "vector-fp-add-map"
+    ],
+    "requires_patterns": [
+      "vector-fp-add-map"
+    ],
+    "requires_facts": {
+      "lane_bits": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 76
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "empty",
+      "in-place",
+      "partial-overlap",
+      "tail",
+      "signed-zero",
+      "NaN-order",
+      "subnormal"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

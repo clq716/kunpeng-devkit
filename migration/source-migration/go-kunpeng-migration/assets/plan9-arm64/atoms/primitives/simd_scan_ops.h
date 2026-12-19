@@ -14,9 +14,10 @@
 #endif
 
 #if defined(__ARM_NEON)
-/* Extract a 4-bit-per-lane bitmask from a 16-byte compare result (replacement for x86 PMOVMSKB).
+/* Extract a 4-bit-per-lane nibble bitmask from a 16-byte compare result.
  * Requires 0x00/0xff bytes. SHRN packs the high nibble of even lanes and low nibble of odd lanes.
  * Normalize raw data or classification bits before packing. Only call first_idx/next with m != 0.
+ * Lane i occupies nibble i. For one bit per arbitrary byte use kp_movemask_u8x16_neon.
  */
 static inline uint64_t kp_movemask_neon(uint8x16_t mask) {
     uint8x8_t nibbles = vshrn_n_u16(vreinterpretq_u16_u8(mask), 4);
@@ -34,6 +35,40 @@ static inline int kp_movemask_first_idx(uint64_t m) {
 static inline uint64_t kp_movemask_next(uint64_t m) {
     int shift = __builtin_ctzll(m) & ~3;
     return m & ~(0xFULL << shift);
+}
+
+/* PMOVMSKB for arbitrary bytes.
+ * bit i = bit 7 of byte i; bytes 0..7 -> bits 0..7, bytes 8..15 -> bits 8..15;
+ * bits 16..31 stay zero.
+ */
+static inline uint32_t kp_movemask_u8x16_neon(uint8x16_t bytes) {
+    uint8x16_t signs = vshrq_n_u8(bytes, 7);
+    uint64x2_t m = vreinterpretq_u64_u8(signs);
+    /* Each USRA adds the lane back right-shifted by 7/14/28; added positions stay
+     * disjoint from accumulated ones, compacting the 8 byte signs into the lane
+     * low byte (byte i -> bit i) with no constant tables. */
+    m = vsraq_n_u64(m, m, 7);
+    m = vsraq_n_u64(m, m, 14);
+    m = vsraq_n_u64(m, m, 28);
+    /* Lane low bytes hold bytes 0..7 and bytes 8..15 masks; concatenate in order. */
+    uint32_t lo = (uint32_t)vgetq_lane_u64(m, 0) & 0xFFu;
+    uint32_t hi = (uint32_t)vgetq_lane_u64(m, 1) & 0xFFu;
+    return lo | (hi << 8);
+}
+
+/* Combine equality and extraction only if no other consumer needs the comparison. */
+static inline uint32_t kp_eqmask_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs) {
+    return kp_movemask_u8x16_neon(vceqq_u8(lhs, rhs));
+}
+
+static inline uint32_t kp_eqmask_u8x32_neon(uint8x16x2_t lhs, uint8x16x2_t rhs) {
+    /* Each compare byte is 00 or FF. Pack pairs, nibbles and bytes in lane order. */
+    uint8x16_t lo = vceqq_u8(lhs.val[0], rhs.val[0]);
+    uint8x16_t hi = vceqq_u8(lhs.val[1], rhs.val[1]);
+    uint8x16_t two = vsriq_n_u8(vuzp2q_u8(lo, hi), vuzp1q_u8(lo, hi), 1);
+    uint8x16_t four = vsriq_n_u8(vuzp2q_u8(two, two), vuzp1q_u8(two, two), 2);
+    uint8x16_t eight = vsriq_n_u8(vuzp2q_u8(four, four), vuzp1q_u8(four, four), 4);
+    return vgetq_lane_u32(vreinterpretq_u32_u8(eight), 0);
 }
 
 /* Dual-nibble VTBL character classification for parsers (JSON/CSV/HTTP/UTF-8). */

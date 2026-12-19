@@ -11,7 +11,11 @@ from bisect import bisect_right
 from collections import defaultdict
 
 from plan9_calls import memory_barrier
+from plan9_isa import VECTOR_WIDTHS
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
+
+
+ORDER_SCOPES = ("adjacent", "block", "function", "iteration", "carried")
 
 
 def _verdict(condition):
@@ -27,7 +31,7 @@ def _possible_write(op):
     return any(access.get("access") not in ("read", "prefetch") for access in op.get("accesses", ()))
 
 
-def _access_width(op):
+def access_width(op, *, explicit=False):
     """单次连续访存的实际位宽。多地址、带掩码或离散访存不能按一个连续范围解释。"""
     if op.get("memory") not in ("read", "write", "read-write"):
         return None
@@ -37,13 +41,28 @@ def _access_width(op):
     access = accesses[0] if accesses else {}
     if any(k in access for k in ("mask", "lanes", "index_bits")) or access.get("access", op["memory"]) != op["memory"]:
         return None
-    width = access.get("width_bits", op.get("width"))
+    width = access.get("width_bits", None if explicit else op.get("width"))
     return width if type(width) is int and width > 0 and width % 8 == 0 else None
+
+
+def vector_transfer(op):
+    """仅在一次等宽的向量传送中，寄存器值才与整个访存值相同。"""
+    if (op["kind"] != "move" or op.get("gaps") or op.get("lane_effect", {}).get("mask")
+            or len(op.get("accesses", ())) != 1 or op.get("roles") != ["read", "write"]):
+        return False
+    width = access_width(op, explicit=True)
+    operands = op.get("operands", ())
+    if not width or width != op.get("width") or width != op.get("write_width") or len(operands) != 2:
+        return False
+    index = 0 if op.get("memory") == "read" else 1
+    return (op.get("memory") in ("read", "write") and op["accesses"][0].get("operand") == index
+            and operands[index]["kind"] == "memory"
+            and VECTOR_WIDTHS.get(operands[1 - index].get("register")) == width)
 
 
 def memory_events(op):
     """读改写的两个事件共用操作 ID。只保留已证明的写入值，算术结果不能充当读出的值。"""
-    width = _access_width(op)
+    width = access_width(op)
     if width is None:
         return []
     fields = {key: op[key] for key in ("base", "index", "offset", "scale") if key in op}
@@ -56,7 +75,7 @@ def memory_events(op):
         if "loaded" in op:
             read["loaded"] = op["loaded"]
         if not high_byte:
-            if op["kind"] == "copy" and "result" in op:
+            if "result" in op and (op["kind"] == "copy" or vector_transfer(op)):
                 read["result"] = op["result"]
             elif "loaded" in op:
                 read["result"] = op["loaded"]
@@ -71,7 +90,7 @@ def memory_events(op):
 
 def _interval(op):
     """只接收无缺口、非符号寻址的连续访存。返回原始的基址、变址、比例、位移和实际访问字节数。"""
-    width = _access_width(op)
+    width = access_width(op)
     if width is None or op.get("gaps") or op["kind"] in ("opaque", "call"):
         return None
     base, index = op.get("base"), op.get("index")
@@ -280,9 +299,12 @@ class Relations:
     def precedes(self, a, b, scope):
         """function 要求严格支配。iteration 还要求在同一层循环中且无需越过回边。"""
         self.charge()
-        if scope not in ("block", "function", "iteration", "carried"):
+        if scope not in ORDER_SCOPES:
             raise ValueError(f"unknown order scope {scope!r}")
         x, y = self.ops[a]["block"], self.ops[b]["block"]
+        if scope == "adjacent":
+            # 连续的操作序号只在同一基本块内有意义，不按行号或块排列推断。
+            return _verdict(x == y and b == a + 1)
         if scope == "carried":
             return self._carried(a, b) if self.complete else "unknown"
         if x == y:

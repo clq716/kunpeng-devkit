@@ -9,9 +9,9 @@
 | 原子库 `atoms` | `atoms/isa-mapping.csv` | 527 条 amd64 → ARM64 Plan 9 指令映射 | 运行 `scripts/isa_lookup.py <OP>` 按需查询 |
 | 原子库 `atoms` | `atoms/primitives/` | 9 组 freestanding C99/ACLE 原语头 + `.json` 清单 | `c2plan9.py` 自动 `-I` 挂载，供内核/骨架 `#include` |
 | 原子库 `atoms` | `atoms/abi-patterns/` | 7 套 `structure-*` ABI0 模板与 `flush-icache/` | 编写 `<= 45` 行短叶或缓存同步例程时参照 |
-| 算子库 `operators` | `operators/<id>.json` | 150 份（101 `kernel` + 30 `skeleton` + 19 仅有契约的 `backlog`） | `brief.py` 与 `asset_registry.py match` 召回并判断适用性 |
+| 算子库 `operators` | `operators/<id>.json` | 整核、参数化骨架和待实现契约 | `brief.py` 与 `asset_registry.py match` 召回并判断适用性 |
 | 优化库 `optimizations` | `optimizations/kernels/` | 101 套零宿主独立 C 内核（含标量/NEON/SVE/hw 档位） | 候选适用性为 `full` 时直接送 `c2plan9.py` |
-| 优化库 `optimizations` | `optimizations/skeletons/` | 30 套带参数骨架（`skeleton.h` + `meta.json`） | 在计划中核对站点与参数后局部复用 |
+| 优化库 `optimizations` | `optimizations/skeletons/` | `meta.json` 的 `header` 指向实际头文件 | 在计划中核对站点与参数后局部复用 |
 | 优化库 `optimizations` | `optimizations/playbooks/` | 56 篇领域调优手册与 `index.json` 规则 | 需要复杂算法重构思路时选读对应 1 篇 |
 | 优化待办台账 | `optimizations/BACKLOG.md` | 缺口记录与待回填算子清单 | 沉淀新算子或补齐历史缺失实现时认领 |
 | 通用测试模板 | `tests/` | `cases.json` 与保护页/差分/微基准模板 | `go_verify_gate.py render-*` 生成测试时读取 |

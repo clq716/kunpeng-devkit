@@ -26,7 +26,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 - `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
 - `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
 - `Migration Route`、`C seed`、绑定、候选、无调用方及补证见[摘要读法](plan9-brief-routes.md)。
-- 定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
+- 逐元素浮点向量写回见[双切片读写顺序](plan9-fp-pair.md)或[标量广播适配](plan9-fp-map.md)。定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
 
 ## 2. 实现计划与编译
 
@@ -66,4 +66,4 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
    ```
    回执默认写 `$WORK_DIR/reports/dual_build_diff.json`，退出码 2 表示未通过。
 3. 按 [登记命令](plan9-plan-records.md) 逐入口登记并提交工作副本。必须提供生成器溯源、`--operator-id`（无匹配填 `none`）、`--abi0-verified`、`--dual-tags-ok`。`fixes` 为空时须加 `--fix-note`。按源符号登记还须传 `--source-symbol`、同一份 `--build-record` 和 `--gate-receipt "$PKG_RECEIPT"`。阶段 5 复核。
-   工具能力边界：`c2plan9.py` 的 Go 包装层最多直接返回 2 个 GPR 或 2 个 FPR 标量，slice 返回要改成双字段 C struct 或 out-pointer；`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型，命名标量类型必须从 `--types` 去掉。
+   工具能力边界：`c2plan9.py` 的[双返回](plan9-pair-results.md)须验证 C 布局，禁止用两个字段代替 slice。`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型，命名标量类型必须从 `--types` 去掉。

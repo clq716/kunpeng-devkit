@@ -8,8 +8,9 @@ class ValueFlow:
 
     def __init__(self, graph):
         """遍历图边构建寄存器定义/使用表、控制依赖集、循环携带集与指令后继映射。"""
-        self._defs = defaultdict(set)
-        self._uses = defaultdict(set)
+        # 多数读写只有一条边，查询时统一去重并返回不可变集合。
+        self._defs = defaultdict(list)
+        self._uses = defaultdict(list)
         self._control = set()
         self._carried = set()
         self._successors = defaultdict(dict)
@@ -17,8 +18,8 @@ class ValueFlow:
             kind, src, dst = edge["kind"], edge["from"], edge["to"]
             if kind == "reaching_def":
                 value = edge["value"]
-                self._defs[dst, value].add(src)
-                self._uses[src, value].add(dst)
+                self._defs[dst, value].append(src)
+                self._uses[src, value].append(dst)
             elif kind == "control_dependency":
                 self._control.add((src, dst))
             elif kind == "loop_carried":

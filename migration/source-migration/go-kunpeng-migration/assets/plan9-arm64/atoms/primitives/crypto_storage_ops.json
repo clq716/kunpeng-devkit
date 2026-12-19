@@ -201,6 +201,66 @@
       }
     },
     {
+      "name": "kp_u64_add_pair",
+      "signature": "kp_u64_words_t kp_u64_add_pair(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs, uint64_t hi_rhs)",
+      "tier": "generic",
+      "guard_page_safe": true,
+      "operations": ["limb-add-adjacent"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "limb-add-adjacent",
+        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs", "hi_rhs"],
+        "result": ["lo_result", "hi_result", "flag_out"]
+      }
+    },
+    {
+      "name": "kp_u64_sub_pair",
+      "signature": "kp_u64_words_t kp_u64_sub_pair(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs, uint64_t hi_rhs)",
+      "tier": "generic",
+      "guard_page_safe": true,
+      "operations": ["limb-sub-adjacent"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "limb-sub-adjacent",
+        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs", "hi_rhs"],
+        "result": ["lo_result", "hi_result", "flag_out"]
+      }
+    },
+    {
+      "name": "kp_u64_add_word",
+      "signature": "kp_u64_words_t kp_u64_add_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs)",
+      "tier": "generic",
+      "guard_page_safe": true,
+      "operations": ["limb-add-word"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "limb-add-word",
+        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs"],
+        "result": ["lo_result", "hi_result", "flag_out"]
+      }
+    },
+    {
+      "name": "kp_u64_sub_word",
+      "signature": "kp_u64_words_t kp_u64_sub_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs)",
+      "tier": "generic",
+      "guard_page_safe": true,
+      "operations": ["limb-sub-word"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "binding_role": "advisory-inline",
+      "analysis_binding": {
+        "pattern": "limb-sub-word",
+        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs"],
+        "result": ["lo_result", "hi_result", "flag_out"]
+      }
+    },
+    {
       "name": "kp_bigint_addmul_carry_u64",
       "signature": "uint64_t kp_bigint_addmul_carry_u64(uint64_t *z, const uint64_t *x, int64_t n, uint64_t y)",
       "tier": "scalar",

@@ -8,7 +8,7 @@
 
 | 入口 | 输入与输出 |
 |---|---|
-| `scripts/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可指定函数。写入工作目录的 `analysis/[tag]/` |
+| `scripts/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可指定函数。默认导出 `analysis/[tag]/`，`--summary-only` 复用同一判定，只向标准输出写筛查结果 |
 | `scripts/plan9-cfg/brief.py --analysis-dir` | 阶段 4 的当前 CPG。保留摘要和计划接口，额外导出函数明细 |
 
 ## 区域查询

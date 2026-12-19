@@ -3,6 +3,7 @@
   "id": "bitstream-table-encode",
   "operator_id": "bitstream-table-encode",
   "header": "skeleton.h",
+  "entry_points": ["kp_bs_encode_loop_u64"],
   "domain": "compression",
   "traits": [
     "table-code-encode",

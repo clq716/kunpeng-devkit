@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -69,10 +71,18 @@ AMD64_IDIOM_RULES = [(name, _Signal(row)) for name, row in _SIGNALS["idioms"].it
 _BULK_MOVE = _Signal(_SIGNALS["bulk_move"])
 
 
+@lru_cache(maxsize=4096)
+def _opcode_signals(op):
+    """仅缓存信号表对助记符的不可变结果。编码、寄存器和循环上下文每次重算。"""
+    isa = frozenset(tag for tag, rule in ISA_OP_RULES if rule.match(op))
+    idioms = tuple(name for name, rule in AMD64_IDIOM_RULES if rule.match(op))
+    return isa, idioms, _BULK_MOVE.match(op)
+
+
 def classify_instruction_isa(op: str, args: List[str], encoding: Optional[str] = None) -> Set[str]:
     """优先使用编码证据。缺少证据时按寄存器和指令族给出粗粒度 ISA 标签。"""
     op_u = op.upper()
-    tags = {tag for tag, rule in ISA_OP_RULES if rule.match(op_u)}
+    tags = set(_opcode_signals(op_u)[0])
     arg_blob = " ".join(args)
     if encoding == "evex" or re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
         # V 前缀的通用提示不能把同一条 EVEX 同时算成 AVX2。
@@ -83,23 +93,31 @@ def classify_instruction_isa(op: str, args: List[str], encoding: Optional[str] =
     return tags
 
 
-def _instruction_signals(ins):
+def _normalized_opcode(ins):
     """只将已建模的零掩码后缀归入基础指令族；替换适用性仍由站点证据判定。"""
     op = ins.get("op", "").upper()
     lane = ins.get("lane_effect") or {}
     if op.endswith(".Z") and not ins.get("gaps") and (lane.get("mask") or {}).get("inactive") == "zero":
         op = op[:-2]
+    return op
+
+
+def _instruction_signals(ins):
+    op = _normalized_opcode(ins)
+    lane = ins.get("lane_effect") or {}
     args = ins.get("args", [])
     if ins.get("operands"):
         args = [a.get("register") or a.get("index") or "" for a in ins["operands"]]
     return op, classify_instruction_isa(op, args, lane.get("encoding"))
 
 
-def extract_amd64_signals(
+def _function_signals(
     blocks: List[Dict[str, Any]],
     loop_block_ids: Set[str],
-) -> Tuple[int, int, List[str]]:
+) -> Tuple[int, int, List[str], Set[str], Set[str]]:
     """统计总指令数、向量指令数，并提取 amd64 SIMD 与算法惯用法信号列表。"""
+    isa_tags: Set[str] = set()
+    opcodes: Set[str] = set()
     total_insns = 0
     vec_insns = 0
     bulk_moves = 0
@@ -110,19 +128,27 @@ def extract_amd64_signals(
         for ins in b.get("instructions", []):
             total_insns += 1
             op_u, ins_tags = _instruction_signals(ins)
+            if op_u:
+                opcodes.add(op_u)
+            isa_tags.update(ins_tags)
             if ins_tags & {"SSE", "AVX2", "AVX512", "AES_CRYPTO"}:
                 vec_insns += 1
-            matched_idiom = False
-            for name, rule in AMD64_IDIOM_RULES:
-                if rule.match(op_u):
-                    idioms.add(name)
-                    matched_idiom = True
-            if _BULK_MOVE.match(op_u) and (in_loop or matched_idiom):
+            _, matched, bulk = _opcode_signals(op_u)
+            idioms.update(matched)
+            if bulk and (in_loop or matched):
                 bulk_moves += 1
 
     if bulk_moves >= 2:
         idioms.add("bulk_zero_copy")
-    return total_insns, vec_insns, sorted(idioms)
+    return total_insns, vec_insns, sorted(idioms), isa_tags, opcodes
+
+
+def extract_amd64_signals(
+    blocks: List[Dict[str, Any]],
+    loop_block_ids: Set[str],
+) -> Tuple[int, int, List[str]]:
+    """返回独立信号统计，与完整指纹复用相同分类。"""
+    return _function_signals(blocks, loop_block_ids)[:3]
 
 
 def determine_refactor_strategy(
@@ -231,19 +257,14 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
     blocks = [b for b in fn.get("blocks", []) if b.get("reachable", True)]
     insns = [ins for b in blocks for ins in b.get("instructions", [])]
 
-    isa_tags: Set[str] = set()
-    opcodes: Set[str] = set()
     gc_writes: List[Dict[str, Any]] = []
     reads_mem = writes_mem = indexed_mem = has_calls = False
     widths: Set[int] = set()
     cross_block_vecs: Set[str] = set()
 
     for ins in insns:
-        op, ins_tags = _instruction_signals(ins)
-        if op:
-            opcodes.add(op)
-        isa_tags.update(ins_tags)
         if ins.get("gc_pointer_writes"):
+            op = _normalized_opcode(ins)
             gc_writes.append({"line": ins.get("line"), "op": op, "fields": ins["gc_pointer_writes"]})
         for mem in ins.get("memory", []):
             acc = mem.get("access", "")
@@ -265,9 +286,6 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
                 indexed_mem = True
         if ins.get("flow", "") == "call":
             has_calls = True
-
-    if not isa_tags:
-        isa_tags.add("SCALAR")
 
     if gc_writes:
         mem_pattern = "pointer-writeback"
@@ -296,7 +314,9 @@ def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str], frame
         for path in (r.get("loop_domain") or {}).get("exit_paths", [])
     )
     loop_block_ids = {b for r in loop_regions for b in r.get("blocks", [])}
-    total_insns, vec_insns, amd64_idioms = extract_amd64_signals(blocks, loop_block_ids)
+    total_insns, vec_insns, amd64_idioms, isa_tags, opcodes = _function_signals(blocks, loop_block_ids)
+    if not isa_tags:
+        isa_tags.add("SCALAR")
 
     return {
         "blocks": blocks,
@@ -783,16 +803,16 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False) -> Dict[str, Any]:
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False, summary_only=False) -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
     # 读取任何 Go 参考片段之前先核对源码：内容、候选文件集或构建输入已变时直接拒绝，旧图缺记录时要求重新提取。
     source_checked = run.verify_replay_sources(project_root, cpg) if project_root is not None else False
     if report is None:
-        current = graph_for_analysis(cpg, consume=consume)
+        current = graph_for_analysis(cpg, consume=consume, syntax_nodes=not consume)
         if current is not None:
             from analysis_report import Report
             cpg = current
-            report = Report(None, cpg)
+            report = Report(None, cpg, per_function=consume)
     registry = load_registry()
     magic_table = collect_magic_constants(registry)
     hosts: List[Dict[str, Any]] = cpg.get("go_hosts", [])
@@ -802,23 +822,43 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
             host_by_fn[fid] = host
     package_value_uses = cpg.get("package_function_value_uses") or []
     # 仅有指纹、没有图边的输入仍可生成摘要。
-    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+    local_indexes = consume and report is not None and report.pending is not None
+    flow = None
+    if not local_indexes:
+        flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+    if consume:
+        # 原始边已分组或已进入索引，后续不再遍历包级边表。
+        cpg.pop("nodes", None)
+        cpg.pop("edges", None)
     references: Dict[str, Dict[str, Any]] = {}
     sniff_cache: Dict[str, Dict[str, Any]] = {}
     # 先按全部宿主找出同行多声明，再逐函数建摘要：参考键与输入处理顺序无关。
     same_line = _same_line_implementations(hosts)
     briefs: List[Dict[str, Any]] = []
     inactive: List[Dict[str, Any]] = []
-    for fn in cpg.get("functions", []):
+    functions = cpg.get("functions", [])
+    if summary_only and (report is None or not consume):
+        raise ValueError("summary requires a report and an exclusive graph")
+    if local_indexes:
+        # 处理顺序保持不变，完成一项即可释放函数体。宿主调用关系已由包级图计算。
+        pending = cpg.pop("functions")
+        pending.reverse()
+        functions = (pending.pop() for _ in range(len(pending)))
+    for fn in functions:
         if fn.get("goarch") != "amd64":
             continue
         if fn.get("build_active") is False:
             inactive.append(_inactive_entry(fn, cpg))
             continue
-        briefs.append(_build_single_brief(
+        row = _build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
-            flow, hosts, references, package_value_uses, report, source_checked, same_line,
-        ))
+            report.take_flow(fn) if local_indexes else flow, hosts, references, package_value_uses,
+            report, source_checked, same_line,
+        )
+        briefs.append(report.summary_entry(row) if summary_only else row)
+        del row
+    if summary_only:
+        return report.summary(briefs, len(inactive))
 
     annotate_variant_families(briefs)
     finalize_variant_routes(briefs)
@@ -907,7 +947,7 @@ def _describe_candidate(candidate: Dict[str, Any]) -> str:
 _FACT_LABELS = (
     ("hash", "hash"), ("key_bits", "key"), ("accumulator_init", "init"), ("table_elem_bits", "table"), ("masks", "mask"),
     ("first_access", "first"), ("element_bits", "element"), ("compare", "compare"), ("result_use", "result"),
-    ("length_shifts", "length-shift"), ("write_back", "write"), ("targets", "targets"), ("scan", "scan"), ("hit", "hit"),
+    ("lane_bits", "lane-bits"), ("width", "width"), ("length_shifts", "length-shift"), ("write_back", "write"), ("targets", "targets"), ("scan", "scan"), ("hit", "hit"),
     ("selection", "selection"), ("returned", "returned"), ("miss_return", "miss"), ("stream", "stream"), ("seed", "seed"),
     ("final", "final"), ("combine", "combine"), ("dispatch", "dispatch"), ("branch", "branch"),
 )
@@ -1076,7 +1116,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             f"exits returning all results={observable['all_exits_return']}"
         )
         grouped: Dict[str, List[Dict[str, Any]]] = {}
-        for fact in b["operations"]:
+        for fact in (*b["operations"], *b.get("pattern_sites", ())):
             grouped.setdefault(fact["operation"], []).append(fact)
         for operation in sorted(grouped):
             lines.append(_describe_operation(operation, grouped[operation]))
@@ -1251,14 +1291,26 @@ def _slice_members(ff: plan9_regions.FunctionFlow, site: Dict[str, Any], region:
     return ordered, [ff.short(ident) for ident in extent["consumers"]], truncation, extent["source"]
 
 
+def region_reader(cpg: Dict[str, Any], *, consume=False):
+    """与摘要按同一套指令语义重建旧图。一批查询共用这次重建的边和索引。"""
+    current = graph_for_analysis(cpg, consume=consume, syntax_nodes=False)
+    if current is not None:
+        cpg = current
+    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+    return partial(_query_region, cpg, flow)
+
+
 def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str]) -> Dict[str, Any]:
+    return region_reader(cpg)(name, region)
+
+
+def _query_region(cpg: Dict[str, Any], flow: ValueFlow, name: str, region: Optional[str]) -> Dict[str, Any]:
     """按函数与区域查询指令、每条指令的前驱定义与后继使用，以及区域外的定义和区域出口。
 
     不带区域时列出全部可查询项。未知或重名的对象抛出带可选项的 `QueryError`。
     """
     fn = _resolve_function(cpg, name)
     host = next((item for item in cpg.get("go_hosts", []) if fn["id"] in (item.get("assembly") or [])), {})
-    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
     analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
     if fn.get("build_active") is False:
         raise QueryError(
@@ -1416,7 +1468,7 @@ def main() -> int:
         ap.error("--analysis-dir requires a package summary; use analyze.py for single-function export")
     if args.function:
         try:
-            document = query_region_document(cpg, args.function, args.region)
+            document = region_reader(cpg, consume=True)(args.function, args.region)
         except QueryError as exc:
             if args.json:
                 sys.stdout.write(json.dumps(exc.document(), ensure_ascii=False, indent=2) + "\n")
@@ -1433,10 +1485,10 @@ def main() -> int:
     try:
         if args.analysis_dir:
             from analysis_report import export
-            current = graph_for_analysis(cpg, consume=True)
+            current = graph_for_analysis(cpg, consume=True, syntax_nodes=False)
             if current is None:
                 raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
-            doc, _ = export(current, project, args.analysis_dir, build_briefs)
+            doc, _ = export(current, project, args.analysis_dir, build_briefs, consume=True)
         else:
             doc = build_briefs(cpg, project, consume=True)
     except (ValueError, KeyError, OSError, TypeError) as exc:

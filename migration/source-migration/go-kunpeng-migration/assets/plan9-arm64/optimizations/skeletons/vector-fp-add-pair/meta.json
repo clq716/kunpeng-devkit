@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-add-pair",
+  "operator_id": "vector-fp-add-pair",
+  "header": "vector-fp-add-pair.h",
+  "entry_points": [
+    "kp_add_pair_f32",
+    "kp_add_pair_f64"
+  ],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-add",
+    "ordered-binary",
+    "snapshot-groups"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "swap-operands",
+    "collapse-overlap-schedule",
+    "share-live-input-as-scratch",
+    "infer-disjoint-from-registers"
+  ],
+  "compiler": "c2plan9"
+}

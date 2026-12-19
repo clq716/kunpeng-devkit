@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "lane-shuffle-broadcast",
+  "emits": "low-lane-broadcast",
+  "match": {"dup": "shuffle-pair"},
+  "where": [
+    ["eq", "$dup.width", 128],
+    ["eq", "$dup.write_width", 128],
+    ["eq", "$dup.constant", 0],
+    ["eq", "$dup.lhs", "$dup.rhs"],
+    ["in", "$dup.lane_bits", [32, 64]]
+  ],
+  "emit": {
+    "source": "$dup.lhs",
+    "width": "$dup.write_width",
+    "lane_bits": "$dup.lane_bits",
+    "result": "$dup.result",
+    "event": "$dup.event"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "vector-byte-equal-mask",
+  "emits": "vector-byte-equal-mask",
+  "match": {"cmp": "packed-compare", "mask": "extract-mask"},
+  "where": [
+    ["eq", "$cmp.predicate", "equal"],
+    ["eq", "$cmp.lane_bits", 8],
+    ["in", "$cmp.width", [128, 256]],
+    ["eq", "$cmp.write_width", "$cmp.width"],
+    ["eq", "$mask.src", "$cmp.result"],
+    ["eq", "$mask.width", "$cmp.width"],
+    ["eq", "$mask.source_lane_bits", "$cmp.lane_bits"],
+    ["eq", "$mask.select_bit", 7],
+    ["eq", "$mask.write_width", 32],
+    ["precedes", "$cmp.event", "$mask.event", "block"]
+  ],
+  "emit": {
+    "lhs": "$cmp.lhs",
+    "rhs": "$cmp.rhs",
+    "width": "$cmp.width",
+    "lane_bits": "$cmp.lane_bits",
+    "result": "$mask.result",
+    "event": "$mask.event"
+  }
+}

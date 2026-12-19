@@ -382,6 +382,46 @@ static inline kp_u64_pair_t kp_u64_product(uint64_t a, uint64_t b) {
     return p;
 }
 
+/* Unsigned low/high words. flag_out is the x86 carry for add, borrow for sub. */
+typedef struct {
+    uint64_t lo_result;
+    uint64_t hi_result;
+    uint64_t flag_out;
+} kp_u64_words_t;
+
+static inline kp_u64_words_t kp_u64_add_pair(uint64_t lo_lhs, uint64_t lo_rhs,
+                                              uint64_t hi_lhs, uint64_t hi_rhs) {
+    uint64_t lo = lo_lhs + lo_rhs;
+    uint64_t sum = hi_lhs + hi_rhs;
+    uint64_t hi = sum + (lo < lo_lhs);
+    return (kp_u64_words_t){lo, hi, (sum < hi_lhs) | (hi < sum)};
+}
+
+static inline kp_u64_words_t kp_u64_sub_pair(uint64_t lo_lhs, uint64_t lo_rhs,
+                                              uint64_t hi_lhs, uint64_t hi_rhs) {
+#if defined(__SIZEOF_INT128__)
+    unsigned __int128 lhs = ((unsigned __int128)hi_lhs << 64) | lo_lhs;
+    unsigned __int128 rhs = ((unsigned __int128)hi_rhs << 64) | lo_rhs;
+    unsigned __int128 diff = lhs - rhs;
+    return (kp_u64_words_t){(uint64_t)diff, (uint64_t)(diff >> 64), lhs < rhs};
+#else
+    uint64_t lo = lo_lhs - lo_rhs;
+    uint64_t diff = hi_lhs - hi_rhs;
+    uint64_t hi = diff - (lo_lhs < lo_rhs);
+    return (kp_u64_words_t){lo, hi, (hi_lhs < hi_rhs) | (hi > diff)};
+#endif
+}
+
+/* High word is only carry/borrow propagation (x86 ADCQ $0 / SBBQ $0), so the high
+ * right operand is fixed at zero and takes no parameter. */
+static inline kp_u64_words_t kp_u64_add_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs) {
+    return kp_u64_add_pair(lo_lhs, lo_rhs, hi_lhs, 0);
+}
+
+static inline kp_u64_words_t kp_u64_sub_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs) {
+    return kp_u64_sub_pair(lo_lhs, lo_rhs, hi_lhs, 0);
+}
+
 static inline uint64_t kp_bigint_addmul_carry_u64(uint64_t *z, const uint64_t *x, int64_t n, uint64_t y) {
     uint64_t carry = 0;
     for (int64_t i = 0; i < n; i++) {

@@ -6,19 +6,20 @@ from graphlib import CycleError, TopologicalSorter
 import json
 from pathlib import Path
 
-from plan9_isa import OPERATIONS
+from plan9_isa import COMPARE_PREDICATES, OPERATIONS
+from plan9_relations import ORDER_SCOPES
 
 FIELDS = {
     **dict.fromkeys("src old result base index loaded store lhs rhs src2 src3 cf_in cf_out of_in of_out df_out".split(), "value"),
     **dict.fromkeys("source destination count direction multiplicand product_lo product_hi".split(), "value"),
     "prefix_event": "event",
-    **dict.fromkeys("constant src_constant old_constant constant_result width write_width lane_bits scale offset".split(), "number"),
-    "memory": "memory", "event": "event",
+    **dict.fromkeys("constant src_constant old_constant constant_result width write_width lane_bits scale offset source_lane_bits select_bit".split(), "number"),
+    "memory": "memory", "event": "event", "predicate": "predicate",
 }
 _ACCESS = {k: FIELDS[k] for k in "event memory base index offset scale width loaded store result".split()}
 _BASE = {**dict.fromkeys(OPERATIONS, FIELDS), "memory-access": _ACCESS}
 _MODES = {
-    "precedes": ("block", "function", "iteration", "carried"),
+    "precedes": ORDER_SCOPES,
     "memory_relation": ("equal", "contains", "overlap", "disjoint"),
     "guarded_by": ("taken", "fallthrough"),
     "value_flow": ("identity", "zero_extended", "sign_extended", "low_bits", "address_offset"),
@@ -94,6 +95,8 @@ def _literal(value, typ):
     if typ == "number" and type(value) is int:
         return value
     if typ == "memory" and value in ("read", "write", "read-write", "prefetch"):
+        return value
+    if typ == "predicate" and value in COMPARE_PREDICATES:
         return value
     raise ValueError(f"invalid literal type for {typ}: {value!r}")
 

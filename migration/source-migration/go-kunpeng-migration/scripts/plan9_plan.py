@@ -44,6 +44,9 @@ from asset_registry import (  # noqa: E402
     match_function,
     parse_go_signature,
     primitive_applicability,
+    skeleton_site_applicability,
+    skeleton_functions,
+    strip_c_comments,
 )
 import plan9_regions  # noqa: E402
 
@@ -376,12 +379,37 @@ def _where_nodes(tree: Dict[str, Any], main_file: str, text: str):
             stack.append((child, chain + [node]))
 
 
+# 调用目标上不改变所指实体的包装；`*` 解引用同样按透明处理。
+_CALL_TARGET_WRAPPERS = frozenset({"ImplicitCastExpr", "ParenExpr", "ConstantExpr", "ExprWithCleanups"})
+
+
+def _call_target(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """解析 CallExpr 的直接调用目标，返回被引用的 FunctionDecl；间接调用返回 None。
+
+    只穿透隐式转换、括号与 `*` 解引用，且落到 DeclRefExpr、referencedDecl 明确是 FunctionDecl 才算直接调用。
+    同名函数指针变量、成员指针与显式转型的调用都解析不到 FunctionDecl，不作为调用目标的证据。
+    """
+    target = (node.get("inner") or [None])[0]
+    while target is not None and (
+        target.get("kind") in _CALL_TARGET_WRAPPERS
+        or (target.get("kind") == "UnaryOperator" and target.get("opcode") == "*")
+    ):
+        target = (target.get("inner") or [None])[0]
+    if target is not None and target.get("kind") == "DeclRefExpr":
+        referenced = target.get("referencedDecl") or {}
+        if referenced.get("kind") == "FunctionDecl":
+            return referenced
+    return None
+
+
 def asset_references(
     c_file: Path, symbols: List[str], clang: str, march: str, include_dirs: List[Path] = (), defines: List[str] = (),
     entries: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """按 Clang AST 列出 C 源对若干符号的引用：定义位置、每次调用所在的函数、是否从入口可达、结果去向。
 
+    调用只统计穿透透明包装后直指 FunctionDecl 的直接调用；`unconditional` 表示调用点与其到入口的
+    整条调用路径都不在 if、三目、开关、短路之下，仅有条件路径时为假。
     结果去向分五种：`consumed`（返回值进入表达式、下标或返回）、`result-discarded`（表达式语句或强转 void）、
     `result-unread`（存入变量后变量再未被读取）、`overwritten-before-read`（存入后先被覆盖）、`unknown`。
     正文里出现却不在 AST 里的调用点记入 `disabled_sites`，并给出包住它的预处理条件。
@@ -397,7 +425,7 @@ def asset_references(
     report: Dict[str, Any] = {"symbols": {symbol: blank() for symbol in symbols}, "diagnostics": ""}
     if not symbols:
         return report
-    stripped = _strip_comments(text)
+    stripped = strip_c_comments(text)
     for symbol in symbols:
         state = report["symbols"][symbol]
         for number, line in enumerate(stripped.splitlines(), start=1):
@@ -419,6 +447,7 @@ def asset_references(
     parents: Dict[Any, Any] = {}
     where: Dict[Any, Dict[str, Any]] = {}
     definitions: Dict[str, Dict[str, Any]] = {}
+    decl_links: List[Tuple[Any, Any]] = []
     for node, chain, place in _where_nodes(tree, main_file, text):
         ident = node.get("id")
         if ident is None:
@@ -427,8 +456,25 @@ def asset_references(
         where[ident] = place
         if chain:
             parents[ident] = chain[-1].get("id")
-        if node.get("kind") == "FunctionDecl" and any(child.get("kind") == "CompoundStmt" for child in node.get("inner") or []):
-            definitions.setdefault(node.get("name"), {"node": node, "file": place["file"], "line": place["line"]})
+        if node.get("kind") == "FunctionDecl":
+            if node.get("previousDecl") is not None:
+                decl_links.append((ident, node["previousDecl"]))
+            if any(child.get("kind") == "CompoundStmt" for child in node.get("inner") or []):
+                definitions.setdefault(node.get("name"), {"node": node, "file": place["file"], "line": place["line"]})
+    # 同一函数的多份声明经 previousDecl 连成一条链；调用目标与定义是否同一函数用链根核对，不靠名字。
+    chain_root: Dict[Any, Any] = {}
+
+    def _decl_chain_root(decl: Any) -> Any:
+        while chain_root.get(decl, decl) != decl:
+            decl = chain_root[decl]
+        return decl
+
+    for child, previous in decl_links:
+        chain_root.setdefault(child, child)
+        chain_root.setdefault(previous, previous)
+        left, right = _decl_chain_root(child), _decl_chain_root(previous)
+        if left != right:
+            chain_root[left] = right
     calls: List[Dict[str, Any]] = []
     variable_uses: Dict[Any, List[Tuple[int, str]]] = {}
     for name, definition in definitions.items():
@@ -447,28 +493,45 @@ def asset_references(
                 )
                 variable_uses.setdefault(referenced, []).append((place["offset"], "write" if writes else "read"))
             elif node.get("kind") == "CallExpr":
-                # 调用目标裹在函数到指针的隐式转换里，一路下探到 DeclRefExpr。
-                target = node
-                while target.get("kind") != "DeclRefExpr" and target.get("inner"):
-                    target = target["inner"][0]
+                # 只认直接调用；同名函数指针、成员指针与显式转型的间接调用不留作调用目标的证据。
+                target_decl = _call_target(node)
+                if target_decl is None:
+                    continue
+                callee_definition = definitions.get(target_decl.get("name"))
                 calls.append({
-                    "name": (target.get("referencedDecl") or {}).get("name") or "", "node": node, "chain": chain + [node],
+                    "name": target_decl.get("name") or "", "decl": target_decl.get("id"),
+                    "definition_matched": bool(callee_definition)
+                    and _decl_chain_root(target_decl.get("id")) == _decl_chain_root(callee_definition["node"].get("id")),
+                    "node": node, "chain": chain + [node],
                     "function": name, "file": definition["file"], "line": place["line"],
+                    "conditional": next((node["kind"] for node in chain if node.get("kind") in _CONDITIONAL
+                                         or (node.get("kind") == "BinaryOperator" and node.get("opcode") in ("&&", "||"))), ""),
                 })
     # 从入口函数出发，沿适配 C 自己定义的函数做可达遍历；库里的函数视为叶子。
+    # 同样的入口与边界再沿「无条件调用边」传播一遍，区分全程无条件与仅有条件路径：
+    # if、三目、开关、短路（含 if(0)）之下的调用点不算无条件，环路靠已判定集合终止。
     graph: Dict[str, Set[str]] = {}
+    unconditional_edges: Dict[str, Set[str]] = {}
     for call in calls:
         graph.setdefault(call["function"], set()).add(call["name"])
-    reachable: Set[str] = set()
-    # 没有给入口函数时，主文件里的每个函数都算入口；给了就只从这些入口出发。
-    pending = [entry for entry in entries] if entries else [name for name, item in definitions.items() if item["file"] == main_file]
-    pending = [entry for entry in pending if entry in definitions]
-    while pending:
-        current = pending.pop()
-        if current in reachable:
-            continue
-        reachable.add(current)
-        pending.extend(callee for callee in graph.get(current, ()) if callee in definitions and definitions[callee]["file"] == main_file)
+        if not call["conditional"]:
+            unconditional_edges.setdefault(call["function"], set()).add(call["name"])
+
+    def _walk_from(edges: Dict[str, Set[str]]) -> Set[str]:
+        reached: Set[str] = set()
+        # 没有给入口函数时，主文件里的每个函数都算入口；给了就只从这些入口出发。
+        pending = [entry for entry in entries] if entries else [name for name, item in definitions.items() if item["file"] == main_file]
+        pending = [entry for entry in pending if entry in definitions]
+        while pending:
+            current = pending.pop()
+            if current in reached:
+                continue
+            reached.add(current)
+            pending.extend(callee for callee in edges.get(current, ()) if callee in definitions and definitions[callee]["file"] == main_file)
+        return reached
+
+    reachable = _walk_from(graph)
+    uncond_functions = _walk_from(unconditional_edges)
 
     def variable_result(declaration: Any) -> str:
         uses = sorted(variable_uses.get(declaration, []))
@@ -503,8 +566,9 @@ def asset_references(
         state["calls"].append({
             "line": call["line"], "function": call["function"], "reachable": call["function"] in reachable,
             "result": result,
-            "conditional": next((node["kind"] for node in chain[1:] if node.get("kind") in _CONDITIONAL
-                                 or (node.get("kind") == "BinaryOperator" and node.get("opcode") in ("&&", "||"))), ""),
+            "conditional": call["conditional"],
+            "unconditional": not call["conditional"] and call["function"] in uncond_functions,
+            "definition_matched": call["definition_matched"],
         })
     for symbol in symbols:
         state = report["symbols"][symbol]
@@ -588,12 +652,13 @@ class _Validator:
         functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
         inactive = {item.get("function_id") for item in briefs.get("inactive") or [] if item.get("build_active") is False}
         self.registry = load_registry()
-        # 用当前资产逐函数复算一次，计划不能沿用旧摘要里的绑定结论和 ISA 档位。
+        # 用当前资产逐函数复算一次：骨架与原语候选拿当前声明重判适用性，计划不能沿用旧摘要里的
+        # 绑定结论、适用性与 ISA 档位；kernel 候选维持摘要结论。
         for row in rows.values():
             if _sites(row):
                 verified = match_function(fn_info_from_brief_row(row), self.registry)
-                row["candidates"] = [item for item in row["candidates"] if item["kind"] != "primitive"]
-                row["candidates"].extend(item for item in verified["candidates"] if item["kind"] == "primitive")
+                row["candidates"] = [item for item in row["candidates"] if item["kind"] not in ("primitive", "skeleton")]
+                row["candidates"].extend(item for item in verified["candidates"] if item["kind"] in ("primitive", "skeleton"))
         for entry in self.plan["entries"]:
             self.check_entry(entry, rows, functions, inactive)
 
@@ -927,6 +992,8 @@ class _Validator:
             lacking = sorted(_target_features(set(guarded)) - features)
             if lacking:
                 self.fail(name, label, source, "march providing the skeleton header features", lacking, guarded)
+            if candidate["applicability"] in wanted:
+                self.check_skeleton_site(name, label, source, row, site, asset, verdict)
 
     def check_advisory_site(
         self, name: str, label: str, source: str, row: Dict[str, Any], candidate: Dict[str, Any], site: Dict[str, Any], asset: str,
@@ -983,6 +1050,21 @@ class _Validator:
             return
         verdict["site_id"] = selected[0]["site_id"]
         return selected[0]
+
+    def check_skeleton_site(self, name: str, label: str, source: str, row: Dict[str, Any], site: Dict[str, Any],
+                            asset: str, verdict: Dict[str, Any]) -> None:
+        """函数级 partial 之外，当前区域实际选中的站点也要满足骨架声明：单站点复算，判定与 match_function 同源。
+
+        `requires_patterns` 与 `requires_any` 在函数级允许由任一站点证明；这里只把选中站点自己的
+        事实交给同一判定，pattern_sites 与普通 operations 两条路径的站点都不借其他站点的资格。
+        """
+        outcome = skeleton_site_applicability(row, site, asset, self.registry)
+        if outcome["applicability"] != "partial":
+            self.fail(name, label, source, "the selected site itself satisfies the skeleton declaration",
+                      {"site": site["site_id"], "applicability": outcome["applicability"]},
+                      {"conflicts": outcome["conflicts"], "unchecked": outcome["unchecked"]})
+        else:
+            verdict["notes"].append(f"site {site['site_id']} satisfies the skeleton declaration on its own")
 
     def check_bindings(self, name: str, label: str, source: str, region: Dict[str, Any], verdict: Dict[str, Any]) -> None:
         """绑定只允许已声明的值：形参名来自原语签名，取值是标识符而不是 C 表达式；结果与消费者必须可解析。"""
@@ -1101,11 +1183,6 @@ def _resolve_include_dirs(plan: Dict[str, Any], work_dir: Path) -> List[Path]:
     return [Path(directory) if Path(directory).is_absolute() else (work_dir / directory).resolve() for directory in plan.get("include_dirs") or []]
 
 
-def _strip_comments(text: str) -> str:
-    """去掉行注释与可跨行的块注释。"""
-    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
-
-
 def _inject_primitive_calls(text: str, entry: Dict[str, Any], registry: Dict[str, Any], problems: List[Dict[str, Any]]) -> Tuple[str, Set[str]]:
     """把适配 C 里的 `@kp-call <区域 ID>` 标记替换成按计划绑定生成的带类型的调用，返回用到的原语头名。"""
     name = str(entry["target"]["symbol"])
@@ -1166,20 +1243,10 @@ def _reference_problems(name: str, region: Dict[str, Any], asset: str, function:
         if call["result"] != "consumed":
             fail(f"the result of {function} read before being overwritten or discarded",
                  f"{call['result']}: {_RESULT_LABEL.get(call['result'], call['result'])} (line {call['line']})")
-    status = "pending_verification" if any(call["conditional"] for call in live) and not problems else "compiled_reference"
+    # 只有无条件证据（调用点与其到入口的整条路径都不在条件之下）才记编译引用；
+    # 仅有条件路径时沿用待核处理，缺少后续独立证据不得算通过。
+    status = "compiled_reference" if any(call["unconditional"] for call in live) else "pending_verification"
     return problems, status
-
-
-def _skeleton_entries(skeletons: Dict[str, Path]) -> List[str]:
-    """骨架头文件里带函数体的函数名。
-
-    先去掉注释再找定义：头文件说明文字里的 `name (…) {` 不是函数，控制关键字也不是入口。
-    """
-    names: List[str] = []
-    for header in skeletons.values():
-        text = re.sub(r"__attribute__\s*\(\([^)]*\)\)", "", _strip_comments(header.read_text(encoding="utf-8", errors="ignore")))
-        names.extend(re.findall(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{", text))
-    return sorted(set(names) - {"while", "for", "if", "switch", "return", "sizeof", "defined"})
 
 
 def _materialize_entry(
@@ -1264,7 +1331,7 @@ def _materialize_entry(
                 skeletons[str(region.get("asset"))] = header
     source_path, generated, headers = c_file, None, set()
     if primitives:
-        stripped = _strip_comments(text)
+        stripped = strip_c_comments(text)
         for function, asset in sorted(primitives.items()):
             region_id = next((_region_id(region) for region in regions if region.get("asset") == asset), "")
             # v2 的原语调用只能来自受控注入：适配源里不得用宏改写、同名实现或手写调用。
@@ -1289,7 +1356,16 @@ def _materialize_entry(
             generated.write_text("".join(lines), encoding="utf-8")
             source_path = generated
     entry_includes = [c_file.parent] + list(include_dirs) + [header.parent for header in skeletons.values() if header.parent not in include_dirs]
-    report = asset_references(source_path, sorted(set(primitives) | set(_skeleton_entries(skeletons))), clang, march, entry_includes, c2plan9._variant_cflags([], variant), [entry["c_func"]])
+    # 同一个入口可被其他骨架函数调用。公开资格由登记声明决定。
+    registered = {}
+    symbols = set(primitives)
+    for asset, header in skeletons.items():
+        try:
+            registered[asset] = skeleton_functions(header, registry["optimizations"]["skeletons"][asset])
+        except (OSError, ValueError) as exc:
+            return {"problems": [{"entry": name, "expected": "valid skeleton entry_points", "actual": str(exc)}]}
+        symbols.update(registered[asset][0])
+    report = asset_references(source_path, sorted(symbols), clang, march, entry_includes, c2plan9._variant_cflags([], variant), [entry["c_func"]])
     if report["diagnostics"]:
         problems.append({"entry": name, "expected": "an adapter that Clang can parse with the plan's include directories and defines",
                          "actual": report["diagnostics"][-400:]})
@@ -1301,14 +1377,53 @@ def _materialize_entry(
             used.append({"entry": name, "asset": asset, "usage": "consumed", "sites": len(report["symbols"][function]["calls"]), "status": status})
             region_record(region, status)
     for asset, header in sorted(skeletons.items()):
-        region = next(region for region in regions if region.get("asset") == asset)
-        called = [function for function in _skeleton_entries({asset: header}) if any(call["reachable"] for call in report["symbols"].get(function, {}).get("calls", []))]
+        asset_regions = [region for region in regions if region.get("asset") == asset]
+        header_paths = {str(header), os.path.realpath(str(header))}
+        entry_names, roots = registered[asset]
+        helpers = entry_names - roots
+        helpers_called = sorted(function for function in helpers
+                                if any(call["reachable"] for call in (report["symbols"].get(function) or {}).get("calls") or []))
+        called, condition_only, rejected = [], False, []
+        for function in sorted(roots):
+            state = report["symbols"].get(function) or {}
+            live = [call for call in state.get("calls") or [] if call["reachable"]]
+            if not live:
+                continue
+            # 可达之外还要核对调用目标就是登记头文件里的那份定义：适配 C 自己的同名实现、
+            # 其他头文件里的同名实现与只有前置声明的头都不能计为骨架复用；存在定义时用
+            # 声明 id 与 previousDecl 链核对调用目标，只有声明则保留下面的准确诊断。
+            local = state.get("definitions") or []
+            if local:
+                rejected.append(f"{function}: the adapter defines its own {function} (line {local[0]['line']})")
+                continue
+            definitions = [item for item in state.get("library_definitions") or [] if item["file"] in header_paths]
+            if not definitions:
+                elsewhere = sorted({item["file"] for item in state.get("library_definitions") or []}) or ["no definition in this translation unit"]
+                rejected.append(f"{function}: reachable calls resolve to {elsewhere}, not the registered header")
+                continue
+            if not all(call.get("definition_matched") for call in live):
+                rejected.append(f"{function}: a reachable call does not resolve to the declaration chain of the definition at line {definitions[0]['line']}")
+                continue
+            called.append(function)
+            if not any(call["unconditional"] for call in live):
+                condition_only = True
         if not called:
-            problems.append({"entry": name, "region": _region_id(region), "expected": f"skeleton {asset} included and called from the entry",
-                             "actual": {"included": header.name in text, "called": called}})
+            for region in asset_regions:
+                problems.append({"entry": name, "region": _region_id(region), "expected": f"skeleton {asset} included and called from the entry",
+                                 "actual": {"included": header.name in text, "called": called, "skeleton_entries": sorted(entry_names),
+                                            "helpers": helpers_called, "rejected": rejected[:4]}})
             continue
-        used.append({"entry": name, "asset": asset, "usage": "consumed", "functions": called[:6], "status": "compiled_reference"})
-        region_record(region, "compiled_reference", functions=called[:6])
+        if rejected:
+            for region in asset_regions:
+                problems.append({"entry": name, "region": _region_id(region),
+                                 "expected": f"every called skeleton function resolved to the definition in {header.name}",
+                                 "actual": rejected[:4]})
+            continue
+        # 只有无条件证据记编译引用；只有条件路径沿用待核处理，后续没有独立证据不得算通过。
+        status = "pending_verification" if condition_only else "compiled_reference"
+        used.append({"entry": name, "asset": asset, "usage": "consumed", "functions": called[:6], "status": status})
+        for region in asset_regions:
+            region_record(region, status, functions=called[:6])
     if problems:
         return {"problems": problems}
     return {

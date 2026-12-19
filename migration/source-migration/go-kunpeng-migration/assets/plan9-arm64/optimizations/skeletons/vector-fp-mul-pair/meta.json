@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-mul-pair",
+  "operator_id": "vector-fp-mul-pair",
+  "header": "vector-fp-mul-pair.h",
+  "entry_points": [
+    "kp_mul_pair_f32",
+    "kp_mul_pair_f64"
+  ],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-mul",
+    "ordered-binary",
+    "snapshot-groups"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "swap-operands",
+    "collapse-overlap-schedule",
+    "share-live-input-as-scratch",
+    "infer-disjoint-from-registers"
+  ],
+  "compiler": "c2plan9"
+}

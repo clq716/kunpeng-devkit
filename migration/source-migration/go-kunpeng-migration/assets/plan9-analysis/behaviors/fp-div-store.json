@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "fp-div-store",
+  "emits": "fp-div-store",
+  "match": {"calc": "float-div", "save": "memory-access"},
+  "where": [
+    ["in", "$calc.width", [128, 256, 512]],
+    ["eq", "$calc.width", "$calc.write_width"],
+    ["in", "$calc.lane_bits", [32, 64]],
+    ["eq", "$save.memory", "write"],
+    ["eq", "$save.width", "$calc.width"],
+    ["eq", "$save.store", "$calc.result"],
+    ["precedes", "$calc.event", "$save.event", "block"]
+  ],
+  "emit": {
+    "lhs": "$calc.lhs",
+    "rhs": "$calc.rhs",
+    "lane_bits": "$calc.lane_bits",
+    "width": "$calc.width",
+    "result": "$calc.result",
+    "output_base": "$save.base",
+    "calculate": "$calc.event",
+    "write": "$save.event"
+  }
+}

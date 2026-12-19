@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "limb-add-word",
+  "emits": "limb-add-word",
+  "match": {"pair": "limb-add-adjacent", "high": "adc"},
+  "where": [
+    ["eq", "$pair.event", "$high.event"],
+    ["eq", "$pair.hi_rhs", "$high.src"],
+    ["eq", "$high.constant", 0]
+  ],
+  "emit": {
+    "lo_lhs": "$pair.lo_lhs",
+    "lo_rhs": "$pair.lo_rhs",
+    "hi_lhs": "$pair.hi_lhs",
+    "lo_result": "$pair.lo_result",
+    "hi_result": "$pair.hi_result",
+    "flag_out": "$pair.flag_out",
+    "width": "$pair.width",
+    "event": "$pair.event"
+  }
+}

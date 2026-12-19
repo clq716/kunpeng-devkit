@@ -1,4 +1,4 @@
-/* Freestanding ARM64 codec, large-LUT transform, byte-swap, prefix-sum & bitunpack blocks.
+/* Freestanding ARM64 codec, large-LUT transform, byte-swap, prefix-sum, bitunpack & interleave blocks.
  * Zero over-read past slice length (PROT_NONE guard-page safe).
  * SPDX-License-Identifier: MulanPSL-2.0
  */
@@ -239,5 +239,38 @@ static inline int64_t kp_lz_literal_header(uint8_t *dst, int64_t dst_len, int64_
     kp_put_le32_scalar(dst + 1, n);
     return 5;
 }
+
+/* ---- Register group interleave (integer lane zip inside 128-bit groups, pure register moves) ---- */
+#if defined(__ARM_NEON)
+static inline uint64x2_t kp_zip1_u64x2_neon(uint64x2_t lhs, uint64x2_t rhs) {
+    return vzip1q_u64(lhs, rhs);
+}
+
+static inline uint64x2_t kp_zip2_u64x2_neon(uint64x2_t lhs, uint64x2_t rhs) {
+    return vzip2q_u64(lhs, rhs);
+}
+
+static inline uint64x2x2_t kp_zip1_u64x4_neon(uint64x2x2_t lhs, uint64x2x2_t rhs) {
+    uint64x2x2_t result;
+    result.val[0] = vzip1q_u64(lhs.val[0], rhs.val[0]);
+    result.val[1] = vzip1q_u64(lhs.val[1], rhs.val[1]);
+    return result;
+}
+
+static inline uint64x2x2_t kp_zip2_u64x4_neon(uint64x2x2_t lhs, uint64x2x2_t rhs) {
+    uint64x2x2_t result;
+    result.val[0] = vzip2q_u64(lhs.val[0], rhs.val[0]);
+    result.val[1] = vzip2q_u64(lhs.val[1], rhs.val[1]);
+    return result;
+}
+
+static inline uint8x16_t kp_zip1_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs) {
+    return vzip1q_u8(lhs, rhs);
+}
+
+static inline uint8x16_t kp_zip2_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs) {
+    return vzip2q_u8(lhs, rhs);
+}
+#endif
 
 #endif /* KUNPENG_CODEC_OPS_H */

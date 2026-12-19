@@ -14,7 +14,7 @@ from pathlib import Path
 
 from plan9_calls import frame_bytes
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, ZEROING, integer_immediate, lookup, operation_of, unit
+from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, ZEROING, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -503,10 +503,10 @@ def _stream_loads(flow, ident):
 
 
 def _equal_lane_width(ins):
-    """packed-compare 还包括有序比较，仅相等指令能作为相等证据。"""
-    if _operation(ins) == "packed-compare" and ins["op"].removeprefix("V")[:-1] == "PCMPEQ":
-        return SIZE_BITS.get(ins["op"][-1])
-    return None
+    """packed-compare 还包括有序比较，只有显式声明相等谓词的未掩码全宽比较才是相等证据。"""
+    evidence = packed_compare(ins.get("operation"), ins.get("width_bits"), ins.get("operands"),
+                              ins.get("gaps"), ins.get("lane_effect"))
+    return evidence[0] if evidence and evidence[1] == "equal" else None
 
 
 def _compares_to_zero(flow, ident):

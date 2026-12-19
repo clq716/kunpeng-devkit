@@ -103,11 +103,13 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
 - `perf-kernel` 路径：
   - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
+  - 仅在跨包筛查、估算资产缺口时，用 `python3 -B "$SKILL_DIR/scripts/plan9-cfg/analyze.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --summary-only` 并带上相同构建条件。筛查结果不可代替当前包的正式分析、计划或验收，正常迁移无需重复筛查。
   - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
     先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py` 与 `brief.py --analysis-dir`。核对函数的 `matches.json`、`residuals.json` 和 `gaps.json`，按 `*_briefs.md` 里候选的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`）。
+    响应浮点逐元素候选时先区分[双输入](references/plan9/plan9-fp-pair.md)和[标量广播](references/plan9/plan9-fp-map.md)。
     每个入口先写入 `plan.json` 并经 `plan9_plan.py validate`、`materialize`，再用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译（串行约束见主 SKILL.md 基本原则 7）。
   - 按 [查询函数登记条件](references/plan9/plan9-source-disposition.md) 复核整文件空探测。计算与查询共用一个文件时，须逐个核实查询符号。严禁整文件跳过计算入口。
-  - 定宽读写或掩码须按[调用方与数据布局](references/plan9/plan9-fixed-width-calls.md)补上层对照。窄整数返回核对 [ABI0 写宽](references/plan9/go-runtime-abi.md)第 7 节。
+  - 定宽读写或掩码须按[调用方与数据布局](references/plan9/plan9-fixed-width-calls.md)补上层对照。窄整数或双返回核对 [ABI0 写宽和布局](references/plan9/go-runtime-abi.md)第 7 节。
   - 包内各 `.s` 完成后跑 1 次 `go_verify_gate.py pkg --stage quick --build-record <生成记录>` 做编译与 `.abi0` 校验，随即用 `entry --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执>` 落盘；全仓 `repo` 与轻量 `quick-verify` ABBA 在阶段 5 统一运行。
 
 ## 5. 残留检查（阶段 5 由 `state_manager.py gate` 自动校验）

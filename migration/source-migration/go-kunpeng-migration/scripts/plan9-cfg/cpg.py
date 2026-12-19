@@ -144,8 +144,11 @@ def _flag_inputs(function, code, uses):
             ins["undefined_flag_inputs"] = sorted(set(ins["undefined_flag_inputs"]))
 
 
-def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
-    """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。"""
+def reaching(function, order, blocks, pred, succ, edges, loops, returns=None, *, index_defs=True):
+    """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。
+
+    不需要反查返回值时，可跳过定义索引。图边和标志依赖始终完整计算。
+    """
     names = sorted({v for b in order for i in blocks[b]["instructions"] for v in i["reads"] + i["writes"]})
     if any(unknown_clobber(i) for b in order for i in blocks[b]["instructions"]):
         # 结构未知的指令和调用可能读写任意活跃单元，保守展开覆盖全集。仅公式未知的指令按已证读写参与。
@@ -156,7 +159,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
                     clobbers = ins.get("call_effect", {}).get("may_write", names)
                     ins["writes"] = sorted(set(clobbers) | set(ins["writes"]))
     # 用单一 @memory 令牌按稀疏方式串联可能别名的访存，避免 O(N^2) 边爆炸。
-    initial = {v: frozenset([function["id"]]) for v in [*names, "@memory"]}
+    initial = dict.fromkeys([*names, "@memory"], frozenset([function["id"]]))
     outgoing = {}
 
     def merged(b):
@@ -164,7 +167,11 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
         result = dict(initial) if b == function["entry"] else {}
         for p in sorted(pred[b]):
             for v, values in outgoing.get(p, {}).items():
-                result[v] = result.get(v, frozenset()) | values
+                # 到达定义集不可变，单前驱和公共前缀可直接共享。
+                if v not in result:
+                    result[v] = values
+                elif result[v] != values:
+                    result[v] = result[v] | values
         return result
 
     def updated(ins, state):
@@ -190,7 +197,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
                     pending.append(child)
     flag_uses = defaultdict(list) if function.get("goarch") == "amd64" else None
     # 函数内的到达定义索引，供逐返回寄存器反查依赖；入口定义用函数 ID 表示。
-    reaching_defs = {}
+    reaching_defs = {} if index_defs else None
     # 沿回边传入且定义位于循环体内的值记为循环携带变量；其余继承自入口的为循环不变量。
     owners = {i["id"]: b for b in order for i in blocks[b]["instructions"]}
     carried = {}
@@ -209,7 +216,8 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
                 keys = [*keys, "@memory"]
             for k in keys:
                 defs = sorted(state.get(k, ()))
-                reaching_defs[ins["id"], k] = tuple(defs)
+                if reaching_defs is not None:
+                    reaching_defs[ins["id"], k] = tuple(defs)
                 for d in defs:
                     if flag_uses is not None and k in FLAGS:
                         flag_uses[d, k].append(ins)
@@ -431,7 +439,7 @@ def _emit_encoding(function, ins, nodes, edges):
         edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
 
 
-def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
+def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes):
     """将函数的所有基本块、标签、指令、操作数与访存访问边写入属性图。"""
     base = function["id"]
     for name, b in blocks.items():
@@ -452,18 +460,23 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
+            # 快速摘要仍保留全部指令语义、调用、控制流和数据流。仅省略导出用的语法节点及挂接边。
+            loc = _location(function, ins)
             if "encoding_evidence" in ins:
                 _emit_encoding(function, ins, nodes, edges)
-            nodes.append({
-                "kind": "instruction", "id": ins["id"], **_location(function, ins),
-                "column": ins.get("column", 0), "op": ins["op"],
-                **({"macro_id": ins["macro_id"]} if ins.get("macro_id") else {}),
-            })
-            edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
+            if syntax_nodes:
+                nodes.append({
+                    "kind": "instruction", "id": ins["id"], **loc,
+                    "column": ins.get("column", 0), "op": ins["op"],
+                    **({"macro_id": ins["macro_id"]} if ins.get("macro_id") else {}),
+                })
+                edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
             if pos:
                 edges.append(
                     {"kind": "cfg_instruction", "from": b["instructions"][pos - 1]["id"], "to": ins["id"]}
                 )
+            if not syntax_nodes:
+                continue
             for idx, operand in enumerate(ins["operands"]):
                 oid = f"{ins['id']}/o{idx}"
                 nodes.append({"kind": "operand", "id": oid, "syntax": operand})
@@ -520,7 +533,7 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
                 })
 
 
-def _prepare_function(function, graph, inactive):
+def _prepare_function(function, graph, inactive, syntax_nodes):
     """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
     function.pop("caller_live_out", None)
     nodes, edges = graph["nodes"], graph["edges"]
@@ -548,7 +561,7 @@ def _prepare_function(function, graph, inactive):
     order = [] if inactive else reverse_postorder(function["entry"], succ)
     reached = set(order)
     function["reachable_blocks"] = sorted(reached)
-    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges)
+    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes)
 
     function["regions"] = []
     if not order:
@@ -570,17 +583,19 @@ def _prepare_function(function, graph, inactive):
 def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns):
     reached = set(order)
     loops = natural_loops(succ, pred, function["entry"])
-    carried, reaching_defs = reaching(function, order, blocks, pred, succ, edges, loops, returns.get(function["id"]))
+    outputs = returns.get(function["id"])
+    carried, reaching_defs = reaching(function, order, blocks, pred, succ, edges, loops, outputs,
+                                      index_defs=outputs is not None)
     live_in, live_out = liveness(blocks, order, succ)
     control = []
     control_edges(function, blocks, succ, pred, reached, control)
     edges.extend(control)
-    if returns.get(function["id"]) is not None:
+    if outputs is not None:
         # 结果或控制流依赖未定义值时，只撤回受影响的返回定义；其余寄存器带上各自的输入依赖。
         dependencies = defaultdict(list)
         for edge in control:
             dependencies[edge["to"].rsplit("/", 1)[-1]].append(edge["from"])
-        return_dependencies(function, blocks, order, reaching_defs, dependencies, returns[function["id"]])
+        return_dependencies(function, blocks, order, reaching_defs, dependencies, outputs)
     function["regions"].append(
         region(function, blocks, "function", reached, "body", live_in, live_out, incoming, by_source)
     )
@@ -809,7 +824,7 @@ def _verified_encoding(fn, ins):
     return _consecutive(parts)
 
 
-def graph_for_analysis(graph, *, consume=False):
+def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
             or not all(isinstance(graph.get(k), list) for k in ("functions", "go_hosts", "edges"))
@@ -864,10 +879,10 @@ def graph_for_analysis(graph, *, consume=False):
         "package_var_init_calls": graph.get("package_var_init_calls", []),
         "package_name_references": graph.get("package_name_references", []),
     }
-    return build_cpg(cfg)
+    return build_cpg(cfg, syntax_nodes=syntax_nodes)
 
 
-def build_cpg(cfg):
+def build_cpg(cfg, *, syntax_nodes=True):
     """由 Go 提取器输出的 CFG 与宿主信息组装完整 CPG，串联 Go 调用、GC 指针写分析与完整性状态。"""
     hosts = cfg.pop("go_host_facts")
     graph = {
@@ -884,12 +899,16 @@ def build_cpg(cfg):
     }
     inactive = set(hosts.get("inactive_assembly", []))
     _decode_raw_functions(graph["functions"], graph.get("data_symbol_references") or ())
-    prepared = [_prepare_function(f, graph, f["id"] in inactive) for f in graph["functions"]]
+    # 次序不变：先完成全部函数准备与调用解析，再按原顺序逐个执行数据流；
+    # 队列消费让已结束函数的 order/succ/pred/incoming/by_source 立即释放。
+    prepared = deque(_prepare_function(f, graph, f["id"] in inactive, syntax_nodes) for f in graph["functions"])
     linked = connect_calls(graph)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
-    for finish in prepared:
+    while prepared:
+        finish = prepared.popleft()
         if finish:
             finish(returns)
+        del finish
     _call_summaries(linked, returns, graph["edges"], graph["functions"])
     for host in graph["go_hosts"]:
         graph["nodes"].append(

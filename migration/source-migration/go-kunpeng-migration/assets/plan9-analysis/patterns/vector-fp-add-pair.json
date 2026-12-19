@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "vector-fp-add-pair",
+  "emits": "vector-fp-add-pair",
+  "match": {"body": "fp-add-store", "read_left": "memory-access", "read_right": "memory-access"},
+  "where": [
+    ["eq", "$read_left.memory", "read"],
+    ["eq", "$read_left.result", "$body.lhs"],
+    ["eq", "$read_left.width", "$body.width"],
+    ["precedes", "$read_left.event", "$body.write", "block"],
+    ["eq", "$read_right.memory", "read"],
+    ["eq", "$read_right.result", "$body.rhs"],
+    ["eq", "$read_right.width", "$body.width"],
+    ["precedes", "$read_right.event", "$body.write", "block"],
+    ["ne", "$read_left.event", "$read_right.event"]
+  ],
+  "emit": {
+    "read_left": "$read_left.event",
+    "read_right": "$read_right.event",
+    "calculate": "$body.calculate",
+    "write": "$body.write",
+    "left_base": "$read_left.base",
+    "right_base": "$read_right.base",
+    "output_base": "$body.output_base",
+    "lhs": "$body.lhs",
+    "rhs": "$body.rhs",
+    "result": "$body.result",
+    "lane_bits": "$body.lane_bits",
+    "width": "$body.width"
+  }
+}

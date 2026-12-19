@@ -661,6 +661,26 @@ def _known(value: Any) -> bool:
     return value not in (None, "", "unknown")
 
 
+def strip_c_comments(text: str) -> str:
+    """去掉行注释与可跨行的块注释。"""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def skeleton_functions(header: Path, meta: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """收集头文件内的定义名和可绑定入口，实际引用仍由 Clang 的定义和声明链证明。"""
+    text = re.sub(r"__attribute__\s*\(\([^)]*\)\)", "", strip_c_comments(header.read_text(encoding="utf-8")))
+    names = set(re.findall(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{", text))
+    names -= {"while", "for", "if", "switch", "return", "sizeof", "defined"}
+    if "entry_points" not in meta:
+        return names, names
+    entries = meta["entry_points"]
+    if (not isinstance(entries, list) or not entries
+            or not all(isinstance(x, str) and x in names for x in entries)
+            or len(entries) != len(set(entries))):
+        raise ValueError(f"{header}: entry_points must name distinct functions defined in the header")
+    return names, set(entries)
+
+
 def primitive_entry(registry: Dict[str, Any], asset: str) -> Optional[Dict[str, Any]]:
     """按 `头文件.函数名` 返回原语函数的声明。"""
     header, _, name = str(asset).partition(".")
@@ -1095,6 +1115,23 @@ def _structure_applicability(
     if outcome["unchecked"]:
         return {"applicability": "insufficient", "checks": outcome["passed"], "conflicts": [], "unchecked": outcome["unchecked"], "remaining": remaining}
     return {"applicability": "partial", "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
+
+
+def skeleton_site_applicability(
+    row: Dict[str, Any],
+    site: Dict[str, Any],
+    asset: str,
+    registry: Dict[str, Any],
+) -> Dict[str, Any]:
+    """对当前区域实际选中的单个站点复算骨架声明：判定与 match_function 的骨架分支同源。
+
+    函数级结论允许任一站点的 `requires_patterns` 与 `requires_any` 证明适用；这里只把选中站点
+    自己的站点事实交给同一判定，甲站点的资格不再替乙站点作证。
+    """
+    operator = (registry.get("operators") or {}).get(asset) or {}
+    meta = ((registry.get("optimizations") or {}).get("skeletons") or {}).get(asset) or {}
+    fn_info = fn_info_from_brief_row(row)
+    return _structure_applicability(operator, meta, fn_info, [site], set(fn_info.get("isa_tags") or []))
 
 
 def primitive_applicability(
@@ -2000,6 +2037,11 @@ def _validate_optimizations(
                 hdr = doc.get("header")
                 if not hdr or not (sub / hdr).is_file():
                     errors.append(f"Missing skeleton header `{hdr}` in {sub.relative_to(base)}")
+                elif "entry_points" in doc:
+                    try:
+                        skeleton_functions(sub / hdr, doc)
+                    except (OSError, ValueError) as exc:
+                        errors.append(str(exc))
 
     pb_idx = base / "optimizations" / "playbooks" / "index.json"
     if not pb_idx.is_file():

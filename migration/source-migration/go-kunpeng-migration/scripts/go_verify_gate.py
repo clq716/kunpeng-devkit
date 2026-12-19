@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -584,8 +585,22 @@ def verify_asm_and_nm(
         if not nm_step["passed"]:
             return _nm_failure(nm_step, dual_tags_ok, c2plan9_generated, asm2arm_generated)
 
+        # 链接后的静态 TEXT 为小写 t 和裸名，Go 归档则保留对象前缀与本地版本号。
+        # 同名辅助函数可属于不同汇编文件，单个命中不能替另一个文件通过。
+        static_needed = Counter(s[:-2] for *_, names in asm_meta for s in names if s.endswith("<>"))
+        static_found: Counter[str] = Counter()
+        if any(s.endswith("<>") for s in symbols):
+            if target_obj == Path(td) / "pkg.test":
+                pattern = r"^[ \t]*[0-9a-fA-F]+[ \t]+t[ \t]+(\S+)[ \t]*$"
+            else:
+                pattern = r"^.*\([^)]+\.o\):[ \t]*[0-9a-fA-F]+[ \t]+t[ \t]+(\S+)<[1-9][0-9]*>[ \t]*$"
+            static_found.update(re.findall(pattern, full_nm, re.MULTILINE))
+
         def _sym_present(sym: str) -> bool:
-            """检查符号（含可选 `.abi0` 后缀）是否在 nm 文本段输出中存在。"""
+            """静态符号按本地文本核对，其余入口允许包前缀和可选的 .abi0。"""
+            if sym.endswith("<>"):
+                name = sym[:-2]
+                return static_found[name] >= max(1, static_needed[name])
             return bool(re.search(rf"(?m)\s[Tt]\s+(?:[^\s]*[./·])?{re.escape(sym)}(?:\.abi0)?$", full_nm))
 
         asm_results: Dict[str, Dict[str, Any]] = {}
@@ -915,7 +930,11 @@ def _pkg_build_records(args: argparse.Namespace, project_root: Path, pkg_spec: s
         symbols = sorted({e["go_name"] for e in entries})
         # 共用登记时的整份记录核验。各入口的来源与资产在登记时再独立核对。
         info = verify_generation_record(path, asm, symbols[0])
+        # entries 只列 Go 入口。已核对完整汇编摘要，去重后的本地 TEXT 名以同一输出文件为准。
+        local = sorted(s for s in _inspect_asm_headers(asm)[3] if s.endswith("<>"))
         records[key] = {"path": str(path), "sha256": info["sha256"], "asm_file": key, "symbols": symbols}
+        if local:
+            records[key]["local_symbols"] = local
     return [records[key] for key in sorted(records)]
 
 
@@ -928,7 +947,8 @@ def _check_record_coverage(records: List[Dict[str, Any]], results: Dict[str, Any
         raise ValueError("supply exactly one --build-record for each verified c2plan9 --asm-file")
     for record in records:
         checked = set(results[record["asm_file"]]["checked_symbols"])
-        if not checked or not checked.issubset(record["symbols"]):
+        entries = set(record["symbols"])
+        if not checked.intersection(entries) or checked - entries - set(record.get("local_symbols", ())):
             raise ValueError(f"checked symbols do not match --build-record {record['path']}")
         if hash_file_sha256(Path(record["path"])) != record["sha256"]:
             raise ValueError(f"--build-record changed during verification: {record['path']}")

@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "id": "lane-broadcast",
+  "emits": "low-lane-broadcast",
+  "match": {"dup": "broadcast"},
+  "where": [
+    ["in", "$dup.width", [32, 64]],
+    ["in", "$dup.write_width", [128, 256, 512]]
+  ],
+  "emit": {
+    "source": "$dup.src",
+    "width": "$dup.write_width",
+    "lane_bits": "$dup.width",
+    "result": "$dup.result",
+    "event": "$dup.event"
+  }
+}

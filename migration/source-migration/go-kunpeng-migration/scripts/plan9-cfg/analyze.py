@@ -2,6 +2,7 @@
 """独立分析 Go Plan 9 amd64 函数，或从阶段 4 CPG 提取语义、资产绑定及剩余区域。"""
 
 import argparse
+import gc
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import cpg
 import prepare
 import run
 import script_common
-from analysis_report import export
+from analysis_report import Report, export
 
 
 def _walk_asm_candidates(project):
@@ -126,7 +127,7 @@ def _extract(args):
         args.extractor = Path(built["binary"])
         if not args.go_version:
             args.go_version = _resolve_go_version(args, built)
-    graph = run.run(args, graph_only=True)
+    graph = run.run(args, graph_only=True, syntax_nodes=False)
     if diagnostic_only and any(fn.get("build_active") for fn in graph["functions"]):
         raise ValueError("an assembly file became active after classification; re-run discovery")
     return graph
@@ -138,7 +139,7 @@ def _read_cpg(args):
     if project:
         # 带源码重放先核对构建配置；源码摘要与候选文件集在读取片段前由 brief.build_briefs 统一核对。
         run.verify_replay_build(graph, run.requested_build(args))
-    current = cpg.graph_for_analysis(graph, consume=True)
+    current = cpg.graph_for_analysis(graph, consume=True, syntax_nodes=False)
     if current is None:
         raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
     return current
@@ -177,9 +178,14 @@ def analyze(args):
     if args.function:
         selected = brief._resolve_function({"functions": active}, args.function)
         graph["functions"] = [selected]
-    _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown)
-    result = {"status": index["status"], "function_count": index["function_count"],
-              "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
+    del active
+    if getattr(args, "summary_only", False):
+        report = Report(None, graph, per_function=True)
+        result = brief.build_briefs(graph, project, report=report, consume=True, summary_only=True)
+    else:
+        _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown, consume=True)
+        result = {"status": index["status"], "function_count": index["function_count"],
+                  "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
     unresolved = getattr(args, "constraint_unresolved", None) or []
     if unresolved:
         # 默认发现中判定失败的候选显式带文件与原因输出，不静默丢失。
@@ -200,6 +206,8 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True, help="项目外的工作目录")
     parser.add_argument("--function", help="仅输出一个生效的函数名或完整 ID，重名时报错并列出 ID")
     parser.add_argument("--tag", help="隔离输出到 analysis/<tag>/")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="批量筛查时只向 stdout 输出逐函数摘要，不写 analysis 明细，不可用于计划生成或验收")
     parser.add_argument("--build-go", help="离线构建提取器的 Go >= 1.23")
     parser.add_argument("--go-version", help="源码构建约束使用的版本，如 go1.23")
     parser.add_argument("--tags", default="", help="逗号分隔的项目构建标签")
@@ -210,13 +218,21 @@ def main():
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
     parser.set_defaults(arm64=[], module=None, revision=None)
     args = parser.parse_args()
+    # 摘要只短暂保留单个函数的查询索引。让短命对象先释放，减少反复遍历整包长寿命图。
+    thresholds = gc.get_threshold()
+    batch = args.summary_only and gc.isenabled() and 0 < thresholds[0] < 10_000
     try:
+        if batch:
+            gc.set_threshold(10_000, *thresholds[1:])
         result = analyze(args)
     except brief.QueryError as exc:
         result = exc.document()
     except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         result = {"error": {"message": str(exc)}}
-    print(json.dumps(result, ensure_ascii=False))
+    finally:
+        if batch:
+            gc.set_threshold(*thresholds)
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":") if args.summary_only else None))
     return int("error" in result)
 
 

@@ -47,7 +47,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -55,6 +55,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import clang_ast  # noqa: E402
 from script_common import load_json_dict, parse_clang_vec_remarks, pick_executable, to_legacy_build_tags  # noqa: E402
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
 
@@ -396,6 +397,26 @@ def _alloc_go_params(
     return offset, reg_prologue, stack_slots, c_params_desc
 
 
+def _go_result_slots(results: List[Tuple[str, str]]) -> list:
+    """Go 结果区内的相对偏移和写宽，同时用于检查 C 结构体和生成 ABI0 尾声。"""
+    if len(results) > 2:
+        raise TranspileError("At most two scalar returns are supported directly; use an output pointer")
+    slots = []
+    off = 0
+    for name, typ in results:
+        if typ.startswith("*") or typ == "unsafe.Pointer":
+            size, align, kind, store = 8, 8, "ptr", "MOVD"
+        elif typ in GO_SCALAR_TYPES:
+            size, align, reg, _, store = GO_SCALAR_TYPES[typ]
+            kind = "int" if reg == "gpr" else "fp"
+        else:
+            raise TranspileError(f"Unsupported Go return type {typ!r}; return scalar/pointer or write via out-pointer")
+        off = align_up(off, align)
+        slots.append((name, (kind, size * 8), off, store))
+        off += size
+    return slots
+
+
 def _build_go_prologue_epilogue(
     reg_prologue: List[str],
     stack_slots: List[Tuple[str, int, str, str]],
@@ -423,35 +444,19 @@ def _build_go_prologue_epilogue(
     if stack_arg_alloc:
         epilogue.append(f"\tADD ${stack_arg_alloc}, RSP")
 
-    ret_gpr = 0
-    ret_fpr = 0
-    for name, typ in results:
-        if typ.startswith("*") or typ == "unsafe.Pointer":
-            offset = align_up(offset, 8)
-            if ret_gpr >= 2:
-                raise TranspileError("At most 2 GPR scalar return values are supported directly; use out-pointer")
-            epilogue.append(f"\tMOVD R{ret_gpr}, {name}+{offset}(FP)")
-            ret_gpr += 1
-            offset += 8
-        elif typ in GO_SCALAR_TYPES:
-            size, align, kind, _, store_op = GO_SCALAR_TYPES[typ]
-            offset = align_up(offset, align)
-            if kind == "gpr":
-                if ret_gpr >= 2:
-                    raise TranspileError("At most 2 GPR scalar return values are supported directly; use out-pointer")
-                epilogue.append(f"\t{store_op} R{ret_gpr}, {name}+{offset}(FP)")
-                ret_gpr += 1
-            else:
-                if ret_fpr >= 2:
-                    raise TranspileError("At most 2 FPR scalar return values are supported directly")
-                epilogue.append(f"\t{store_op} F{ret_fpr}, {name}+{offset}(FP)")
-                ret_fpr += 1
-            offset += size
+    end = offset
+    for i, (name, (kind, bits), rel, store) in enumerate(_go_result_slots(results)):
+        if kind == "fp":
+            register = f"F{i}"
+        elif i == 1 and rel < 8:
+            # 已验证的小端紧凑整数对共用 R0。首项写回后再取高位，包含字段间填充。
+            epilogue.append(f"\tLSR ${rel * 8}, R0, R1")
+            register = "R1"
         else:
-            raise TranspileError(
-                f"Unsupported Go return type {typ!r}; return scalar/pointer or write via out-pointer"
-            )
-    return offset, stack_arg_alloc, prologue, epilogue
+            register = f"R{i}"
+        epilogue.append(f"\t{store} {register}, {name}+{offset + rel}(FP)")
+        end = offset + rel + bits // 8
+    return end, stack_arg_alloc, prologue, epilogue
 
 
 def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
@@ -528,84 +533,138 @@ def classify_c_type(canon_type: str, raw_type: str = "") -> Tuple[str, int]:
     return ("unknown", 0)
 
 
-def extract_c_prototypes(
-    c_path: Path,
-    clang_path: str,
-    march: str,
-    extra_cflags: Optional[List[str]] = None,
-    target: Optional[str] = None,
-) -> Dict[str, Dict[str, Any]]:
-    """用 Clang JSON AST 提取 C 源码中已定义函数的原型信息。"""
-    cmd = [
-        clang_path,
-        *resolve_target_args(target),
-        "-ffreestanding",
-        "-fsyntax-only",
-        "-Xclang",
-        "-ast-dump=json",
-        "-march=" + march,
-        *(extra_cflags or []),
-        str(c_path),
-    ]
-    proc = _ORIG_SUBPROCESS_RUN(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600
-    )
-    if proc.returncode != 0:
-        raise TranspileError(f"Clang AST prototype parse failed:\n{proc.stderr or proc.stdout}")
+def _pair_records(ast: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """按 Clang 的声明 ID 连接结构体与 typedef，区分标签名和普通类型名。"""
+    nodes = ast.get("inner", [])
+    records = {n["id"]: n for n in nodes if n.get("kind") == "RecordDecl"
+               and n.get("tagUsed") == "struct" and n.get("completeDefinition")}
+    by_name = {"struct " + n["name"]: n for n in records.values() if n.get("name")}
+    for node in nodes:
+        if node.get("kind") != "TypedefDecl" or not node.get("name"):
+            continue
+        # 仅展开直接的类型别名。指针、数组、带属性的类型不能按结构体值处理。
+        ref = node
+        while ref.get("kind") in ("TypedefDecl", "ElaboratedType", "TypedefType"):
+            children = ref.get("inner", [])
+            if len(children) != 1:
+                break
+            ref = children[0]
+        if ref.get("kind") == "RecordType":
+            record = records.get(ref.get("decl", {}).get("id"))
+            if record:
+                by_name[node["name"]] = record
+    return by_name
+
+
+def _pair_fields(record: Dict[str, Any]) -> list:
+    """字段的种类和顺序由 AST 提供。源码位置不能充当内存偏移。"""
+    fields = []
+    for node in record.get("inner", []):
+        if node.get("kind") != "FieldDecl" or node.get("inner") or node.get("isBitfield"):
+            return []
+        ty = node.get("type", {})
+        cname = ty.get("desugaredQualType") or ty.get("qualType", "")
+        if not node.get("name") or "[" in cname or "(" in cname or "_Atomic" in cname:
+            return []
+        fields.append((node["name"], classify_c_type(cname)))
+    return fields
+
+
+# 主文件函数原型的最小留存：(name, is_static, is_inline, return_raw, return_canon, params)。
+_FnSkel = Tuple[str, bool, bool, str, str, List[Tuple[str, str, str]]]
+
+
+def _inspect_c_source(
+    c_path: Path, flags: List[str], source: str,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
+    """用当前编译选项产生一份 AST，同时提取主文件的原型和窄化转换。
+
+    AST 输出经 clang_ast 写入受控 TMPDIR 的临时文件后按顶层声明逐项
+    raw_decode 消费，不向源码目录写入，也不再让整份 JSON 与整棵 AST 同时
+    驻留；子进程被替换（测试 mock）时退回返回的 stdout 负载，解析路径不变。
+    """
+    cmd = [*flags, "-fsyntax-only", "-Xclang", "-ast-dump=json", str(c_path)]
     try:
-        ast = json.loads(proc.stdout)
-    except ValueError as exc:
-        raise TranspileError(f"Failed to parse Clang JSON AST: {exc}") from exc
+        with clang_ast.captured_ast_dump(cmd, _ORIG_SUBPROCESS_RUN, timeout=600) as (proc, payload):
+            if proc.returncode != 0:
+                hint = proc.stdout
+                if hint is None:
+                    hint = clang_ast.failure_hint(payload)
+                raise TranspileError(f"Clang AST prototype parse failed:\n{proc.stderr or hint}")
 
-    target_resolved = c_path.resolve()
-    cur_file: Optional[str] = None
+            target_resolved = c_path.resolve()
+            cur_file: Optional[str] = None
+            small_decls: List[Dict[str, Any]] = []
+            fn_skels: List[_FnSkel] = []
+            stream = clang_ast.ClangAstItemStream(payload)
+
+            def _fn_skeleton(node: Dict[str, Any]) -> Optional[_FnSkel]:
+                if not cur_file:
+                    return None
+                try:
+                    if Path(cur_file).resolve() != target_resolved:
+                        return None
+                except OSError:
+                    return None
+                fname = node.get("name")
+                if not fname:
+                    return None
+                tinfo = node.get("type") or {}
+                fn_qual = tinfo.get("desugaredQualType") or tinfo.get("qualType") or ""
+                c_params: List[Tuple[str, str, str]] = []
+                for ch in node.get("inner", []):
+                    if ch.get("kind") == "ParmVarDecl":
+                        pt = ch.get("type") or {}
+                        p_raw = pt.get("qualType") or ""
+                        p_canon = pt.get("desugaredQualType") or p_raw
+                        c_params.append((ch.get("name") or f"arg{len(c_params)}", p_raw, p_canon))
+                return (fname, node.get("storageClass") == "static", bool(node.get("inline")),
+                        tinfo.get("qualType") or fn_qual, fn_qual, c_params)
+
+            def _iter_decls() -> Iterator[Any]:
+                """消费逐项声明：留存 RecordDecl/TypedefDecl 与主文件函数的必要信息。"""
+                nonlocal cur_file
+                for node in stream:
+                    loc = node.get("loc") or {}
+                    if "file" in loc:
+                        cur_file = loc["file"]
+                    elif isinstance(loc.get("expansionLoc"), dict) and "file" in loc["expansionLoc"]:
+                        cur_file = loc["expansionLoc"]["file"]
+                    kind = node.get("kind")
+                    if kind in ("RecordDecl", "TypedefDecl"):
+                        small_decls.append(node)
+                    elif kind == "FunctionDecl" and any(
+                        ch.get("kind") == "CompoundStmt" for ch in node.get("inner", [])
+                    ):
+                        skel = _fn_skeleton(node)
+                        if skel is not None:
+                            fn_skels.append(skel)
+                    yield node
+
+            try:
+                scans = _scan_narrow_cast_ast(
+                    {"inner": _iter_decls()}, source, target_resolved, max_sites=60
+                )
+            except (OSError, ValueError) as exc:
+                raise TranspileError(f"Failed to parse Clang JSON AST: {exc}") from exc
+    except clang_ast.AstCaptureError as exc:
+        raise TranspileError(f"Failed to create Clang AST temp file: {exc}") from exc
+
+    records = _pair_records({"inner": small_decls})
     protos: Dict[str, Dict[str, Any]] = {}
-
-    for node in ast.get("inner", []):
-        loc = node.get("loc") or {}
-        if "file" in loc:
-            cur_file = loc["file"]
-        elif isinstance(loc.get("expansionLoc"), dict) and "file" in loc["expansionLoc"]:
-            cur_file = loc["expansionLoc"]["file"]
-
-        if node.get("kind") != "FunctionDecl":
-            continue
-        if not any(ch.get("kind") == "CompoundStmt" for ch in node.get("inner", [])):
-            continue
-        if not cur_file:
-            continue
-        try:
-            if Path(cur_file).resolve() != target_resolved:
-                continue
-        except OSError:
-            continue
-
-        fname = node.get("name")
-        if not fname:
-            continue
-        tinfo = node.get("type") or {}
-        fn_qual = tinfo.get("desugaredQualType") or tinfo.get("qualType") or ""
-        fn_raw = tinfo.get("qualType") or fn_qual
-        ret_canon = fn_qual.split("(", 1)[0].strip() if "(" in fn_qual else fn_qual.strip()
+    for fname, is_static, is_inline, fn_raw, fn_qual, c_params in fn_skels:
         ret_raw = fn_raw.split("(", 1)[0].strip() if "(" in fn_raw else fn_raw.strip()
-
-        c_params: List[Tuple[str, str, str]] = []
-        for ch in node.get("inner", []):
-            if ch.get("kind") == "ParmVarDecl":
-                pt = ch.get("type") or {}
-                p_raw = pt.get("qualType") or ""
-                p_canon = pt.get("desugaredQualType") or p_raw
-                c_params.append((ch.get("name") or f"arg{len(c_params)}", p_raw, p_canon))
-
+        ret_canon = fn_qual.split("(", 1)[0].strip() if "(" in fn_qual else fn_qual.strip()
         protos[fname] = {
             "name": fname,
-            "is_static": node.get("storageClass") == "static",
-            "is_inline": bool(node.get("inline")),
+            "is_static": is_static,
+            "is_inline": is_inline,
             "return_raw": ret_raw,
             "return_canon": ret_canon,
+            "return_fields": _pair_fields(records.get(ret_raw, {})),
             "params": c_params,
         }
-    return protos
+    return protos, scans
 
 
 _INT_TYPE_WIDTHS = {
@@ -724,48 +783,6 @@ def _scan_narrow_cast_ast(
     return results
 
 
-def scan_narrow_casts(
-    c_path: Path,
-    clang_path: str,
-    march: str,
-    extra_cflags: Optional[List[str]] = None,
-    target: Optional[str] = None,
-    max_sites: int = 60,
-) -> Dict[str, List[Dict[str, Any]]]:
-    """扫描 C 源码中的窄化整型转换，按外层函数名分组返回（空键为文件级）。
-
-    amd64 生成器用 MOVL/MOVQ（32/64 位）保存位置值；C 模板把同一值窄化成 uint16_t/uint8_t
-    会破坏大输入下的哈希表或索引语义。只扫主文件，#included 辅助头里的转换属已评审资产；
-    AST 通道不可用时降级返回空结果，绝不阻断生成。
-    """
-    if not _is_real_clang_pipeline():
-        return {}
-    cmd = [
-        clang_path,
-        *resolve_target_args(target),
-        "-ffreestanding",
-        "-fsyntax-only",
-        "-Xclang",
-        "-ast-dump=json",
-        "-march=" + march,
-        *(extra_cflags or []),
-        str(c_path),
-    ]
-    try:
-        proc = _ORIG_SUBPROCESS_RUN(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180
-        )
-        if proc.returncode != 0:
-            return {}
-        ast = json.loads(proc.stdout)
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        return {}
-
-    main_file = c_path.resolve()
-    src_text = c_path.read_text(encoding="utf-8", errors="ignore")
-    return _scan_narrow_cast_ast(ast, src_text, main_file, max_sites)
-
-
 def narrow_cast_health_warnings(
     scans: Dict[str, List[Dict[str, Any]]], func_name: str
 ) -> List[Dict[str, Any]]:
@@ -831,28 +848,28 @@ def validate_go_c_signature(
     go_results = sig_info.get("go_results", [])
     ret_cls, ret_bits = classify_c_type(c_proto.get("return_canon", ""), c_proto.get("return_raw", ""))
     if not go_results:
-        if ret_cls not in ("void", "unknown"):
+        if c_proto.get("return_fields") or ret_cls not in ("void", "unknown"):
             raise TranspileError(
                 f"Go/C return mismatch for `{c_name}`: `{go_sig}` returns void, "
                 f"but C returns `{c_proto.get('return_raw')}`"
             )
     elif len(go_results) == 1:
         r_name, r_typ = go_results[0]
-        if r_typ.startswith("*") or r_typ == "unsafe.Pointer":
-            gr_cls, gr_bits = "ptr", 64
-        else:
-            sz, _, kind, _, _ = GO_SCALAR_TYPES[r_typ]
-            gr_cls, gr_bits = ("int" if kind == "gpr" else "fp"), sz * 8
-        if ret_cls != "unknown" and (gr_cls, gr_bits) != (ret_cls, ret_bits):
+        expected = _go_result_slots(go_results)[0][1]
+        if c_proto.get("return_fields") or (ret_cls != "unknown" and expected != (ret_cls, ret_bits)):
             raise TranspileError(
-                f"Go/C return mismatch for `{c_name}`: Go `{r_name} {r_typ}` expects ({gr_cls}, {gr_bits}-bit), "
+                f"Go/C return mismatch for `{c_name}`: Go `{r_name} {r_typ}` expects {expected}, "
                 f"but C returns `{c_proto.get('return_raw')}` ({ret_cls}, {ret_bits}-bit)"
             )
-    elif len(go_results) == 2:
-        if ret_cls not in ("struct", "unknown"):
+    else:
+        expected = [slot[1] for slot in _go_result_slots(go_results)]
+        actual = [field[1] for field in c_proto.get("return_fields", [])]
+        homogeneous = expected[0] == expected[1]
+        if actual != expected or (not homogeneous and any(kind == "fp" for kind, _ in expected)):
             raise TranspileError(
-                f"Go/C return mismatch for `{c_name}`: `{go_sig}` has 2 return values (expects 2-field C struct), "
-                f"but C returns `{c_proto.get('return_raw')}`"
+                f"Go/C return mismatch for {c_name}: two-result fields {actual} must match {expected}. "
+                "Use a natural two-field integer/pointer struct or two identical floats. "
+                "For other layouts write a C adapter and keep the Go signature."
             )
 
 
@@ -3227,13 +3244,10 @@ def _is_real_clang_pipeline() -> bool:
 
 
 def _should_reserve_x30_for_c(
-    c_path: Path,
     clang_path: str,
-    march: str,
-    extra_cflags: Optional[List[str]],
     allow_local_calls: bool,
     target: Optional[str],
-    protos: Optional[Dict[str, Dict[str, Any]]] = None,
+    protos: Dict[str, Dict[str, Any]],
 ) -> bool:
     """当 Clang 支持 `-ffixed-x30` 且 C 单元像叶函数（无非内联静态辅助）时返回 True。"""
     if not _is_real_clang_pipeline():
@@ -3243,37 +3257,54 @@ def _should_reserve_x30_for_c(
         return False
     if not allow_local_calls:
         return True
-    if protos is None:
-        protos = extract_c_prototypes(c_path, clang_path, march, extra_cflags=extra_cflags, target=target)
     has_noninline_static = any(p["is_static"] and not p["is_inline"] for p in protos.values())
     return not has_noninline_static
+
+
+def _check_pair_layout(sig_info: Dict[str, Any], proto: Dict[str, Any],
+                       c_path: Path, flags: List[str]) -> None:
+    """逐字段核实目标布局，不能仅凭结构体总长分配寄存器。"""
+    record = proto["return_raw"]
+    checks = ["__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__", "sizeof(void *) == 8"]
+    slots = _go_result_slots(sig_info["go_results"])
+    for (field, _), (_, (_, bits), off, _) in zip(proto["return_fields"], slots):
+        checks.extend([f"__builtin_offsetof({record}, {field}) == {off}",
+                       f"sizeof((({record} *)0)->{field}) == {bits // 8}"])
+    alignment = max(slot[1][1] // 8 for slot in slots)
+    size = align_up(slots[-1][2] + slots[-1][1][1] // 8, alignment)
+    checks.extend([f"sizeof({record}) == {size}", f"__alignof__({record}) == {alignment}"])
+    code = "\n".join(f'_Static_assert({condition}, "unexpected C result layout");' for condition in checks)
+    cmd = [*flags, "-fsyntax-only", "-include", str(c_path.resolve()), "-x", "c", "-"]
+    proc = _ORIG_SUBPROCESS_RUN(cmd, input=code + "\n", capture_output=True, text=True, timeout=600)
+    if proc.returncode:
+        raise TranspileError(f"Cannot verify two-result layout for {proto['name']}: {proc.stderr}")
 
 
 def _resolve_c_proto_and_go_sig(
     c_path: Path,
     go_sig: Optional[str],
     c_func: Optional[str],
-    march: str,
-    clang_path: str,
-    extra_cflags: Optional[List[str]],
     slice_mode: str,
     check_c_proto: bool,
-    target: Optional[str],
-) -> Tuple[str, Optional[str], Optional[Dict[str, Dict[str, Any]]]]:
-    """提取 C 原型、自动推导缺失的 go_sig 并校验 Go/C 签名一致性；返回 (最终签名, C 函数名, 原型表)。"""
+    protos: Dict[str, Dict[str, Any]],
+    flags: List[str],
+) -> Tuple[str, Optional[str]]:
+    """按当前优化档实际可见的 C 定义推导或核对 Go 签名。"""
+    info = parse_go_signature(go_sig, slice_mode=slice_mode) if go_sig else None
+    pair = info is not None and len(info["go_results"]) == 2
+    if pair and (not check_c_proto or not _is_real_clang_pipeline()):
+        raise TranspileError("Two-result signatures require Clang layout checks; enable C prototype checking")
     if not _is_real_clang_pipeline():
         if not go_sig:
             raise TranspileError("--go-sig is required when Clang AST inspection is mocked")
-        return go_sig, c_func, None
-
+        return go_sig, c_func
     if not check_c_proto and go_sig:
-        return go_sig, c_func, None
+        return go_sig, c_func
 
-    protos = extract_c_prototypes(c_path, clang_path, march, extra_cflags=extra_cflags, target=target)
     if not protos:
-        if not go_sig:
+        if not go_sig or pair:
             raise TranspileError(f"No function definitions found in {c_path}")
-        return go_sig, c_func, protos
+        return go_sig, c_func
 
     chosen_c = c_func
     if chosen_c is None:
@@ -3282,7 +3313,7 @@ def _resolve_c_proto_and_go_sig(
             chosen_c = non_static[0]
         elif len(protos) == 1:
             chosen_c = next(iter(protos))
-        elif not go_sig:
+        elif not go_sig or pair:
             raise TranspileError(
                 f"Multiple non-static C functions found ({sorted(non_static or protos)}); "
                 "specify --c-func or --export-all"
@@ -3297,10 +3328,12 @@ def _resolve_c_proto_and_go_sig(
         resolved_sig = derive_go_signature(protos[chosen_c])
 
     if check_c_proto and chosen_c and chosen_c in protos:
-        sig_info = parse_go_signature(resolved_sig, slice_mode=slice_mode)
+        sig_info = info or parse_go_signature(resolved_sig, slice_mode=slice_mode)
         validate_go_c_signature(sig_info, protos[chosen_c], slice_mode=slice_mode)
+        if len(sig_info["go_results"]) == 2:
+            _check_pair_layout(sig_info, protos[chosen_c], c_path, flags)
 
-    return resolved_sig, chosen_c, protos
+    return resolved_sig, chosen_c
 
 
 def _effective_stack(unit: Dict[str, Any]) -> int:
@@ -3401,7 +3434,7 @@ def _select_best_opt_level(
 
 def _compile_and_lower_with_opt(
     c_path: Path,
-    go_sig: str,
+    go_sig: Optional[str],
     march: str,
     clang_path: str,
     objdump_path: str,
@@ -3409,11 +3442,11 @@ def _compile_and_lower_with_opt(
     slice_mode: str,
     extra_cflags: Optional[List[str]],
     opt_level: str,
-    label_prefix: str = "",
+    check_c_proto: bool,
+    variant_idx: Optional[int] = None,
     allow_local_calls: bool = True,
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
-    reserve_x30: Optional[bool] = None,
     mtune: str = "auto",
     align_loops: int = 64,
 ) -> Tuple[str, Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
@@ -3440,7 +3473,22 @@ def _compile_and_lower_with_opt(
             ckwargs["mtune"] = mtune
         if align_loops != 64 and "align_loops" in accepted_params:
             ckwargs["align_loops"] = align_loops
-        eff_reserve_x30 = reserve_x30
+        # 优化档可改变预处理分支、函数原型和窄化位置。不得按文件路径跨变体复用。
+        flags, protos, narrow = [], {}, {}
+        if real_pipeline:
+            flags = _build_clang_base_cmd(
+                clang_path, march, lvl, extra_cflags, allow_local_calls, allow_jump_tables,
+                target, None, mtune, align_loops,
+            )
+            protos, narrow = _inspect_c_source(c_path, flags, c_src)
+        resolved_sig, resolved_func = _resolve_c_proto_and_go_sig(
+            c_path, go_sig, c_func, slice_mode, check_c_proto, protos, flags,
+        )
+        label_prefix = ""
+        if variant_idx is not None:
+            name = resolved_func or resolved_sig.split("(")[0].split()[-1]
+            label_prefix = f"v{variant_idx}_{sanitize_label(name)}_"
+        eff_reserve_x30 = _should_reserve_x30_for_c(clang_path, allow_local_calls, target, protos)
         if eff_reserve_x30 and "reserve_x30" in accepted_params:
             ckwargs["reserve_x30"] = True
         vec_remarks: List[Dict[str, Any]] = []
@@ -3471,11 +3519,11 @@ def _compile_and_lower_with_opt(
             elf_info = parse_elf64_aarch64(o_bytes)
         u = lower_clang_assembly(
             asm_text=asm_text,
-            go_sig=go_sig,
+            go_sig=resolved_sig,
             march=march,
             clang_path=clang_path,
             objdump_path=objdump_path,
-            c_func=c_func,
+            c_func=resolved_func,
             slice_mode=slice_mode,
             label_prefix=label_prefix,
             allow_local_calls=allow_local_calls,
@@ -3485,7 +3533,9 @@ def _compile_and_lower_with_opt(
         )
         u["vectorize_remarks"] = vec_remarks
         u["no_vectorize"] = ("-fno-vectorize" in (extra_cflags or []))
-        return u, analyze_unit_health(u, c_src)
+        health = analyze_unit_health(u, c_src)
+        health["health_warnings"].extend(narrow_cast_health_warnings(narrow, u["c_func"]))
+        return u, health
 
     if opt_level != "auto":
         unit, health = run_one(opt_level)
@@ -3604,51 +3654,23 @@ def transpile(
     align_loops: int = 64,
 ) -> Dict[str, Any]:
     """单文件转译主流程：解析原型、决定 x30 预留、按优化档编译下沉、补窄化告警并可选校验。"""
-    resolved_sig, resolved_c_func, protos = _resolve_c_proto_and_go_sig(
-        c_path=c_path,
-        go_sig=go_sig,
-        c_func=c_func,
-        march=march,
-        clang_path=clang_path,
-        extra_cflags=extra_cflags,
-        slice_mode=slice_mode,
-        check_c_proto=check_c_proto,
-        target=target,
-    )
-    reserve_x30 = _should_reserve_x30_for_c(
-        c_path=c_path,
-        clang_path=clang_path,
-        march=march,
-        extra_cflags=extra_cflags,
-        allow_local_calls=allow_local_calls,
-        target=target,
-        protos=protos,
-    )
     chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
         c_path=c_path,
-        go_sig=resolved_sig,
+        go_sig=go_sig,
         march=march,
         clang_path=clang_path,
         objdump_path=objdump_path,
-        c_func=resolved_c_func,
+        c_func=c_func,
         slice_mode=slice_mode,
         extra_cflags=extra_cflags,
         opt_level=opt_level,
-        label_prefix="",
+        check_c_proto=check_c_proto,
         allow_local_calls=allow_local_calls,
         allow_jump_tables=allow_jump_tables,
         target=target,
-        reserve_x30=reserve_x30,
         mtune=mtune,
         align_loops=align_loops,
     )
-    health["health_warnings"].extend(
-        narrow_cast_health_warnings(
-            scan_narrow_casts(c_path, clang_path, march, extra_cflags=extra_cflags, target=target),
-            unit["c_func"],
-        )
-    )
-
     asm_output = _assemble_transpile_asm(c_path, clang_path, march, chosen_opt, build_tags, unit)
     go_asm_verified = False
     if go_bin:
@@ -3671,15 +3693,7 @@ def _compile_export_all_asm(
     align_loops: int,
 ) -> Tuple[str, bytes]:
     """编译 export-all 模式所需的汇编文本与目标文件；`-ffixed-x30` 编译失败时降级重试一次。"""
-    reserve_x30 = _should_reserve_x30_for_c(
-        c_path=c_path,
-        clang_path=clang_path,
-        march=march,
-        extra_cflags=extra_cflags,
-        allow_local_calls=allow_local_calls,
-        target=target,
-        protos=protos,
-    )
+    reserve_x30 = _should_reserve_x30_for_c(clang_path, allow_local_calls, target, protos)
     try:
         asm_text = compile_c_to_asm(
             c_path=c_path,
@@ -3807,7 +3821,12 @@ def transpile_export_all(
 ) -> Dict[str, Any]:
     """把单个 C 文件编译一次，并将全部非静态函数导出合并进一个 Plan 9 .s。"""
     chosen_opt = "O3" if opt_level == "auto" else opt_level
-    protos = extract_c_prototypes(c_path, clang_path, march, extra_cflags=extra_cflags, target=target)
+    flags = _build_clang_base_cmd(
+        clang_path, march, chosen_opt, extra_cflags, allow_local_calls, allow_jump_tables,
+        target, None, mtune, align_loops,
+    )
+    c_src = c_path.read_text(encoding="utf-8", errors="ignore")
+    protos, narrow_scans = _inspect_c_source(c_path, flags, c_src)
     exported = [p for p in protos.values() if not p["is_static"]]
     if not exported:
         raise TranspileError(f"No non-static exported functions found in {c_path}")
@@ -3828,10 +3847,6 @@ def transpile_export_all(
     elf_info = parse_elf64_aarch64(o_bytes)
 
     scope = sanitize_label(c_path.stem)
-    c_src = c_path.read_text(encoding="utf-8", errors="ignore")
-    narrow_scans = scan_narrow_casts(
-        c_path, clang_path, march, extra_cflags=extra_cflags, target=target
-    )
     rodata_all, text_all, go_sigs, summaries = _lower_exported_functions(
         exported=exported,
         asm_text=asm_text,
@@ -3998,12 +4013,8 @@ def _lower_batch_variant(
     objdump_path: str,
     mtune: str,
     align_loops: int,
-    narrow_cache: Dict[Path, Dict[str, List[Dict[str, Any]]]],
 ) -> Tuple[Dict[str, Any], Dict[str, Any], str, Optional[Dict[str, Any]], str]:
-    """编译并下沉一个 batch 变体，结果缓存窄化扫描；返回 (单元, 健康, 档位, opt_comparison, march)。
-
-    narrow_cache 以 C 源路径为键跨变体复用扫描结果。
-    """
+    """按该变体的源文件和编译选项完成一次转译。"""
     march = v.get("march") or "armv8-a+sve"
     c_func = v.get("c_func")
     slice_mode = v.get("slice_mode") or "ptr-len"
@@ -4013,50 +4024,24 @@ def _lower_batch_variant(
     v_check_proto = bool(v.get("check_c_proto", default_check_proto))
     vcflags = _variant_cflags(shared_cflags, v)
 
-    resolved_sig, resolved_c_func, protos = _resolve_c_proto_and_go_sig(
-        c_path=c_path,
-        go_sig=v.get("go_sig"),
-        c_func=c_func,
-        march=march,
-        clang_path=clang_path,
-        extra_cflags=vcflags,
-        slice_mode=slice_mode,
-        check_c_proto=v_check_proto,
-        target=v_target,
-    )
-    v_reserve_x30 = _should_reserve_x30_for_c(
-        c_path=c_path,
-        clang_path=clang_path,
-        march=march,
-        extra_cflags=vcflags,
-        allow_local_calls=v_local,
-        target=v_target,
-        protos=protos,
-    )
-
-    lbl_prefix = f"v{idx}_{sanitize_label(resolved_c_func or resolved_sig.split('(')[0].split()[-1])}_"
     chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
         c_path=c_path,
-        go_sig=resolved_sig,
+        go_sig=v.get("go_sig"),
         march=march,
         clang_path=clang_path,
         objdump_path=objdump_path,
-        c_func=resolved_c_func,
+        c_func=c_func,
         slice_mode=slice_mode,
         extra_cflags=vcflags,
         opt_level=v_opt,
-        label_prefix=lbl_prefix,
+        check_c_proto=v_check_proto,
+        variant_idx=idx,
         allow_local_calls=v_local,
         allow_jump_tables=v_jt,
         target=v_target,
-        reserve_x30=v_reserve_x30,
         mtune=mtune,
         align_loops=align_loops,
     )
-    if c_path not in narrow_cache:
-        narrow_cache[c_path] = scan_narrow_casts(
-            c_path, clang_path, march, extra_cflags=vcflags, target=v_target
-        )
     return unit, health, chosen_opt, opt_cmp, march
 
 
@@ -4098,7 +4083,6 @@ def _build_batch_variant_summary(
     health: Dict[str, Any],
     chosen_opt: str,
     march: str,
-    narrow_scan: Dict[str, List[Dict[str, Any]]],
     opt_cmp: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """把单个 batch 变体的下沉结果、健康指标与窄化告警打包为汇总条目。"""
@@ -4124,8 +4108,7 @@ def _build_batch_variant_summary(
         "stack_delta_max": unit["stack_delta_max"],
         "total_stack_max": unit.get("total_stack_max", unit["stack_delta_max"]),
         "local_helpers": unit.get("local_helpers", []),
-        "health_warnings": health["health_warnings"]
-        + narrow_cast_health_warnings(narrow_scan, unit["c_func"]),
+        "health_warnings": health["health_warnings"],
     }
     if health.get("vectorize_remarks"):
         v_summary["vectorize_remarks"] = health["vectorize_remarks"]
@@ -4225,7 +4208,6 @@ def transpile_batch(
     text_all: List[str] = []
     go_decls: List[str] = []
     summaries: List[Dict[str, Any]] = []
-    narrow_cache: Dict[Path, Dict[str, List[Dict[str, Any]]]] = {}
     emitted_helpers_by_fp: Dict[str, str] = {}
     deduped_helpers = 0
     seen_go_names: Dict[str, int] = {}
@@ -4236,7 +4218,7 @@ def transpile_batch(
         unit, health, chosen_opt, opt_cmp, march = _lower_batch_variant(
             idx, v, c_path, manifest, cli_opt_level, shared_cflags,
             default_local_calls, default_jump_tables, default_check_proto, v_target,
-            clang_path, objdump_path, cli_mtune, cli_align_loops, narrow_cache,
+            clang_path, objdump_path, cli_mtune, cli_align_loops,
         )
         # 同名 TEXT/GLOBL 只会在用户 `go build` 时才炸（--go 校验是可选的），这里提前硬失败。
         go_name = unit["go_name"]
@@ -4252,7 +4234,7 @@ def transpile_batch(
         deduped_helpers += deduped
         go_decls.append(unit["signature"])
         summaries.append({
-            **_build_batch_variant_summary(unit, health, chosen_opt, march, narrow_cache[c_path], opt_cmp),
+            **_build_batch_variant_summary(unit, health, chosen_opt, march, opt_cmp),
             "go_sig": unit["signature"], "c_source": str(c_path), "target_triple": _target_triple(v_target),
         })
 
@@ -4304,7 +4286,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-I", "--include-dir", action="append", type=Path, help="Header include directory (repeatable)")
     ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=...)")
     ap.add_argument("--no-vectorize", action="store_true", help="Disable Clang auto-vectorization (true scalar tier)")
-    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check")
+    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check (not available for two-result signatures)")
     ap.add_argument("--forbid-local-calls", action="store_true", help="Reject same-TU static helper BL calls")
     ap.add_argument("--allow-jump-tables", action="store_true", help="Allow Clang .LJTI jump tables via 4B branch trampolines")
     ap.add_argument("--mtune", default="auto", help="Clang -mtune target (default: auto -> tsv110 when supported, or pass 'none')")

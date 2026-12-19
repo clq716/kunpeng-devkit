@@ -3,8 +3,8 @@
 from collections import defaultdict, deque
 
 from plan9_calls import unknown_memory
-from plan9_isa import GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, integer_immediate, unit
-from plan9_relations import memory_events
+from plan9_isa import GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, integer_immediate, packed_compare, unit
+from plan9_relations import access_width, memory_events, vector_transfer
 
 
 def short(node):
@@ -39,17 +39,61 @@ def _address(op, address):
         op["scale"] = address.get("scale") or 1
 
 
+def _compare_predicate(op, lane):
+    """比较谓词按 ISA 声明直接投影；只发布约束集内的字符串，编号谓词保持缺口。"""
+    evidence = packed_compare(op["kind"], op["width"], op["operands"], op["gaps"], lane)
+    if evidence:
+        op["predicate"] = evidence[1]
+
+
+def _mask_extract(op):
+    """掩码提取写 GPR，不能当向量写：核对唯一向量源、GPR 目的与通道证据后再投影字段。"""
+    if op["gaps"] or op["kind"] != "extract-mask" or op["write_width"] != 32 or op.get("accesses"):
+        return
+    operands = op["operands"]
+    if (op["roles"] != ["read", "write"] or len(operands) != 2 or not op.get("result")
+            or operands[1].get("register") not in GPRS
+            or VECTOR_WIDTHS.get(operands[0].get("register")) != op["width"]):
+        return
+    lane = op.get("lane_effect") or {}
+    bits = lane.get("source_lane_bits")
+    if (lane.get("operation") != op["kind"] or lane.get("mask") or lane.get("group_bits")
+            or type(bits) is not int or bits <= 0 or op["width"] % bits
+            or type(lane.get("select_bit")) is not int or lane["select_bit"] != bits - 1 or lane.get("lane_bits") != 1
+            or lane.get("lanes") != op["width"] // bits or lane.get("inputs") != [0]
+            or lane.get("output") != 1 or not op.get("src")):
+        return
+    op["source_lane_bits"] = bits
+    op["select_bit"] = lane["select_bit"]
+
+
 def _vector_inputs(op):
-    """统一破坏式 SSE 和独立目的 AVX。只为未掩码、等宽的寄存器运算投影数据源。"""
+    """统一破坏式 SSE 和独立目的 AVX。只投影已核对宽度和源顺序的未掩码运算及其比较谓词。"""
     lane = op.get("lane_effect") or {}
     if lane and not lane.get("group_bits"):
         op["kind"] = VECTOR_OPERATIONS.get(op["kind"], op["kind"])
-    if not (lane or op["kind"] == "move") or lane.get("mask") or op.get("accesses"):
+    if not (lane or op["kind"] == "move") or lane.get("mask"):
         return
     operands = op["operands"]
     width = op["write_width"]
     if (not op.get("result") or width != op["width"] or not operands
             or VECTOR_WIDTHS.get(operands[-1].get("register")) != width):
+        return
+    if op.get("accesses"):
+        # 内存源与算术结果是两个值。仅接受指令表明确给出的二元源序，
+        # 排除窄读、广播、分组、掩码及多个地址。
+        order = lane.get("source_order")
+        if (op["gaps"] or op.get("memory") != "read" or access_width(op, explicit=True) != width
+                or lane.get("group_bits") or order not in ([0, 1], [1, 0])
+                or lane.get("inputs") != [0, 1] or lane.get("access_bits") != width):
+            return
+        pos = op["accesses"][0].get("operand")
+        if (pos not in order or lane.get("memory_operand") != pos or operands[pos]["kind"] != "memory"
+                or VECTOR_WIDTHS.get(operands[1 - pos].get("register")) != width):
+            return
+        op["lane_bits"] = lane["lane_bits"]
+        _compare_predicate(op, lane)
+        op["lhs"], op["rhs"] = (op["loaded"] if i == pos else _input(op, operands[i]) for i in order)
         return
     data = [a for a, role in zip(operands, op["roles"]) if role in ("read", "read-write")
             and a["kind"] != "immediate"]
@@ -57,6 +101,7 @@ def _vector_inputs(op):
         return
     if lane:
         op["lane_bits"] = lane["lane_bits"]
+        _compare_predicate(op, lane)
     if len(data) == 3:
         # 三输入按 src/src2/old 或 src/src2/src3 分别连接，不能伪造双目运算。
         return
@@ -145,6 +190,7 @@ def _operation(ins, block, entry, flow):
             else:
                 op[key] = _input(op, operand)
     _vector_inputs(op)
+    _mask_extract(op)
     if op["kind"] in WIDE_PRODUCTS and not op["gaps"]:
         _product_values(op, WIDE_PRODUCTS[op["kind"]])
     for flag in ("CF", "OF", "DF"):
@@ -153,7 +199,7 @@ def _operation(ins, block, entry, flow):
         if flag in writes and flag not in ins.get("undefined_flags", ()):
             op[flag.lower() + "_out"] = writes[flag]
     # 内存读改写产生新值，不能把它的源操作数当成最终写回值。
-    if op.get("memory") == "write" and op["kind"] in ("copy", "push"):
+    if op.get("memory") == "write" and (op["kind"] in ("copy", "push") or vector_transfer(op)):
         op["store"] = op.get("src")
     op = {k: v for k, v in op.items() if v is not None}
     if accesses:

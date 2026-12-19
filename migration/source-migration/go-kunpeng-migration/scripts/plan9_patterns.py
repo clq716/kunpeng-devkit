@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 import operator
 
-from plan9_isa import OPERATIONS
+from plan9_isa import COMPARE_PREDICATES, OPERATIONS
 from plan9_provenance import Provenance
 from plan9_query import COMPARISONS, FIELDS, load_patterns  # re-export for asset_registry
 from plan9_relations import Relations, memory_events
@@ -80,7 +80,8 @@ def _invalid_fields(op, schema=FIELDS):
         value = op[field]
         if ((typ == "number" and type(value) is not int)
                 or (typ == "value" and (not isinstance(value, str) or value in ("", "unknown")))
-                or (typ == "memory" and value not in ("read", "write", "read-write", "prefetch"))):
+                or (typ == "memory" and value not in ("read", "write", "read-write", "prefetch"))
+                or (typ == "predicate" and value not in COMPARE_PREDICATES)):
             yield field
 
 
@@ -342,28 +343,27 @@ class _Matcher:
                        if clause[0] == "uniform_source")):
             return
         tables = [self.index(step) for step in rule.steps]
-        chosen = {}
-
-        def visit(depth, sources):
-            if depth == len(rule.steps):
-                self.emit(rule, chosen, sources)
-                return
-            step = rule.steps[depth]
-            key = tuple(self.key(chosen[a].values[k], typ) for _, a, k, typ in step.joins)
-            group = tables[depth].get(key, ())
-            for row in self.candidates(step, group, chosen):
-                self.charge()
-                if not depth and any(row.values.get(k) in (None, "", "unknown") for k in step.required):
-                    continue
-                chosen[step.alias] = row
-                self.charge_evidence(len(sources))
-                fresh = sources.copy()
-                if all(self.check(rule, clause, chosen, fresh) for clause in step.checks):
-                    visit(depth + 1, fresh)
-                del chosen[step.alias]
-
         if all(tables):
-            visit(0, {})
+            self._visit(rule, tables, {}, 0, {})
+
+    def _visit(self, rule, tables, chosen, depth, sources):
+        """递归沿用该次查询的表和选项，避免自引用闭包保留整段值流。"""
+        if depth == len(rule.steps):
+            self.emit(rule, chosen, sources)
+            return
+        step = rule.steps[depth]
+        key = tuple(self.key(chosen[a].values[k], typ) for _, a, k, typ in step.joins)
+        group = tables[depth].get(key, ())
+        for row in self.candidates(step, group, chosen):
+            self.charge()
+            if not depth and any(row.values.get(k) in (None, "", "unknown") for k in step.required):
+                continue
+            chosen[step.alias] = row
+            self.charge_evidence(len(sources))
+            fresh = sources.copy()
+            if all(self.check(rule, clause, chosen, fresh) for clause in step.checks):
+                self._visit(rule, tables, chosen, depth + 1, fresh)
+            del chosen[step.alias]
 
 
 def match(program, operations, *, budget=250000, function=None, trace=None):
@@ -397,6 +397,9 @@ def _execute(program, operations, budget, function, trace, schemas=None, facts=(
             matcher.run(rule)
     except _Limit:
         matcher.gaps.append({"reason": "budget-exhausted", "kind": current, "budget": budget})
+    finally:
+        # 两个查询对象持有 matcher.charge 回调。无论正常完成还是预算耗尽都断开反向引用。
+        matcher.relations = matcher.provenance = None
     if trace is not None:
         trace.update(budget=budget, spent=budget - matcher.remaining, unknown=matcher.unknown,
                      verdicts={k: dict(v) for k, v in matcher.verdicts.items()})

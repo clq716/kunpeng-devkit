@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-div-pair",
+  "operator_id": "vector-fp-div-pair",
+  "header": "vector-fp-div-pair.h",
+  "entry_points": [
+    "kp_div_pair_f32",
+    "kp_div_pair_f64"
+  ],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-div",
+    "ordered-binary",
+    "snapshot-groups"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "swap-operands",
+    "collapse-overlap-schedule",
+    "share-live-input-as-scratch",
+    "infer-disjoint-from-registers"
+  ],
+  "compiler": "c2plan9"
+}

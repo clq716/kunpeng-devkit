@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-sub-pair",
+  "aliases": [],
+  "title": "FP32/FP64 binary sub with ordered reads and vector writeback",
+  "domain": "numeric-vector",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/vector-fp-sub-pair",
+  "playbook_ref": "optimizations/playbooks/numeric-vector-search.md",
+  "semantic_contract": {
+    "operation": "vector-fp-sub-pair",
+    "traits": [
+      "elementwise-sub",
+      "ordered-binary",
+      "snapshot-groups"
+    ]
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "vector-fp-sub-pair"
+    ],
+    "requires_patterns": [
+      "vector-fp-sub-pair"
+    ],
+    "requires_facts": {
+      "lane_bits": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 76
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "empty",
+      "in-place",
+      "partial-overlap",
+      "tail",
+      "signed-zero",
+      "NaN-order",
+      "subnormal",
+      "dual-alias",
+      "different-input-alignments",
+      "infinity",
+      "tail-order"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

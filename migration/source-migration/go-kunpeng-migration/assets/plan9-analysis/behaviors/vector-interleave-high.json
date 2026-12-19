@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "vector-interleave-high",
+  "emits": "vector-interleave-high",
+  "match": {"unpack": "unpack-high"},
+  "where": [
+    ["in", "$unpack.width", [128, 256]],
+    ["eq", "$unpack.write_width", "$unpack.width"],
+    ["in", "$unpack.lane_bits", [8, 64]]
+  ],
+  "emit": {
+    "lhs": "$unpack.lhs",
+    "rhs": "$unpack.rhs",
+    "width": "$unpack.width",
+    "lane_bits": "$unpack.lane_bits",
+    "result": "$unpack.result",
+    "event": "$unpack.event"
+  }
+}

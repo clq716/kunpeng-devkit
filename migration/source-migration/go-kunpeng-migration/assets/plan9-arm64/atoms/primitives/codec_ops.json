@@ -8,7 +8,11 @@
     "BSWAP",
     "PEXT",
     "PDEP",
-    "MOVBE"
+    "MOVBE",
+    "PUNPCKLBW",
+    "PUNPCKHBW",
+    "PUNPCKLQDQ",
+    "PUNPCKHQDQ"
   ],
   "tiers": [
     "neon",
@@ -142,6 +146,90 @@
       "signature": "void kp_put_le32_scalar(uint8_t *p, uint32_t v)",
       "tier": "scalar",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_zip1_u64x2_neon",
+      "signature": "uint64x2_t kp_zip1_u64x2_neon(uint64x2_t lhs, uint64x2_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-low"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 128, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-interleave-low",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_zip2_u64x2_neon",
+      "signature": "uint64x2_t kp_zip2_u64x2_neon(uint64x2_t lhs, uint64x2_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-high"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 128, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-interleave-high",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_zip1_u64x4_neon",
+      "signature": "uint64x2x2_t kp_zip1_u64x4_neon(uint64x2x2_t lhs, uint64x2x2_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-low"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 256, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-interleave-low",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_zip2_u64x4_neon",
+      "signature": "uint64x2x2_t kp_zip2_u64x4_neon(uint64x2x2_t lhs, uint64x2x2_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-high"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 256, "lane_bits": 64},
+      "analysis_binding": {
+        "pattern": "vector-interleave-high",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_zip1_u8x16_neon",
+      "signature": "uint8x16_t kp_zip1_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-low"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 128, "lane_bits": 8},
+      "analysis_binding": {
+        "pattern": "vector-interleave-low",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_zip2_u8x16_neon",
+      "signature": "uint8x16_t kp_zip2_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs)",
+      "tier": "neon",
+      "guard_page_safe": true,
+      "operations": ["vector-interleave-high"],
+      "recognition_fields": ["width", "lane_bits"],
+      "requires": {"width": 128, "lane_bits": 8},
+      "analysis_binding": {
+        "pattern": "vector-interleave-high",
+        "parameters": ["lhs", "rhs"],
+        "result": "result"
+      }
     }
   ]
 }

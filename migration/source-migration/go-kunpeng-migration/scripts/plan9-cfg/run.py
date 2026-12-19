@@ -348,7 +348,7 @@ def publish(work, data, tag=None):
                     pass
 
 
-def run(args, *, graph_only=False):
+def run(args, *, graph_only=False, syntax_nodes=True):
     """执行一次完整的 CFG 提取、校验、Mermaid 渲染、CPG 构建与原子发布，返回摘要字典。"""
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
     work = absolute_directory(args.work_dir, "--work-dir", must_exist=False)
@@ -406,6 +406,8 @@ def run(args, *, graph_only=False):
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
     graph = json.loads(process.stdout)
+    # 解码完成后立即释放提取器原字节的唯一引用；大输入建图期间不再同时持有 stdout/stderr。
+    del process
     expected = requested_build(args)
     expected["go_version"] = _go_version(goversion)
     unresolved_count = validate_result(graph, selected, checksums, expected)
@@ -415,7 +417,7 @@ def run(args, *, graph_only=False):
         cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     # cpg.py 只转发生效汇编的宿主记录并在建图时取走 go_host_facts；包内 Go 文件集另行带出，供带源码重放核对。
     packages = (graph.get("go_host_facts") or {}).get("packages") or []
-    cpg = build_cpg(graph)
+    cpg = build_cpg(graph, syntax_nodes=not graph_only or syntax_nodes)
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
     verify_headers(project, cpg)

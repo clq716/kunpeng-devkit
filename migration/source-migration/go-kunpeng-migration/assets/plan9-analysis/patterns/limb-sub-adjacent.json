@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "limb-sub-adjacent",
+  "emits": "limb-sub-adjacent",
+  "match": {"pair": "limb-sub-pair"},
+  "where": [
+    ["precedes", "$pair.start", "$pair.event", "adjacent"]
+  ],
+  "emit": {
+    "lo_lhs": "$pair.lo_lhs",
+    "lo_rhs": "$pair.lo_rhs",
+    "hi_lhs": "$pair.hi_lhs",
+    "hi_rhs": "$pair.hi_rhs",
+    "lo_result": "$pair.lo_result",
+    "hi_result": "$pair.hi_result",
+    "flag_out": "$pair.flag_out",
+    "width": "$pair.width",
+    "event": "$pair.event"
+  }
+}

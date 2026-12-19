@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-mul-map",
+  "operator_id": "vector-fp-mul-map",
+  "header": "vector-fp-mul-map.h",
+  "entry_points": ["kp_mul_scalar_f32", "kp_mul_scalar_f64", "kp_mul_grouped_f32", "kp_mul_grouped_f64"],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-mul",
+    "broadcast-adapter",
+    "forward-overlap"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "assume-broadcast-from-one-read",
+    "swap-fp-operands-without-checking-nan-order",
+    "assume-disjoint-on-partial-overlap"
+  ],
+  "compiler": "c2plan9"
+}

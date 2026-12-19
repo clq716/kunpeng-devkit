@@ -760,7 +760,6 @@ func run() error {
 	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
 	out.Hosts = collectHosts(*root, &out, *paired)
 	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(out)
 }

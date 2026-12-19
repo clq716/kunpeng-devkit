@@ -173,8 +173,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    先运行 1 次 `plan9-cfg/prepare.py`（复用阶段 3 已确认的 Go 启动器，要求 Go >= 1.23），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
    - 按工作流运行 `plan9-cfg/run.py` 和 `brief.py --analysis-dir`。由静态工具分析 amd64 汇编，先读 `*_briefs.md`，按函数核对绑定、剩余区域和缺口。只有 `full` 内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用。
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
-     逐位一致的浮点变换先核对[跨架构舍入与尾部](assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)第 3 节。滚动哈希匹配须按[流式续调与差分](assets/plan9-arm64/optimizations/playbooks/lz77-hash-matcher.md)验证部分接收和刷新。
-     定宽读写或返回匹配掩码时，按[调用方与数据布局](source-migration-scan/references/plan9/plan9-fixed-width-calls.md)核对步长、尾组和实际分派。窄整数返回须核对 [ABI0 写宽](source-migration-scan/references/plan9/go-runtime-abi.md)第 7 节。
+     两个浮点切片逐元素运算先查[双输入读写顺序](source-migration-scan/references/plan9/plan9-fp-pair.md)，标量加、乘先查[站点与广播约束](source-migration-scan/references/plan9/plan9-fp-map.md)。逐位一致的浮点变换先核对[跨架构舍入与尾部](assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)第 3 节。滚动哈希匹配须按[流式续调与差分](assets/plan9-arm64/optimizations/playbooks/lz77-hash-matcher.md)验证部分接收和刷新。
+     定宽读写或返回匹配掩码时，按[调用方与数据布局](source-migration-scan/references/plan9/plan9-fixed-width-calls.md)核对步长、尾组和实际分派。窄整数或双返回须核对 [ABI0 写宽和布局](source-migration-scan/references/plan9/go-runtime-abi.md)第 7 节。
    - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出并同样留存生成记录。
      `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ... --build-record <生成记录>`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。

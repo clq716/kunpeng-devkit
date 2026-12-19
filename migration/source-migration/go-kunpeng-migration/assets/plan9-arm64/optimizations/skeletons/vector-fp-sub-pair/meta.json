@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-sub-pair",
+  "operator_id": "vector-fp-sub-pair",
+  "header": "vector-fp-sub-pair.h",
+  "entry_points": [
+    "kp_sub_pair_f32",
+    "kp_sub_pair_f64"
+  ],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-sub",
+    "ordered-binary",
+    "snapshot-groups"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "swap-operands",
+    "collapse-overlap-schedule",
+    "share-live-input-as-scratch",
+    "infer-disjoint-from-registers"
+  ],
+  "compiler": "c2plan9"
+}

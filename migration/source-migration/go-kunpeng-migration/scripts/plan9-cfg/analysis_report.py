@@ -15,6 +15,7 @@ import static_ir
 import plan9_patterns
 from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_assets_dir
 from cpg import live_sets
+from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
 from plan9_regions import applicable_frame, has_write_origin
 
@@ -60,10 +61,12 @@ def _declared_sites(registry):
     return kinds
 
 
-def _pattern_site(fact):
+def _pattern_site(fact, by_id):
     """显式元数据优先，禁止同名输出伪造站点标识、证据或确定性。"""
+    # 直接附上参与指令的访存事件。位移缺失不补零，也不改变原模式的匹配条件。
+    events = [event for oid in fact["operations"] for event in by_id[oid].get("events", ())]
     return {
-        **fact["bindings"], "site_id": fact["id"], "operation": fact["kind"],
+        **fact["bindings"], "memory_events": events, "site_id": fact["id"], "operation": fact["kind"],
         "anchor": fact["operations"][0], "evidence": fact["operations"], "certainty": fact["certainty"],
         "patterns": [fact["kind"]], "pattern_ids": [fact["id"]],
     }
@@ -385,7 +388,6 @@ def _gaps(fn, host, row, ops):
 def binding_mismatches(graph, rows, registry):
     """按当前规则从 AST 重建依赖，标出缺失或与摘要不符的绑定输入。"""
     from cpg import graph_for_analysis
-    from plan9_flow import ValueFlow
 
     current = graph_for_analysis(graph)
     pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")}
@@ -408,17 +410,47 @@ def binding_mismatches(graph, rows, registry):
         yield fid, "missing or incomplete graph"
 
 
+def _group_edges(graph):
+    """全包调用、GC 和诊断均已完成。仅分组原始边引用，跨函数边保留在两端。"""
+    owner = {}
+    groups = {}
+    for fn in graph["functions"]:
+        fid = fn["id"]
+        if fid in groups:
+            raise ValueError(f"duplicate function id: {fid}")
+        groups[fid] = []
+        owner[fid] = fid
+        for block in fn["blocks"]:
+            owner[fid + "/" + block["id"]] = fid
+            for ins in block["instructions"]:
+                owner[ins["id"]] = fid
+    for edge in graph["edges"]:
+        src, dst = owner.get(edge["from"]), owner.get(edge["to"])
+        if src is not None:
+            groups[src].append(edge)
+        if dst is not None and dst != src:
+            groups[dst].append(edge)
+    return groups
+
+
 class Report:
     """每次提取只编译一次规则；每个函数独立输出，内存中仅保留索引。"""
 
-    def __init__(self, path, graph):
+    def __init__(self, path, graph, *, per_function=False):
         self.path = path
         self.graph = graph
         self.program = plan9_patterns.load_patterns(ROOT)
-        self.edges = static_ir.edge_index(graph)
+        self.pending = _group_edges(graph) if per_function else None
+        self.edges = None if per_function else static_ir.edge_index(graph)
         self.specs = None
         self.entries = []
         self.digest = assets_digest()
+
+    def take_flow(self, fn):
+        """独占的摘要图按函数构造两套索引，保留长 ID 值流及短 ID 局部证据。"""
+        local = {"functions": [fn], "edges": self.pending.pop(fn["id"])}
+        self.edges = static_ir.edge_index(local)
+        return ValueFlow(local)
 
     def match_sites(self, fn, row, flow, registry):
         """从指令图生成站点和跨边界证据，导出与计划复算共用。"""
@@ -429,8 +461,8 @@ class Report:
         trace = {}
         facts, diagnostics = plan9_patterns.match(self.program, ops, function=fn, trace=trace)
         row["pattern_kinds"] = sorted({f["kind"] for f in facts})
-        row["pattern_sites"] = [_pattern_site(f) for f in facts if f["kind"] in self.declared_sites]
         by_id = {op["id"]: op for op in ops}
+        row["pattern_sites"] = [_pattern_site(f, by_id) for f in facts if f["kind"] in self.declared_sites]
         uses = defaultdict(set)
         for op in ops:
             for value in op.get("used_by_caller", ()):
@@ -464,6 +496,16 @@ class Report:
         row["observable"]["analysis_gap_count"] = len(gaps)
         return ops, edges, facts, gaps, trace, by_id, uses
 
+    @staticmethod
+    def _decision(row):
+        """快速摘要和明细索引使用同一缺口计数和整核选择。"""
+        gaps = row["observable"]["analysis_gap_count"]
+        return {
+            "function_id": row["function_id"], "symbol": row["symbol"], "file": row["file"],
+            "status": "partial" if gaps else "complete", "gaps": gaps,
+            "selected_kernel": row["matched_standard_kernel"] if not gaps else None,
+        }
+
     def write(self, fn, host, row, registry, detail, sinks):
         ops, edges, facts, gaps, trace, by_id, uses = detail
         for site in row["operations"]:
@@ -480,8 +522,7 @@ class Report:
         output = self.path / sha256(fn["id"].encode()).hexdigest()[:20]
         output.mkdir()
         summary = {
-            "schema_version": 1, "function_id": fn["id"], "symbol": fn["name"], "file": fn["file"],
-            "directory": output.name, "status": "partial" if gaps else "complete",
+            "schema_version": 1, **self._decision(row), "directory": output.name,
             "source_sha256": self.graph["source_sha256"][fn["file"]], "assets_sha256": self.digest,
             "build_context": self.graph.get("build_context"), "coverage": coverage,
             "facts": dict(Counter(item["kind"] for item in facts)),
@@ -491,8 +532,7 @@ class Report:
             "recognition": dict(Counter(m["recognition"] for m in matches if "recognition" in m)),
             "relation_work": trace["spent"],
             "relation_unknown": sum(r.get("unknown", 0) for r in trace["verdicts"].values()),
-            "residuals": len(remaining), "gaps": len(gaps),
-            "selected_kernel": row["matched_standard_kernel"] if not gaps else None,
+            "residuals": len(remaining),
         }
         function = {k: row[k] for k in ("function_id", "symbol", "file", "line", "go_host", "fingerprints",
                                         "gc_pointer_writes", "sinks", "observable", "call_status")}
@@ -534,12 +574,41 @@ class Report:
         row["static_analysis"] = {**{k: summary[k] for k in ("directory", "status", "residuals", "gaps")},
                                   "lifted": summary["lifted"]["file"]}
 
-    def index(self, doc):
-        partial = (any(i["status"] != "complete" for i in self.entries)
+    def _overview(self, entries):
+        partial = (any(i["status"] != "complete" for i in entries)
                    or self.graph.get("diagnostics") or self.graph.get("host_diagnostics"))
         return {
             "schema_version": 1, "status": "partial" if partial else "complete",
-            "function_count": len(self.entries), "functions": self.entries, "inactive": doc["inactive"],
+            "function_count": len(entries), "functions": entries,
+        }
+
+    def summary_entry(self, row):
+        """逐函数保留最终摘要字段。变体归组只影响迁移路线，不改变站点绑定或候选。"""
+        primitives = {c["id"]: c for c in row["candidates"] if c["kind"] == "primitive"}
+        return {
+            **self._decision(row),
+            "bindable": [
+                {"id": name, "bindings": [
+                    {"site_id": b["site_id"], "operations": b["operations"]}
+                    for b in primitives[name]["bindings"]]}
+                for name in row["bindable"]
+            ],
+            "matched_skeletons": [
+                {"id": c["id"], "applicability": c["applicability"]}
+                for c in row["candidates"] if c["kind"] == "skeleton"
+            ],
+        }
+
+    def summary(self, entries, inactive_count):
+        return {
+            **self._overview(entries), "mode": "summary", "inactive_count": inactive_count,
+            "assets_sha256": self.digest, "build_context": self.graph.get("build_context"),
+            **{k: self.graph.get(k, []) for k in ("diagnostics", "host_diagnostics", "inactive_diagnostics")},
+        }
+
+    def index(self, doc):
+        return {
+            **self._overview(self.entries), "inactive": doc["inactive"],
             "assets_sha256": self.digest, "source_sha256": self.graph["source_sha256"],
             "go_source_sha256": self.graph.get("go_source_sha256", {}),
             "include_sha256": self.graph.get("include_sha256", {}),
@@ -569,7 +638,7 @@ def _publish(staged, dest):
         os.close(lock)
 
 
-def export(graph, project, dest, builder, renderer=None):
+def export(graph, project, dest, builder, renderer=None, *, consume=False):
     """阶段 4 与独立入口共用一次摘要分析，并在全部明细生成后发布索引。"""
     dest = run.absolute_directory(dest.absolute(), "--analysis-dir", False)
     if project and (dest.is_relative_to(project) or project.is_relative_to(dest)):
@@ -580,8 +649,8 @@ def export(graph, project, dest, builder, renderer=None):
     work.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=work, prefix=".analysis-") as temp:
         stage = Path(temp)
-        report = Report(stage, graph)
-        doc = builder(graph, project, report=report)
+        report = Report(stage, graph, per_function=consume)
+        doc = builder(graph, project, report=report, consume=consume)
         index = report.index(doc)
         write_json(stage / "index.json", index)
         if renderer:

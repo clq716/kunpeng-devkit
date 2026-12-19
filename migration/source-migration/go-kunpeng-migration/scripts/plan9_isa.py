@@ -38,6 +38,7 @@ def _read(kind):
 
 
 _ARCH = _read("architecture")
+COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
@@ -191,7 +192,7 @@ def _compile(data):
             raise ValueError(f"非法立即数上限 {family['form']}")
         if "first_register" in form and form["first_register"] not in _VECTORS:
             raise ValueError(f"非法固定寄存器 {family['form']}")
-        if family.get("predicate") not in (None, "equal", "signed-greater"):
+        if family.get("predicate") not in (None, *COMPARE_PREDICATES):
             raise ValueError(f"非法比较谓词 {family['operations']}")
         legacy = form.get("legacy_vectors", family.get("legacy_vectors", False))
         if type(legacy) is not bool or ("legacy_vectors" in form and "legacy_vectors" in family):
@@ -792,6 +793,18 @@ def lanes(rule, operands):
         detail["lane_map"] = [[0, (i & ~1) + odd] for i in range(count)]
     elif operation == "broadcast":
         detail["lane_map"] = [[0, 0] for _ in range(count)]
+    elif operation == "shuffle-pair":
+        # 低半组取旧目的（AVX 为第二个输入），高半组取第一个输入。
+        # 每个 128 位组独立选道。单精度复用 imm8，双精度依次消耗两位。
+        group = 128 // bits
+        control = detail["immediate"]
+        mapping = []
+        for i in range(count):
+            pos = i % group
+            source = inputs[1] if pos < group // 2 else inputs[0]
+            selected = (control >> (2 * pos)) & 3 if bits == 32 else (control >> i) & 1
+            mapping.append([source, i - pos + selected])
+        detail.update(group_bits=128, lane_map=mapping)
     elif operation in ("shuffle-low-words", "shuffle-high-words") or (operation == "shuffle" and bits in (32, 64)):
         # 每组 4 个元素由相同的 imm8 控制。字重排在每个 128 位块中只变换指定的一半。
         high = operation == "shuffle-high-words"
@@ -833,3 +846,22 @@ def lanes(rule, operands):
     elif rule.predicate:
         detail["predicate"] = rule.predicate
     return detail
+
+
+def packed_compare(kind, width, operands, gaps, lane):
+    """核对 lane_effect 是显式声明、未掩码且全宽的 packed-compare，返回通道宽度和谓词。
+
+    只使用 lane_effect 的 operation、predicate、inputs、output、lanes、lane_bits，
+    与指令自身的操作、宽度、缺口和操作数位置互证；谓词仅接受 ISA 约束集内的字符串。
+    证据缺失或相互矛盾时返回 None，不从助记符推断，也不猜测语义。
+    """
+    if (kind != "packed-compare" or gaps is None or gaps or not isinstance(lane, dict)
+            or not isinstance(operands, (list, tuple)) or len(operands) not in (2, 3)
+            or lane.get("operation") != kind or lane.get("predicate") not in COMPARE_PREDICATES
+            or lane.get("inputs") != [0, 1] or lane.get("output") != len(operands) - 1
+            or lane.get("group_bits") or lane.get("mask")
+            or type(lane.get("lanes")) is not int or type(lane.get("lane_bits")) is not int
+            or lane["lanes"] <= 0 or lane["lane_bits"] <= 0
+            or lane["lanes"] * lane["lane_bits"] != width):
+        return None
+    return lane["lane_bits"], lane["predicate"]

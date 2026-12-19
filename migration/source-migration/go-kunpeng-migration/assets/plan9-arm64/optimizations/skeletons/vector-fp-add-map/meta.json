@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "vector-fp-add-map",
+  "operator_id": "vector-fp-add-map",
+  "header": "vector-fp-add-map.h",
+  "entry_points": ["kp_add_scalar_f32", "kp_add_scalar_f64", "kp_add_grouped_f32", "kp_add_grouped_f64"],
+  "domain": "numeric-vector",
+  "traits": [
+    "elementwise-add",
+    "broadcast-adapter",
+    "forward-overlap"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "assume-broadcast-from-one-read",
+    "swap-fp-operands-without-checking-nan-order",
+    "assume-disjoint-on-partial-overlap"
+  ],
+  "compiler": "c2plan9"
+}

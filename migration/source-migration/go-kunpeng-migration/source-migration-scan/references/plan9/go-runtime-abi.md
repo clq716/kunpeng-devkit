@@ -85,7 +85,7 @@ func main() { println(args(0, 1, ..., 19)) }
 - 跳板或包装必须按 `name+N(FP)` 读写参数与返回值，再自行搬进寄存器；直接读 R0 得到的是无关的值。
 - 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`c2plan9.py` 生成的 ABI0 跳板按 `--go-sig` 解析实际槽位，而 `*_arm64.go` 与手写 `.s` 必须严格对齐参数宽与帧声明，参见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
 
-对窄整数结果逐项核对声明、FP 偏移、实际存储宽度和调用方读取。用 `go vet -asmdecl` 检查声明，再用 `go tool objdump` 核对两端。数值正确或 vet 通过均不能证明写宽。
+双返回先核对 [C 结构体布局](plan9-pair-results.md)。对窄整数结果逐项核对声明、FP 偏移、实际存储宽度和调用方读取。用 `go vet -asmdecl` 检查声明，再用 `go tool objdump` 核对两端。数值正确或 vet 通过均不能证明写宽。
 
 - 正例，单指针参数后返回 `uint16`，ARM64 用 `MOVH R0, ret+8(FP)`，参数与结果共 10 字节。
 - 反例，因栈对齐改用 `MOVD` 写 8 字节。已有宽写须核实影响，不能直接断言已损坏数据。
