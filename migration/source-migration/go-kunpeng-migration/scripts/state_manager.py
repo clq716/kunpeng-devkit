@@ -38,6 +38,7 @@ from script_common import (
     amd64_target_state,  # noqa: E402
     atomic_write_json,
     extract_build_tags,
+    hash_file_sha256,
     inspect_asm_header,
     confirmed_asm_context,
     load_json_dict,
@@ -1157,6 +1158,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     _apply_sve_decision(combined, preflight, args.preflight)
     # 确认时的汇编判定上下文入档：验收端据此核对与实际构建输入是否矛盾。
     judgment_context = (proj.get("plan9_asm") or {}).get("constraint_context") or {}
+    same_context = bool(judgment_context.get("classified")) and doc.get("asm_judgment_context") == judgment_context
     if judgment_context:
         doc["asm_judgment_context"] = judgment_context
     else:
@@ -1168,20 +1170,13 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     targets = _rebuild_required_targets(doc, asm_files, _parse_kv_list(args.na))
     doc["required_targets"] = targets
 
-    # 填充缺失 arm64 构建标签的纯 Go 加速文件清单（例如 internal/le/unsafe_enabled.go）
-    prev_accel = {a.get("path"): a for a in doc.get("accel_tag_targets", []) if a.get("path")}
-    accels: List[Dict[str, Any]] = []
-    for item in proj.get("build_tags", {}).get("missing_arm64_accel_files", []):
-        p = item.get("path", "")
-        if not p:
-            continue
-        pa = prev_accel.get(p, {})
-        accels.append({
-            "path": p,
-            "tags": list(item.get("tags") or []),
-            "status": pa.get("status", "pending"),
-            "note": pa.get("note", ""),
-        })
+    # 改完标签后文件可能退出候选，仍要重验。构建条件改变时，原处置和备注都须重新确认。
+    prior = _accel_index(doc.get("accel_tag_targets", []))
+    current = _accel_index((proj.get("build_tags") or {}).get("missing_arm64_accel_files", []))
+    accels = [
+        _accel_ledger_entry(path, list(item.get("tags") or []), prior.get(path, {}) if same_context else {})
+        for path, item in {**prior, **current}.items()
+    ]
     doc["accel_tag_targets"] = accels
 
     now = now_iso()
@@ -1319,33 +1314,97 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _accel_index(items: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """路径是预检、登记和复验的共同键，构造索引时不得吞掉重复项。"""
+    if not isinstance(items, list):
+        raise ValueError("expected a list of acceleration tag records")
+    index = {}
+    for item in items:
+        rel = item.get("path") if isinstance(item, dict) else None
+        if (not isinstance(rel, str) or not rel or rel == "." or Path(rel).is_absolute()
+                or ".." in Path(rel).parts or "\\" in rel or Path(rel).as_posix() != rel):
+            raise ValueError(f"accel_tag_target {rel!r}: requires a canonical package-relative POSIX path")
+        if rel in index:
+            raise ValueError(f"duplicate accel_tag_target path: {rel}")
+        index[rel] = item
+    return index
+
+
+def _accel_preflight_candidates(work_dir: Path) -> Dict[str, Dict[str, Any]]:
+    project = load_json_dict(work_dir / "reports" / "preflight.json").get("project") or {}
+    return _accel_index((project.get("build_tags") or {}).get("missing_arm64_accel_files", []))
+
+
+def _accel_ledger_entry(path: str, tags: List[str], prev: Dict[str, Any]) -> Dict[str, Any]:
+    """合成一条加速标签台账项；skipped 保留登记时已确认的两端活动性供验收比对。
+
+    活动性布尔只从既有台账继承（不透传本次预检的新分类，避免用当前分类洗掉
+    登记时的证据）；缺失时保持缺省，验收按未记录证据处理。
+    """
+    entry: Dict[str, Any] = {
+        "path": path,
+        "tags": tags,
+        "status": prev.get("status", "pending"),
+        "note": prev.get("note", ""),
+    }
+    for key in ("amd64_active", "arm64_active"):
+        if type(prev.get(key)) is bool:
+            entry[key] = prev[key]
+    return entry
+
+
 def cmd_accel_tag(args: argparse.Namespace) -> int:
-    """更新纯 Go 加速标签修复状态：优先精确匹配路径，无精确匹配时仅允许唯一子串命中。"""
+    """更新纯 Go 加速标签修复状态：优先精确匹配路径，无精确匹配时仅允许唯一子串命中。
+
+    不创建新项：候选清单只由预检与确认生成，未登记路径、空路径与歧义子串一律拒绝。
+    skipped 必须给出具体非空理由（活动文件、另一实现、验证命令与依据），且当前预检
+    已完成该文件的构建活动性分类；分类未完成的未决项保留 pending 待复核，不得跳过。
+    done 的两端生效性由 gate 按当前源文件重判定，登记时不复用旧结论。
+    登记整体覆盖旧状态与旧备注（不合并），避免跳过理由残留在 done 项上。
+    """
+    path = str(args.path or "").strip()
+    if not path:
+        raise ValueError("accel-tag requires a non-empty --path (exact package-relative path preferred)")
     doc = load_state(args.work_dir)
-    accels: List[Dict[str, Any]] = doc.get("accel_tag_targets", [])
-    exact = [a for a in accels if a.get("path") == args.path]
-    if exact:
-        matched_items = exact
-    else:
-        substr = [a for a in accels if args.path in str(a.get("path", ""))]
-        if len(substr) > 1:
-            cands = ", ".join(str(a.get("path", "")) for a in substr)
+    accels = _accel_index(doc.get("accel_tag_targets", []))
+    candidates = _accel_preflight_candidates(args.work_dir)
+    matches = [path] if path in accels else [p for p in accels if path in p]
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous --path {path!r} matched multiple accel_tag_targets ({', '.join(matches)}); pass an exact path"
+        )
+    if not matches:
+        raise ValueError(
+            f"Unknown --path {path!r}: no exact or unique-substring match in accel_tag_targets; "
+            "accel-tag never creates items (rerun preflight and confirm to populate candidates)"
+        )
+    target = accels[matches[0]]
+    confirmed_activity: Dict[str, bool] = {}
+    if args.status == "skipped":
+        if not str(args.note or "").strip():
             raise ValueError(
-                f"Ambiguous --path {args.path!r} matched multiple accel_tag_targets ({cands}); pass an exact path"
+                "accel-tag --status skipped requires a specific non-empty --note documenting the "
+                "active file, the other implementation, the verification command and the basis"
             )
-        matched_items = substr
-    if matched_items:
-        for a in matched_items:
-            a["status"] = args.status
-            if args.note:
-                a["note"] = args.note
-    else:
-        doc["accel_tag_targets"].append({
-            "path": args.path,
-            "tags": [],
-            "status": args.status,
-            "note": args.note or "",
-        })
+        record = candidates.get(matches[0])
+        if record is None:
+            raise ValueError(
+                f"--path {target.get('path')!r} is not listed in the current preflight "
+                "missing_arm64_accel_files; rerun preflight and confirm before skipping"
+            )
+        if type(record.get("amd64_active")) is not bool or type(record.get("arm64_active")) is not bool:
+            raise ValueError(
+                f"--path {target.get('path')!r} has no classified build activity in the current preflight "
+                "(tools missing or classify failed); the undecided item stays pending for re-review"
+            )
+        # 登记即固化当前预检的两端活动性作为已确认证据：验收按当前源码重分类并与此比对，
+        # 正文或标签被改导致活动性变化时不得沿用旧结论。
+        confirmed_activity = {"amd64_active": record["amd64_active"], "arm64_active": record["arm64_active"]}
+    target["status"] = args.status
+    target["note"] = str(args.note or "")
+    target.pop("amd64_active", None)
+    target.pop("arm64_active", None)
+    target.update(confirmed_activity)
     save_state(args.work_dir, doc)
     return 0
 
@@ -2619,23 +2678,138 @@ def cmd_switch(args: argparse.Namespace) -> int:
     raise ValueError(f"Unsupported switch action: {action}")
 
 
-def _check_accel_tags(accels: List[Dict[str, Any]], proj: Path, failures: List[str]) -> None:
-    """检查待处理加速标签清单及标记为 done 的源码文件头部是否已含 arm64 构建约束。"""
+def _accel_original_digest_problem(entries: Any, af: Path, rel: str) -> str:
+    """skipped 项必须仍是基线原件：基线缺失、条目缺失或摘要不一致都如实报告失败原因。"""
+    if not isinstance(entries, dict) or not entries:
+        return "no source baseline entries; cannot prove the file is still the original"
+    entry = entries.get(rel)
+    if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[1], str):
+        return f"no usable baseline digest for the original file (entry={entry!r})"
+    if hash_file_sha256(af) != entry[1]:
+        return "file content differs from the original baseline snapshot; the recorded skip decision no longer applies"
+    return ""
+
+
+def _check_accel_tags(
+    doc: Dict[str, Any],
+    accels: List[Dict[str, Any]],
+    proj: Path,
+    work_dir: Path,
+    failures: List[str],
+) -> None:
+    """按真实构建活动性重验加速标签台账：done 须两端均生效，skipped 须仍是原件且活动性未变。
+
+    工具核实：以确认入档的判定上下文对当前源文件重跑一次 classify_constraints（同一
+    上下文一个批次），只认 active 的 amd64/arm64 两布尔，不认 verdict 或标签文本子串
+    （`!arm64`、架构矛盾、含 arm64 的其他标签、文件缺失在旧子串检查下都能通过）。
+    上下文复核复用 confirmed_asm_context，登记的 go 工具必须存在且可执行，缺工具不得
+    回退系统 go；台账为空也必须与当前预检候选集合核对一致（重扫后未重新确认即在此拦
+    下），两侧都为空的旧流程不追加任何构建要求；当前预检的每个候选都必须在台账中
+    （按路径计数，不用集合去重），重扫后不再入候选的历史项由本函数重新分类，不以清单
+    成员资格下结论；skipped 项按基线摘要核对仍是原件，且当前活动性须与登记时确认的
+    布尔一致。备注文本属人审记录，不构成实测证明。
+    """
+    label = "accel_tag_targets"
+    preflight_path = work_dir / "reports" / "preflight.json"
+    try:
+        records = _accel_index(accels)
+        current = _accel_preflight_candidates(work_dir)
+    except ValueError as exc:
+        failures.append(f"{label}: {exc}")
+        return
+    if not records and not current:
+        return
+    for path, item in records.items():
+        if item.get("status") not in ("done", "pending", "skipped"):
+            failures.append(f"accel_tag_target {path}: invalid status {item.get('status')!r}")
     pending_accels = [a["path"] for a in accels if a.get("status") == "pending"]
     if pending_accels:
         failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
-    if not proj.is_dir():
+    try:
+        ctx = confirmed_asm_context(doc, preflight_path)
+    except ValueError as exc:
+        failures.append(f"{label}: {exc}")
         return
-    for a in accels:
-        if a.get("status") != "done" or not a.get("path"):
+    go_bin = str(ctx.get("go_bin") or "")
+    if not os.path.isabs(go_bin) or not os.path.isfile(go_bin) or not os.access(go_bin, os.X_OK):
+        failures.append(
+            f"{label}: recorded go tool {go_bin!r} is missing or not an executable absolute path; "
+            "rerun preflight and confirm (no fallback to a system go)"
+        )
+        return
+    absent = sorted(current.keys() - records.keys())
+    if absent:
+        failures.append(
+            f"{label}: current preflight candidate set {absent} missing from accel_tag_targets "
+            "(rescan keeps history items, but every current candidate must be re-confirmed); "
+            "rerun preflight and confirm"
+        )
+        return
+    if not proj.is_dir():
+        failures.append(f"{label}: project copy not found at {proj}; cannot verify build activity")
+        return
+    decided = [a for a in accels if a.get("status") in ("done", "skipped")]
+    if not decided:
+        return
+    try:
+        cfg_dir = _SCRIPT_DIR / "plan9-cfg"
+        if str(cfg_dir) not in sys.path:
+            sys.path.insert(0, str(cfg_dir))
+        from prepare import PreparationError, classify_constraints  # type: ignore
+
+        outcome = classify_constraints(
+            proj, work_dir, go_bin, [str(a["path"]) for a in decided],
+            tags=str(ctx.get("tags") or ""), go_version=str(ctx.get("go_version") or ""),
+            amd64_level=int(ctx.get("amd64_level") or 1), cgo=bool(ctx.get("cgo")),
+        )
+    except (ImportError, PreparationError, OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        failures.append(
+            f"{label}: build-activity re-classification failed ({exc}); rerun preflight and confirm"
+        )
+        return
+    active_map: Dict[str, Dict[str, bool]] = outcome.get("active") or {}
+    reasons: Dict[str, str] = outcome.get("reasons") or {}
+    entries = None
+    if any(a["status"] == "skipped" for a in decided):
+        entries = load_json_dict(work_dir / "reports" / "source_baseline.json").get("entries")
+    for a in decided:
+        rel = a["path"]
+        af = proj / rel
+        if not af.is_file() or af.resolve() != proj.resolve() / rel:
+            failures.append(f"accel_tag_target {rel}: source file missing or symlinked in project copy")
             continue
-        af = proj / a["path"]
-        if af.is_file():
-            tag_lines = extract_build_tags(af.read_text(encoding="utf-8", errors="ignore"))
-            if tag_lines and not any("arm64" in ln for ln in tag_lines):
+        if a.get("status") == "skipped":
+            digest_problem = _accel_original_digest_problem(entries, af, rel)
+            if digest_problem:
+                failures.append(f"accel_tag_target {rel}: {digest_problem}")
+                continue
+        probe = active_map.get(rel)
+        if probe is None:
+            failures.append(
+                f"accel_tag_target {rel}: build activity unclassified "
+                f"({reasons.get(rel) or 'no verdict'}); rerun preflight and confirm"
+            )
+            continue
+        if a.get("status") == "done":
+            if probe.get("amd64") is not True or probe.get("arm64") is not True:
                 failures.append(
-                    f"accel_tag_target {a['path']} marked done but still lacks 'arm64' in build tags"
+                    f"accel_tag_target {rel} marked done but build activity is "
+                    f"amd64={probe.get('amd64')} arm64={probe.get('arm64')}; both endpoints must select the file"
                 )
+        elif not str(a.get("note") or "").strip():
+            failures.append(f"accel_tag_target {rel} marked skipped without a specific non-empty reason")
+        elif type(a.get("amd64_active")) is not bool or type(a.get("arm64_active")) is not bool:
+            failures.append(
+                f"accel_tag_target {rel} marked skipped without recorded confirmed build activity; "
+                "re-register it with accel-tag --status skipped"
+            )
+        elif (probe.get("amd64"), probe.get("arm64")) != (a.get("amd64_active"), a.get("arm64_active")):
+            failures.append(
+                f"accel_tag_target {rel} marked skipped but current build activity "
+                f"amd64={probe.get('amd64')} arm64={probe.get('arm64')} differs from the confirmed "
+                f"amd64={a.get('amd64_active')} arm64={a.get('arm64_active')}; "
+                "re-check the file and the recorded reason"
+            )
 
 
 def _check_repo_receipt(work_dir: Path, targets: List[Dict[str, Any]], failures: List[str]) -> bool:
@@ -3050,7 +3224,7 @@ def evaluate_gate(
         failures.append(f"Unfinished in_progress targets ({len(in_prog)}): {', '.join(in_prog)}")
 
     proj = project_root or default_project_root(work_dir)
-    _check_accel_tags(accels, proj, failures)
+    _check_accel_tags(doc, accels, proj, work_dir, failures)
     repo_passed = _check_repo_receipt(work_dir, targets, failures)
     _check_targets_abba_and_freshness(doc, work_dir, proj, repo_passed, failures, warnings)
     _check_workspace_hygiene(doc, work_dir, proj, source_root, failures, warnings)
@@ -3158,7 +3332,16 @@ def _changed_file_rows(doc: Dict[str, Any], changed: List[str]) -> List[List[str
                 "依赖切换",
             )
     for accel in doc.get("accel_tag_targets") or []:
-        put(accel.get("path", ""), "构建标签补入 arm64", "纯 Go 加速开关缺 arm64", "加速标签")
+        status = str(accel.get("status") or "")
+        if status == "done":
+            put(accel.get("path", ""), "构建标签补入 arm64", "纯 Go 加速开关缺 arm64", "加速标签")
+        elif status == "skipped":
+            put(
+                accel.get("path", ""),
+                "保留原构建标签（人工审查）",
+                str(accel.get("note") or "按真实构建活动复核后保留架构限制"),
+                "加速标签",
+            )
     for t in doc.get("required_targets") or []:
         arm = t.get("arm64_file") or ""
         put(

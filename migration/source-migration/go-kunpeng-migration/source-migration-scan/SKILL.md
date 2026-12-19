@@ -78,8 +78,9 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 ## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
 
 1. 构建配置：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
-2. 修复纯 Go 加速标签（`missing_arm64_accel_files`）：
-   - 对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成。
+2. 复核纯 Go 加速标签候选（`missing_arm64_accel_files`，人工复核）：核对 `preflight.json` 两端 `amd64_active`/`arm64_active`（null=待复核）；共享纯 Go 实现补齐 `arm64` 并实测正反构建后 `state_manager.py accel-tag --path <文件> --status done`；同包已有另一份 arm64 声明（如 `386 || amd64` 配同名 `arm64` 文件）则保留原标签，`--status skipped --note <活动文件、另一实现、验证命令、依据>`，计算入口验收独立执行。
+   - 重扫后重新确认。确认的构建条件相同时保留历史项并按当前源码重验，条件改变时全部重新登记。重复路径、未判明的活动性和已修改的跳过项均不得通过。
+   - 正例（Good）：`386 || amd64` 已有 `arm64` 同名声明 → `skipped` 留痕、范围不变；反例（Bad）：补 `|| arm64` 致两端符号重复、arm64 构建失败；未登记路径严禁创建项。
    - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
 3. 负向标签互斥（强制）：
    - 按 `preflight.json` 的 `build_tags` 逐包核对。沿用确认的构建环境与基础标签，对默认及每个相关负向标签分别运行 `go list -json <包>`，比较 `GoFiles`、`SFiles` 和声明。一个包用 `noasm`，另一个可能只响应 `purego`。

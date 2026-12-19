@@ -904,19 +904,15 @@ def strip_go_comments(txt: str) -> str:
 
 
 def is_missing_arm64_accel_file(rel: str, tags: List[str]) -> bool:
-    """识别「正约束 amd64、带其他架构或加速负向开关、却缺 arm64 分支」的非测试纯 Go 加速文件。"""
-    name = Path(rel).name
-    if name.endswith(("_amd64.go", "_asm.go", "_test.go")) or not tags:
+    """只选待判定的 Go 构建约束。出现 arm64 字样不能证明目标端选入该文件。"""
+    if Path(rel).name.endswith(("_amd64.go", "_asm.go", "_test.go")) or not tags:
         return False
-    tag_str = " ".join(tags)
-    if "arm64" in tag_str or "!amd64" in tag_str:
+    expr = " ".join(tags)
+    if not re.search(r"(?<![!])\bamd64\b", expr):
         return False
-    has_other_arch = any(arch in tag_str for arch in ("ppc64le", "riscv64", "s390x", "386", "wasm"))
-    has_accel_neg = ("!nounsafe" in tag_str or "!purego" in tag_str or "nounsafe" in tag_str)
-    # `linux/amd64` 是 os/arch 形式的正约束，只排除被否定的 `!amd64`。
-    if re.search(r"(?<![!])\bamd64\b", tag_str) and (has_other_arch or has_accel_neg):
-        return True
-    return False
+    return any(arch in expr for arch in ("ppc64le", "riscv64", "s390x", "386", "wasm")) or (
+        "nounsafe" in expr or "!purego" in expr
+    )
 
 
 def in_sonic_native_scope(rel: str) -> bool:
@@ -1451,7 +1447,10 @@ def scan_project(
     # 提取器按同一来源构建并复用缓存。CGO 候选另按带 cgo 的实际两端重判一次：
     # `linux && cgo` 这类源在关闭 CGO 的探针里不会生效，必须按带 cgo 的目标两端判断。
     cgo_candidates = [str(c.get("path") or "") for c in fs["cgo_files"] if c.get("path")]
-    combined = sorted({str(rel) for _, rel, _ in fs["pending_asms"]} | set(cgo_candidates))
+    # 把候选并入同批真实分类。最终清单只根据当前构建选择排除已适用的 ARM64 文件。
+    accel_candidates = {item["path"] for item in fs["missing_arm64_accel_files"]}
+    combined = sorted({str(rel) for _, rel, _ in fs["pending_asms"]}
+                      | set(cgo_candidates) | accel_candidates)
     outcome: Dict[str, Any] = {}
     if combined and go_bin and work_dir is not None:
         try:
@@ -1464,6 +1463,12 @@ def scan_project(
     active_map: Dict[str, Dict[str, bool]] = outcome.get("active") or {}
     failed_files: Dict[str, str] = outcome.get("reasons") or {}
     judged = bool(verdicts)
+    accel_review = []
+    for rec in fs["missing_arm64_accel_files"]:
+        probe = active_map.get(rec["path"]) or {}
+        if probe.get("arm64") is True:
+            continue
+        accel_review.append({**rec, "amd64_active": probe.get("amd64"), "arm64_active": probe.get("arm64")})
     cgo_probe: Dict[str, Any] = {"classified": False}
     if cgo_candidates and go_bin and work_dir is not None:
         try:
@@ -1579,7 +1584,9 @@ def scan_project(
             "negative_fallback_files": fs["negative_tag_files"],
             "not_arm64_files": fs["not_arm64_files"],
             "bare_not_amd64_files": fs["not_amd64_fallback_files"],
-            "missing_arm64_accel_files": fs["missing_arm64_accel_files"],
+            # 候选记录附两端 active 布尔（None=未分类待复核）；副本避免与负向标签等
+            # 审计清单共享同一 dict 对象。
+            "missing_arm64_accel_files": accel_review,
         },
         "routing": routing,
     }
@@ -2844,7 +2851,7 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
             ["负向回退标签", len(bt.get("negative_fallback_files") or []), ", ".join(x.get("path", "") for x in (bt.get("negative_fallback_files") or [])[:5]) or "-"],
             ["!arm64 排除文件", len(bt.get("not_arm64_files") or []), ", ".join(x.get("path", "") for x in (bt.get("not_arm64_files") or [])[:5]) or "-"],
             ["裸 !amd64 兜底", len(bt.get("bare_not_amd64_files") or []), ", ".join(x.get("path", "") for x in (bt.get("bare_not_amd64_files") or [])[:5]) or "-"],
-            ["缺 arm64 的加速开关", len(bt.get("missing_arm64_accel_files") or []), ", ".join(x.get("path", "") for x in (bt.get("missing_arm64_accel_files") or [])[:5]) or "-"],
+            ["加速标签复核候选", len(bt.get("missing_arm64_accel_files") or []), ", ".join(x.get("path", "") for x in (bt.get("missing_arm64_accel_files") or [])[:5]) or "-"],
         ],
     )
 
