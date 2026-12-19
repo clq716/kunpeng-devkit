@@ -21,11 +21,12 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 先读 `*_briefs.md`，禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
-- `Go References`、`Caller`、`Dispatch`：续写、互补分支、调用方基线与分发变量按角色列出。`Entry baseline` 为空时括号内是原因；它只是差分对照，不是 ARM64 交付物。
+- `Go References`、`Caller`、`Dispatch` 区分续写、互补分支、调用方基线和分发变量。`Entry baseline` 仅供差分，缺失原因见括号。
 - 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`，核对 `bindings`，保留 `residuals.json` 的计算。
 - `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
 - `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
-- `Migration Route` 与 `C seed` 分别是实施路线和编写 C 的参考；路线、参考、绑定、候选展示、无调用方入口和补证的读法见 [plan9-brief-routes.md](plan9-brief-routes.md)。
+- `Migration Route`、`C seed`、绑定、候选、无调用方及补证见[摘要读法](plan9-brief-routes.md)。
+- 定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
 
 ## 2. 实现计划与编译
 
