@@ -24,6 +24,7 @@ except ImportError:
     sniff_asm_upstream_c = None
 
 from asset_registry import (  # noqa: E402
+    PLATFORM_REVIEW,
     annotate_variant_families, collect_magic_constants, compare_go_signatures, finalize_variant_routes,
     fn_info_from_brief_row, load_registry, match_function, weak_hint, weak_hint_kind,
 )
@@ -440,6 +441,8 @@ def _match_and_strategize(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> 
     match_res = match_function(fn_info, registry)
     routes = match_res["suggested_routes"]
     tiers = match_res["recommended_tiers"]
+    if match_res["migration_route"] == PLATFORM_REVIEW:
+        return match_res, tiers, PLATFORM_REVIEW
     strategy = determine_refactor_strategy(
         total_insns=fn_info["instruction_count"],
         idiom_list=fn_info["amd64_signals"],
@@ -980,7 +983,9 @@ def render_markdown(doc: Dict[str, Any]) -> str:
                 f"{label}: " + ", ".join(items[:4]) + (f" (+{len(items) - 4} more)" if len(items) > 4 else "")
                 for label, items in grouped.items()
             )
-            lines.append(f"- **Go References** by role (reading material and test oracle, not the deliverable): {refs}")
+            purpose = ("context only, verify platform semantics" if b.get("migration_route") == PLATFORM_REVIEW
+                       else "reading material and test oracle, not the deliverable")
+            lines.append(f"- **Go References** by role ({purpose}): {refs}")
         fallback = b["pure_go_fallback"]
         status = b.get("fallback_status") or {}
         if fallback:

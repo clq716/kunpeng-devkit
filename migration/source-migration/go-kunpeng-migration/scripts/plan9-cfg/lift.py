@@ -446,9 +446,17 @@ class _Projector:
             if lhs is None or kind in ("opaque", "formula-unknown"):
                 return None
             lane = op.get("lane_effect") or {}
-            size = f".{op['lane_bits']}b" + (f" x{lane['lanes']}" if lane.get("lanes") else "") if "lane_bits" in op else ""
-            args = [self._qualified(op, role) for role in ("src", "src2", "src3") if role in op]
-            rhs = f"{kind}{size}({', '.join(args + ['old=' + old] if old is not None else args)})"
+            order = lane.get("source_order")
+            unit_bits = op.get("lane_bits") or (lane.get("lane_bits") if order else None)
+            size = f".{unit_bits}b" if unit_bits else ""
+            if size and lane.get("lanes"):
+                size += f" x{lane['lanes']}"
+            args = {i: self._qualified(op, role) for role, i in _ROLE_POSITION.items() if role in op}
+            if old is not None:
+                args[lane.get("output", -1)] = "old=" + old
+            # 操作数仍按 Go 位置编号。只用完整的计算顺序投影，缺项时保留原有来源。
+            positions = order if order and set(order) == args.keys() else args
+            rhs = f"{kind}{size}({', '.join(args[i] for i in positions)})"
             written |= data
         if rmw:
             # 同一次读改写的读和写是两个有序事件，与 dataflow 的事件 ID 一一对应。

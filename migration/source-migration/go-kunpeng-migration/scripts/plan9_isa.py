@@ -394,19 +394,21 @@ def _traps(spec, rules):
     return spec
 
 
-def _cpu_queries(names, rules):
+def _cpu_queries(names, rules, *, counter=False):
     """只归类无显式操作数的查询，沿用已有的寄存器约束和公式诊断。"""
+    requires_input = not counter
+    label = "计数器读取" if counter else "CPU 查询"
     if not isinstance(names, list) or not names:
-        raise ValueError("CPU 查询类别表缺失")
+        raise ValueError(f"{label}类别表缺失")
     queries = {}
     for name in names:
         if not isinstance(name, str) or name in queries:
-            raise ValueError(f"无效或重复的 CPU 查询指令 {name}")
+            raise ValueError(f"无效或重复的{label}指令 {name}")
         rule = rules.get((name, ()))
         if (not rule or rule.width_bits != 32 or rule.write_width_bits != 32
-                or not rule.reads or not rule.writes
+                or not rule.writes or bool(rule.reads) != requires_input
                 or any(shape for op, shape in rules if op == name)):
-            raise ValueError(f"CPU 查询必须只有一种隐式读写 32 位寄存器的形态 {name}")
+            raise ValueError(f"{label}必须只有一种匹配的隐式 32 位寄存器形态 {name}")
         queries[name] = {"reads": rule.reads, "writes": rule.writes}
     return queries
 
@@ -491,6 +493,7 @@ try:
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
+    COUNTER_READS = frozenset(_cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
     CPU_FEATURE_FIELDS = _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES)
     VECTOR_FORMS = _TABLE["vector_forms"]
     VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
@@ -764,11 +767,11 @@ def lanes(rule, operands):
     elif operation == "scalar-convert-s32-f64":
         # 有符号 32 位整数可精确表示为 double，XMM 高 64 位取自第二个源。
         detail.update(lanes=1, xmm_upper="copy", above_xmm="zero")
-    elif detail.get("fused") or (operation in ("float-add", "float-sub", "float-mul", "float-div")
-                                and rule.width_bits == bits):
-        # 仅描述一个标量通道及浮点环境依赖。不得按整数运算或独立的乘、加折叠。
-        detail.update(lanes=1, xmm_upper="preserve", above_xmm="preserve" if rule.legacy_vectors else "zero",
-                      rounding="mxcsr", exceptions="mxcsr")
+    elif rule.width_bits == bits and detail.get("source_order") and detail.get("rounding") == "mxcsr":
+        # 标量运算只计算低通道。非破坏式指令从第一计算源复制 XMM 的其余位。
+        detail.update(lanes=1, xmm_upper="preserve", above_xmm="preserve" if rule.legacy_vectors else "zero")
+        if rule.roles[output] == "write":
+            detail.update(xmm_upper="copy", upper_operand=detail["source_order"][0])
     elif operation in ("unpack-low", "unpack-high"):
         per_group = 128 // bits
         start = per_group // 2 if operation == "unpack-high" else 0

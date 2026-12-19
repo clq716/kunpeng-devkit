@@ -10,6 +10,9 @@ import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from plan9_isa import COUNTER_READS, CPU_QUERIES
+
+PLATFORM_REVIEW = "review-platform"
 BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
@@ -1559,6 +1562,10 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for b in briefs:
         raw_sym = b.get("symbol", "").lstrip("·")
+        if b.get("migration_route") == PLATFORM_REVIEW:
+            # 名称中的档位后缀不能证明查询的字段、时序和消费者相同。
+            b.update(variant_family=raw_sym, variant_role="primary", skip_reason="")
+            continue
         fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
         key = f"{b.get('file', '')}::{fam}"
         b["variant_family"] = fam
@@ -1687,6 +1694,19 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _platform_review(opcodes: Set[str]) -> str:
+    """只标注须复核的外部观测，不能据指令名判定用途或豁免。"""
+    counters = sorted(opcodes & COUNTER_READS)
+    queries = sorted(opcodes.intersection(CPU_QUERIES))
+    if counters:
+        return (f"Counter read {', '.join(counters)}: verify ordering, units, frequency and consumers. "
+                "A serialized counter read is not a capability test.")
+    if queries:
+        return (f"Platform query {', '.join(queries)}: inspect the return contract, exported values and all "
+                "consumers on both builds. Prove dispatch to each delivered computation.")
+    return ""
+
+
 def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[str, Any]:
     """将解析出的 amd64 Plan 9 函数特征字典与三库资产匹配：先召回，再逐项判断适用性。
 
@@ -1703,6 +1723,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     magic_list = fn_info.get("magic_constants") or []
     magic_names: Set[str] = {str(m.get("meaning") or "") for m in magic_list if isinstance(m, dict) and m.get("meaning")}
     opcodes: Set[str] = {str(op).upper() for op in (fn_info.get("opcodes") or [])}
+    review = _platform_review(opcodes)
     loop_count = int(fn_info.get("natural_loop_count") or 0)
     insn_count = int(fn_info.get("instruction_count") or 0)
     has_indirect_jump = bool(fn_info.get("has_indirect_jump"))
@@ -1730,6 +1751,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     kernel_items: List[Dict[str, Any]] = []
     for score, oid, op, reasons in kernel_hits:
         verdict = _kernel_applicability(op, fn_info, reasons, facts, isa_tags, kernels.get(oid) or {})
+        if review and verdict["applicability"] == "full":
+            verdict["applicability"] = "insufficient"
+            verdict["unchecked"].append(review)
         kernel_items.append({"id": oid, "kind": "kernel", "score": score, "recall": reasons, **verdict})
     full = [item for item in kernel_items if item["applicability"] == "full"]
     if kernel_items:
@@ -1807,20 +1831,29 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         f"skeleton:{item['id']}" for item in skeleton_items
         if item["applicability"] in ("partial", "full", "insufficient") and not weak_hint(item)
     ]
-    routes += [f"primitive:{name}" for name in bindable]
+    local_routes = [f"primitive:{name}" for name in bindable]
+    routes += local_routes
     routes += [f"playbook:{pid}" for pid in pb_hits]
     routes += [f"contract:{item['id']}" for item in contract_items[:3]]
     if not routes:
         routes.append("short-scalar-plan9" if short_scalar else "c2plan9-isa-synthesize")
+    if review:
+        routes = [PLATFORM_REVIEW, *local_routes]
     if fn_info.get("gc_pointer_writes"):
         routes.insert(0, "WARN:move-gc-pointer-writes-to-go")
 
-    tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
-    m_route, m_reason = _select_migration_route(
-        kernel_items, skeleton_items, short_scalar, insn_count, fn_info, primitives
-    )
-    # 实施路线与参考来源分开选择：局部绑定、短叶或骨架路线都不改变编写 C 时可以参照的来源。
-    c_route, c_reason = _select_c_seed_route(fn_info, kernel_items)
+    if review:
+        tiers = []
+        m_route = c_route = PLATFORM_REVIEW
+        m_reason = review + " Keep this entry pending until verified."
+        c_reason = "Read platform counterparts for context only. A matching signature does not prove equivalence."
+    else:
+        tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
+        m_route, m_reason = _select_migration_route(
+            kernel_items, skeleton_items, short_scalar, insn_count, fn_info, primitives
+        )
+        # 局部绑定、短叶或骨架路线不改变编写 C 时可以参照的来源。
+        c_route, c_reason = _select_c_seed_route(fn_info, kernel_items)
 
     return {
         "matched_operator": usable[0]["id"] if usable else None,

@@ -6,6 +6,7 @@
 
 | `migration_route` | 成立条件 | 对应的 `c_seed_route` |
 | :--- | :--- | :--- |
+| `review-platform` | 可达指令涉及平台查询或计数器，须先[复核平台语义](plan9-source-disposition.md) | `review-platform`，保留待处理 |
 | `standard-kernel` | 内核为 `full` | `standard-kernel`：已选内核的 C 源码与档位 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium` | `upstream-c`：同一份上游 C |
 | `short-scalar-plan9` | 不超过 45 行的标量叶子 | 按下一张表 |
@@ -13,7 +14,7 @@
 | `c2plan9-skeleton` | 骨架为 `partial` 或 `full` | 按下一张表 |
 | `c2plan9-isa-synthesize` | 以上都不成立 | 按下一张表 |
 
-参考来源独立选择，与上表左列无关：
+除平台复核外，按下表独立选择参考来源。
 
 | `c_seed_route` | 成立条件 |
 | :--- | :--- |
@@ -62,4 +63,4 @@ Markdown 默认最多各显示 10 行冲突和 10 行候选，完整候选与反
 
 ## 4. 同族变体
 
-`brief.py` 生成摘要与 `asset_registry.py match --brief-json` 复算共用同一套规则：同文件内剥离 x86 档位后缀归为一族，`redundant-x86-tier` 的两个路线字段都是 `skip-redundant-x86-tier`。复算只在完整文档（`briefs` 行数等于 `function_count`）上按分组重算角色；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。`safe`、`unsafe`、`overrun` 等语义不同的变体各自独立，见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
+`brief.py` 生成摘要与 `asset_registry.py match --brief-json` 复算共用同一套规则：`review-platform` 入口逐一保留，其他入口在同文件内剥离 x86 档位后缀归为一族，`redundant-x86-tier` 的两个路线字段都是 `skip-redundant-x86-tier`。复算只在完整文档（`briefs` 行数等于 `function_count`）上按分组重算角色；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。`safe`、`unsafe`、`overrun` 等语义不同的变体各自独立，见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
