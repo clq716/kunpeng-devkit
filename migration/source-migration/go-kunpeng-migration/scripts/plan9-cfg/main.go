@@ -183,7 +183,7 @@ func control(goarch, op string) string {
 		"JNB", "JNBE", "JNC", "JNE", "JNG", "JNGE", "JNL", "JNLE", "JNO", "JNP",
 		"JNS", "JNZ", "JO", "JOC", "JOS", "JP", "JPC", "JPE", "JPL", "JPO", "JPS",
 		"JS", "JZ", "JCXZ", "JECXZ", "JRCXZ", "JCXZW", "JCXZL", "JCXZQ",
-		"LOOP", "LOOPE", "LOOPZ", "LOOPNE", "LOOPNZ", "XBEGIN":
+		"LOOP", "LOOPEQ", "LOOPE", "LOOPZ", "LOOPNE", "LOOPNZ", "XBEGIN":
 		return "conditional"
 	case "RETQ", "IRET", "IRETL", "IRETQ", "IRETW", "LRET", "LRETQ", "SYSRET", "SYSRETQ":
 		return "return"

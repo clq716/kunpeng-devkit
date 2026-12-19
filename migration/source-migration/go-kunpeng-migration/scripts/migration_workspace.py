@@ -315,7 +315,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 class _ArchiveLayout:
     """按实际依赖图给 C 源目录之外的文件安排归档位置。
 
-    包含根各占一个目录并保留相对子目录，放实际读到的头文件与其他包含根下同名的头。
+    外层包含根各占一个目录，内层包含根保留原有层级，供相对路径与多重搜索根共同使用。
     同名目录用摘要前缀区分。
     来自资产库的批次输入保留它在 Skill 目录下的相对路径。其余文件按文件名归档，同名不同内容时
     加摘要前缀。
@@ -349,7 +349,12 @@ class _ArchiveLayout:
         if key not in self.roots:
             digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
             name = directory.name or f"root-{digest[:12]}"
-            self.roots[key] = self._claim(f"{ARCHIVED_INCLUDES}/{name}", key, digest)
+            parent = next((root for root in directory.parents if str(root) in self.roots), None)
+            if parent is None:
+                relative = f"{ARCHIVED_INCLUDES}/{name}"
+            else:
+                relative = (PurePosixPath(self.roots[str(parent)]) / directory.relative_to(parent)).as_posix()
+            self.roots[key] = self._claim(relative, key, digest)
             self.root_order.append(key)
         return self.roots[key]
 
@@ -443,10 +448,11 @@ def export_csrc(csrc_dir, reports):
             by_manifest.setdefault(str(Path(batch).resolve()), doc)
     manifests = _batch_manifests(csrc_dir)
     records = {str(manifest.resolve()): by_manifest.get(str(manifest.resolve())) for manifest in manifests}
-    # 先登记包含根，再安排批次输入与每个批次实际读到的头文件。
-    for doc in records.values():
-        for directory in _compile_include_order(doc):
-            layout.include_root(directory)
+    # 按层级登记，保证子目录中的相对引用仍指向原来的父目录。
+    # 各清单的 -I 顺序另从编译记录原样重建，不按层级重排。
+    directories = dict.fromkeys(path for doc in records.values() for path in _compile_include_order(doc))
+    for directory in sorted(directories, key=lambda path: len(Path(path).parts)):
+        layout.include_root(directory)
     for manifest in manifests:
         for variant in (_read_json(manifest) or {}).get("variants") or []:
             if variant.get("input"):

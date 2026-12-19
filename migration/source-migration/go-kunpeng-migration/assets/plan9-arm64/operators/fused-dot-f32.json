@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "fused-dot-f32",
+  "aliases": [],
+  "title": "Fused binary32 dot",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fused-dot-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "fused-dot-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "first-slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "(D+C)+(B+A), upper + lower, tail + low, two adjacent-pair reductions",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "quiet-first-multiplier-then-second-then-addend-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 32,
+    "remainder": "independent-scalar-fma",
+    "step": "fma(x,y,acc)"
+  },
+  "go_sig": "func Dot(x, y []float32) float32",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "fused-dot-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "fused-dot-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-fused-binary32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow",
+      "longer-right",
+      "overlap",
+      "fused-only",
+      "double-rounding"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-fused-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

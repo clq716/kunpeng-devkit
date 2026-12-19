@@ -1,6 +1,7 @@
 """解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
-from plan9_isa import MAX_RAW_BYTES, RAW_ENCODINGS, integer_immediate, literal_immediate, lookup
+from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_STACK_LOADS,
+                       integer_immediate, literal_immediate, lookup)
 
 
 DIRECTIVE_BYTES = {"BYTE": 1, "WORD": 2, "LONG": 4}
@@ -47,28 +48,69 @@ def _reg(name):
     return {"raw": name, "kind": "register", "register": name}
 
 
+def _load_address(data, start, rex, stack):
+    """仅接受明确基址及可选变址。拒绝无基址、相对 PC 与非规范的额外前缀。"""
+    modrm = data[start]
+    mod, rm = modrm >> 6, modrm & 7
+    if len(data) != start + 1 + (rm == 4) + mod or rex == 0x40:
+        return
+    base, index, scale = rm, None, None
+    if rm == 4:
+        sib = data[start + 1]
+        base = sib & 7
+        ix = ((sib >> 3) & 7) | ((rex & 2) << 2)
+        if ix != 4:
+            index, scale = MODRM_REGISTERS[ix], 1 << (sib >> 6)
+        elif sib != 0x24:
+            return
+    elif rex & 2:
+        return
+    if not mod and base == 5:
+        return
+    name = MODRM_REGISTERS[base | ((rex & 1) << 3)]
+    if name == "SP" and (not stack or rex or not mod or index):
+        return
+    disp = int.from_bytes(data[-1:], "little", signed=True) if mod else 0
+    raw = (str(disp) if disp else "") + f"({name})"
+    src = {"kind": "memory", "base": name}
+    if disp:
+        src["offset"] = disp
+    if index:
+        raw += f"({index}*{scale})"
+        src.update(index=index, scale=scale)
+    src["raw"] = raw
+    dst = ((modrm >> 3) & 7) | ((rex & 4) << 1)
+    return [src, _reg(f"X{dst}")]
+
+
 def decode_raw(instructions):
     """精确匹配一条编码。无 REX 的 SSE 只能访问 X0..X7，移位的 /digit 不表示目的寄存器。"""
     data = _raw_bytes(instructions)
     if not data:
         return
     for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
-        if len(data) != len(pattern) or any(v & m != p for v, m, p in zip(data, mask, pattern)):
+        load = form.startswith("xmm-load")
+        if not 0 <= len(data) - len(pattern) <= (2 if load else 0):
+            continue
+        if any(v & m != p for v, m, p in zip(data, mask, pattern)):
             continue
         if form == "implicit":
             operands = []
         elif form == "xmm-imm8":
             count = data[-1]
             operands = [{"raw": f"${count}", "kind": "immediate", "value": count}, _reg(f"X{data[-2] & 7}")]
-        elif form == "xmm":
-            operands = [_reg(f"X{data[-1] & 7}"), _reg(f"X{data[-1] >> 3 & 7}")]
-        elif form == "sp-disp8":
-            # 此处只恢复机器 SP 相对地址。栈深、返回地址和 FP 槽另行核对。
-            offset = int.from_bytes(data[-1:], "little", signed=True)
-            src = {"raw": "(SP)", "kind": "memory", "base": "SP"}
-            if offset:
-                src.update(raw=f"{offset}(SP)", offset=offset)
-            operands = [src, _reg(f"X{data[-3] >> 3 & 7}")]
+        elif form in ("xmm", "xmm-rex"):
+            rex = data[1] if form == "xmm-rex" else 0
+            if rex == 0x40:  # 只识别实际扩展了寄存器的前缀。
+                return
+            src = (data[-1] & 7) | ((rex & 1) << 3)
+            dst = (data[-1] >> 3 & 7) | ((rex & 4) << 1)
+            operands = [_reg(f"X{src}"), _reg(f"X{dst}")]
+        elif load:
+            rex = data[1] if form == "xmm-load-rex" else 0
+            operands = _load_address(data, len(pattern) - 1, rex, op in RAW_STACK_LOADS)
+            if not operands:
+                return
         elif form == "vex-nds":
             _, p, q, _, modrm = data
             width = "Y" if q & 4 else "X"

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-strided-f64",
+  "operator_id": "ordered-dot-strided-f64",
+  "go_sig": "func StepDot(x, y []float64, n, dx, dy, ix, iy uintptr) float64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_dot_strided_f64",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_dot_strided_f64",
+  "neon_variant": "first product high, second low, odd tail low, high + low",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Round products before adding. Replay only NaN results in operand order."
+  ],
+  "anti_patterns": [
+    "Fused multiply-add",
+    "Using fast math",
+    "Changing the tail lane",
+    "Ignoring input length constraints"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "确认 n 不超过有符号 64 位整数上限。n 非零时按有符号步长用无溢出整数核对两侧首、末下标均在切片内。"
+}

@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]float64", 8, 24]],
+  "results": [],
+  "kernels": {
+    "ordered-scale-f64": {
+      "entry": [
+        ["MOVDDUP", {"stack_param": 0}, {"xmm": "factor"}],
+        {"next": "test"}
+      ],
+      "test": [
+        ["MOVQ", {"fp": 8}, "src"], ["MOVQ", {"fp": 16}, "count"], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["XORQ", "pos", "pos"], ["MOVQ", "count", "rest"], ["ANDQ", 7, "rest"], ["SHRQ", 3, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "prepare"}
+      ],
+      "prepare": [
+        ["MOVUPS", {"xmm": "factor"}, {"xmm": "other"}],
+        {"next": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair0"}], ["MULPD", {"xmm": "other"}, {"xmm": "pair1"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair2"}], ["MULPD", {"xmm": "other"}, {"xmm": "pair3"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "src", "index": "pos", "scale": 8}],
+        ["MOVUPS", {"xmm": "pair1"}, {"at": "src", "index": "pos", "scale": 8, "offset": 16}],
+        ["MOVUPS", {"xmm": "pair2"}, {"at": "src", "index": "pos", "scale": 8, "offset": 32}],
+        ["MOVUPS", {"xmm": "pair3"}, {"at": "src", "index": "pos", "scale": 8, "offset": 48}], ["ADDQ", 8, "pos"],
+        ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "one", "fallthrough": "pairs"}
+      ],
+      "pairs": [
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair0"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "src", "index": "pos", "scale": 8}], ["ADDQ", 2, "pos"], ["DECQ", "count"],
+        ["JNZ"],
+        {"taken": "pairs", "fallthrough": "odd"}
+      ],
+      "odd": [
+        ["ANDQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "pair0"}],
+        ["MOVSD", {"xmm": "pair0"}, {"at": "src", "index": "pos", "scale": 8}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

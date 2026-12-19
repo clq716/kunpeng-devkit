@@ -68,7 +68,7 @@ from script_common import (  # noqa: E402
     slugify,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
-from upstream_c_sniff import classify_c_source, sniff_asm_upstream_c  # noqa: E402
+from upstream_c_sniff import UpstreamScan, classify_c_source  # noqa: E402
 
 TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
 INSTALL_REPORT_NAME = "tool_install_report.json"
@@ -780,7 +780,7 @@ def _asm_go_fallbacks(
 
 
 def _asm_upstream_c(
-    project_root: Path,
+    sources: UpstreamScan,
     rel: str,
     text_syms: List[str],
     generated_by: str,
@@ -789,7 +789,7 @@ def _asm_upstream_c(
     """嗅探 amd64 汇编的上游 C 生成源；返回 (线索字典, 可能修正的生成来源, 是否生成产物)。"""
     upstream_c: Optional[Dict[str, Any]] = None
     try:
-        sniff_res = sniff_asm_upstream_c(project_root, rel, text_syms)
+        sniff_res = sources.sniff(rel, text_syms)
         if sniff_res.get("found") or sniff_res.get("generator_tool"):
             upstream_c = {
                 "found": bool(sniff_res.get("found")),
@@ -823,6 +823,7 @@ def scan_asm_file(
     project_root: Optional[Path] = None,
     constraint_verdict: Optional[str] = None,
     judged: bool = True,
+    sources: Optional[UpstreamScan] = None,
 ) -> Dict[str, Any]:
     """扫描单个 Plan 9 汇编文件，产出符号、ISA、回退与上游 C 线索等元数据。
 
@@ -863,7 +864,7 @@ def scan_asm_file(
     if (arch_hint == "amd64" or constraint_verdict in ("amd64", "shared")) \
             and project_root is not None:
         upstream_c, generated_by, is_generated = _asm_upstream_c(
-            project_root, rel, text_syms, generated_by, is_generated
+            sources or UpstreamScan(project_root), rel, text_syms, generated_by, is_generated
         )
 
     return {
@@ -1126,6 +1127,7 @@ def _scan_asm_targets(
     """
     asm_files: List[Dict[str, Any]] = []
     sonic_native_asm_files: List[Dict[str, Any]] = []
+    sources = UpstreamScan(project_root)
     for p, rel, rel_dir in pending_asms:
         if sonic_native and in_sonic_native_scope(rel):
             # Sonic Native 作用域只登记路径与大小：不读内容，也不进通用 Plan 9 汇编流程
@@ -1141,6 +1143,7 @@ def _scan_asm_targets(
                 pkg_has_avo=(rel_dir in avo_pkg_dirs),
                 project_root=project_root,
                 constraint_verdict=verdicts.get(rel),
+                sources=sources,
                 judged=judged,
             )
         )

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-f64",
+  "aliases": [],
+  "title": "Ordered binary64 dot product",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-dot-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-dot-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "first-slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "four sums, scalar remainder in first low, first pair + second, high + low",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 4,
+    "step": "sum + round(x * y), no contraction"
+  },
+  "go_sig": "func FourDot(x, y []float64) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-dot-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-dot-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow",
+      "no-multiply-add-contraction",
+      "overlap",
+      "longer-right"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

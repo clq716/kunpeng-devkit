@@ -10,7 +10,7 @@ from collections import defaultdict
 import json
 import re
 
-from plan9_isa import CONDITIONS, FLAGS, VECTOR_WIDTHS
+from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, VECTOR_WIDTHS
 
 
 LIST_LIMIT = 16
@@ -290,10 +290,31 @@ class _Projector:
         choices = op["reads"].get(flag) or []
         return self.v(choices[0]) if len(choices) == 1 else "{" + ",".join(self.v(c) for c in choices) + "}"
 
+    def _count_branch(self, op):
+        """计数递减仅在正文写一次。出边和正文都引用写后值，ZF 仍来自原定义。"""
+        rule, code = COUNT_BRANCHES[op["opcode"]]
+        if (set(op["reads"]) != set(rule.reads) or set(op["writes"]) != set(rule.writes)
+                or op.get("width") != rule.width_bits or not all(op["reads"].values())
+                or not all(op["writes"].values())):
+            return "", "unknown counter predicate"
+        before = self._flag_in(op, "CX")
+        if not rule.writes:
+            return "", f"low{rule.width_bits}({before}) == 0"
+        after = self.v(op["writes"]["CX"])
+        condition = f"{after} != 0"
+        if code:
+            condition += " && " + self._flag_condition(op, code)
+        return f"{after} := sub.{rule.width_bits}({before}, #1); ", condition
+
     def _condition(self, op):
         """条件码显示为标志判别式，并按定义语句分组给出标志来源。单一定义的来源再给出判别含义。"""
         opcode = op["opcode"]
         code = opcode[5:] if opcode.startswith("CMOV") else opcode[3:] if opcode.startswith("SET") else opcode[1:]
+        if opcode in COUNT_BRANCHES:
+            return self._count_branch(op)[1]
+        return self._flag_condition(op, code)
+
+    def _flag_condition(self, op, code):
         flags = [flag for flag in FLAGS if flag in op["reads"]]
         text, used = CONDITIONS.get(code, (None, ()))
         if text is None or set(used) != set(flags):
@@ -678,7 +699,13 @@ class _Projector:
             if kind == "branch":
                 taken = self._target(op["block"], "taken", "unresolved")
                 fall = self._target(op["block"], "fallthrough")
-                body = f"if {self._condition(op)} goto {taken or '?'}" + (f" else {fall}" if fall else "")
+                if op["opcode"] in COUNT_BRANCHES:
+                    update, test = self._count_branch(op)
+                    if update:
+                        shown.add("CX")
+                else:
+                    update, test = "", self._condition(op)
+                body = update + f"if {test} goto {taken or '?'}" + (f" else {fall}" if fall else "")
                 flag_reads |= set(op["reads"])
             elif kind == "jump":
                 body = "goto " + (self._target(op["block"], "jump", "unresolved", "next") or "?")

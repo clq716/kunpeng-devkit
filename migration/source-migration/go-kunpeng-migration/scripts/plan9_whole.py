@@ -2,22 +2,32 @@
 
 import json
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry
+from plan9_calls import frame_bytes, leaf_registers, matches_arg_size, plain_entry
 from plan9_gc_safety import offset, simple_address
-from plan9_isa import (GPRS, VECTOR_WIDTHS, integer_immediate, lanes, lookup, operation_of, unit,
+from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, lookup, operation_of, unit,
                        zeroes_register, zeroes_vector)
 from plan9_provenance import uses_high_byte
+from plan9_vector import vector_operation
 
 
-def _valid_operand(a):
+_VECTOR_BITS = {"xmm": 128, "ymm": 256}
+
+
+def _valid_operand(a, params):
     if type(a) is int or isinstance(a, str) and a.isidentifier():
         return True
     if not isinstance(a, dict):
         return False
+    if set(a) == {"positive_zero"}:
+        return a["positive_zero"] is True
+    if set(a) == {"stack_param"}:
+        start = a["stack_param"]
+        return type(start) is int and any(start == off and size == RETURN_BYTES for _, off, size in params)
     if set(a) == {"fp"}:
         return type(a["fp"]) is int and a["fp"] >= 0
-    if set(a) == {"xmm"}:
-        return isinstance(a["xmm"], str) and a["xmm"].isidentifier()
+    if len(a) == 1 and a.keys() & _VECTOR_BITS.keys():
+        role = next(iter(a.values()))
+        return isinstance(role, str) and role.isidentifier()
     if "index" in a or "scale" in a:
         if (not isinstance(a.get("index"), str) or not a["index"].isidentifier()
                 or type(a.get("scale")) is not int or a["scale"] not in (1, 2, 4, 8)):
@@ -53,8 +63,10 @@ def _load(path):
                 edges = steps[-1]
                 if (len(steps) < 2 or set(edges) not in ({"next"}, {"jump"}, {"taken", "fallthrough"}, {"return"})
                         or any((target != "" if kind == "return" else target not in blocks) for kind, target in edges.items())
-                        or any(not isinstance(row, list) or not row or operation_of(row[0]) == "opaque"
-                               or not all(map(_valid_operand, row[1:])) for row in steps[:-1])):
+                        or any(not isinstance(row, list) or not row or not isinstance(row[0], str)
+                               or (operation_of(row[0]) == "opaque" and row[0] not in VECTOR_LAYOUTS)
+                               or not all(_valid_operand(a, layout[0] if idx == 1 else ())
+                                          for idx, a in enumerate(row[1:], 1)) for row in steps[:-1])):
                     raise ValueError(f"invalid instructions or edges in {key}")
         return layout, cursor, fixed, spec["kernels"]
     except (OSError, TypeError, AttributeError, KeyError, IndexError, ValueError) as exc:
@@ -78,10 +90,12 @@ def load_profiles(root, profiles):
     return index
 
 
-def _bind(registers, role, name, *, xmm=False):
-    if xmm:
-        if VECTOR_WIDTHS.get(name) != 128:
+def _bind(registers, role, name, *, vector_bits=None):
+    if vector_bits:
+        if VECTOR_WIDTHS.get(name) != vector_bits:
             return False
+        # 先核对指令使用的宽度，再让同一物理单元的不同视图共用角色。
+        name = unit(name)
     elif name not in GPRS or name == "SP":
         return False
     if role not in registers and name in registers.values():
@@ -92,13 +106,21 @@ def _bind(registers, role, name, *, xmm=False):
 def _operand(expected, arg, registers, bits):
     if type(expected) is int:
         return integer_immediate(arg) == expected
-    if isinstance(expected, str) or "xmm" in expected:
+    if isinstance(expected, str) or expected.keys() & _VECTOR_BITS.keys():
         if arg.get("kind") != "register" or arg.keys() - {"kind", "register", "register_class", "raw"}:
             return False
         name = arg.get("register")
         if isinstance(expected, dict):
-            return _bind(registers, expected["xmm"], name, xmm=True)
+            kind, role = next(iter(expected.items()))
+            return _bind(registers, role, name, vector_bits=_VECTOR_BITS[kind])
         return _bind(registers, expected, unit(name) if bits == 8 else name)
+    if "positive_zero" in expected:
+        # lookup 已排除需加载常量池的浮点数，包括负零。
+        return arg.get("kind") == "immediate" and "float" in arg
+    if "stack_param" in expected:
+        return (bits == RETURN_BYTES * 8 and simple_address(arg) and not arg.get("symbol")
+                and not arg.get("scale") and arg.get("base") == "SP"
+                and offset(arg) == expected["stack_param"] + RETURN_BYTES)
     if "index" in expected:
         if (arg.get("kind") != "memory" or arg.get("shift")
                 or type(arg.get("scale")) is not int or arg["scale"] != expected["scale"]
@@ -114,42 +136,75 @@ def _operand(expected, arg, registers, bits):
             and _bind(registers, expected["at"], arg.get("base")))
 
 
-def _step(row, ins, registers, fixed):
-    opcode, *args = row
-    actual = ins["operands"]
-    if (ins["op"] != opcode or ins["gaps"] or ins.get("encoding_evidence") or ins.get("repeat")
-            or ins.get("traps") or ins.get("call_effect") or ins.get("undefined_flag_inputs") or uses_high_byte(ins)):
-        return False
-    rule = lookup(opcode, actual)
-    if (not rule or rule.operation != ins["operation"] or rule.width_bits != ins["width_bits"]
+def _checked_roles(opcode, ins, actual, encoded, fixed):
+    """复算静态表和动态向量布局。返回操作数角色，任一证据矛盾都拒绝。"""
+    if opcode in VECTOR_LAYOUTS and not encoded:
+        effect = vector_operation(opcode, actual)
+        if not effect:
+            return None
+        roles, width, lane = effect
+        if (lane != ins.get("lane_effect") or lane.get("output") is None
+                or lane["operation"] != ins["operation"] or roles != ins["roles"]
+                or width != ins["width_bits"] or lane["lane_bits"] * lane["lanes"] != ins["write_width_bits"]
+                or "constant_result" in ins):
+            return None
+        return tuple(roles)
+    rule = lookup(opcode, actual, encoded)
+    if (not rule or rule.constant_symbol or rule.operation != ins["operation"] or rule.width_bits != ins["width_bits"]
             or rule.write_width_bits != ins["write_width_bits"]):
-        return False
+        return None
     if zeroes_register(opcode, actual):
         if ins["roles"] != ["ignore", "write"] or ins.get("constant_result") != 0:
-            return False
+            return None
     else:
         lane = lanes(rule, actual)
         if list(rule.roles) != ins["roles"] or lane != ins.get("lane_effect"):
-            return False
+            return None
         if rule.write_width_bits and zeroes_vector(rule.operation, actual, lane):
             if ins.get("constant_result") != 0:
-                return False
+                return None
         elif "constant_result" in ins:
-            return False
+            return None
     # LOOP 等指令隐式读写的寄存器不可随普通角色一同重命名。
     for implicit, actual_regs in ((rule.reads, ins["reads"]), (rule.writes, ins["writes"])):
         required = GPRS.intersection(implicit)
         if not required.issubset(fixed.values()) or not required.issubset(actual_regs):
-            return False
-    if rule.roles == ("target",):
-        return (not args and not ins["memory"] and actual[0].get("kind") == "symbol"
-                and set(ins["reads"]) == set(rule.reads) and set(ins["writes"]) == set(rule.writes))
-    if len(args) != len(actual) or not all(_operand(a, b, registers, rule.width_bits) for a, b in zip(args, actual)):
+            return None
+    if rule.roles == ("target",) and (
+            set(ins["reads"]) != set(rule.reads) or set(ins["writes"]) != set(rule.writes)):
+        return None
+    return rule.roles
+
+
+def _step(row, ins, registers, fixed, function):
+    opcode, *args = row
+    actual = ins["operands"]
+    if (ins["op"] != opcode or ins["gaps"] or ins.get("repeat")
+            or ins.get("traps") or ins.get("call_effect") or ins.get("undefined_flag_inputs") or uses_high_byte(ins)):
         return False
-    accesses = [i for i, a in enumerate(actual) if a["kind"] == "memory"]
+    # 只允许资产显式引用完整参数槽的编码读。机器 SP 不得在其他地址中替代 FP。
+    stack = args and isinstance(args[0], dict) and "stack_param" in args[0]
+    encoded = ins.get("encoding_evidence")
+    if stack:
+        if (not encoded or "SP" not in ins["reads"] or ins["roles"][:1] != ["read"]
+                or set(function.get("reachable_blocks", ())) != {b["id"] for b in function["blocks"]}
+                or leaf_registers(function) is None):
+            return False
+    elif "encoding_evidence" in ins:
+        return False
+    roles = _checked_roles(opcode, ins, actual, encoded, fixed)
+    if roles is None:
+        return False
+    if roles == ("target",):
+        return not args and not ins["memory"] and actual[0].get("kind") == "symbol"
+    width = ins["width_bits"]
+    if len(args) != len(actual) or not all(_operand(a, b, registers, width) for a, b in zip(args, actual)):
+        return False
+    # LEA 只使用地址，基址和变址已逐项核实，不产生内存读写。
+    accesses = [i for i, a in enumerate(actual) if a["kind"] == "memory" and roles[i] != "address"]
     return len(accesses) == len(ins["memory"]) and all(
-        m["operand"] == i and m["address"] == actual[i] and m["access"] == rule.roles[i]
-        and m["width_bits"] == rule.width_bits for i, m in zip(accesses, ins["memory"]))
+        m["operand"] == i and m["address"] == actual[i] and m["access"] == roles[i]
+        and m["width_bits"] == width for i, m in zip(accesses, ins["memory"]))
 
 
 def _matches(flow, blocks, fixed):
@@ -176,7 +231,7 @@ def _matches(flow, blocks, fixed):
         block = mapping[role]
         code = flow.blocks[block]["instructions"]
         *rows, exits = blocks[role]
-        if len(code) != len(rows) or not all(_step(row, ins, registers, fixed) for row, ins in zip(rows, code)):
+        if len(code) != len(rows) or not all(_step(row, ins, registers, fixed, flow.function) for row, ins in zip(rows, code)):
             return False
         edges = outgoing[block]
         if len(edges) != len(exits) or {e["kind"] for e in edges} != set(exits):

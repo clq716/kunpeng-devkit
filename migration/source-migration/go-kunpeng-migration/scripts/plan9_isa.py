@@ -41,6 +41,7 @@ _ARCH = _read("architecture")
 _BARE_TAIL = frozenset(_ARCH["bare_tail_immediate"])
 COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
+RETURN_BYTES = _ARCH["widths"]["Q"] // 8
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
 _VECTORS = {
@@ -220,6 +221,14 @@ def _compile(data):
             raise ValueError(f"仅知结构的形态不得混用操作或声明公式属性 {family['operations']}")
         reads = tuple(_expand(family.get("reads", ())))
         writes = tuple(_expand(family.get("writes", ())))
+        if "counter_condition" in family or family["form"] == "branch" and "CX" in reads:
+            condition = family.get("counter_condition")
+            flags = CONDITIONS[condition][1] if isinstance(condition, str) and condition in CONDITIONS else ()
+            if (set(family["operations"].values()) != {"branch"} or family["form"] != "branch"
+                    or type(family.get("width_bits")) is not int or family["width_bits"] not in (16, 32, 64)
+                    or reads != ("CX", *flags) or writes not in ((), ("CX",))
+                    or "counter_condition" in family and (flags != ("ZF",) or not writes)):
+                raise ValueError(f"非法计数分支 {family['operations']}")
         writes_data = bool({"write", "read-write"}.intersection(roles) or set(writes).difference(FLAGS))
         undefined = tuple(family.get("undefined", ()))
         if set(undefined) - set(writes).intersection(FLAGS):
@@ -482,7 +491,7 @@ def _raw_encodings(entries, rules):
         compiled[op, form] = pattern, mask
 
     for op, spec in entries.items():
-        if (not isinstance(spec, dict) or set(spec) - {"memory_source"} != {"form", "pattern"}
+        if (not isinstance(spec, dict) or set(spec) - {"memory_source", "rex"} != {"form", "pattern"}
                 or not isinstance(spec["form"], str) or spec["form"] not in forms
                 or not isinstance(spec["pattern"], str)):
             raise ValueError(f"无效原始指令编码 {op}")
@@ -506,23 +515,44 @@ def _raw_encodings(entries, rules):
                 or shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3):
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
+        if "rex" in spec:
+            if form != "xmm" or spec["rex"] != "RB":
+                raise ValueError(f"不支持的寄存器扩展 {op}")
+            # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
+            add(op, "xmm-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
         if "memory_source" in spec:
             memory = rules.get((op, ("memory", "X")))
-            if (spec["memory_source"] != "sp-disp8" or form != "xmm" or not memory
-                    or memory.width_bits != 64 or memory.write_width_bits != 128
-                    or memory.roles != ("read", "write") or memory.operation != rule.operation):
-                raise ValueError(f"不支持的栈内存源编码 {op}")
-            # 无 REX，ModR/M 的 mod=01、r/m=100，SIB 固定为无索引的 SP。
-            add(op, "sp-disp8", pattern[:-1] + bytes.fromhex("44 24 00"), mask[:-1] + bytes.fromhex("c7 ff 00"))
+            sources = spec["memory_source"]
+            if (form != "xmm" or not memory or memory.width_bits != rule.width_bits
+                    or memory.write_width_bits != 128 or memory.roles != ("read", "write")
+                    or memory.operation != rule.operation
+                    or sources not in (["base-index-disp8"], ["base-index-disp8", "sp-disp8"])
+                    or "sp-disp8" in sources and memory.width_bits != 64):
+                raise ValueError(f"不支持的内存源编码 {op}")
+            # mod=00/01。ModR/M 后是否跟 SIB 和有符号字节由地址形式决定。
+            add(op, "xmm-load", pattern[:-1] + b"\x00", mask[:-1] + b"\x80")
+            if "rex" in spec:
+                add(op, "xmm-load-rex", pattern[:1] + b"\x40" + pattern[1:-1] + b"\x00",
+                    mask[:1] + b"\xf8" + mask[1:-1] + b"\x80")
     return compiled
 
 
 _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
+    COUNT_BRANCHES = {
+        op: (rule, _TABLE["families"][rule.family_index].get("counter_condition"))
+        for (op, _), rule in _RULES.items() if rule.operation == "branch" and "CX" in rule.reads
+    }
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
     RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)
-    MAX_RAW_BYTES = max(len(pattern) for pattern, mask in RAW_ENCODINGS.values())
+    MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
+    if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
+        raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
+    RAW_STACK_LOADS = frozenset(op for op, spec in _TABLE["raw_encodings"].items()
+                                if "sp-disp8" in spec.get("memory_source", ()))
+    MAX_RAW_BYTES = max(len(pattern) + (2 if form.startswith("xmm-load") else 0)
+                        for (_, form), (pattern, _) in RAW_ENCODINGS.items())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)

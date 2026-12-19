@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "fused-squared-distance-f32",
+  "operator_id": "fused-squared-distance-f32",
+  "go_sig": "func SquaredDistance(x, y []float32) float32",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_fused_squared_distance_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_fused_squared_distance_f32",
+  "neon_variant": "(D+C)+(B+A), upper + lower, tail + low, two adjacent-pair reductions",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-fused-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Accumulate 32 lanes with one rounding per FMA. Handle the tail independently.",
+    "NaN replay uses the exact reduction tree and operand order."
+  ],
+  "anti_patterns": [
+    "Using min(len(x),len(y))",
+    "Rounding the product separately",
+    "Using fast math",
+    "Reordering partial sums"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "核对每个调用的第二个切片从起始地址至少可读 len(x) 个 float32。源码只读取第一个切片的长度。"
+}

@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24], ["[]float32", 24, 24]],
+  "results": [["float32", 48, 4]],
+  "kernels": {
+    "fused-dot-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "left"], ["MOVQ", {"fp": 24}, "right"], ["MOVQ", {"fp": 8}, "count"],
+        ["VXORPS", {"ymm": "a"}, {"ymm": "a"}, {"ymm": "a"}], ["VXORPS", {"ymm": "b"}, {"ymm": "b"}, {"ymm": "b"}],
+        ["VXORPS", {"ymm": "c"}, {"ymm": "c"}, {"ymm": "c"}], ["VXORPS", {"ymm": "d"}, {"ymm": "d"}, {"ymm": "d"}],
+        {"next": "block_test"}
+      ],
+      "block_test": [
+        ["CMPQ", "count", 32], ["JL"],
+        {"taken": "tail", "fallthrough": "block"}
+      ],
+      "block": [
+        ["VMOVUPS", {"at": "left"}, {"ymm": "r"}], ["VMOVUPS", {"at": "left", "offset": 32}, {"ymm": "s"}],
+        ["VMOVUPS", {"at": "left", "offset": 64}, {"ymm": "t"}], ["VMOVUPS", {"at": "left", "offset": 96}, {"ymm": "u"}],
+        ["VFMADD231PS", {"at": "right"}, {"ymm": "r"}, {"ymm": "a"}],
+        ["VFMADD231PS", {"at": "right", "offset": 32}, {"ymm": "s"}, {"ymm": "b"}],
+        ["VFMADD231PS", {"at": "right", "offset": 64}, {"ymm": "t"}, {"ymm": "c"}],
+        ["VFMADD231PS", {"at": "right", "offset": 96}, {"ymm": "u"}, {"ymm": "d"}], ["ADDQ", 128, "left"],
+        ["ADDQ", 128, "right"], ["SUBQ", 32, "count"], ["JMP"],
+        {"jump": "block_test"}
+      ],
+      "tail": [
+        ["VXORPS", {"xmm": "r"}, {"xmm": "r"}, {"xmm": "r"}],
+        {"next": "tail_test"}
+      ],
+      "tail_test": [
+        ["CMPQ", "count", 0], ["JE"],
+        {"taken": "reduce", "fallthrough": "one"}
+      ],
+      "one": [
+        ["VMOVSS", {"at": "left"}, {"xmm": "s"}], ["VFMADD231SS", {"at": "right"}, {"xmm": "s"}, {"xmm": "r"}],
+        ["ADDQ", 4, "left"], ["ADDQ", 4, "right"], ["DECQ", "count"], ["JMP"],
+        {"jump": "tail_test"}
+      ],
+      "reduce": [
+        ["VADDPS", {"ymm": "a"}, {"ymm": "b"}, {"ymm": "a"}], ["VADDPS", {"ymm": "c"}, {"ymm": "d"}, {"ymm": "c"}],
+        ["VADDPS", {"ymm": "a"}, {"ymm": "c"}, {"ymm": "a"}], ["VEXTRACTF128", 1, {"ymm": "a"}, {"xmm": "b"}],
+        ["VADDPS", {"xmm": "a"}, {"xmm": "b"}, {"xmm": "a"}], ["VADDPS", {"xmm": "a"}, {"xmm": "r"}, {"xmm": "a"}],
+        ["VHADDPS", {"xmm": "a"}, {"xmm": "a"}, {"xmm": "a"}], ["VHADDPS", {"xmm": "a"}, {"xmm": "a"}, {"xmm": "a"}],
+        ["MOVSS", {"xmm": "a"}, {"fp": 48}], ["RET"],
+        {"return": ""}
+      ]
+    },
+    "fused-squared-distance-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "left"], ["MOVQ", {"fp": 24}, "right"], ["MOVQ", {"fp": 8}, "count"],
+        ["VXORPS", {"ymm": "a"}, {"ymm": "a"}, {"ymm": "a"}], ["VXORPS", {"ymm": "r"}, {"ymm": "r"}, {"ymm": "r"}],
+        ["VXORPS", {"ymm": "b"}, {"ymm": "b"}, {"ymm": "b"}], ["VXORPS", {"ymm": "s"}, {"ymm": "s"}, {"ymm": "s"}],
+        ["VXORPS", {"ymm": "c"}, {"ymm": "c"}, {"ymm": "c"}], ["VXORPS", {"ymm": "t"}, {"ymm": "t"}, {"ymm": "t"}],
+        ["VXORPS", {"ymm": "d"}, {"ymm": "d"}, {"ymm": "d"}], ["VXORPS", {"ymm": "u"}, {"ymm": "u"}, {"ymm": "u"}],
+        {"next": "block_test"}
+      ],
+      "block_test": [
+        ["CMPQ", "count", 32], ["JL"],
+        {"taken": "tail", "fallthrough": "block"}
+      ],
+      "block": [
+        ["VMOVUPS", {"at": "left"}, {"ymm": "r"}], ["VMOVUPS", {"at": "left", "offset": 32}, {"ymm": "s"}],
+        ["VMOVUPS", {"at": "left", "offset": 64}, {"ymm": "t"}], ["VMOVUPS", {"at": "left", "offset": 96}, {"ymm": "u"}],
+        ["VSUBPS", {"at": "right"}, {"ymm": "r"}, {"ymm": "r"}],
+        ["VSUBPS", {"at": "right", "offset": 32}, {"ymm": "s"}, {"ymm": "s"}],
+        ["VSUBPS", {"at": "right", "offset": 64}, {"ymm": "t"}, {"ymm": "t"}],
+        ["VSUBPS", {"at": "right", "offset": 96}, {"ymm": "u"}, {"ymm": "u"}],
+        ["VFMADD231PS", {"ymm": "r"}, {"ymm": "r"}, {"ymm": "a"}],
+        ["VFMADD231PS", {"ymm": "s"}, {"ymm": "s"}, {"ymm": "b"}],
+        ["VFMADD231PS", {"ymm": "t"}, {"ymm": "t"}, {"ymm": "c"}],
+        ["VFMADD231PS", {"ymm": "u"}, {"ymm": "u"}, {"ymm": "d"}], ["ADDQ", 128, "left"], ["ADDQ", 128, "right"],
+        ["SUBQ", 32, "count"], ["JMP"],
+        {"jump": "block_test"}
+      ],
+      "tail": [
+        ["VXORPS", {"xmm": "r"}, {"xmm": "r"}, {"xmm": "r"}],
+        {"next": "tail_test"}
+      ],
+      "tail_test": [
+        ["CMPQ", "count", 0], ["JE"],
+        {"taken": "reduce", "fallthrough": "one"}
+      ],
+      "one": [
+        ["VMOVSS", {"at": "left"}, {"xmm": "s"}], ["VSUBSS", {"at": "right"}, {"xmm": "s"}, {"xmm": "s"}],
+        ["VFMADD231SS", {"xmm": "s"}, {"xmm": "s"}, {"xmm": "r"}], ["ADDQ", 4, "left"], ["ADDQ", 4, "right"],
+        ["DECQ", "count"], ["JMP"],
+        {"jump": "tail_test"}
+      ],
+      "reduce": [
+        ["VADDPS", {"ymm": "a"}, {"ymm": "b"}, {"ymm": "a"}], ["VADDPS", {"ymm": "c"}, {"ymm": "d"}, {"ymm": "c"}],
+        ["VADDPS", {"ymm": "a"}, {"ymm": "c"}, {"ymm": "a"}], ["VEXTRACTF128", 1, {"ymm": "a"}, {"xmm": "b"}],
+        ["VADDPS", {"xmm": "a"}, {"xmm": "b"}, {"xmm": "a"}], ["VADDPS", {"xmm": "a"}, {"xmm": "r"}, {"xmm": "a"}],
+        ["VHADDPS", {"xmm": "a"}, {"xmm": "a"}, {"xmm": "a"}], ["VHADDPS", {"xmm": "a"}, {"xmm": "a"}, {"xmm": "a"}],
+        ["MOVSS", {"xmm": "a"}, {"fp": 48}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

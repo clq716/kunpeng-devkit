@@ -15,15 +15,15 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
-    from upstream_c_sniff import sniff_asm_upstream_c
+    from upstream_c_sniff import UpstreamScan
 except ImportError:
-    sniff_asm_upstream_c = None
+    UpstreamScan = None
 
 from asset_registry import (  # noqa: E402
     ADDRESS_REVIEW, PLATFORM_REVIEW, REVIEW_ROUTES,
@@ -201,22 +201,28 @@ def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dic
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
 
 
-def _resolve_upstream_c(
-    project_root: Optional[Path],
-    fn: Dict[str, Any],
-    go_name: str,
-    sniff_cache: Dict[str, Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
-    """带按文件缓存地嗅探汇编函数对应的上游 C 生成源，返回精确符号匹配或唯一显式引用。"""
-    asm_rel = fn.get("file", "")
-    if not (project_root and asm_rel and sniff_asm_upstream_c is not None):
+def _file_sources(project_root: Optional[Path]):
+    """单轮按汇编文件记住结果，同目录多文件共享项目与目录扫描。"""
+    if project_root is None or UpstreamScan is None:
         return None
-    if asm_rel not in sniff_cache:
+    scan = UpstreamScan(project_root)
+
+    @lru_cache(maxsize=None)
+    def source(asm_rel):
         try:
-            sniff_cache[asm_rel] = sniff_asm_upstream_c(project_root, asm_rel)
+            return scan.sniff(asm_rel)
         except (OSError, ValueError):
-            sniff_cache[asm_rel] = {"found": False}
-    sniff = sniff_cache[asm_rel]
+            return {"found": False}
+
+    return source
+
+
+def _resolve_upstream_c(fn, go_name, source) -> Optional[Dict[str, Any]]:
+    """只用精确符号匹配或唯一显式引用。"""
+    asm_rel = fn.get("file")
+    if not asm_rel or source is None:
+        return None
+    sniff = source(asm_rel)
     sym_matches = sniff.get("symbol_matches") or {}
     sym_matches_clean = {k.lstrip("·"): v for k, v in sym_matches.items()}
     raw_sym = fn.get("name", "")
@@ -666,24 +672,25 @@ def _build_single_brief(
     magic_table: Dict[int, str],
     registry: Dict[str, Any],
     project_root: Optional[Path],
-    sniff_cache: Dict[str, Dict[str, Any]],
+    sniff: Optional[Callable[[str], Dict[str, Any]]],
     flow: ValueFlow,
     found_uses: Dict[str, List[Any]],
     references: Dict[str, Dict[str, Any]],
     report=None,
     source_checked: bool = False,
     same_line: Set[Tuple[str, int]] = frozenset(),
+    *, include_slices: bool = True,
 ) -> Dict[str, Any]:
     """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。
 
-    summary-only 且不写明细时跳过宿主调用明细行，调用状态仍按索引照常判定。
+    仅输出摘要时省略宿主调用明细和展示用切片，仍计算所有站点、证据、调用状态和匹配结果。
     """
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
     go_name = host.get("name") or fn.get("name", "").lstrip("·")
     sig = host.get("signature", "")
-    upstream_c_source = _resolve_upstream_c(project_root, fn, go_name, sniff_cache)
+    upstream_c_source = _resolve_upstream_c(fn, go_name, sniff)
 
-    analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
+    analysis = plan9_regions.analyze(fn, flow, host.get("frame"), include_slices=include_slices)
     facts = analysis["facts"]
     regions, region_count = _key_regions(analysis["regions"], fn["id"])
     # 直调初值与未定调用候选按目标 ID 从本端 host 取：两个构建各自提取，另一端的记录不会混入。
@@ -863,7 +870,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
         cpg.pop("nodes", None)
         cpg.pop("edges", None)
     references: Dict[str, Dict[str, Any]] = {}
-    sniff_cache: Dict[str, Dict[str, Any]] = {}
+    sniff = _file_sources(project_root)
     # 先按全部宿主找出同行多声明，再逐函数建摘要：参考键与输入处理顺序无关。
     same_line = _same_line_implementations(hosts)
     briefs: List[Dict[str, Any]] = []
@@ -872,8 +879,8 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
     if summary_only and (report is None or not consume):
         raise ValueError("summary requires a report and an exclusive graph")
     active = {fn["id"] for fn in functions if fn.get("goarch") == "amd64" and fn.get("build_active") is not False}
-    host_uses = _index_host_uses(hosts, cpg.get("package_function_value_uses") or (), active,
-                                 details=not summary_only or report.path is not None)
+    details = not summary_only or report.path is not None
+    host_uses = _index_host_uses(hosts, cpg.get("package_function_value_uses") or (), active, details=details)
     if local_indexes:
         # 处理顺序保持不变，完成一项即可释放函数体。宿主调用关系已由包级图计算。
         pending = cpg.pop("functions")
@@ -886,9 +893,9 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
             inactive.append(_inactive_entry(fn, cpg))
             continue
         row = _build_single_brief(
-            fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
+            fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff,
             report.take_flow(fn) if local_indexes else flow, host_uses.pop(fn["id"], {}), references,
-            report, source_checked, same_line,
+            report, source_checked, same_line, include_slices=details,
         )
         briefs.append(report.summary_entry(row) if summary_only else row)
         del row

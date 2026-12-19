@@ -21,23 +21,43 @@ static inline double kp_dist_step(double acc, double s, double t, int maximum)
 
 static inline double kp_distance_order(const double *s, const double *t, int64_t n, int maximum)
 {
+    /* Adding nonnegative lanes and using propagating maxima keeps any
+     * unordered input visible. Only the replay must reproduce its payload. */
     float64x2_t v = vdupq_n_f64(0);
     int64_t i = 0;
-    for (; i + 1 < n; i += 2) {
-        float64x2_t d = vabdq_f64(vld1q_f64(s + i), vld1q_f64(t + i));
-        /* FMAX propagates any NaN to trigger a replay. FMAXNM would lose it. */
-        v = maximum ? vmaxq_f64(v, d) : vaddq_f64(v, d);
-    }
-    double lo = vgetq_lane_f64(v, 0), hi = vgetq_lane_f64(v, 1);
-    if (__builtin_expect(__builtin_isnan(lo + hi), 0)) {
-        lo = hi = 0;
-        for (int64_t j = 0; j < i; j += 2) {
-            lo = kp_dist_step(lo, s[j], t[j], maximum);
-            hi = kp_dist_step(hi, s[j + 1], t[j + 1], maximum);
+    if (maximum) {
+        float64x2_t b = v, c = v, d = v;
+        for (; i <= n - 8; i += 8) {
+            v = vmaxq_f64(v, vabdq_f64(vld1q_f64(s + i), vld1q_f64(t + i)));
+            b = vmaxq_f64(b, vabdq_f64(vld1q_f64(s + i + 2), vld1q_f64(t + i + 2)));
+            c = vmaxq_f64(c, vabdq_f64(vld1q_f64(s + i + 4), vld1q_f64(t + i + 4)));
+            d = vmaxq_f64(d, vabdq_f64(vld1q_f64(s + i + 6), vld1q_f64(t + i + 6)));
         }
-    } else if (maximum && i && lo == 0) {
-        /* Absolute difference cleared the sign. The last even lane wins a tie. */
-        lo = s[i - 2] - t[i - 2];
+        v = vmaxq_f64(vmaxq_f64(v, b), vmaxq_f64(c, d));
+    }
+#pragma clang loop unroll(disable)
+    for (; i <= n - 2; i += 2) {
+        float64x2_t delta = vabdq_f64(vld1q_f64(s + i), vld1q_f64(t + i));
+        v = maximum ? vmaxq_f64(v, delta) : vaddq_f64(v, delta);
+    }
+    if (i < n) {
+        float64x2_t zero = vdupq_n_f64(0);
+        float64x2_t delta = vabdq_f64(vld1q_lane_f64(s + i, zero, 0), vld1q_lane_f64(t + i, zero, 0));
+        v = maximum ? vmaxq_f64(v, delta) : vaddq_f64(v, delta);
+    }
+    double value = maximum ? vmaxvq_f64(v) : vaddvq_f64(v);
+    if (__builtin_expect(value == value, 1)) {
+        /* ABS clears -0. If every pair tied, the last even lane wins. */
+        if (maximum && n && value == 0) {
+            int64_t last = (n - 1) & ~INT64_C(1);
+            return s[last] - t[last];
+        }
+        return value;
+    }
+    double lo = 0, hi = 0;
+    for (i = 0; i <= n - 2; i += 2) {
+        lo = kp_dist_step(lo, s[i], t[i], maximum);
+        hi = kp_dist_step(hi, s[i + 1], t[i + 1], maximum);
     }
     if (i < n)
         lo = kp_dist_step(lo, s[i], t[i], maximum);

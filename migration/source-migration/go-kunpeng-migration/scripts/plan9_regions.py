@@ -2103,7 +2103,7 @@ def applicable_frame(function, frame):
     return frame
 
 
-def analyze(function, flow, frame=None):
+def analyze(function, flow, frame=None, *, include_slices=True):
     """对一个汇编函数求操作事实、关键区域、可观察写入与出口返回；非 amd64、没有可达指令或构建下不生效时只返回空结果。"""
     frame = applicable_frame(function, frame)
     empty = {"results": [], "frame_complete": bool(frame) and bool(frame.get("complete", True)), "exits": [], "tail_exits": [],
@@ -2130,7 +2130,8 @@ def analyze(function, flow, frame=None):
         seen[anchor] += 1
         fact["anchor"] = anchor
         fact["site_id"] = f"{fact['operation']}@{anchor}" + (f"#{seen[anchor]}" if seen[anchor] > 1 else "")
-        fact["slice"] = slice_of(ff, fact)
+        if include_slices:
+            fact["slice"] = slice_of(ff, fact)
     # 每个站点归锚点所在的最内层循环区域；嵌套循环的操作不重复计入外层。
     for region in regions:
         region["operations"] = sorted({
