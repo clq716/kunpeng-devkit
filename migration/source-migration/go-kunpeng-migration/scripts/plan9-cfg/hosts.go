@@ -565,6 +565,8 @@ type goSlot struct {
 	Size   int64  `json:"size"`
 	// 匿名 bool 结果的 arg1 是布局占位，区别于显式命名为 arg1 的结果。
 	Unnamed bool `json:"unnamed,omitempty"`
+	// Array 记录指针形参指向的同包定长无符号整型数组，供核对汇编访问的完整对象长度。
+	Array *arrayParam `json:"array,omitempty"`
 }
 type goFrame struct {
 	Module   *layoutProof `json:"module,omitempty"`
@@ -686,9 +688,10 @@ type packageSource struct {
 	// pkg 记录目录内全部非测试 Go 文件的归属与摘要。
 	pkg goPackage
 	// baselineCtx 是追加基线标签后的构建配置；asmExcluded 记录各汇编入口文件在基线构建下是否不生效。
-	baselineCtx build.Context
-	options     buildOptions
-	asmExcluded map[string]bool
+	baselineCtx          build.Context
+	arrayLayoutUncertain bool // 不能排除其他文件遮蔽内建整型时不补充数组事实。
+	options              buildOptions
+	asmExcluded          map[string]bool
 }
 
 const (
@@ -1736,15 +1739,21 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		// 字节已读入：无论随后 cgo 检查或解析结果如何都登记摘要，重放时才能发现这些文件的变化。
 		source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 		var mode parser.Mode
-		if role == roleExcluded || asmTargets != nil && role == roleMain && bytes.Contains(data, []byte("//go:")) {
+		if role == roleExcluded || bytes.Contains(data, []byte("//go:")) || bytes.Contains(data, []byte("+build")) {
 			mode |= parser.ParseComments
 		}
 		tree, err := parser.ParseFile(set, name, data, mode)
 		if err != nil {
+			source.arrayLayoutUncertain = true
 			if role != roleExcluded {
 				addGap(name, err)
 			}
 			continue
+		}
+		// 即使文件仅在其他标签下生效，包级声明也可能改变未加标签的数组元素类型。
+		if tree.Scope == nil || tree.Scope.Lookup("uint8") != nil || tree.Scope.Lookup("uint16") != nil ||
+			tree.Scope.Lookup("uint32") != nil || tree.Scope.Lookup("uint64") != nil {
+			source.arrayLayoutUncertain = true
 		}
 		if !ctx.CgoEnabled && slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == "\"C\"" }) {
 			continue
@@ -2717,6 +2726,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			}
 		}
 	}
+	attachArrayParams(items, files, info, names, source, dir, pkg, arch)
 	for i := range items {
 		item := items[i]
 		sortReferences(&item)

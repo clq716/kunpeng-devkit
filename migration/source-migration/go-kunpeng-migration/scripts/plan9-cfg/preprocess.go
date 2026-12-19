@@ -402,6 +402,9 @@ func (p *preprocessor) restore(fn *function) {
 	}
 	for i := range fn.Edges {
 		e := &fn.Edges[i]
+		if fn.MacroIncomplete && e.TargetKind == "pc-relative" {
+			e.To, e.TargetLine, e.UnresolvedReason = "", 0, "pc-relative-target"
+		}
 		e.Line, e.TargetLine = p.location(e.Line).line, p.location(e.TargetLine).line
 	}
 }

@@ -43,6 +43,7 @@ from asset_registry import (  # noqa: E402
     default_assets_dir,
     fn_info_from_brief_row,
     load_registry,
+    loop_alignment,
     match_function,
     parse_go_signature,
     primitive_applicability,
@@ -424,7 +425,7 @@ def _call_target(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-_DIRECT_RESULTS = frozenset({"void", "_Bool", "uint8_t", "uint16_t", "uint32_t", "uint64_t"})
+_DIRECT_RESULTS = frozenset({"void", "void *", "uintptr_t", "_Bool", "uint8_t", "uint16_t", "uint32_t", "uint64_t"})
 
 
 def _forwards_parameters(call: Dict[str, Any], caller: Dict[str, Any]) -> bool:
@@ -440,7 +441,7 @@ def _forwards_parameters(call: Dict[str, Any], caller: Dict[str, Any]) -> bool:
             return False
     elif len(chain) != 3 or chain[1].get("kind") != "ReturnStmt":
         return False
-    elif raw != "_Bool":
+    elif raw not in ("_Bool", "void *"):
         import c2plan9
 
         # 函数声明可能只保留 typedef 拼写，用调用表达式的底层类型再核对符号和位宽。
@@ -680,6 +681,15 @@ def forward_template_sha256(template):
     return hashlib.sha256(template.encode("utf-8")).hexdigest()
 
 
+def _word_declarations(declarations, word):
+    """独立机字实现与同宽转发均不可忽略影响调用和存活期的声明指令。"""
+    for host in declarations:
+        flags = host.get("file_directives")
+        if not isinstance(flags, list) or not all(flag in word["allowed_directives"] for flag in flags):
+            return False
+    return True
+
+
 def _integer_view(alias, signature, body_signature, skeleton, *, declarations=None):
     """只核对完整的整数视图。首次生成还要核对宿主指令，归档重放仅复核已登记的签名对。"""
     a, b = parse_go_signature(signature), parse_go_signature(body_signature)
@@ -693,11 +703,8 @@ def _integer_view(alias, signature, body_signature, skeleton, *, declarations=No
         expected = word["signatures"].get(skeleton)
         if not expected or c2plan9.GO_SCALAR_TYPES["uintptr"][:2] != (8, 8):
             return False
-        if declarations is not None:
-            for host in declarations:
-                flags = host.get("file_directives")
-                if not isinstance(flags, list) or not all(flag in word["allowed_directives"] for flag in flags):
-                    return False
+        if declarations is not None and not _word_declarations(declarations, word):
+            return False
         return (len(expected) == 2 and parse_go_signature(expected[0]) == dict(a, name="")
                 and parse_go_signature(expected[1]) == dict(b, name=""))
     rule = meta["signed_integer_view"]
@@ -808,8 +815,24 @@ def forward_snapshot(manifest, record):
             "inputs": {"forward_template_sha256": recorded}}
 
 
-def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None):
-    """同型尾跳返回 True。仅符号不同的入口还需将自身声明带入编译清单。"""
+def _independent_entry(contracts, signature, target, declarations):
+    """只有两份声明都登记在同一组、各自有实现时才可按源端声明另编译入口。"""
+    def selected(sig):
+        matches = [(name, item["independent_group"]) for name, item in contracts.items()
+                   if item.get("independent_group")
+                   and compare_go_signatures(sig, item["go_sig"])["verdict"] == "compatible"]
+        return matches[0] if len(matches) == 1 else None
+
+    src, dst = selected(signature), selected(target)
+    if not src or not dst or src[0] == dst[0] or src[1] != dst[1]:
+        return None
+    meta = json.loads(forward_template().with_name("meta.json").read_bytes())
+    if _word_declarations(declarations, meta["word64_view"]):
+        return {"entry_point": src[0], "go_sig": signature}
+
+
+def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None, contracts=None):
+    """同型尾跳返回 True，整数视图带独立声明，跨类型组返回独立编译的入口。"""
     source, dest = functions.get(fid), functions.get(body)
     if not source or not dest or dest["name"] != target["symbol"] or len(source["blocks"]) != 1:
         return False
@@ -823,10 +846,10 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None)
         return False
     if (hosts.get(fid) or {}).get("package") != (hosts.get(body) or {}).get("package"):
         return False
-    dest_layout = _entry_layout(dest, hosts.get(body), rows.get(body), target)
+    dest_layout = _entry_layout(dest, hosts.get(body), rows.get(body), target, typed=bool(skeleton))
     if dest_layout is None:
         return False
-    if _entry_layout(source, hosts.get(fid), rows.get(fid), target) == dest_layout:
+    if _entry_layout(source, hosts.get(fid), rows.get(fid), target, typed=bool(skeleton)) == dest_layout:
         # 两个 Go 文件可为不同的包选同一别名，签名文本相同不保证具名类型同一。
         return plan9_calls.frame_imports(hosts[fid]) == plan9_calls.frame_imports(hosts[body])
     # 纯尾跳不会重新解释值。仅对已逐条证明的直调主体，按原声明另核对两端帧。
@@ -836,20 +859,15 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None)
         return False
     alias = source["name"]
     signature = f"func {alias}{actual[4:]}"
-    if not _integer_view(alias, signature, target["go_sig"], skeleton, declarations=(hosts[fid], hosts[body])):
-        return False
-    layout = _entry_layout(source, hosts.get(fid), rows.get(fid), {"go_sig": signature})
+    layout = _entry_layout(source, hosts.get(fid), rows.get(fid), {"go_sig": signature}, typed=True)
     if layout is None:
         return False
-    # 已解析槽位类型也必须与声明一致，排除包内同名类型遮蔽内建整数。
-    for frames, declaration in ((layout, signature), (dest_layout, target["go_sig"])):
-        types = parse_go_signature(declaration)
-        if any([slot[0] for slot in group] != types[key]
-               for key, group in zip(("params", "results"), frames)):
-            return False
-    if any(a[1:] != b[1:] for src, dst in zip(layout, dest_layout) for a, b in zip(src, dst)):
+    if any([slot[1:] for slot in src] != [slot[1:] for slot in dst] for src, dst in zip(layout, dest_layout)):
         return False
-    return signature
+    declarations = (hosts[fid], hosts[body])
+    if _integer_view(alias, signature, target["go_sig"], skeleton, declarations=declarations):
+        return signature
+    return _independent_entry(contracts or {}, signature, target["go_sig"], declarations) or False
 
 
 def _proven_address(functions, hosts, rows, fid, body, target):
@@ -882,7 +900,7 @@ def _proven_address(functions, hosts, rows, fid, body, target):
             and _entry_layout(source, hosts[fid], rows[fid], signature) == [[], [("uintptr", 0, 8)]])
 
 
-def _entry_layout(fn, host, row, target):
+def _entry_layout(fn, host, row, target, *, typed=False):
     """转发与单站点直调都要求当前图、摘要、唯一宿主、帧布局和目标签名一致。"""
     import c2plan9
 
@@ -908,7 +926,14 @@ def _entry_layout(fn, host, row, target):
     end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
     if end != width or not plan9_calls.matches_arg_size(fn, width):
         return None
-    return [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
+    layout = [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
+    if typed:
+        # 按 go/types 逐槽比较，复用签名解析器归一 byte/rune，排除包内同名类型遮蔽。
+        params, results = (", ".join(slot[0] for slot in group) for group in layout)
+        resolved = f"func({params})" + (f" ({results})" if results else "")
+        if compare_go_signatures(resolved, target["go_sig"])["verdict"] != "compatible":
+            return None
+    return layout
 
 
 def _direct_spec(entry, rows, selections, registry):
@@ -951,6 +976,24 @@ def _direct_spec(entry, rows, selections, registry):
     }
 
 
+def _required_reviews(entries, registry):
+    """资产标注了指令和帧无法说明的调用前提。转发和取址也须独立说明。"""
+    required = {}
+    for entry in entries:
+        for region in entry.get("regions") or ():
+            if not isinstance(region, dict) or region.get("source") != "skeleton":
+                continue
+            meta = registry["optimizations"]["skeletons"].get(str(region.get("asset")), {})
+            if not meta.get("entry_review"):
+                continue
+            for key in ("sources", "forward_sources", "address_sources"):
+                ids = entry.get(key, [])
+                for fid in ids if isinstance(ids, list) else ():
+                    if isinstance(fid, str):
+                        required.setdefault(fid, {})[region["asset"]] = meta["entry_review"]
+    return required
+
+
 class _Validator:
     """逐入口、逐区域核对计划，收集失败项与待补信息。"""
 
@@ -983,6 +1026,36 @@ class _Validator:
     def defer(self, entry: str, region: str, item: str, expected: str, actual: Any) -> None:
         """记录只有拿到更多输入才能核实的项目；物化前必须全部解决。"""
         self.pending.append({"entry": entry, "region": region, "item": item, "expected": expected, "actual": actual})
+
+    def check_reviews(self):
+        """仅复核证据位置、版本及记录完整性。调用约束是否成立须由迁移方判断。"""
+        required = _required_reviews(self.plan["entries"], self.registry)
+        reviews = self.plan.get("entry_reviews", {})
+        if not isinstance(reviews, dict) or reviews.keys() - required.keys():
+            self.fail("-", "-", "entry_reviews", "reviews keyed by required source IDs", reviews)
+            return
+        for fid, conditions in required.items():
+            item = reviews.get(fid)
+            if item is None or self.project_root is None:
+                self.defer(fid, "-", "entry_reviews", conditions, "need source evidence and --project-root")
+                continue
+            try:
+                if (not isinstance(item, dict) or set(item) != {"file", "line", "sha256", "reason"}
+                        or not isinstance(item["reason"], str) or not item["reason"].strip()
+                        or type(item["line"]) is not int or item["line"] < 1):
+                    raise ValueError("expected a file, line, sha256 and reason")
+                root = self.project_root.resolve()
+                rel = Path(item["file"])
+                path = root / rel
+                if (rel.is_absolute() or ".." in rel.parts or path.resolve() != path or not path.is_file()
+                        or rel.suffix not in {".go", ".s"} or _sha256(path) != item["sha256"]):
+                    raise ValueError("expected a current project source and its digest")
+                self.digests[path] = item["sha256"]
+                with path.open("rb") as src:
+                    if not next((line.strip() for i, line in enumerate(src, 1) if i == item["line"]), None):
+                        raise ValueError("review line is missing or empty")
+            except (OSError, TypeError, ValueError, RuntimeError) as exc:
+                self.fail(fid, "-", "entry_reviews", conditions, str(exc))
 
     def check_plan_shape(self) -> None:
         plan = self.plan
@@ -1045,8 +1118,8 @@ class _Validator:
                 kernel = verified["matched_standard_kernel"]
                 if kernel in self.direct_kernels and verified["migration_route"] == "standard-kernel":
                     spec = self.registry["operators"][kernel].get("applicability") or {}
-                    source = "pattern_sites" if spec.get("requires_patterns") else "operations"
-                    sites = [s for s in row.get(source, ()) if s["operation"] in spec.get("requires_operations", ())]
+                    # 局部模式可能只作佐证，整核操作仍须在全部事实中唯一定位。
+                    sites = [s for s in _sites(row) if s["operation"] in spec.get("requires_operations", ())]
                     if len(sites) == 1 and sites[0].get("certainty") == "observed":
                         self.selections[row["function_id"], kernel] = ("kernel", sites[0]["site_id"])
                 row["candidates"] = [item for item in row["candidates"] if item["kind"] not in ("primitive", "skeleton")]
@@ -1122,6 +1195,7 @@ class _Validator:
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
         self.check_source_entries(current, rows, functions, claimed, cpg, hosts)
+        self.check_reviews()
         queries = self.plan.get("query_sources", [])
         if queries:
             if len(queries) != len(set(queries)):
@@ -1201,6 +1275,8 @@ class _Validator:
                         region = report["regions"][0]
                         if region.get("entry_point"):
                             options["skeleton"] = region["asset"]
+                            meta = self.registry["optimizations"]["skeletons"][region["asset"]]
+                            options["contracts"] = meta.get("entry_contracts")
                     if (fid in claimed or fid not in rows or body not in rows or entry.get("wrapper")
                             or alias in names or not alias.isascii() or not IDENTIFIER.fullmatch(alias)
                             or not (proof := prove(fresh, hosts, rows, fid, body, target, **options))):
@@ -1209,6 +1285,9 @@ class _Validator:
                     claimed.add(fid)
                     names.add(alias)
                     spec = {"go_name": alias, "source": fid, "target_source": body}
+                    if isinstance(proof, dict):
+                        report.setdefault("independent", []).append({**spec, **proof})
+                        continue
                     if key == "address_sources":
                         spec["kind"] = "address"
                     elif isinstance(proof, str):
@@ -1241,7 +1320,7 @@ class _Validator:
                 or len(report["regions"]) != 1 or regions[0].get("region") != FUNCTION_REGION
                 or not plan9_calls.plain_entry(fn) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
                 or set(regions[0].get("evidence") or []) != _instruction_ids(fn)
-                or _entry_layout(fn, hosts.get(fid), rows.get(fid), target) is None):
+                or _entry_layout(fn, hosts.get(fid), rows.get(fid), target, typed=not kernel) is None):
             self.fail(target["symbol"], "-", "entry_contracts", "one complete source block, proven retry loop or whole kernel with the original Go frame, no c_file, wrapper or macros", sources)
 
     def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
@@ -1835,14 +1914,17 @@ def verify_direct_entries(manifest, record, *, locate=Path):
             c2plan9.verify_direct_inputs(spec, item.get("c_sha256"), item.get("dependencies") or [])
 
 
-def _direct_adapter(header, function, variant, clang, include_dirs):
+def _direct_adapter(header, function, variant, clang, include_dirs, *, contract=None):
     """从已选头的真实原型生成单条直调，入口仍须通过 Clang 调用关系核对。"""
     import c2plan9
 
     flags = _clang_flags(clang, variant["march"], include_dirs, c2plan9._variant_cflags([], variant))
     protos, _ = c2plan9._inspect_c_source(header, flags + ["-x", "c"], header.read_text(encoding="utf-8"))
     proto = protos.get(function)
+    # 地址值必须有当前入口的完整类型契约，不能只因 C 返回值和目标签名同型就自动转发。
     if (not proto or not proto["is_static"] or not proto["is_inline"] or proto["return_raw"] not in _DIRECT_RESULTS
+            or (proto["return_raw"] in ("void *", "uintptr_t") and compare_go_signatures(
+                variant["go_sig"], (contract or {}).get("go_sig"))["verdict"] != "compatible")
             or compare_go_signatures(c2plan9.derive_go_signature(proto), variant["go_sig"])["verdict"] != "compatible"):
         raise PlanError(f"missing or incompatible direct entry in {header.name}: {function}")
     names = [f"arg{i}" for i in range(len(proto["params"]))]
@@ -1873,6 +1955,13 @@ def _materialize_entry(
     if entry.get("strict_fp"):
         # 浮点环境属于入口语义。AST、生成与仅凭归档的重建必须接收同一组选项。
         variant["cflags"] = ["-ffp-model=strict", "-ffp-contract=off"]
+
+    def apply_alignment(meta):
+        size = loop_alignment(meta)
+        if size is not None:
+            flag = f"-falign-loops={size}"
+            if c2plan9._clang_supports_cflag(clang, tuple(c2plan9.resolve_target_args(None)), flag):
+                variant.setdefault("cflags", []).append(flag)
 
     def asset_path(kind: str, asset: str) -> Optional[Path]:
         if kind == "skeleton":
@@ -1911,11 +2000,12 @@ def _materialize_entry(
         if lacking:
             problems.append({"entry": name, "expected": "march providing the kernel tier features", "actual": lacking})
             return {"problems": problems}
+        apply_alignment(tier)
+        headers = []
         if tier.get("c_func"):
             # 每个受管内核只接受自己档位的实现及登记的非系统头，归档和重建沿用相同证据。
             meta = registry["optimizations"]["kernels"][asset]
-            atoms = tier.get("uses_atoms", meta.get("uses_atoms") or [])
-            headers = [Path(registry["base_dir"]) / item for item in atoms if item.endswith(".h")]
+            headers = c2plan9.kernel_headers(registry["base_dir"], meta, tier)
             variant["direct_entry"] = {
                 "kernel": asset, "go_name": name, "c_sha256": _sha256(source),
                 "headers": {f.name: _sha256(f) for f in headers},
@@ -1926,7 +2016,8 @@ def _materialize_entry(
         return {
             "variant": {**variant, "input": source,
                         "tier": tier["name"], "requires": list(tier.get("requires") or []), "no_vectorize": bool(tier.get("no_vectorize", False))},
-            "assets_used": used, "files": [source], "regions": record, "extra_includes": [], "generated": None,
+            "assets_used": used, "files": [source, *headers], "regions": record,
+            "extra_includes": [path.parent for path in headers], "generated": None,
         }
 
     primitives = {str(region.get("asset")).partition(".")[2]: str(region.get("asset")) for region in regions if region.get("source") == "primitive"}
@@ -1942,10 +2033,7 @@ def _materialize_entry(
     function = site.get("entry_point")
     if function:
         meta = registry["optimizations"]["skeletons"][site["asset"]]
-        if "align_loops" in meta:
-            flag = f"-falign-loops={meta['align_loops']}"
-            if c2plan9._clang_supports_cflag(clang, tuple(c2plan9.resolve_target_args(None)), flag):
-                variant.setdefault("cflags", []).append(flag)
+        apply_alignment(meta)
     generated = None
     direct_headers = []
     if "c_file" not in entry:
@@ -1953,7 +2041,8 @@ def _materialize_entry(
         if not header or not function or len(regions) != 1:
             return {"problems": [{"entry": name, "expected": "a C source or a verified direct skeleton", "actual": None}]}
         try:
-            text = _direct_adapter(header, function, variant, clang, include_dirs)
+            contract = (meta.get("entry_contracts") or {}).get(function)
+            text = _direct_adapter(header, function, variant, clang, include_dirs, contract=contract)
         except (OSError, PlanError, c2plan9.TranspileError) as exc:
             return {"problems": [{"entry": name, "expected": "a compatible static inline entry", "actual": str(exc)}]}
         # 与原语注入的输出分目录。同一符号不能覆盖另一条适配源码。
@@ -2082,6 +2171,19 @@ def _materialize_entry(
     }
 
 
+def _generation_entries(entries, reports):
+    """复用已证明的站点，分别生成独立 ABI0 和对应 C 适配器。禁止改为跨类型尾跳。"""
+    for entry, report in zip(entries, reports):
+        yield entry, report
+        for source in report.get("independent", ()):
+            name = source["go_name"]
+            target = {**entry["target"], "symbol": name, "go_sig": source["go_sig"]}
+            spec = {"target": target, "sources": [source["source"]], "c_func": "impl_" + name,
+                    "regions": entry["regions"]}
+            site, = report["regions"]
+            yield spec, {"regions": [{**site, "entry_point": source["entry_point"]}]}
+
+
 def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str) -> Dict[str, Any]:
     """校验计划后按输出文件生成批次清单；绑定资产未被实际消费或来源不一致时中止，不写出清单。"""
     validator = _Validator.from_file(work_dir, plan_path, project_root)
@@ -2098,7 +2200,8 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     package = plan["package"]
     # 每个入口的来源按源文件、源符号与语义变体记录，登记时据此计算覆盖，不靠拆名字。
     entry_sources = {}
-    for entry, report in zip(plan["entries"], result["entries"]):
+    generation = list(_generation_entries(plan["entries"], result["entries"]))
+    for entry, report in generation:
         target = entry["target"]
         group = entry_sources.setdefault(target["asm_file"], {})
         mapping = {target["symbol"]: entry["sources"]}
@@ -2113,7 +2216,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     problems: List[Dict[str, Any]] = []
     outputs: Dict[str, Dict[str, Any]] = {}
     include_dirs = _resolve_include_dirs(plan, work_dir)
-    for entry, report in zip(plan["entries"], result["entries"]):
+    for entry, report in generation:
         outcome = _materialize_entry(entry, registry, work_dir, out_dir, clang, report["regions"], include_dirs)
         # 问题里同时给出 Go 入口符号与 C 入口函数，便于直接定位到适配 C。
         problems.extend(
@@ -2200,7 +2303,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     return {"status": "materialized", "validation": result, "outputs": manifests}
 
 
-def _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons):
+def _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons, registry):
     """只查已确定的被调者或返回地址。实际形态、ABI 和帧仍由计划校验器的证明函数核实。"""
     by_name = {entry["target"]["symbol"]: fid for fid, (_, entry) in proposals.items()}
     for fid in rows:
@@ -2225,12 +2328,56 @@ def _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons):
             key = "forward_sources"
             region = entry["regions"][0]
             skeleton = region["asset"] if region["source"] == "skeleton" else None
-            proof = _proven_forward(fresh, hosts, rows, fid, body, target, skeleton=skeleton)
+            meta = registry["optimizations"]["skeletons"].get(skeleton, {})
+            proof = _proven_forward(fresh, hosts, rows, fid, body, target, skeleton=skeleton,
+                                    contracts=meta.get("entry_contracts"))
         if proof:
             short.setdefault(key, []).append(fid)
             reasons.pop(fid)
         else:
             reasons[fid] = f"unproven {key}"
+
+
+def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current, proposals, reasons, names, scratch):
+    """仅移出已复算且受控计算均被认领的私有查询，整组证据不全时保留原缺口。"""
+    if not proposals or not reasons:
+        return []
+    from plan9_feature_query import feature_query_evidence
+    from plan9_source_disposition import VerificationError, verify_query_sources
+
+    entries = [entry for _, entry in proposals.values()]
+    claimed = {source for spec, _ in proposals.values()
+               for key in ("sources", "forward_sources", "address_sources")
+               for source in (spec.get(key) or [])}
+    symbols = {entry["target"]["symbol"] for entry in entries}
+    declarations, implementations = {}, {}
+    for host in current.get("go_hosts") or []:
+        if host.get("receiver") or host.get("goarch") != "amd64":
+            continue
+        index = declarations if host.get("role") == "declaration" else implementations
+        index.setdefault(host["name"], []).append(host)
+    candidates = []
+    for fid in sorted(reasons):
+        fn = fresh.get(fid)
+        name = fn.get("name") if fn else None
+        if (not name or fn.get("goarch") != "amd64" or Path(fn["file"]).parent != Path(package)
+                or fid in claimed or name in symbols or names[name] != 1 or implementations.get(name)):
+            continue
+        decls = declarations.get(name) or []
+        if len(decls) != 1 or decls[0].get("assembly") != [fid]:
+            continue
+        if feature_query_evidence(fn, decls[0].get("frame"))[1]:
+            continue
+        candidates.append(fid)
+    if not candidates:
+        return []
+    try:
+        verify_query_sources(project_root, work_dir, cpg, package, candidates, entries, scratch=scratch)
+    except VerificationError:
+        return []
+    for fid in candidates:
+        reasons.pop(fid)
+    return candidates
 
 
 def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
@@ -2293,22 +2440,27 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
     current, hosts = check._rebuild_graph(cpg, rows)
     if not current or check.failures:
         raise PlanError(f"regenerate analysis from the current extraction: {check.failures[:1]}")
-    # 图外汇编可能触发构建标签复核。辅助程序只写入本次临时目录。
+    # 图外汇编与查询分派复核可能触发构建标签检查。辅助程序只写入本次临时目录。
     with TemporaryDirectory() as scratch:
         check._verify_inputs(cpg, scratch=Path(scratch))
-    fresh = {fn["id"]: fn for fn in current["functions"] if fn.get("build_active")}
-    if {fid for fid, fn in fresh.items() if fn["goarch"] == "amd64"} != set(rows):
-        raise PlanError("inconsistent active AMD64 functions in briefs and CPG")
-    proposals = {}
-    for fid, (spec, entry, trial) in trials.items():
-        if not trial.failures and not trial.pending:
-            trial.check_direct_entry(entry, trial.reports[0], fresh, hosts, rows)
-        if trial.failures or trial.pending:
-            reasons[fid] = (trial.failures or trial.pending)[0]["expected"]
-        else:
-            proposals[fid] = spec, entry
-    _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons)
+        fresh = {fn["id"]: fn for fn in current["functions"] if fn.get("build_active")}
+        if {fid for fid, fn in fresh.items() if fn["goarch"] == "amd64"} != set(rows):
+            raise PlanError("inconsistent active AMD64 functions in briefs and CPG")
+        proposals = {}
+        for fid, (spec, entry, trial) in trials.items():
+            if not trial.failures and not trial.pending:
+                trial.check_direct_entry(entry, trial.reports[0], fresh, hosts, rows)
+            if trial.failures or trial.pending:
+                reasons[fid] = (trial.failures or trial.pending)[0]["expected"]
+            else:
+                proposals[fid] = spec, entry
+        _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons, check.registry)
+        query_sources = _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
+                                               proposals, reasons, names, Path(scratch))
+    reviews = _required_reviews(({**entry, **spec} for spec, entry in proposals.values()), check.registry)
     return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
+            **({"required_reviews": reviews} if reviews else {}),
+            **({"query_sources": query_sources} if query_sources else {}),
             "entries": [spec for spec, _ in proposals.values()],
             "unresolved": [{"source": fid, "reason": reasons[fid]} for fid in sorted(reasons)]}
 

@@ -6,7 +6,7 @@
   "signed_integer_view": {
     "widths": [32, 64],
     "skeletons": [
-      "atomic-add-signed", "atomic-add-unsigned",
+      "plain-word-read", "atomic-add-signed", "atomic-add-unsigned",
       "atomic-cas-bool", "atomic-cas-old",
       "atomic-exchange-old", "atomic-exchange-store"
     ]

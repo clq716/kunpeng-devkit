@@ -70,6 +70,9 @@ func goRegister(raw, target string) (name, class string) {
 }
 
 // operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。
+// 由 prepare.py 根据 AMD64 语法资产填充。
+var bareTailImmediate = map[string]bool{}
+
 func operandFacts(o *ast.Operand, target, op string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}
@@ -126,7 +129,19 @@ func operandFacts(o *ast.Operand, target, op string) asmOperand {
 		}
 	}
 	if target == "amd64" && (v.Kind == "immediate" || v.Symbol != nil) {
-		return amd64Scalar(v, op)
+		v = amd64Scalar(v, op)
+		// SDK 将末位裸整数一概折叠为立即数。除特定指令的控制字外，
+		// Go 汇编器把无 $ 的数值操作数编码为绝对访存，零地址也不例外。
+		if v.Kind == "immediate" && !strings.HasPrefix(v.Raw, "$") && !bareTailImmediate[op] {
+			if v.Value == nil || v.Symbol != nil || v.Base != "" || v.Index != "" {
+				return asmOperand{Raw: v.Raw, Kind: "opaque"}
+			}
+			off, ok := encodedOffset(uint64(*v.Value), op)
+			if !ok {
+				return asmOperand{Raw: v.Raw, Kind: "opaque"}
+			}
+			return asmOperand{Raw: v.Raw, Kind: "memory", Offset: off}
+		}
 	}
 	return v
 }

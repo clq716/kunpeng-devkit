@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "params": [["[]byte", 0, 24], ["int", 24, 8], ["int", 32, 8]],
+  "results": [["int", 40, 8]],
+  "kernels": {
+    "window-prefix-end": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "base"], ["MOVQ", {"fp": 8}, "end"],
+        ["MOVQ", {"fp": 24}, "left"], ["MOVQ", {"fp": 32}, "right"],
+        ["ADDQ", "base", "end"], ["ADDQ", "base", "left"], ["ADDQ", "base", "right"],
+        ["MOVQ", "end", "limit"], ["SUBQ", 8, "limit"], {"next": "word-limit"}
+      ],
+      "word-limit": [
+        ["CMPQ", "right", "limit"], ["JA"], {"taken": "byte-limit", "fallthrough": "word-read"}
+      ],
+      "word-read": [
+        ["MOVQ", {"at": "left"}, "a"], ["MOVQ", {"at": "right"}, "b"],
+        ["CMPQ", "a", "b"], ["JNE"], {"taken": "difference", "fallthrough": "word-next"}
+      ],
+      "word-next": [
+        ["ADDQ", 8, "left"], ["ADDQ", 8, "right"], ["JMP"], {"jump": "word-limit"}
+      ],
+      "difference": [
+        ["XORQ", "a", "b"], ["BSFQ", "b", "b"], ["SHRQ", 3, "b"],
+        ["ADDQ", "b", "right"], ["SUBQ", "base", "right"],
+        ["MOVQ", "right", {"fp": 40}], ["RET"], {"return": ""}
+      ],
+      "byte-limit": [
+        ["CMPQ", "right", "end"], ["JAE"], {"taken": "done", "fallthrough": "byte-read"}
+      ],
+      "byte-read": [
+        ["MOVB", {"at": "left"}, "a"], ["MOVB", {"at": "right"}, "b"],
+        ["CMPB", "a", "b"], ["JNE"], {"taken": "done", "fallthrough": "byte-next"}
+      ],
+      "byte-next": [
+        ["ADDQ", 1, "left"], ["ADDQ", 1, "right"], ["JMP"], {"jump": "byte-limit"}
+      ],
+      "done": [
+        ["SUBQ", "base", "right"], ["MOVQ", "right", {"fp": 40}], ["RET"], {"return": ""}
+      ]
+    },
+    "copy-tag-emit16": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "out"], ["MOVQ", "out", "base"],
+        ["MOVQ", {"fp": 24}, "offset"], ["MOVQ", {"fp": 32}, "length"], {"next": "chunk-test"}
+      ],
+      "chunk-test": [
+        ["CMPL", "length", 68], ["JLT"], {"taken": "residual", "fallthrough": "chunk"}
+      ],
+      "chunk": [
+        ["MOVB", 254, {"at": "out"}], ["MOVW", "offset", {"at": "out", "offset": 1}],
+        ["ADDQ", 3, "out"], ["SUBL", 64, "length"], ["JMP"], {"jump": "chunk-test"}
+      ],
+      "residual": [
+        ["CMPL", "length", 64], ["JLE"], {"taken": "size-test", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVB", 238, {"at": "out"}], ["MOVW", "offset", {"at": "out", "offset": 1}],
+        ["ADDQ", 3, "out"], ["SUBL", 60, "length"], {"next": "size-test"}
+      ],
+      "size-test": [
+        ["CMPL", "length", 12], ["JGE"], {"taken": "long", "fallthrough": "offset-test"}
+      ],
+      "offset-test": [
+        ["CMPL", "offset", 2048], ["JGE"], {"taken": "long", "fallthrough": "short"}
+      ],
+      "short": [
+        ["MOVB", "offset", {"at": "out", "offset": 1}], ["SHRL", 8, "offset"], ["SHLB", 5, "offset"],
+        ["SUBB", 4, "length"], ["SHLB", 2, "length"], ["ORB", "length", "offset"], ["ORB", 1, "offset"],
+        ["MOVB", "offset", {"at": "out"}], ["ADDQ", 2, "out"], ["SUBQ", "base", "out"],
+        ["MOVQ", "out", {"fp": 40}], ["RET"], {"return": ""}
+      ],
+      "long": [
+        ["SUBL", 1, "length"], ["SHLB", 2, "length"], ["ORB", 2, "length"],
+        ["MOVB", "length", {"at": "out"}], ["MOVW", "offset", {"at": "out", "offset": 1}],
+        ["ADDQ", 3, "out"], ["SUBQ", "base", "out"],
+        ["MOVQ", "out", {"fp": 40}], ["RET"], {"return": ""}
+      ]
+    }
+  }
+}

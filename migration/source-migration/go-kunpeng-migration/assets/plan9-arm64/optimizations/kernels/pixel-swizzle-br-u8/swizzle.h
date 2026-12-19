@@ -42,8 +42,15 @@ static inline void kp_swap_br_blocks16(uint8_t *p, int64_t n)
         vst1q_u8(p + i + 32, vqtbl1q_u8(c, idx));
         vst1q_u8(p + i + 48, vqtbl1q_u8(d, idx));
     }
-#pragma clang loop unroll(disable)
-    for (; i < end; i += 16) {
+    /* At most three vectors remain. Load disjoint pairs before either store. */
+    if (end & 32) {
+        uint8x16_t a = vld1q_u8(p + i);
+        uint8x16_t b = vld1q_u8(p + i + 16);
+        vst1q_u8(p + i, vqtbl1q_u8(a, idx));
+        vst1q_u8(p + i + 16, vqtbl1q_u8(b, idx));
+        i += 32;
+    }
+    if (end & 16) {
         vst1q_u8(p + i, vqtbl1q_u8(vld1q_u8(p + i), idx));
     }
 }

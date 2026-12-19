@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "copy-tag-emit16",
+  "aliases": [],
+  "title": "Emit two- and three-byte copy tokens with signed low-word comparisons",
+  "domain": "compression",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/copy-tag-emit16",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "copy-tag-emit16",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "caller-guaranteed-capacity",
+    "alias": "output-only",
+    "effects": "output-writes",
+    "constant_time": false,
+    "result": "bytes-written"
+  },
+  "go_sig": "func EmitCopy16(dst []byte, offset, length int) int",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": ["copy-tag-emit16"],
+    "requires_facts": {"whole_shape": "copy-tag-emit16"}
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "signed-low-32-bit-offset-and-length",
+      "ignored-high-32-bits",
+      "length-11-12-short-boundary",
+      "offset-2047-2048-short-boundary",
+      "length-64-65-67-68-chunk-boundaries",
+      "repeated-length-64-chunks",
+      "offset-truncated-to-low-16-bits",
+      "short-offset-stored-before-tag",
+      "zero-slice-length-with-writable-capacity",
+      "unaligned-output-at-guard-page"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

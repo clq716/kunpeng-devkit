@@ -1,0 +1,54 @@
+{
+ "schema_version": 1,
+ "id": "pixel-swizzle-br-u8x16",
+ "aliases": [],
+ "title": "In-place swap of bytes 0 and 2 per four-byte pixel, applied only over whole 16-byte vector blocks. Invalid lengths cause no accesses. Every byte of each 16-byte block is rewritten.",
+ "domain": "numeric-vector",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/pixel-swizzle-br-u8x16",
+ "playbook_ref": "optimizations/playbooks/pixel-swizzle-br-u8.md",
+ "semantic_contract": {
+  "operation": "channel-swap-in-place",
+  "element_bits": 8,
+  "element_type": "uint8",
+  "access": "contiguous",
+  "bounds": "len-multiple-of-16-else-noop",
+  "alias": "in-place-only",
+  "effects": "output-writes",
+  "constant_time": false,
+  "result": "byte-0-and-byte-2-exchanged-per-4-byte-group"
+ },
+ "go_sig": "func PermuteBlocks(p []byte)",
+ "applicability": {
+  "coverage": "full",
+  "requires_operations": ["in-place-byte-permutation"],
+  "requires_facts": {
+   "slice_fp": 0,
+   "block_bytes": 16,
+   "access_bytes": 16,
+   "byte_map": "2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15",
+   "invalid_length": "no-access",
+   "reads_before_writes": true
+  }
+ },
+ "match_rules": {"priority": 110},
+ "test_contract": {
+  "differential_oracle": "scalar-vs-neon-host-differential",
+  "edge_cases": [
+   "n-0-noop",
+   "n-16-single-vector",
+   "n-64-four-vector-group",
+   "n-80-group-plus-one-vector",
+   "n-20-non-multiple-of-16-noop",
+   "bytes-1-and-3-rewritten-with-identity-values",
+   "involution-two-passes-identity",
+   "invalid-length-no-access",
+   "vector-accesses-only",
+   "guard-pages-at-system-page-size"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": ["optimizations/kernels/pixel-swizzle-br-u8/swizzle.h"]
+}

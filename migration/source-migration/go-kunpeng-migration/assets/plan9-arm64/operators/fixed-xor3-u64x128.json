@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "fixed-xor3-u64x128",
+  "aliases": [],
+  "title": "Fixed-size array XOR of three uint64 inputs overwriting the destination",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fixed-xor3-u64x128",
+  "playbook_ref": "optimizations/playbooks/fixed-array-xor.md",
+  "semantic_contract": {
+    "operation": "fixed-array-xor",
+    "element_bits": 64,
+    "element_type": "uint64",
+    "access": "contiguous",
+    "bounds": "exactly-128-elements",
+    "alias": "ordered-16-byte-groups",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "dst = x ^ y ^ z"
+  },
+  "go_sig": "func XorStore(dst, x, y, z *[128]uint64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "fixed-array-xor"
+    ],
+    "requires_facts": {
+      "array_type": "[128]uint64",
+      "array_params": 4,
+      "array_bytes": 1024,
+      "access_bytes": 16,
+      "output_fp": 0,
+      "accumulate": false,
+      "all_inputs_once": true,
+      "order": "ascending-load-group-then-store"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-array-xor",
+    "edge_cases": [
+      "equal-operands",
+      "overlap-forward",
+      "overlap-backward",
+      "unaligned",
+      "guard-pages"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "optimizations/kernels/fixed-xor3-u64x128/array_xor3.h"
+  ]
+}

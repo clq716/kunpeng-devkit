@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "plain-word-read",
+  "operator_id": "plain-word-read",
+  "header": "plain-word-read.h",
+  "entry_points": [
+    "kp_read_u32",
+    "kp_read_u64",
+    "kp_read_pointer",
+    "kp_read_word"
+  ],
+  "domain": "memory",
+  "traits": [
+    "single-load",
+    "return-loaded-word",
+    "ordinary-memory"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [
+    "unaligned-memory",
+    "device-memory",
+    "different-width",
+    "additional-access",
+    "cross-type-tail-jump"
+  ],
+  "compiler": "c2plan9",
+  "align_loops": 1,
+  "entry_review": "从调用或公开契约核对普通内存、自然对齐、同宽对象和读顺序，覆盖所有调用。指针读另核对真实指针槽与对象存活期。",
+  "entry_contracts": {
+    "kp_read_u32": {
+      "width": 32,
+      "go_sig": "func Read(addr *uint32) uint32"
+    },
+    "kp_read_u64": {
+      "width": 64,
+      "go_sig": "func Read(addr *uint64) uint64",
+      "independent_group": "load64"
+    },
+    "kp_read_pointer": {
+      "width": 64,
+      "go_sig": "func Read(addr *unsafe.Pointer) unsafe.Pointer",
+      "independent_group": "load64"
+    },
+    "kp_read_word": {
+      "width": 64,
+      "go_sig": "func Read(addr *uintptr) uintptr",
+      "independent_group": "load64"
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "window-prefix-end",
+  "aliases": [],
+  "title": "Absolute end of the common byte prefix starting at two offsets in one slice",
+  "domain": "compression",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/window-prefix-end",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "window-prefix-end",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "second-cursor-to-slice-end",
+    "bound_bits": 64,
+    "alias": "overlap-allowed",
+    "result": "second-offset-plus-matched-bytes",
+    "effects": "read-only",
+    "dependency": "early-exit"
+  },
+  "go_sig": "func WindowPrefixEnd(src []byte, i, j int) int",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": ["window-prefix-end"],
+    "requires_facts": {"whole_shape": "window-prefix-end"}
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "nonzero-second-offset",
+      "second-offset-at-end",
+      "overlapping-windows",
+      "unaligned-word",
+      "first-mismatch-each-byte",
+      "remaining-7-8-9",
+      "early-mismatch-before-guard-page"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict
+from functools import lru_cache
 import csv
 import json
 from pathlib import Path
@@ -216,34 +217,50 @@ def split_identifier(name: str) -> List[str]:
     return words
 
 
-def token_in_words(token: str, words: List[str]) -> bool:
-    """判断规则词是否命中标识符的连续词段：整段相等、复数形式，或不少于 4 字符的词段前缀。
+class _Words:
+    """标识符只拼接一次。短词必须在词尾结束，长词允许从词首起的前缀。"""
 
-    词内子串不算命中，因此 `ans` 不会命中 `Huffmans`，`crc32c` 仍能命中 `UpdateCRC32C`。
-    """
-    wanted = str(token).strip().lower()
-    if not wanted:
+    def __init__(self, words):
+        self.text = "".join(words)
+        self.starts = defaultdict(list)
+        self.ends = set()
+        pos = 0
+        for word in words:
+            if word:
+                self.starts[word[0]].append(pos)
+                pos += len(word)
+                self.ends.add(pos)
+
+    def contains(self, wanted):
+        if not wanted:
+            return False
+        for start in self.starts.get(wanted[0], ()):
+            if self.text.startswith(wanted, start):
+                end = start + len(wanted)
+                if (len(wanted) >= 4 or end in self.ends
+                        or end + 1 in self.ends and self.text[end] == "s"):
+                    return True
         return False
-    for start in range(len(words)):
-        joined = ""
-        for word in words[start:]:
-            joined += word
-            if not (wanted.startswith(joined) or joined.startswith(wanted)):
-                break
-            if joined == wanted or joined == wanted + "s":
-                return True
-            if len(wanted) >= 4 and len(joined) > len(wanted):
-                return True
-    return False
 
 
-def _token_hits(tokens: Any, words: List[str]) -> List[str]:
+def token_in_words(token, words):
+    """只从词边界起算。ans 不匹配 Huffmans，crc32c 匹配 UpdateCRC32C。"""
+    index = words if isinstance(words, _Words) else _Words(words)
+    return index.contains(str(token).strip().lower())
+
+
+@lru_cache(maxsize=1024)
+def _alias_parts(alias):
+    return tuple(part for part in re.split(r"[^A-Za-z0-9]+", alias.lower()) if part)
+
+
+def _token_hits(tokens: Any, words: _Words) -> List[str]:
     return [str(token) for token in (tokens or []) if token_in_words(str(token), words)]
 
 
-def alias_in_words(alias: str, words: List[str]) -> bool:
+def alias_in_words(alias: str, words: _Words) -> bool:
     """判断算子别名是否命中标识符：别名的每个词段都要作为完整词出现。"""
-    parts = [part for part in re.split(r"[^A-Za-z0-9]+", alias.lower()) if part]
+    parts = _alias_parts(alias)
     return bool(parts) and all(token_in_words(part, words) for part in parts)
 
 
@@ -486,9 +503,9 @@ def compare_go_signatures(actual: Any, declared: Any) -> Dict[str, Any]:
 
 def _collect_rule_reasons(
     rules: Dict[str, Any],
-    name_words: List[str],
+    name_words: _Words,
     name_l: str,
-    fn_words: List[str],
+    fn_words: _Words,
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -549,7 +566,7 @@ def _collect_rule_reasons(
         fn_gate = rules.get("fn_name_tokens_or_suffix") or {}
         if fn_gate:
             fn_tok_ok = bool(_token_hits(fn_gate.get("tokens"), fn_words))
-            joined = "".join(fn_words)
+            joined = fn_words.text if isinstance(fn_words, _Words) else "".join(fn_words)
             fn_sfx_ok = any(joined.endswith(str(s).lower().lstrip("_")) for s in (fn_gate.get("suffixes") or []))
             if not (fn_tok_ok or fn_sfx_ok):
                 return None
@@ -571,8 +588,8 @@ def _collect_rule_reasons(
 
 def _is_rule_excluded(
     rules: Dict[str, Any],
-    name_words: List[str],
-    fn_words: List[str],
+    name_words: _Words,
+    fn_words: _Words,
     isa_tags: Set[str],
     magic_names: Set[str],
     magic_hits: List[str],
@@ -599,9 +616,9 @@ def _is_rule_excluded(
 
 def _eval_match_rules(
     rules: Dict[str, Any],
-    name_words: List[str],
+    name_words: _Words,
     name_l: str,
-    fn_words: List[str],
+    fn_words: _Words,
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -684,18 +701,38 @@ def skeleton_functions(header: Path, meta: Dict[str, Any]) -> Tuple[Set[str], Se
     return names, set(entries)
 
 
-def _entry_contracts(meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """单站点直调入口以位宽和宿主签名选择。声明缺项或重叠时不能任取一个入口。"""
-    if meta.get("entry_flow", "straight-line") not in ("straight-line", "retry-on-failure"):
-        raise ValueError(f"{meta.get('id')}: unknown direct entry_flow")
+def loop_alignment(meta: Dict[str, Any]) -> Optional[int]:
+    """内核档位或直调骨架可单独请求循环对齐。缺省时沿用编译器入口配置。"""
     if "align_loops" in meta and (type(meta["align_loops"]) is not int or meta["align_loops"] not in (1, 16, 32, 64)):
         raise ValueError(f"{meta.get('id')}: direct entry align_loops must be 1, 16, 32 or 64")
+    return meta.get("align_loops")
+
+
+def _entry_contracts(meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """单站点直调入口以位宽和宿主签名选择。声明缺项或重叠时不能任取一个入口。"""
+    if "entry_review" in meta and (not isinstance(meta["entry_review"], str) or not meta["entry_review"].strip()):
+        raise ValueError(f"{meta.get('id')}: entry_review must describe the remaining caller checks")
+    if meta.get("entry_flow", "straight-line") not in ("straight-line", "retry-on-failure"):
+        raise ValueError(f"{meta.get('id')}: unknown direct entry_flow")
+    loop_alignment(meta)
     contracts = meta.get("entry_contracts")
     if (not isinstance(contracts, dict) or not contracts or set(contracts) != set(meta.get("entry_points") or [])
             or not all(isinstance(item, dict) and type(item.get("width")) is int and item["width"] > 0
-                       and parse_go_signature(item.get("go_sig")) for item in contracts.values())
-            or len({item["width"] for item in contracts.values()}) != len(contracts)):
-        raise ValueError(f"{meta.get('id')}: entry_contracts must provide distinct widths and Go signatures for all entry_points")
+                       and parse_go_signature(item.get("go_sig")) for item in contracts.values())):
+        raise ValueError(f"{meta.get('id')}: entry_contracts must provide widths and Go signatures for all entry_points")
+    # 同位宽的不同声明必须逐一登记独立实现。不得用同一声明覆盖两份实现。
+    by_width, groups = {}, {}
+    for item in contracts.values():
+        width, group = item["width"], item.get("independent_group")
+        if "independent_group" in item and (not isinstance(group, str) or not group.strip()
+                                            or groups.setdefault(group, width) != width):
+            raise ValueError(f"{meta.get('id')}: entry_contracts independent_group needs a single width")
+        siblings = by_width.setdefault(width, [])
+        for other in siblings:
+            if (not group or other.get("independent_group") != group
+                    or compare_go_signatures(other["go_sig"], item["go_sig"])["verdict"] != "incompatible"):
+                raise ValueError(f"{meta.get('id')}: entry_contracts need distinct widths or grouped distinct signatures")
+        siblings.append(item)
     return contracts
 
 
@@ -923,9 +960,9 @@ Candidate = Tuple[int, str, Dict[str, Any], List[str]]
 
 def _recall_operators(
     operators: Dict[str, Dict[str, Any]],
-    name_words: List[str],
+    name_words: _Words,
     name_l: str,
-    fn_words: List[str],
+    fn_words: _Words,
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -942,11 +979,10 @@ def _recall_operators(
         family = str(op.get("family"))
         status = op.get("optimization_status")
         spec = op.get("applicability") or {}
-        covered = {str((op.get("semantic_contract") or {}).get("operation"))}
-        covered.update(str(o) for o in (spec.get("requires_operations") or []))
-        covered.update(str(o) for o in (spec.get("operations") or []))
+        covered = _covered_operations(op)
         # 声明了冲突操作的资产也按该操作召回，让冲突以"不兼容"候选的形式出现在摘要里。
-        covered.update(str(o) for o in (spec.get("conflict_operations") or []))
+        if spec.get("conflict_operations"):
+            covered.update(map(str, spec["conflict_operations"]))
         reasons: List[str] = [f"operation:{operation}" for operation in sorted(covered & operations)]
         reasons.extend(f"pattern:{kind}" for kind in sorted((pattern_kinds or set()) & set(spec.get("requires_patterns") or [])))
         evaluated = _eval_match_rules(
@@ -972,9 +1008,9 @@ def _recall_operators(
 
 def _eval_playbooks(
     playbooks: Dict[str, Dict[str, Any]],
-    name_words: List[str],
+    name_words: _Words,
     name_l: str,
-    fn_words: List[str],
+    fn_words: _Words,
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -1031,8 +1067,8 @@ def _exit_findings(observable: Dict[str, Any]) -> Dict[str, List[str]]:
 def _covered_operations(op: Dict[str, Any]) -> Set[str]:
     """资产声明自己实现的算法类别：operations、requires_operations 与语义契约里的 operation。"""
     spec = op.get("applicability") or {}
-    covered = {str(operation) for operation in spec.get("operations") or []}
-    covered.update(str(operation) for operation in spec.get("requires_operations") or [])
+    covered = set(map(str, spec.get("operations") or ()))
+    covered.update(map(str, spec.get("requires_operations") or ()))
     contract = op.get("semantic_contract") or {}
     if contract.get("operation"):
         covered.add(str(contract["operation"]))
@@ -1047,6 +1083,25 @@ def _recognition(op: Dict[str, Any], observed: Set[str], sites: List[Dict[str, A
         proved = any(site["operation"] in kinds and required <= set(site.get("patterns") or []) for site in sites)
         return "matched" if proved else "hint"
     return "matched" if _covered_operations(op) & observed else "hint"
+
+
+def _uniform_array_signature(signature):
+    if not signature or signature["results"] or len(set(signature["params"])) != 1:
+        return False
+    return bool(re.fullmatch(r"\*\[[1-9][0-9]*\]uint(?:8|16|32|64)", signature["params"][0]))
+
+
+def _named_array_parameters(actual, declared, sites):
+    """实现签名给出数组形状，来源站点确认每一个实参指向相同的包内具名数组。"""
+    mine, expected = parse_go_signature(actual), parse_go_signature(declared)
+    if not mine or mine["results"] or not _uniform_array_signature(expected) or len(sites) != 1:
+        return False
+    site = sites[0]
+    name = site.get("array_name")
+    count = len(expected["params"])
+    return (isinstance(name, str) and _is_identifier(name) and site.get("array_params") == count
+            and mine["params"] == ["*" + name] * count
+            and expected["params"][0] == "*" + str(site.get("array_type")))
 
 
 def _kernel_applicability(
@@ -1078,6 +1133,10 @@ def _kernel_applicability(
                 and results[0].get("size") == 8 and results[0].get("type") == "int"):
             signature = {"verdict": "compatible", "differences": []}
             checks.append("native_int_result:64")
+    if (signature["verdict"] == "incompatible" and (meta or {}).get("same_array_params") is True
+            and _named_array_parameters(actual, declared, _site_facts(facts, _covered_operations(op)))):
+        signature = {"verdict": "compatible", "differences": []}
+        checks.append("same_array_params")
     checks.append(f"signature:{signature['verdict']}")
     conflicts.extend(signature["differences"])
     checks.append("effects")
@@ -1146,19 +1205,19 @@ def _structure_applicability(
         if not _observed(site) or len(set(site["evidence"])) != fn_info.get("instruction_count"):
             outcome["unchecked"].append("entry_contracts: one site covering every reachable instruction required")
         else:
-            for name, contract in _entry_contracts(meta).items():
-                if not _value_matches(site.get("width"), contract["width"]):
-                    continue
-                sig = compare_go_signatures(fn_info.get("go_sig"), contract["go_sig"])
-                if sig["verdict"] == "compatible":
-                    selected["entry_point"] = name
-                    selected["entry_site_id"] = site.get("site_id")
-                else:
+            candidates = {name: compare_go_signatures(fn_info.get("go_sig"), contract["go_sig"])
+                          for name, contract in _entry_contracts(meta).items()
+                          if _value_matches(site.get("width"), contract["width"])}
+            matches = [name for name, sig in candidates.items() if sig["verdict"] == "compatible"]
+            if len(matches) == 1:
+                selected["entry_point"] = matches[0]
+                selected["entry_site_id"] = site.get("site_id")
+            elif not candidates:
+                outcome["conflicts"].append("entry_contracts: no entry for this width")
+            else:
+                for sig in candidates.values():
                     key = "unchecked" if sig["verdict"] == "unknown" else "conflicts"
                     outcome[key].append(f"entry_contracts: {sig['detail']}")
-                break
-            else:
-                outcome["conflicts"].append("entry_contracts: no entry for this width")
     if outcome["conflicts"]:
         return {"applicability": "incompatible", "checks": outcome["passed"], "conflicts": outcome["conflicts"], "unchecked": [], "remaining": remaining}
     if outcome["unchecked"]:
@@ -1251,14 +1310,14 @@ def _recall_primitives(
     """按操作事实与可替代的 x86 指令召回原语函数；只有操作事实能证明局部适用，指令提示只作线索。"""
     recalled: List[Dict[str, Any]] = []
     operations = {str(fact.get("operation")) for fact in facts}
+    # 一次汇总源指令。替换提示属于头文件，不能为每个函数重复求交集。
+    observed = {str(x).upper() for group in (isa_tags, opcodes) for x in group}
     for header, manifest in sorted(((registry.get("atoms") or {}).get("primitives") or {}).items()):
         replaced = {str(x).upper() for x in (manifest.get("replaces_x86") or [])}
+        hints = sorted(replaced & observed)
         for entry in manifest.get("functions") or []:
             declared = {str(o) for o in (entry.get("operations") or [])}
             hits = sorted(declared & operations)
-            hints = sorted(
-                (replaced & {str(tag).upper() for tag in isa_tags}) | (replaced & {str(op).upper() for op in opcodes})
-            )
             if not hits and not hints:
                 continue
             item: Dict[str, Any] = {
@@ -1821,8 +1880,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     go_name = str(fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
     pkg_name = str(fn_info.get("pkg_name") or "")
     name_l = f"{pkg_name}.{go_name}".lower()
-    name_words = split_identifier(re.sub(r"[^A-Za-z0-9]+", " ", pkg_name)) + split_identifier(go_name)
-    fn_words = split_identifier(go_name)
+    parts = split_identifier(go_name)
+    fn_words = _Words(parts)
+    name_words = _Words(split_identifier(re.sub(r"[^A-Za-z0-9]+", " ", pkg_name)) + parts) if pkg_name else fn_words
     isa_tags: Set[str] = set(fn_info.get("isa_tags") or [])
     amd64_signals: Set[str] = set(fn_info.get("amd64_signals") or [])
     magic_list = fn_info.get("magic_constants") or []
@@ -1882,6 +1942,12 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     if full:
         # ID、源码、档位与所需特性都从同一个被判可直用的内核派生，不用排在前面的另一个候选的路径。
         chosen = full[0]
+        # 已证实整核的手册由算子直接给出，不依赖函数名称召回。
+        playbook = (operators.get(chosen["id"]) or {}).get("playbook_ref")
+        if playbook:
+            for pid, meta in playbooks.items():
+                if meta.get("_path") == playbook and pid not in pb_hits:
+                    pb_hits.append(pid)
         kmeta = kernels.get(chosen["id"]) or {}
         kdir = kmeta.get("_dir") or f"optimizations/kernels/{chosen['id']}"
         std_sources = {
@@ -2098,6 +2164,11 @@ def _validate_optimizations(
                     errors.append(f"Missing atom `{atom}` referenced by {meta.relative_to(base)}")
             if kind == "kernel":
                 for tname, tinfo in (doc.get("tiers") or {}).items():
+                    if isinstance(tinfo, dict):
+                        try:
+                            loop_alignment(tinfo)
+                        except ValueError as exc:
+                            errors.append(f"{meta.relative_to(base)} tier {tname}: {exc}")
                     src = tinfo.get("src") if isinstance(tinfo, dict) else None
                     if not src or not (sub / src).is_file():
                         errors.append(f"Missing kernel C source `{src}` for tier `{tname}` in {sub.relative_to(base)}")
@@ -2202,6 +2273,9 @@ def _validate_kernel_signature(operator_id: str, operator: Dict[str, Any], meta:
         return
     if isinstance(meta, dict):
         declaration = parse_go_signature(meta.get("go_sig"))
+        if ("same_array_params" in meta and (type(meta["same_array_params"]) is not bool
+                or (meta["same_array_params"] and not _uniform_array_signature(declaration)))):
+            errors.append(f"Kernel {operator_id} same_array_params needs uniform fixed-width unsigned array pointers and no results")
         if ("native_int_result" in meta and (type(meta["native_int_result"]) is not bool
                 or (meta["native_int_result"] and (declaration or {}).get("results") != ["int64"]))):
             errors.append(f"Kernel {operator_id} native_int_result requires a boolean and a single int64 result")

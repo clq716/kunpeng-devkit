@@ -508,7 +508,7 @@ def _flags_if_zero(op, reg, width):
             "CF": int(rhs != 0), "OF": int(rhs == 1 << (bits - 1))}
 
 
-def _nonzero_edge(ops, edge, reg, width):
+def _nonzero_edge(ops, edge, reg, width, difference=None):
     if len(ops) < 2 or edge["kind"] not in ("taken", "fallthrough"):
         return False
     producer, branch = ops[-2:]
@@ -520,7 +520,16 @@ def _nonzero_edge(ops, edge, reg, width):
             or any(f not in producer["writes"] or branch["reads"].get(f) != [producer["writes"][f]] for f in flags)):
         return False
     # 若输入为零时恰好不能走此边，则沿该边执行扫描时可排除零。
-    outcome = condition_holds(code, _flags_if_zero(producer, reg, width))
+    if difference is None:
+        zero_flags = _flags_if_zero(producer, reg, width)
+    else:
+        # 异或的低位为零，两个源在这些位上相等。只可用不更宽的比较排除相等。
+        if (producer["kind"] != "compare" or producer["gaps"] or producer["width"] not in (32, 64)
+                or producer["width"] > width or len(producer["operands"]) != 2
+                or {a.get("register") for a in producer["operands"]} != difference):
+            return False
+        zero_flags = {"ZF": 1, "SF": 0, "CF": 0, "OF": 0}
+    outcome = condition_holds(code, zero_flags)
     return outcome is not None and outcome != (edge["kind"] == "taken")
 
 
@@ -590,6 +599,54 @@ def _retry_edges(function, operations):
                    success_first=store["id"], success_return=ret["id"])
 
 
+def _proving_branches(op, blocks, incoming, entry):
+    """回溯所有可达路径。只穿过保留源值的完整块，遇到环或未受保护的入口即放弃。"""
+    reg = op["operands"][0].get("register")
+    if reg not in GPRS or reg == "SP":
+        return []
+    block = op["block"]
+    first = blocks[block][0]
+    width, difference = op["width"], None
+    if first is not op:
+        # 只允许在块首当场构造待扫描的差值，比较与异或间不得插入改写。
+        if (blocks[block][1] is not op or first["kind"] != "xor" or first["width"] not in (32, 64)
+                or first["gaps"] or first.get("result") != op["src"] or first["writes"].get(reg) != op["src"]
+                or len(first["operands"]) != 2):
+            return []
+        difference = {a.get("register") for a in first["operands"]}
+        if len(difference) != 2 or not difference <= GPRS - {"SP"}:
+            return []
+        width = min(width, first["width"])
+
+    # 显式后序遍历，合流后的共同前驱只核验一次。
+    guards, done, active = {}, set(), set()
+    work = [(block, False)]
+    while work:
+        current, finish = work.pop()
+        if finish:
+            active.remove(current)
+            done.add(current)
+            continue
+        if current in done:
+            continue
+        if current == entry or current in active or not incoming[current]:
+            return []
+        active.add(current)
+        work.append((current, True))
+        for edge in incoming[current]:
+            parent = edge["from"]
+            ops = blocks[parent]
+            if _nonzero_edge(ops, edge, reg, width, difference):
+                guards[ops[-1]["id"]] = None
+            elif (difference or edge["kind"] not in ("next", "jump", "taken", "fallthrough")
+                  or any(reg in item["writes"] or item["gaps"] or item.get("traps")
+                         or item["kind"] == "call" or item.get("call_effect") for item in ops)):
+                return []
+            else:
+                work.append((parent, False))
+    return list(guards)
+
+
 def _scan_guards(function, operations):
     """只认所有可达前驱分别证明的同一寄存器。入口、块内改写和未解析路径均不假设。"""
     scans = []
@@ -612,12 +669,8 @@ def _scan_guards(function, operations):
                 return
             incoming[edge.get("to")].append(edge)
     for op in scans:
-        reg = op["operands"][0].get("register")
-        edges = incoming[op["block"]]
-        if reg not in GPRS or not edges or blocks[op["block"]][0] is not op:
-            continue
-        if all(_nonzero_edge(blocks[e["from"]], e, reg, op["width"]) for e in edges):
-            op["nonzero_guards"] = [blocks[e["from"]][-1]["id"] for e in edges]
+        if guards := _proving_branches(op, blocks, incoming, function["entry"]):
+            op["nonzero_guards"] = guards
             op.pop("result_requires_nonzero")
 
 
@@ -637,8 +690,10 @@ def lower(function, flow, edges):
             op = by_id[short(definition)]
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
     _unknown_inputs(by_id, edges)
-    if any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations):
+    locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
+    if locked or (len(operations) == 4 and operations[-1]["kind"] == "return"):
         _scalar_addresses(function, operations)
+    if locked:
         _retry_edges(function, operations)
     _constants(operations)
     _zero_replacement(function, operations)

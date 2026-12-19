@@ -75,6 +75,32 @@ DEFAULT_OBJDUMP_CANDIDATES = (
 )
 
 
+_ARM_ASSETS = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64"
+
+
+def kernel_headers(root, meta, tier):
+    """内核档位显式指定依赖时覆盖公共列表，空列表表示没有依赖。"""
+    atoms = tier.get("uses_atoms", meta.get("uses_atoms") or [])
+    return [Path(root) / item for item in atoms if item.endswith(".h")]
+
+
+def _kernel_includes(source):
+    """仅为随工具分发且已登记的单文件内核补齐依赖。独立重建只读归档。"""
+    if not source or os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") == "1":
+        return []
+    source = Path(source).resolve()
+    if source.parent.parent != _ARM_ASSETS / "optimizations" / "kernels":
+        return []
+    meta = load_json_dict(source.parent / "meta.json")
+    dirs = []
+    for tier in (meta.get("tiers") or {}).values():
+        if tier.get("src") == source.name:
+            for header in kernel_headers(_ARM_ASSETS, meta, tier):
+                if header.parent != source.parent and header.parent not in dirs:
+                    dirs.append(header.parent)
+    return dirs
+
+
 def _default_primitives_cflag() -> Optional[str]:
     """若内置 Plan 9 原语头文件目录存在，返回对应的 Clang `-I` 参数。
 
@@ -83,7 +109,7 @@ def _default_primitives_cflag() -> Optional[str]:
     """
     if os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") == "1":
         return None
-    inc = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "atoms" / "primitives"
+    inc = _ARM_ASSETS / "atoms" / "primitives"
     return f"-I{inc}" if inc.is_dir() else None
 
 # Go arm64 保留寄存器：x27=REGTMP（汇编器/linker 展开伪指令时使用），x28=g，x18=平台保留。
@@ -3552,7 +3578,7 @@ def _format_go_decls_file(
     pkg_name: str,
     go_sigs: List[str],
 ) -> str:
-    """生成配套的 `*_arm64.go` 声明文件内容：双构建标签、按需的 unsafe 导入与 //go:noescape 声明。"""
+    """生成配套的 `*_arm64.go` 声明文件内容：双构建标签、按需导入 unsafe，指针结果保留逃逸分析。"""
     legacy = to_legacy_build_tags(build_tags)
     needs_unsafe = any("unsafe.Pointer" in s for s in go_sigs)
     lines = [
@@ -3566,7 +3592,10 @@ def _format_go_decls_file(
     if needs_unsafe:
         lines.extend(['import "unsafe"', ""])
     for s in go_sigs:
-        lines.append("//go:noescape")
+        # 读出的指针可能来自入参指向的槽。无逃逸承诺会让返回对象留在调用方的栈帧。
+        slots = _go_result_slots(parse_go_signature(s)["go_results"])
+        if not any(kind == "ptr" for _, (kind, _), _, _ in slots):
+            lines.append("//go:noescape")
         lines.append(s.strip())
         lines.append("")
     return "\n".join(lines)
@@ -4380,11 +4409,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def _prepare_extra_cflags(args: argparse.Namespace) -> List[str]:
     """组装 CLI 附加编译参数：include 目录、内置原语头目录与可选的禁用向量化开关。"""
     extra_cflags = list(args.cflag or [])
-    for inc in args.include_dir or []:
-        extra_cflags.append(f"-I{inc}")
-    default_prim = _default_primitives_cflag()
-    if default_prim and default_prim not in extra_cflags:
-        extra_cflags.append(default_prim)
+    directories = list(args.include_dir or [])
+    if not args.batch:
+        directories.extend(d for d in _kernel_includes(args.input) if d not in directories)
+    extra_cflags.extend(_include_flags(directories, extra_cflags))
     if args.no_vectorize:
         extra_cflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
     return extra_cflags

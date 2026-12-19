@@ -38,6 +38,7 @@ def _read(kind):
 
 
 _ARCH = _read("architecture")
+_BARE_TAIL = frozenset(_ARCH["bare_tail_immediate"])
 COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
 _GPRS = _ARCH["register_aliases"]
@@ -490,7 +491,9 @@ def _raw_encodings(entries, rules):
                 mask = mask[1:]
         rule = rules.get((op, shape))
         if (not rule or len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask))
-                or form.startswith("xmm") and (not rule.legacy_vectors or rule.width_bits != 128)
+                # 仅限目标为完整 XMM 的寄存器形态。复制低双字时源宽仍是 64 位。
+                or form.startswith("xmm") and (not rule.legacy_vectors or rule.write_width_bits != 128
+                                              or rule.width_bits not in (64, 128))
                 or form == "vex-nds" and not rule.encoding
                 or form == "implicit" and rule.operation != FORMULA_UNKNOWN
                 or shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3):
@@ -572,7 +575,7 @@ def mask(arg, *, writemask=False):
 def integer_immediate(arg):
     """地址立即数的 value 可能只记录位移，不能当作数值参与常量传播。"""
     value = arg.get("value")
-    # Go 末位裸常量可同时保留等值的 offset。带基址、符号等寻址字段的操作数不适用。
+    # 允许裸控制字的向量比较可同时带等值 offset。带基址、符号的操作数不适用。
     if (arg.get("kind") == "immediate" and type(value) is int
             and arg.keys() <= {"kind", "raw", "value", "offset"} and arg.get("offset", value) == value):
         return value
@@ -595,6 +598,12 @@ def literal_immediate(text):
     except ValueError:
         return
     return -value if negative else value
+
+
+def zeroes_register(opcode, operands):
+    """自异或或自减只写结果，原寄存器内容不参与计算。"""
+    return (opcode in ZEROING and len(operands) == 2 and operands[0].get("kind") == "register"
+            and bool(operands[0].get("register")) and operands[0]["register"] == operands[1].get("register"))
 
 
 def _operand_class(arg):
@@ -685,6 +694,12 @@ def lookup(op, operands, encoding_evidence=None):
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
     if not rule:
         return None
+    # 旧图可能将绝对地址记成无 $ 的立即数。NOP 忽略地址，仍由下方的范围和格式校验约束。
+    if (operands and operands[-1].get("kind") == "immediate" and op not in _BARE_TAIL
+            and rule.operation != "nop"):
+        raw = operands[-1].get("raw")
+        if raw and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
+            return None
     if op in RAW_ENCODINGS:
         for arg in operands:
             if arg["kind"] == "register":
@@ -810,7 +825,7 @@ def lanes(rule, operands):
     elif operation in ("duplicate-odd", "duplicate-even"):
         odd = int(operation == "duplicate-odd")
         detail["lane_map"] = [[0, (i & ~1) + odd] for i in range(count)]
-    elif operation == "broadcast":
+    elif operation in ("broadcast", "duplicate-low"):
         detail["lane_map"] = [[0, 0] for _ in range(count)]
     elif operation == "shuffle-pair":
         # 低半组取旧目的（AVX 为第二个输入），高半组取第一个输入。

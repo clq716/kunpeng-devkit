@@ -12,9 +12,11 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path
+from plan9_provenance import uses_high_byte
+from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, ZEROING, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -50,7 +52,9 @@ def _load_rules(path):
         raise ValueError(f"Invalid region recognition rules {path}: {exc}") from exc
 
 
-_RULES = _load_rules(Path(__file__).resolve().parents[1] / "assets/plan9-analysis/recognition/regions.json")
+_RECOGNITION = Path(__file__).resolve().parents[1] / "assets/plan9-analysis/recognition"
+_RULES = _load_rules(_RECOGNITION / "regions.json")
+_WHOLE = load_profiles(_RECOGNITION, _RULES.get("whole_profiles"))
 _LIMITS = _RULES["limits"]
 _OPS = _RULES["operations"]
 MAX_SITES = _LIMITS["evidence_sites"]
@@ -209,9 +213,7 @@ def _zeroing(ins):
         return False
     if "constant_result" in ins:
         return ins["constant_result"] == 0
-    if ins["op"] in ZEROING:
-        return operands[0].get("kind") == "register" and operands[0]["register"] == operands[1].get("register")
-    return _operation(ins) == "copy" and _immediate(ins, 0) == 0
+    return zeroes_register(ins["op"], operands) or (_operation(ins) == "copy" and _immediate(ins, 0) == 0)
 
 
 def _hash_immediate(ins):
@@ -954,6 +956,251 @@ def _byte_transfer_facts(flow, frame):
     return [{"operation": "contiguous-byte-transfer", "anchor": flow.order[0], "certainty": "observed",
              "source_fp": source, "destination_fp": target, "byte_count": count, "byte_step": step,
              "reads_before_writes": True, "evidence": [flow.short(ident) for ident in flow.order]}]
+
+
+def _pair_registers(ins):
+    return tuple(a.get("register") for a in ins["operands"])
+
+
+def _zero_test(ins, taken_if_zero):
+    """只接受 ZF 本身能决定的分支，极性由 ISA 资产给出。"""
+    code = ins["op"][1:]
+    return (_operation(ins) == "branch" and ins["reads"] == ["ZF"]
+            and condition_holds(code, {"ZF": 1}) is taken_if_zero
+            and condition_holds(code, {"ZF": 0}) is (not taken_if_zero))
+
+
+def _permutation_mask(setup, reserved):
+    """按小端顺序收集 64 位常量，按提取器给出的 lane_map 拼接两个低半部。"""
+    words, vectors = {}, {}
+    for ins in setup:
+        if len(ins["operands"]) != 2 or ins["memory"]:
+            return {}
+        src, dst = _pair_registers(ins)
+        if ins["op"] == "MOVQ":
+            value = integer_immediate(ins["operands"][0])
+            if value is not None and dst in GPRS and dst not in reserved:
+                words[dst] = (value & ((1 << 64) - 1)).to_bytes(8, "little")
+            elif src in words and VECTOR_WIDTHS.get(dst) == 128:
+                vectors[dst] = words[src]
+            else:
+                return {}
+        elif _operation(ins) == "unpack-low" and ins["width_bits"] == 128:
+            lanes = ins.get("lane_effect") or {}
+            if (lanes.get("lane_bits") != 64 or lanes.get("output") != 1
+                    or src not in vectors or dst not in vectors
+                    or lanes.get("lane_map") != [[1, 0], [0, 0]]):
+                return {}
+            vectors[dst] = vectors[dst][:8] + vectors[src][:8]
+        else:
+            return {}
+    return vectors
+
+
+def _block_permutation(body, setup, base, end, stride):
+    """跟踪单次迭代的每个字节。只接受先读后写、读写集相等且各自按偏移递增的置换。"""
+    reserved = {base, end, "SP"}
+    masks = _permutation_mask(setup, reserved)
+    if setup and not masks:
+        return None
+    values, written, loaded = {}, {}, []
+    width = None
+    for ins in body:
+        if len(ins["operands"]) != 2:
+            return None
+        src, dst = _pair_registers(ins)
+        if _operation(ins) == "byte-shuffle":
+            lanes = ins.get("lane_effect") or {}
+            mask = masks.get(src, ())
+            if (ins["memory"] or ins["width_bits"] != 128 or len(mask) != 16
+                    or len(values.get(dst, ())) != 16 or any(index & 128 for index in mask)
+                    or not lanes.get("index_top_bit_zeroes") or lanes.get("group_bits") != 128
+                    or lanes.get("data_operand") != 1 or lanes.get("index_operand") != 0
+                    or lanes.get("output") != 1 or unit(src) == unit(dst)):
+                return None
+            values[dst] = [values[dst][index & 15] for index in mask]
+            continue
+        # 对齐读取可在错位地址上异常，不能用无对齐限制的实现替换。
+        if len(ins["memory"]) != 1 or ins["op"] not in ("MOVB", "MOVOU"):
+            return None
+        access = ins["memory"][0]
+        addr = access["address"]
+        offset = address_offset(addr)
+        size = ins["width_bits"] // 8
+        read = access["access"] == "read"
+        reg = dst if read else src
+        if size == 1:
+            if uses_high_byte(ins):
+                return None
+            reg = unit(reg)
+        if (not simple_address(addr) or addr.get("symbol") or addr.get("base") != base
+                or offset < 0 or offset + size > stride or width not in (None, size)
+                or size not in (1, 16) or access.get("width_bits") != size * 8 or access.get("operand") != (0 if read else 1)
+                or (size == 1 and (reg not in GPRS or reg in reserved))
+                or (size == 16 and (VECTOR_WIDTHS.get(reg) != 128 or len(masks.get(reg, ())) == 16))):
+            return None
+        width = size
+        span = range(offset, offset + size)
+        if read and not written:
+            values[reg] = list(span)
+            loaded.extend(span)
+        elif not read and access["access"] == "write" and reg in values and not written.keys() & set(span):
+            written.update(zip(span, values[reg]))
+        else:
+            return None
+    if (not loaded or loaded != sorted(set(loaded)) or loaded != list(written)
+            or loaded != sorted(written.values())):
+        return None
+    return width, ",".join(str(written.get(i, "-")) for i in range(stride))
+
+
+def _permutation_facts(flow, frame):
+    """证明完整的长度守卫、单切片递增循环与共享返回。置换目标、写集与步长要求由资产声明。"""
+    fn = flow.function
+    blocks = fn["blocks"]
+    if (len(blocks) != 5 or len(flow.reachable) != 5 or not frame or not frame.get("complete")
+            or frame.get("results") or len(frame.get("params", [])) != 1
+            or not plain_entry(fn) or fn.get("caller_live_out") or frame_bytes(fn) != 0
+            or not matches_arg_size(fn, 24) or any(flow.code[i]["gaps"] for i in flow.order)):
+        return []
+    first, init, head, cycle, done = (b["id"] for b in blocks)
+    edges = fn.get("edges", ())
+    if (first != fn["entry"] or len(edges) != 7 or any(e.get("unresolved_reason") for e in edges)
+            or {(e["from"], e["kind"], e.get("to", "")) for e in edges} != {
+                (first, "taken", done), (first, "fallthrough", init), (init, "next", head),
+                (head, "taken", done), (head, "fallthrough", cycle), (cycle, "jump", head), (done, "return", "")}):
+        return []
+    guard, setup, test, body, exit_code = (b["instructions"] for b in blocks)
+    if (len(guard) != 5 or not setup or len(test) != 2 or len(body) < 4 or len(exit_code) != 1
+            or _operation(exit_code[0]) != "return" or exit_code[0]["operands"]
+            or _operation(body[-1]) != "jump" or not _zero_test(guard[-1], False) or not _zero_test(test[-1], True)):
+        return []
+    pointer, length, copy, mask, _ = guard
+    for ins, field in ((pointer, "slice-data"), (length, "length")):
+        if ins["op"] != "MOVQ" or len(ins["memory"]) != 1 or ins["memory"][0]["access"] != "read":
+            return []
+        addr = ins["memory"][0]["address"]
+        slot = _frame_slot(frame, "params", addr)
+        if not slot or _param_kind(slot, addr) != field:
+            return []
+    base, end, tmp = (flow.single_register_write(i["id"]) for i in (pointer, length, copy))
+    add, advance = setup[-1], body[-2]
+    if (len({base, end, tmp}) != 3 or not {base, end, tmp} <= GPRS - {"SP"}
+            or copy["op"] != "MOVQ" or _pair_registers(copy) != (end, tmp)
+            or mask["op"] != "ANDQ" or _pair_registers(mask) != (None, tmp)
+            or add["op"] != "ADDQ" or _pair_registers(add) != (base, end)
+            or test[0]["op"] != "CMPQ" or _pair_registers(test[0]) not in ((base, end), (end, base))
+            or advance["op"] != "ADDQ" or _pair_registers(advance) != (None, base)):
+        return []
+    stride = integer_immediate(advance["operands"][0])
+    if (not stride or not 0 < stride <= 64 or stride & (stride - 1)
+            or integer_immediate(mask["operands"][0]) != stride - 1):
+        return []
+    mapping = _block_permutation(body[:-2], setup[:-1], base, end, stride)
+    if not mapping:
+        return []
+    width, permutation = mapping
+    return [{"operation": "in-place-byte-permutation", "anchor": body[0]["id"], "certainty": "observed",
+             "slice_fp": slot["offset"], "block_bytes": stride, "access_bytes": width, "byte_map": permutation,
+             "invalid_length": "no-access", "reads_before_writes": True,
+             "evidence": [flow.short(i) for i in flow.order]}]
+
+
+def _array_xor_step(body, addresses):
+    """每次只在同一偏移读各向量一次，输出归约值后再推进。寄存器改名与异或次序不影响结果。"""
+    vectors, loaded = {}, set()
+    for ins in body[:-1]:
+        src, dst = _pair_registers(ins)
+        if ins["op"] == "PXOR" and _operation(ins) == "packed-xor":
+            if ins["memory"] or src not in vectors or dst not in vectors or vectors[src] & vectors[dst]:
+                return None
+            vectors[dst] |= vectors.pop(src)
+            continue
+        if (ins["op"] != "MOVOU" or VECTOR_WIDTHS.get(dst) != 128 or dst in vectors
+                or len(ins["memory"]) != 1 or ins["memory"][0]["access"] != "read"):
+            return None
+        base = _array_base(ins)
+        if base not in addresses or base in loaded:
+            return None
+        loaded.add(base)
+        vectors[dst] = {base}
+    store = body[-1]
+    output = _array_base(store)
+    if (len(vectors) != 1 or store["op"] != "MOVOU" or output not in addresses
+            or store["memory"][0]["access"] != "write" or vectors.get(_pair_registers(store)[0]) != loaded
+            or loaded | {output} != set(addresses)):
+        return None
+    return output, loaded
+
+
+def _array_base(ins):
+    if len(ins["memory"]) != 1:
+        return None
+    access = ins["memory"][0]
+    address = access["address"]
+    if (access.get("width_bits") != 128 or not simple_address(address)
+            or address.get("symbol") or address_offset(address) != 0):
+        return None
+    return address.get("base")
+
+
+def _array_xor_facts(flow, frame):
+    """核对定长同类型数组的归约、循环步长和终点。对象类型、元素数量与读写组合由资产选择。"""
+    params = (frame or {}).get("params") or []
+    argc = len(params)
+    fn, blocks = flow.function, flow.function["blocks"]
+    if (argc < 3 or not params[0].get("array") or not frame.get("complete") or frame.get("results")
+            or len(blocks) != 3 or len(flow.reachable) != 3 or not plain_entry(fn) or fn.get("caller_live_out")
+            or frame_bytes(fn) != 0 or not matches_arg_size(fn, argc * 8) or any(flow.code[i]["gaps"] for i in flow.order)):
+        return []
+    shape = params[0]["array"]
+    if not isinstance(shape, dict):
+        return []
+    name, elem, count, size = (shape.get(k) for k in ("name", "element", "length", "bytes"))
+    if (not isinstance(name, str) or not name or elem not in ("uint8", "uint16", "uint32", "uint64")
+            or type(count) is not int or count <= 0 or type(size) is not int or size != count * (int(elem[4:]) // 8)
+            or any(p.get("array") != shape or p["type"] != params[0]["type"] or p["size"] != 8
+                   or p["offset"] != 8 * i for i, p in enumerate(params))):
+        return []
+    if retry_path(fn) != tuple(b["id"] for b in blocks):
+        return []
+    setup, body, exit_code = (b["instructions"] for b in blocks)
+    if (len(setup) != argc + 1 or len(body) < argc + 4 or len(exit_code) != 1 or exit_code[0]["op"] != "RET"
+            or exit_code[0]["operands"] or body[-1]["op"] != "JA"
+            or any(len(ins["operands"]) != 2 for ins in setup + body[:-1])):
+        return []
+    # 逐槽确认直接读取和唯一寄存器。FP 偏移决定地址，不能按汇编形参名猜测。
+    addresses = {}
+    for ins in setup[:-1]:
+        reg = flow.single_register_write(ins["id"])
+        if (ins["op"] != "MOVQ" or reg not in GPRS - {"SP"} or reg in addresses
+                or len(ins["memory"]) != 1 or ins["memory"][0]["access"] != "read"):
+            return []
+        address = ins["memory"][0]["address"]
+        slot = _frame_slot(frame, "params", address)
+        if not slot or slot["offset"] != address_offset(address) or slot["offset"] in addresses.values():
+            return []
+        addresses[reg] = slot["offset"]
+    init, sub = setup[-1], body[-2]
+    counter = flow.single_register_write(init["id"])
+    limit, step = (integer_immediate(ins["operands"][0]) for ins in (init, sub))
+    if (init["op"] != "MOVQ" or sub["op"] != "SUBQ" or counter not in GPRS - {"SP"} or counter in addresses
+            or _pair_registers(sub) != (None, counter) or not limit or not step or not 0 < step <= limit <= (1 << 63) - 1
+            or step > 0x7fffffff or limit % step or limit // step * 16 != size):
+        return []
+    advances = body[-argc-2:-2]
+    if (any(ins["op"] != "ADDQ" or integer_immediate(ins["operands"][0]) != 16 for ins in advances)
+            or {_pair_registers(ins)[1] for ins in advances} != set(addresses)):
+        return []
+    result = _array_xor_step(body[:-argc-2], addresses)
+    if not result:
+        return []
+    output, loaded = result
+    return [{"operation": "fixed-array-xor", "certainty": "observed", "anchor": body[0]["id"],
+             "array_name": name, "array_type": f"[{count}]{elem}", "array_bytes": size, "array_params": argc,
+             "access_bytes": 16, "output_fp": addresses[output], "accumulate": output in loaded,
+             "all_inputs_once": True, "order": "ascending-load-group-then-store",
+             "evidence": [flow.short(i) for i in flow.order]}]
 
 
 def _global_symbol(symbol):
@@ -1873,7 +2120,8 @@ def analyze(function, flow, frame=None):
         return {"facts": [], "regions": [], "sinks": _empty_sinks(), "exits": empty}
     ff = FunctionFlow(function, flow)
     facts = _hash_facts(ff, frame) + _first_difference_facts(ff) + _code_pack_facts(ff) + _compare_equal_facts(ff)
-    facts += _byte_transfer_facts(ff, frame)
+    facts += _byte_transfer_facts(ff, frame) + _permutation_facts(ff, frame) + _array_xor_facts(ff, frame)
+    facts += whole_facts(ff, frame, _WHOLE)
     regions, sinks, loops = build_regions(function, ff, facts, frame)
     facts += _search_facts(ff, frame, loops) + _accumulate_facts(ff, frame, loops) + _lookup_facts(ff)
     seen = defaultdict(int)

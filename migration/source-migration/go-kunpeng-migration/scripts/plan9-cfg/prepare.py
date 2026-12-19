@@ -28,7 +28,7 @@ MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
 # 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
-MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "dispatch.go", "preprocess.go",
+MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "dispatch.go", "slice_dispatch.go", "preprocess.go",
                 "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "array_types.go")
 
 
@@ -225,6 +225,14 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         for name in ("textflag.h", "funcdata.h", "asm_amd64.h"):
             content = (include / name).read_bytes().decode("utf-8")
             headers.append(f'builtinHeaders["{name}"] = {json.dumps(content, ensure_ascii=False)}')
+        # Go 工具链把少数向量比较的末位裸常量改成立即数。与内置头一起计入缓存摘要。
+        arch = _SCRIPTS_DIR.parent / "assets/plan9-analysis/architecture/amd64.json"
+        bare = load_json_dict(arch).get("bare_tail_immediate")
+        if (not isinstance(bare, list) or not bare
+                or not all(isinstance(op, str) and re.fullmatch(r"[A-Z][A-Z0-9]*", op) for op in bare)
+                or len(set(bare)) != len(bare)):
+            raise PreparationError(f"Invalid bare_tail_immediate rules: {arch}")
+        headers.extend(f'bareTailImmediate["{op}"] = true' for op in sorted(bare))
         (temporary / "headers.go").write_text("\n".join([*headers, "}", ""]), encoding="utf-8")
 
         # 缓存必须与当前宿主工具链、头内容和提取器来源一致。
@@ -243,11 +251,13 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
             "go_launcher": str(launcher), "go_source": launcher_source,
             "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
         }
+        # 同一次只读核验会多次检查汇编和 Go 构建条件。允许复用本次临时目录中刚构建的同指纹工具。
         existing = work / "build" / "plan9-cfg" / destination.name
-        saved = existing.with_name(receipt.name)
-        if (not force and existing.resolve() == existing and existing.is_file() and os.access(existing, os.X_OK)
-                and not saved.is_symlink() and saved.is_file() and saved.read_bytes() == fingerprint.encode()):
-            return dict(result, binary=str(existing), cached=True)
+        for binary in (existing, destination) if scratch is not None else (existing,):
+            saved = binary.with_name(receipt.name)
+            if (not force and binary.resolve() == binary and binary.is_file() and os.access(binary, os.X_OK)
+                    and not saved.is_symlink() and saved.is_file() and saved.read_bytes() == fingerprint.encode()):
+                return dict(result, binary=str(binary), cached=True)
         (temporary / receipt.name).write_text(fingerprint, encoding="ascii")
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)

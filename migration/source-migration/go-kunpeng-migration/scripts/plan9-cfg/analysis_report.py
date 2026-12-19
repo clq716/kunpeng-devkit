@@ -26,12 +26,12 @@ WHOLE_REGISTER = len(SEGMENT_BITS)
 
 
 def write_json(path, data, *, stream=True):
-    # 单函数明细逐份编码。全项目索引和摘要仍流式写出，避免整包字符串驻留。
+    # 机器读取的明细保留排序，面向读者的 Markdown 和 lifted.txt 保持原格式。
     with path.open("w", encoding="utf-8") as out:
         if stream:
-            json.dump(data, out, ensure_ascii=False, indent=2, sort_keys=True)
+            _write_object(data, out, sort_keys=True)
         else:
-            out.write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+            out.write(json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
         out.write("\n")
 
 
@@ -44,9 +44,15 @@ def _lines(path, records):
 
 def _write_graph(graph, out):
     """图按原顺序紧凑编码。节点与边分批，大小不一的函数逐个写出。"""
-    encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+    _write_object(graph, out, sort_keys=False)
+
+
+def _write_object(data, out, *, sort_keys):
+    """按顶层列表逐项编码摘要与索引。规划图还须保留输入的键顺序。"""
+    encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=sort_keys).encode
     out.write("{")
-    for pos, (key, value) in enumerate(graph.items()):
+    for pos, key in enumerate(sorted(data) if sort_keys else data):
+        value = data[key]
         if pos:
             out.write(",")
         out.write(encode(key) + ":")
@@ -54,7 +60,7 @@ def _write_graph(graph, out):
             out.write(encode(value))
             continue
         out.write("[")
-        step = 2048 if key in ("nodes", "edges") else 1
+        step = 2048 if not sort_keys and key in ("nodes", "edges") else 1
         for start in range(0, len(value), step):
             if start:
                 out.write(",")
@@ -174,6 +180,8 @@ def _vector_liveness(fn, by_id):
 
     先按块求先读和确定覆盖，再用 cpg.live_sets 沿全部后继求并集迭代到稳定，最后块内逆序回溯：
     先取写后的活跃集合，再移除确定覆盖的位段，最后加入本操作的读取。保留与未知的位段不被移除。
+    迭代改为待处理队列：块入口读者变化时只把前驱重新入队，已稳定的块不再重算，结果与逐轮全量迭代一致。
+    写向量操作之后按写入单元逐位段直接查读者，不再遍历全部活跃段。
     调用、返回和转移观察整个寄存器；观察的是本操作写入之后的状态，所以本操作保留的高位也算被观察。
     不涉及向量单元、调用、返回和转移的操作不影响位段活性，其所在块只作为透传节点。
     """
@@ -209,32 +217,48 @@ def _vector_liveness(fn, by_id):
             succ[edge["from"]].add(edge["to"])
     live_in, _ = live_sets(order, succ, uses, defs)
     after, readers = {}, {block: {} for block in order}
-    changed = True
-    while changed:
-        changed = False
-        for block in reversed(order):
-            live = {}
-            for target in succ[block]:
-                for segment, who in readers[target].items():
+    # 边的起点可能是不含操作的块：不在 order 里，也不会进入队列。
+    preds = defaultdict(set)
+    for block, targets in succ.items():
+        if block in readers:
+            for target in targets:
+                preds[target].add(block)
+    pending, queued = list(order), set(order)
+    while pending:
+        block = pending.pop()
+        queued.discard(block)
+        live = {}
+        for target in succ[block]:
+            source = readers[target]
+            if not source:
+                continue
+            if live:
+                for segment, who in source.items():
                     live[segment] = live.get(segment, frozenset()) | who
-            for op in reversed(blocks[block]):
-                oid = op["id"]
-                for unit in boundaries[oid]:
-                    for i in range(WHOLE_REGISTER):
-                        live[unit, i] = frozenset((oid,))
-                if oid in writes:
-                    after[oid] = {
-                        (name, i): {reader: SEGMENT_BITS[widths[reader][name] - 1] for reader in who}
-                        for (name, i), who in live.items() if name in writes[oid]}
-                for segment in produced[oid]:
-                    live.pop(segment, None)
-                for unit, count in reads[oid].items():
-                    for i in range(count):
-                        live[unit, i] = frozenset((oid,))
-            before = {segment: who for segment, who in live.items() if segment in live_in[block]}
-            if before != readers[block]:
-                readers[block] = before
-                changed = True
+            else:
+                live = dict(source)
+        for op in reversed(blocks[block]):
+            oid = op["id"]
+            single = frozenset((oid,))
+            for unit in boundaries[oid]:
+                for i in range(WHOLE_REGISTER):
+                    live[unit, i] = single
+            if oid in writes:
+                after[oid] = {
+                    (name, i): {reader: SEGMENT_BITS[widths[reader][name] - 1] for reader in who}
+                    for name in writes[oid] for i in range(WHOLE_REGISTER)
+                    if (who := live.get((name, i))) is not None}
+            for segment in produced[oid]:
+                live.pop(segment, None)
+            for unit, count in reads[oid].items():
+                for i in range(count):
+                    live[unit, i] = single
+        before = {segment: who for segment, who in live.items() if segment in live_in[block]}
+        if before != readers[block]:
+            readers[block] = before
+            for pred in preds[block] - queued:
+                queued.add(pred)
+                pending.append(pred)
     return {"writes": writes, "after": after, "reads": reads, "widths": widths}
 
 

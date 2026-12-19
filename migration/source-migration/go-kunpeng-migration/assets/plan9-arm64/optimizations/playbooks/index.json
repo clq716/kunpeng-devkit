@@ -1793,6 +1793,15 @@
     },
     {
       "schema_version": 1,
+      "id": "fixed-array-xor",
+      "file": "fixed-array-xor.md",
+      "traits": ["fixed-size", "ordered-load-store", "array-xor"],
+      "recommended_tiers": ["neon"],
+      "uses_atoms": ["optimizations/kernels/fixed-xor3-u64x128/array_xor3.h"],
+      "match_rules": {"default_tiers": ["neon"]}
+    },
+    {
+      "schema_version": 1,
       "id": "pixel-swizzle-br-u8",
       "file": "pixel-swizzle-br-u8.md",
       "traits": [
@@ -1879,6 +1888,28 @@
         "default_tiers": [
           "scalar",
           "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "plain-word-read",
+      "file": "plain-word-read.md",
+      "traits": [
+        "single-load",
+        "return-loaded-word",
+        "ordinary-memory"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "skeleton_ids": [
+          "plain-word-read"
+        ],
+        "default_tiers": [
+          "scalar"
         ]
       }
     },

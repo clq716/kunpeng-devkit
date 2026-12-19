@@ -219,6 +219,64 @@ def _replayed_source(graph):
     return True
 
 
+def _partition_shape(pair, source_only):
+    """校验两条切片路径的调用位置、绑定和尾循环映射，拒绝不完整证据。"""
+    step, size, encoded = (pair.get(k) for k in ("tail_bytes", "prefix_bytes", "tail_map"))
+    if (type(step) is not int or type(size) is not int or not 0 < step < size <= 64
+            or size % step or size & (size - 1) or not isinstance(encoded, str)):
+        raise VerificationError("inconsistent slice partition")
+    tail = encoded.split(",")
+    allowed = {"-", *map(str, range(step))}
+    if len(tail) != step or not set(tail) <= allowed or set(tail) == {"-"}:
+        raise VerificationError("invalid slice tail mapping")
+    ids = ("amd64_host", "amd64_text") if source_only else ("amd64_host", "amd64_text", "arm64_host", "arm64_text")
+    names = ("asm", "whole", "guard", "whole_guard")
+    required = (*names, "file", *ids, *("whole_" + field for field in ids))
+    if (not all(isinstance(pair.get(k), str) and pair[k] for k in required)
+            or len({pair[k] for k in names}) != len(names)
+            or not all(type(pair.get(k)) is int and pair[k] > 0 for k in
+                       ("asm_line", "asm_column", "whole_line", "whole_column"))):
+        raise VerificationError("incomplete slice dispatch bindings")
+    whole = {"file": pair["file"], "asm": pair["whole"],
+             "asm_line": pair["whole_line"], "asm_column": pair["whole_column"],
+             **{field: pair["whole_" + field] for field in ids},
+             **{k: pair.get(k) for k in ("baseline_file", "baseline_line", "baseline_tag")}}
+    return whole, step, size, tail
+
+
+def _partition_entries(pairs, graph, binding, *, source_only):
+    """只有分段调用才需要核对两种计算入口与 Go 尾循环的逐字节结果。"""
+    from plan9_flow import ValueFlow
+    import plan9_regions
+
+    flow = None
+    for pair in pairs:
+        if not any(k.startswith(("whole", "tail_", "prefix_bytes")) for k in pair):
+            yield pair
+            continue
+        whole, step, size, tail = _partition_shape(pair, source_only)
+        if flow is None:
+            flow = ValueFlow(graph)
+        # 整段入口须与尾循环写集一致。前缀可以写回未变的字节，但不得改变它们的值。
+        prefix = ",".join(str(i if tail[i % step] == "-" else i - i % step + int(tail[i % step]))
+                          for i in range(size))
+        for entry, block, mapping, access in ((pair, size, prefix, size), (whole, step, pair["tail_map"], 1)):
+            source = binding(entry["asm"])
+            if not source:
+                raise VerificationError(f"{entry['asm']}: missing unambiguous computation")
+            fn, decl = source
+            analysis = plan9_regions.analyze(fn, flow, decl.get("frame"))
+            facts = analysis.get("facts") if isinstance(analysis, dict) else None
+            if not isinstance(facts, list) or not all(isinstance(f, dict) for f in facts):
+                raise VerificationError(f"{entry['asm']}: missing computation facts")
+            sites = [f for f in facts if f.get("operation") == "in-place-byte-permutation"]
+            if (len(sites) != 1 or sites[0].get("block_bytes") != block or sites[0].get("byte_map") != mapping
+                    or sites[0].get("access_bytes") != access or sites[0].get("invalid_length") != "no-access"):
+                raise VerificationError(f"{entry['asm']}: unproven slice partition or output mapping")
+        yield pair
+        yield whole
+
+
 def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_only):
     """逐处核对直接初始化的私有开关。计划只核对源端，交付必须同时核对目标和基线。"""
     variable = init["variable"]
@@ -241,7 +299,8 @@ def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_
         raise VerificationError(f"{variable}: unproven reference outside the declared dispatch")
     hosts = {h["id"]: h for h in paired["go_hosts"]}
     targets = {}
-    for pair in pairs:
+    calls = list(_partition_entries(pairs, paired, binding, source_only=source_only))
+    for pair in calls:
         target = pair["asm"]
         source = binding(target)
         if (not source or source[0]["id"] != pair["amd64_text"] or source[1]["id"] != pair["amd64_host"]
@@ -253,7 +312,9 @@ def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_
         if (not pair.get("baseline_file") or not pair.get("baseline_line") or not baseline_tag
                 or pair.get("baseline_tag") != baseline_tag):
             raise VerificationError(f"{target}: negative build must select the shared Go implementation")
-        arm = hosts[pair["arm64_host"]]
+        arm = hosts.get(pair.get("arm64_host"))
+        if not arm:
+            raise VerificationError(f"{target}: missing ARM64 computation declaration")
         files = [fn["file"] for fn in paired["functions"] if fn["goarch"] == "arm64"
                  and fn["name"] == target and fn.get("build_active") is not False]
         if (len(files) != 1 or pair["arm64_text"] != f"arm64:{files[0]}:·{target}(SB)"
@@ -262,7 +323,7 @@ def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_
             raise VerificationError(f"{target}: ambiguous or incompatible computation declaration")
         targets[target] = pair["arm64_text"]
     for target in targets:
-        expected = sorted((p['file'], p['asm_line'], p['asm_column']) for p in pairs if p['asm'] == target)
+        expected = sorted((p['file'], p['asm_line'], p['asm_column']) for p in calls if p['asm'] == target)
         if expected != sorted(map(position, refs[target])):
             raise VerificationError(f"{target}: references outside the verified dispatch")
     return {"function": name, "file": init["file"], "line": init["line"], "variable": variable,
@@ -270,8 +331,10 @@ def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_
             "compute_sources": sorted(targets), "target_entries": {} if source_only else targets}
 
 
-def verify_query_sources(project_root, work_dir, cpg, package, queries, entries):
-    """按当前源码确认计划列出的私有查询。此处没有目标端证据，不能登记或抵扣交付。"""
+def verify_query_sources(project_root, work_dir, cpg, package, queries, entries, *, scratch=None):
+    """按当前源码确认计划列出的私有查询。此处没有目标端证据，不能登记或抵扣交付。
+
+    传入 scratch 时，重取证的工具链产物只写入该已有目录，工作目录保持只读。"""
     from run import build_context, verify_replay_sources
 
     project_root = Path(project_root).resolve(strict=True)
@@ -285,7 +348,7 @@ def verify_query_sources(project_root, work_dir, cpg, package, queries, entries)
     context = build_context(cpg)
     context["tags"] = ",".join(context["tags"])
     evidence = _verify_dispositions(project_root, work_dir, sorted({selected[k]["file"] for k in queries}),
-                                    symbols, source_only=True, **context)
+                                    symbols, source_only=True, scratch=scratch, **context)
     for key, name in zip(queries, symbols):
         item = evidence["symbols"][name]
         filename = item["asm"].get("file")
@@ -306,8 +369,10 @@ def verify_dispositions(project_root, work_dir, asm_files, symbols, **options):
 
 def _package_inputs(project_root, work_dir, asm_files, *, build_go=None, project_go=None,
                     go_version="", tags="", amd64_level=1, cgo=False, baseline_tag="",
-                    module=None, revision=None, paired_go_hosts=False):
-    """按包准备同一组构建约束和提取参数。整文件复核还需区分双方均未启用的文件。"""
+                    module=None, revision=None, paired_go_hosts=False, scratch=None):
+    """按包准备同一组构建约束和提取参数。整文件复核还需区分双方均未启用的文件。
+
+    提供 scratch 时，prepare 与 classify_constraints 共用该已有目录，工具链产物不写入工作目录。"""
     package_dir = None
     for supplied in asm_files:
         path = Path(supplied)
@@ -339,10 +404,10 @@ def _package_inputs(project_root, work_dir, asm_files, *, build_go=None, project
     package_rels = {_rel(p, project_root) for p in package_asm}
     # launcher 一次解析并全程复用：prepare 命中缓存时不回带 go_launcher，上下文必须稳定。
     launcher = build_go or project_go or shutil.which("go") or "go"
-    built = prepare(project_root, work_dir, launcher)
+    built = prepare(project_root, work_dir, launcher, scratch=scratch)
     asm_classification = classify_constraints(
         project_root, work_dir, launcher, sorted(package_rels),
-        tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo),
+        tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo), scratch=scratch,
     )
     extract_rels = []
     activity = {}
@@ -496,7 +561,7 @@ def verify_file_probes(project_root, work_dir, candidates, context):
 
 def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_only, build_go=None,
                         project_go=None, go_version="", tags="", amd64_level=1, cgo=False,
-                        baseline_tag="noasmtest", module=None, revision=None):
+                        baseline_tag="noasmtest", module=None, revision=None, scratch=None):
     """按当前源码生成源端处置证据。返回证据字典；判定失败写入 verdict=rejected。
 
     基础设施失败（提取器缺失、图不完整、构建上下文不一致）抛 VerificationError，
@@ -509,7 +574,7 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     args, activity, asm_classification = _package_inputs(
         project_root, work_dir, asm_files, build_go=build_go, project_go=project_go,
         go_version=go_version, tags=tags, amd64_level=amd64_level, cgo=cgo,
-        baseline_tag=baseline_tag, module=module, revision=revision,
+        baseline_tag=baseline_tag, module=module, revision=revision, scratch=scratch,
     )
     package_dir = args.amd64[0].parent
     package_rels = set(activity)
@@ -665,6 +730,10 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
         if not item["compute_sources"]:
             reasons.append("no proven dispatch from query to compute sources")
         watched = {name} | {c[k] for c in callers for k in ("function", "variable")}
+        for caller in callers:
+            for pair in caller.get("dispatch_candidates" if source_only else "dispatch_pairs", []):
+                if pair.get("whole_guard"):
+                    watched.add(pair["whole_guard"])
         if watched & asm_uses:
             reasons.append(f"assembly also references {sorted(watched & asm_uses)}")
         if not reasons:
@@ -675,7 +744,7 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     go_files = sorted((paired_graph() if check_pairs else cpg)["go_source_sha256"])
     classification = classify_constraints(
         project_root, work_dir, build_go or args.project_go, go_files,
-        tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo),
+        tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo), scratch=scratch,
     ) if go_files else asm_classification
     for rel in go_files:
         activity[rel] = {
@@ -710,6 +779,9 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
             watched.add(str(caller.get("function") or ""))
             if caller.get("variable"):
                 watched.add(str(caller["variable"]))
+            for pair in caller.get("dispatch_candidates") or caller.get("dispatch_pairs") or []:
+                if pair.get("whole"):
+                    watched.update((pair["whole_guard"], pair["whole"], pair["asm"]))
     import_path = _project_import_path(project_root)
     if import_path:
         conflicts, incomplete = _linkname_conflicts(project_root, import_path, watched, sources)

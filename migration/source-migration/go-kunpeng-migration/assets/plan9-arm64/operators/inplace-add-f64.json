@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "inplace-add-f64",
+  "aliases": [],
+  "title": "Add two binary64 slices into the destination",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/inplace-add-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "inplace-add-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "shorter-of-both",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "s[i] + dst[i]",
+    "alignment_peel": "dst",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite"
+  },
+  "go_sig": "func Add(dst, s []float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "inplace-add-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "inplace-add-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "overlap",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/kernels/inplace-add-f64/ordered_f64.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

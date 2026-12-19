@@ -10,6 +10,7 @@ import (
 
 // goDispatchSite 是两种构建必须一致的源码位置和调用目标。位置采用物理文件坐标。
 type goDispatchSite struct {
+	slicePartition
 	File       string `json:"file"`
 	Guard      string `json:"guard"`
 	Line       int    `json:"line"`
@@ -27,20 +28,24 @@ type goDispatchSite struct {
 // goDispatchCandidate 只记录源端调用点和声明，不能作为目标端已实现的证据。
 type goDispatchCandidate struct {
 	goDispatchSite
-	Arguments []string `json:"arguments"`
-	Query     string   `json:"query"`
-	AMD64Text string   `json:"amd64_text"`
-	AMD64Host string   `json:"amd64_host"`
+	WholeAMD64Text string   `json:"whole_amd64_text,omitempty"`
+	WholeAMD64Host string   `json:"whole_amd64_host,omitempty"`
+	Arguments      []string `json:"arguments"`
+	Query          string   `json:"query"`
+	AMD64Text      string   `json:"amd64_text"`
+	AMD64Host      string   `json:"amd64_host"`
 }
 
 // goDispatchPair 补充已经配对的目标端调用。Host 指无体声明，Caller 指共享调用方。
 type goDispatchPair struct {
 	goDispatchCandidate
-	ARM64Text    string `json:"arm64_text"`
-	ARM64Host    string `json:"arm64_host"`
-	ARM64Caller  string `json:"arm64_caller"`
-	ConstantFile string `json:"constant_file"`
-	ConstantLine int    `json:"constant_line"`
+	WholeARM64Text string `json:"whole_arm64_text,omitempty"`
+	WholeARM64Host string `json:"whole_arm64_host,omitempty"`
+	ARM64Text      string `json:"arm64_text"`
+	ARM64Host      string `json:"arm64_host"`
+	ARM64Caller    string `json:"arm64_caller"`
+	ConstantFile   string `json:"constant_file"`
+	ConstantLine   int    `json:"constant_line"`
 	// 同一包、同一架构共享，逐项扣除已证实的引用。
 	remaining    map[string]int
 	prior        []ast.Expr // 供负向标签用同一 AST 重新核对分派前的条件。
@@ -133,6 +138,47 @@ func dispatchSites(set *token.FileSet, files []parsedGoFile, sizes types.Sizes, 
 				}
 				pos := set.PositionFor(def.Pos(), false)
 				p.ConstantFile, p.ConstantLine = pos.Filename, pos.Line
+			}
+			if _, split := branch.Else.(*ast.IfStmt); split {
+				if bodies == nil {
+					bodies = checkHostFiles(host.Package, set, sizes, files, true)
+				}
+				site, arg, ok := sliceSite(set, host, bodies, names, false)
+				if !ok || site.Guard != guard.Name {
+					break sites
+				}
+				p.goDispatchSite = site
+				p.Arguments = []string{arg}
+				for n, id := range []string{p.Asm, p.Whole} {
+					asm := funcs[id]
+					line, col := p.AsmLine, p.AsmColumn
+					if n == 1 {
+						line, col = p.WholeLine, p.WholeColumn
+					}
+					if asm == nil || asm.node.Body != nil || len(asm.Assembly) != 1 || !packageText[asm.Assembly[0]] ||
+						asm.Frame == nil || !asm.Frame.Complete || !slices.ContainsFunc(host.Calls, func(c goCall) bool {
+						return c.CallKind == "direct" && c.Target == asm.Assembly[0] && c.Line == line && c.Column == col
+					}) {
+						break sites
+					}
+					if host.Arch == "amd64" {
+						if n == 0 {
+							p.AMD64Text, p.AMD64Host = asm.Assembly[0], asm.ID
+						} else {
+							p.WholeAMD64Text, p.WholeAMD64Host = asm.Assembly[0], asm.ID
+						}
+					} else if n == 0 {
+						p.ARM64Text, p.ARM64Host, p.ARM64Caller = asm.Assembly[0], asm.ID, host.ID
+					} else {
+						p.WholeARM64Text, p.WholeARM64Host = asm.Assembly[0], asm.ID
+					}
+				}
+				for _, name := range p.references() {
+					watched[name] = names[name]
+				}
+				p.remaining = remaining
+				host.DispatchPairs = append(host.DispatchPairs, p)
+				break sites
 			}
 			other, _ := branch.Else.(*ast.BlockStmt)
 			left, a := soleCall(branch.Body)
@@ -327,7 +373,15 @@ func dispatchBaselines(pkg string, source packageSource, sizes types.Sizes, name
 			flag, ok := info.Defs[def].(*types.Const)
 			if !okStub || !okRef || !types.Identical(stub.Type(), ref.Type()) ||
 				!ok || flag.Val().Kind() != constant.Bool || constant.BoolVal(flag.Val()) ||
-				constantBranchTaken(p.prior, info) || !pureGoReference(base[p.Go], base, info) {
+				constantBranchTaken(p.prior, info) {
+				continue
+			}
+			if p.Whole != "" {
+				site, arg, ok := sliceSite(source.set, h, info, base, true)
+				if !ok || !located[p.Whole] || site != p.goDispatchSite || !slices.Equal(p.Arguments, []string{arg}) {
+					continue
+				}
+			} else if !pureGoReference(base[p.Go], base, info) {
 				continue
 			}
 			pos := source.set.PositionFor(def.Pos(), false)
@@ -362,9 +416,10 @@ func finishDispatchSites(hosts []goHost, arm map[goDispatchSite]goDispatchPair) 
 				}
 				p.ARM64Text, p.ARM64Host, p.ARM64Caller = q.ARM64Text, q.ARM64Host, q.ARM64Caller
 				p.ConstantFile, p.ConstantLine = q.ConstantFile, q.ConstantLine
+				p.WholeARM64Text, p.WholeARM64Host = q.WholeARM64Text, q.WholeARM64Host
 				p.BaselineFile, p.BaselineLine, p.BaselineTag = q.BaselineFile, q.BaselineLine, q.BaselineTag
 			}
-			for _, name := range []string{p.Guard, p.Asm, p.Go} {
+			for _, name := range p.references() {
 				p.remaining[name]--
 				if ok {
 					q.remaining[name]--
@@ -380,7 +435,7 @@ func finishDispatchSites(hosts []goHost, arm map[goDispatchSite]goDispatchPair) 
 		for i := range hosts {
 			hosts[i].DispatchPairs = slices.DeleteFunc(hosts[i].DispatchPairs, func(p goDispatchPair) bool {
 				q := arm[p.goDispatchSite]
-				names := []string{p.Guard, p.Asm, p.Go}
+				names := p.references()
 				for _, name := range names {
 					if p.remaining[name] != 0 || q.remaining[name] != 0 {
 						for _, id := range names {

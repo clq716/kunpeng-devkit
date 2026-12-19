@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "copy-tag-emit16",
+  "operator_id": "copy-tag-emit16",
+  "go_sig": "func EmitCopy16(dst []byte, offset, length int) int",
+  "default_tier": "scalar",
+  "default_tier_order": ["scalar"],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "EmitCopy16Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "Checking slice length instead of relying on caller-provided space",
+    "Extending large offsets to five-byte tokens",
+    "Merging or reversing ordered stores"
+  ],
+  "compiler": "c2plan9"
+}

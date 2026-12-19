@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "plain-word-read",
+  "aliases": [],
+  "title": "Single aligned integer load",
+  "domain": "memory",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/plain-word-read",
+  "playbook_ref": "optimizations/playbooks/plain-word-read.md",
+  "semantic_contract": {
+    "operation": "plain-word-read",
+    "traits": [
+      "single-load",
+      "return-loaded-word",
+      "ordinary-memory"
+    ],
+    "widths": [
+      32,
+      64
+    ],
+    "alignment": "natural",
+    "ordering": "source-unspecified"
+  },
+  "go_sig": null,
+  "applicability": {
+    "requires_operations": [
+      "plain-word-read"
+    ],
+    "requires_patterns": [
+      "plain-word-read"
+    ],
+    "requires_facts": {
+      "width": {
+        "min": 32,
+        "max": 64
+      }
+    }
+  },
+  "match_rules": {
+    "priority": 74
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "zero",
+      "ones",
+      "top-bit",
+      "neighbour-words",
+      "no-writes",
+      "unchanged-bit-pattern"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

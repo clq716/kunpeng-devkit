@@ -90,7 +90,6 @@ class _Matcher:
         self.remaining = budget
         self.function = function
         self.rows = defaultdict(list)
-        self.access_by_width = defaultdict(list)
         self.indexes = {}
         self.results = {}
         self.positions = {}
@@ -111,6 +110,12 @@ class _Matcher:
             self.remaining = 0
             raise _Limit
         self.remaining -= size
+
+    def _register_operation(self, kind, row):
+        self.rows[kind].append(row)
+        width = row.values.get("width")
+        if type(width) is int:
+            self.rows[kind, width].append(row)
 
     def add_operations(self, operations):
         self.ops = []
@@ -134,13 +139,10 @@ class _Matcher:
                 self.gaps.append({"reason": "operation-gap", "operations": [ident]})
             else:
                 if kind in OPERATIONS:
-                    self.rows[kind].append(_Row((pos,), dict(op, event=ident)))
+                    self._register_operation(kind, _Row((pos,), dict(op, event=ident)))
                 for event in op["events"] if "events" in op else memory_events(op):
                     row = _Row((pos,), dict(event, event=ident))
-                    self.rows["memory-access"].append(row)
-                    width = event.get("width")
-                    if type(width) is int:
-                        self.access_by_width[width].append(row)
+                    self._register_operation("memory-access", row)
             self.ops.append(op)
             self.provenance.collect(op)
 
@@ -191,12 +193,12 @@ class _Matcher:
         return value
 
     def index(self, step):
-        # 宽度是常量时只枚举该宽度的访存事件。原条件仍逐条核对。
+        # 原始操作和访存事件共享同宽索引，保持原顺序和逐项判定。派生事实仍按完整表查询。
         width = None
-        if step.kind == "memory-access":
+        if step.kind in OPERATIONS or step.kind == "memory-access":
             width = next((value for op, field, value, *_ in step.checks
                           if op == "eq" and field == (step.alias, "width") and type(value) is int), None)
-        rows = self.rows[step.kind] if width is None else self.access_by_width[width]
+        rows = self.rows[step.kind] if width is None else self.rows[step.kind, width]
         if not step.joins:
             # 首项顺序扫描，检查与候选枚举共用一次扣费。
             return {(): rows}

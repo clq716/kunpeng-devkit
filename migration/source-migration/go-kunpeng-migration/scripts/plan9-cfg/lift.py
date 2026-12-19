@@ -635,7 +635,7 @@ class _Projector:
         if op.get("zero_write"):
             notes.append(f"source == 0 replaced by #{op['zero_value']} at {op['zero_write']}")
         if op.get("nonzero_guards"):
-            notes.append("source != 0 on incoming edges from " + ", ".join(op["nonzero_guards"]))
+            notes.append("source != 0 proven by branches " + ", ".join(op["nonzero_guards"]))
         notes += self._flags(op, shown, set(op.get("undefined_flags", ())))
         notes += [f"{flag} unknown here" for flag in op.get("unknown_flags", ())]
         if op.get("undefined_flag_inputs"):

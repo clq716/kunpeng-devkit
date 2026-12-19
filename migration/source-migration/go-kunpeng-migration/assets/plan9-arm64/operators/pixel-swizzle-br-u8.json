@@ -2,7 +2,7 @@
  "schema_version": 1,
  "id": "pixel-swizzle-br-u8",
  "aliases": [],
- "title": "In-place swap of bytes 0 and 2 per four-byte pixel. Invalid lengths cause no accesses. The scalar tier touches only the exchanged bytes. The NEON tier rewrites the entire vector prefix.",
+ "title": "In-place swap of bytes 0 and 2 per four-byte pixel. Invalid lengths cause no accesses. Read and write only the two exchanged bytes per pixel.",
  "domain": "numeric-vector",
  "family": "kernel",
  "optimization_status": "implemented",
@@ -21,6 +21,16 @@
  },
  "go_sig": "func bgra4(p []byte)",
  "applicability": {
+  "coverage": "full",
+  "requires_operations": ["in-place-byte-permutation"],
+  "requires_facts": {
+   "slice_fp": 0,
+   "block_bytes": 4,
+   "access_bytes": 1,
+   "byte_map": "2,-,0,-",
+   "invalid_length": "no-access",
+   "reads_before_writes": true
+  },
   "requires_patterns": ["byte-exchange-0-2"]
  },
  "match_rules": {
@@ -69,5 +79,5 @@
   "guard_page_sensitive": true,
   "float_ulp_tolerance": null
  },
- "uses_atoms": []
+ "uses_atoms": ["optimizations/kernels/pixel-swizzle-br-u8/swizzle.h"]
 }

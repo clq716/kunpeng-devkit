@@ -233,9 +233,7 @@ def effects(ins, arch, flow, pair=None):
                 ins["stack_immediate"] = value if value < 1 << 31 else value - (1 << 32)
             if rule.extension:
                 ins["extension"] = rule.extension
-            if op in isa.ZEROING and operands[0].get("register") and (
-                operands[0]["register"] == operands[1].get("register")
-            ):
+            if isa.zeroes_register(op, operands):
                 roles = ["ignore", "write"]
                 ins["constant_result"] = 0
     else:

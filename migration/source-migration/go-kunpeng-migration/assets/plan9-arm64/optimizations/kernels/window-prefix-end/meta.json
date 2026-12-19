@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "window-prefix-end",
+  "operator_id": "window-prefix-end",
+  "go_sig": "func WindowPrefixEnd(src []byte, i, j int) int",
+  "default_tier": "scalar",
+  "default_tier_order": ["scalar"],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "WindowPrefixEndScalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true,
+      "align_loops": 16
+    }
+  },
+  "uses_atoms": [],
+  "notes": [
+    "Use a 16-byte loop boundary to limit padding in both short paths.",
+    "The second cursor controls both reads. The caller must provide readable bytes at both cursors for each executed pair of loads.",
+    "Compare little-endian words first and use single-byte accesses throughout the tail."
+  ],
+  "anti_patterns": [
+    "Returning the matched length without the initial second offset",
+    "Widening a tail read or loading a later pair before the current pair compares equal"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "fixed-xor3-u64x128",
+  "operator_id": "fixed-xor3-u64x128",
+  "go_sig": "func XorStore(dst, x, y, z *[128]uint64)",
+  "same_array_params": true,
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_xor3_u64x128",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_xor3_u64x128",
+  "neon_variant": "One 16-byte load group before each store, in ascending order",
+  "uses_atoms": [
+    "optimizations/kernels/fixed-xor3-u64x128/array_xor3.h"
+  ],
+  "notes": [
+    "Four pointers to same-sized arrays. Partial overlap must preserve group order."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint inputs",
+    "Replacing grouped loads with element-wise stores"
+  ],
+  "compiler": "c2plan9"
+}

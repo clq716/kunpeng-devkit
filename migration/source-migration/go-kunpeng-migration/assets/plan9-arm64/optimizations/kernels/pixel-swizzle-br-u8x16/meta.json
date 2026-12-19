@@ -1,0 +1,29 @@
+{
+ "schema_version": 1,
+ "id": "pixel-swizzle-br-u8x16",
+ "operator_id": "pixel-swizzle-br-u8x16",
+ "go_sig": "func PermuteBlocks(p []byte)",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "neon"
+ ],
+ "tiers": {
+  "neon": {
+   "src": "neon.c",
+   "c_func": "kp_swizzle_br_u8x16_neon",
+   "march": "armv8-a+simd",
+   "requires": ["simd"]
+  }
+ },
+ "entry_neon": "kp_swizzle_br_u8x16_neon",
+ "neon_variant": "whole-entry table shuffle over complete 16-byte blocks, any other length performs no access",
+ "notes": [
+  "in-place B/R swap for 4-byte pixels applied with the full-width table order 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15",
+  "reuses kp_swap_br_blocks16 from the pixel-swizzle-br-u8 kernel header instead of duplicating the implementation",
+  "every byte of each 16-byte block is rewritten, including the identity bytes 1 and 3 of each pixel",
+  "length not a multiple of 16 is a no-op with no memory access, matching the invalid-length no-access contract"
+ ],
+ "uses_atoms": ["optimizations/kernels/pixel-swizzle-br-u8/swizzle.h"],
+ "anti_patterns": [],
+ "compiler": "c2plan9"
+}

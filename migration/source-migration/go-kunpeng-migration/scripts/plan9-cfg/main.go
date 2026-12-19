@@ -250,11 +250,46 @@ func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, reg
 	}
 }
 
+// pcBranches 的键和值都是当前 TEXT 内的指令序号。Go 汇编器以分支本身为 PC，
+// 不计标签和行号。指令表经过过滤或含有不透明控制流时，保留未解析边。
+func pcBranches(ins []*ast.Instr) map[int]int {
+	var result map[int]int
+	for i, node := range ins {
+		kind := control("amd64", strings.ToUpper(node.Mnemonic.Text))
+		if kind == "opaque" {
+			return nil
+		}
+		if (kind != "jump" && kind != "conditional") || len(node.Operands) != 1 {
+			continue
+		}
+		arg := node.Operands[0]
+		a := arg.Addr
+		if a.Base != "PC" || a.Sym != nil || !a.HasOff || a.Index != "" || a.Shift != "" {
+			continue
+		}
+		// SDK 在数字和符号之间插入空格。独立复核字面量，拒绝表达式和溢出。
+		raw, found := strings.CutSuffix(strings.ReplaceAll(arg.Raw, " ", ""), "(PC)")
+		d, err := strconv.ParseInt(raw, 0, 64)
+		if !found || err != nil || d != a.Offset || d < -int64(i) || d >= int64(len(ins)-i) {
+			continue
+		}
+		if result == nil {
+			result = make(map[int]int)
+		}
+		result[i] = i + int(d)
+	}
+	return result
+}
+
 // partitionBlocks 根据标签与控制流指令边界切分函数基本块，并返回各块切片、边界下标与标签目标表。
-func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[int][]label) ([]int, map[string]destination, error) {
+func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[int][]label, relative map[int]int) ([]int, map[string]destination, error) {
+	relativeStarts := make(map[int]bool, len(relative))
+	for _, target := range relative {
+		relativeStarts[target] = true
+	}
 	starts := []int{0}
 	for i := 1; i < len(ins); i++ {
-		if len(labels[i]) != 0 || control(goarch, strings.ToUpper(ins[i-1].Mnemonic.Text)) != "" {
+		if relativeStarts[i] || len(labels[i]) != 0 || control(goarch, strings.ToUpper(ins[i-1].Mnemonic.Text)) != "" {
 			starts = append(starts, i)
 		}
 	}
@@ -303,7 +338,7 @@ func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[in
 }
 
 // buildBlockEdges 根据每个基本块末尾指令的控制流语义构造跳转、条件、顺序与返回边。
-func buildBlockEdges(f *function, goarch string, ins []*ast.Instr, starts []int, targets map[string]destination) {
+func buildBlockEdges(f *function, goarch string, ins []*ast.Instr, starts []int, targets map[string]destination, relative map[int]int) {
 	registers := arch.ForArch(arch.Arch(goarch))
 	for i, b := range f.Blocks {
 		node := ins[starts[i+1]-1]
@@ -329,6 +364,16 @@ func buildBlockEdges(f *function, goarch string, ins []*ast.Instr, starts []int,
 				e.Kind = "taken"
 			}
 			resolveTarget(&e, node, targets, registers)
+			if dst, ok := relative[starts[i+1]-1]; ok && e.TargetKind == "pc-relative" {
+				if j, found := slices.BinarySearch(starts, dst); found {
+					e.To, e.TargetLine, e.UnresolvedReason = f.Blocks[j].ID, ins[dst].Pos().Line, ""
+					// 直接 PC 目标不能建成访存读取。保留原文与相对距离。
+					arg := &b.Instructions[len(b.Instructions)-1].Operands[0]
+					*arg = asmOperand{Raw: e.Target, Kind: "symbol", Symbol: &asmSymbol{
+						Name: "PC", Pseudo: "PC", Offset: node.Operands[0].Addr.Offset,
+					}}
+				}
+			}
 			f.Edges = append(f.Edges, e)
 			if kind == "conditional" {
 				follow("fallthrough")
@@ -386,6 +431,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	labels := map[int][]label{}
 	rawContinuation := map[int]bool{}
 	prevRaw := false
+	hasPC := false
 	f.CompleteOrder = true
 	for _, stmt := range text.Body {
 		switch s := stmt.(type) {
@@ -400,6 +446,9 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 				rawContinuation[len(ins)] = true
 			}
 			prevRaw = raw
+			if len(s.Operands) == 1 && s.Operands[0].Addr.Base == "PC" {
+				hasPC = true
+			}
 			switch op {
 			case "FUNCDATA", "PCDATA":
 				f.HasStackMetadata = true
@@ -417,7 +466,11 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	if len(ins) == 0 {
 		return f, fmt.Errorf("%s has no executable instructions", f.Name)
 	}
-	starts, targets, err := partitionBlocks(&f, goarch, ins, labels)
+	var relative map[int]int
+	if hasPC && goarch == "amd64" && f.CompleteOrder {
+		relative = pcBranches(ins)
+	}
+	starts, targets, err := partitionBlocks(&f, goarch, ins, labels, relative)
 	if err != nil {
 		return f, err
 	}
@@ -431,7 +484,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		}
 	}
 	f.Entry = f.Blocks[0].ID
-	buildBlockEdges(&f, goarch, ins, starts, targets)
+	buildBlockEdges(&f, goarch, ins, starts, targets, relative)
 	return f, nil
 }
 

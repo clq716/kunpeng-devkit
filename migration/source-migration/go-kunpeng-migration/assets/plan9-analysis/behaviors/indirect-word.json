@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "indirect-word",
+  "emits": "indirect-word",
+  "match": {"read": "copy", "addr": "copy"},
+  "where": [
+    ["in", "$read.width", [32, 64]],
+    ["eq", "$read.memory", "read"],
+    ["eq", "$read.direct_base", "$addr.result"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$addr.width", 64],
+    ["precedes", "$addr.event", "$read.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$read.width",
+    "address": "$addr.result",
+    "value": "$read.result",
+    "event": "$read.event",
+    "next_offset": "$addr.fp_end"
+  }
+}

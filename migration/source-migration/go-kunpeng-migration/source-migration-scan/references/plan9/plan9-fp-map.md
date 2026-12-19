@@ -2,6 +2,8 @@
 
 当摘要显示 `vector-fp-add-map` 或 `vector-fp-mul-map` 时使用。只证明局部读取与低通道广播值参与同一计算，并等宽写回。广播前的值从何而来、迭代次数和别名约定仍需核对。内积、归约、乘加融合见[浮点数值与向量优化](../../../assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)。
 
+遇到 SSE3 原始字节时，先核对完整编码证据。ADDSUBPS 与 ADDSUBPD 的偶数通道做旧目的减源，奇数通道相加。MOVDDUP 复制低 64 位，MOVSLDUP 和 MOVSHDUP 分别复制相邻两通道中的偶数、奇数项。寄存器编码不能套用到内存操作数。不得将交替加减当作逐元素相加。
+
 ## 选取站点
 
 1. 在每个源函数的 `pattern_sites` 中，按 `operation` 及循环的 `blocks` 找到锚点。逐项核对 `read`、`calculate`、`write`。按 `memory_events[].operation` 关联读写指令，`offset` 按字节、`width` 按位。缺失位移不得补零，含变址须另核对比例和范围。内存直接作运算源时，前两者可以是同一条指令。逐项检查同一循环的其他写入，不得仅凭第一个站点认领整段。

@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]float64", 8, 24]],
+  "results": [],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "inplace-add-constant-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "dst"], ["MOVQ", {"fp": 16}, "count"], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVSD", {"fp": 0}, {"xmm": "pair4"}], ["SHUFPD", 0, {"xmm": "pair4"}, {"xmm": "pair4"}],
+        ["MOVUPS", {"xmm": "pair4"}, {"xmm": "pair5"}], ["XORQ", "pos", "pos"], ["MOVQ", "count", "rest"],
+        ["ANDQ", 7, "rest"], ["SHRQ", 3, "count"], ["JZ"],
+        {"taken": "tail_count", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "dst", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"at": "dst", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["MOVUPS", {"at": "dst", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["MOVUPS", {"at": "dst", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["ADDPD", {"xmm": "pair4"}, {"xmm": "pair0"}], ["ADDPD", {"xmm": "pair5"}, {"xmm": "pair1"}],
+        ["ADDPD", {"xmm": "pair4"}, {"xmm": "pair2"}], ["ADDPD", {"xmm": "pair5"}, {"xmm": "pair3"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}],
+        ["MOVUPS", {"xmm": "pair1"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 16}],
+        ["MOVUPS", {"xmm": "pair2"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 32}],
+        ["MOVUPS", {"xmm": "pair3"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 48}], ["ADDQ", 8, "pos"],
+        ["LOOP"],
+        {"taken": "groups", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail_count"}
+      ],
+      "tail_count": [
+        ["MOVQ", "rest", "count"],
+        {"next": "tail"}
+      ],
+      "tail": [
+        ["MOVSD", {"at": "dst", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["ADDSD", {"xmm": "pair4"}, {"xmm": "pair0"}],
+        ["MOVSD", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}], ["INCQ", "pos"], ["LOOP"],
+        {"taken": "tail", "fallthrough": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

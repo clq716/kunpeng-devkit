@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "architecture": "amd64",
+  "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
   "vector_widths": {"X": 128, "Y": 256, "Z": 512},
   "leaf_call": {

@@ -37,7 +37,7 @@
 
 资产用可选字段写明适用条件，脚本逐项核对；没有可核对条件的骨架按 `insufficient` 处理，不默认兼容。
 
-- `assets/plan9-analysis/` 的 JSON 描述架构、指令、行为和关系。算子用 `applicability.requires_patterns` 引用模式名。局部绑定仍需核对可读边界、别名和副作用。
+- 分析库的局部关系由 `requires_patterns` 引用，仍需核对读写范围和别名。要证明无额外路径或副作用，按[完整函数形态](whole-kernel-shapes.md)核对。
 - 算子的 `applicability`：`requires_isa`（源函数必须出现的 ISA 标签）、`requires_operations`（必须具备的操作事实）、`conflict_operations`（出现即冲突）、`operations`（只用于召回）、`table_elem_bits`（哈希索引的表项位宽，如 `{"min": 32}`）、`requires_facts`（事实属性必须取某值，如 `{"scan": "forward"}`）、`coverage`（`full` 或 `partial`）、`forbids`（`gc-pointer-writes`、`calls`、`indirect-jump`）。
 - 原语函数的 `operations` 列出操作事实，`requires` 约束属性，`analysis_binding` 指定模式及其输入输出，其 `site_parameters` 把参数与同一站点的属性对应，如 `{"mask":"masks"}`。ARM64 的 `kp_hash4_crc32c` 需要 `crc`，`kp_crc32c_3way_hw` 同时需要 `crc` 和 `crypto`。
 - `binding_role` 与 `analysis_binding` 同级，缺省 `managed-region`。`advisory-inline` 只提示已核对的站点：证据在同候选的 `advisory_sites`，不进 `bindable`、`manual_candidates` 和 `primitive:` 路线，不占用操作。多个提示共享操作时按候选和站点顺序保留不重叠的完整窗口，其余列入 `pending_bindings`（`overlap`），不影响受管绑定。
