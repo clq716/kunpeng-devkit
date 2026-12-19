@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24]],
+  "results": [["float64", 24, 8]],
+  "kernels": {
+    "ordered-sum-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "src"], ["MOVQ", {"fp": 8}, "count"], ["XORQ", "pos", "pos"],
+        ["PXOR", {"xmm": "pair0"}, {"xmm": "pair0"}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "align"}
+      ],
+      "align": [
+        ["PXOR", {"xmm": "pair1"}, {"xmm": "pair1"}], ["PXOR", {"xmm": "pair2"}, {"xmm": "pair2"}],
+        ["PXOR", {"xmm": "pair3"}, {"xmm": "pair3"}], ["MOVQ", "src", "rest"], ["ANDQ", 15, "rest"], ["JZ"],
+        {"taken": "split", "fallthrough": "prefix"}
+      ],
+      "prefix": [
+        ["ADDSD", {"at": "src"}, {"xmm": "pair0"}], ["INCQ", "pos"], ["DECQ", "count"], ["JZ"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["SHRQ", 4, "count"], ["JZ"],
+        {"taken": "test8", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 64}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 80}, {"xmm": "pair1"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 96}, {"xmm": "pair2"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 112}, {"xmm": "pair3"}], ["ADDQ", 16, "pos"],
+        ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "test8"}
+      ],
+      "test8": [
+        ["TESTQ", 8, "rest"], ["JZ"],
+        {"taken": "test4", "fallthrough": "eight"}
+      ],
+      "eight": [
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}], ["ADDQ", 8, "pos"],
+        {"next": "test4"}
+      ],
+      "test4": [
+        ["ADDPD", {"xmm": "pair3"}, {"xmm": "pair0"}], ["ADDPD", {"xmm": "pair2"}, {"xmm": "pair1"}],
+        ["TESTQ", 4, "rest"], ["JZ"],
+        {"taken": "test2", "fallthrough": "four"}
+      ],
+      "four": [
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}], ["ADDQ", 4, "pos"],
+        {"next": "test2"}
+      ],
+      "test2": [
+        ["ADDPD", {"xmm": "pair1"}, {"xmm": "pair0"}], ["TESTQ", 2, "rest"], ["JZ"],
+        {"taken": "test1", "fallthrough": "two"}
+      ],
+      "two": [
+        ["ADDPD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}], ["ADDQ", 2, "pos"],
+        {"next": "test1"}
+      ],
+      "test1": [
+        ["HADDPD", {"xmm": "pair0"}, {"xmm": "pair0"}], ["TESTQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["ADDSD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["MOVSD", {"xmm": "pair0"}, {"fp": 24}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

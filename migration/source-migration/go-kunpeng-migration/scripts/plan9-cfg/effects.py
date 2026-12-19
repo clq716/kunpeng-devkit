@@ -264,12 +264,8 @@ def effects(ins, arch, flow, pair=None):
         ins.update(roles=roles, operation=operation, write_width_bits=write_width)
     if lane is not None:
         ins["lane_effect"] = lane
-        # 同源向量异或只证明写入宽度内为零。保留原始读取和通道布局，合并掩码不可推断整段。
-        if (operation in ("xor", "packed-xor") and not gaps and not lane.get("mask")
-                and len(lane["inputs"]) == 2 and write_width):
-            left, right = (operands[i].get("register") for i in lane["inputs"])
-            if left and left == right:
-                ins["constant_result"] = 0
+        if not gaps and write_width and isa.zeroes_vector(operation, operands, lane):
+            ins["constant_result"] = 0
     ins.update(
         reads=sorted(read),
         writes=sorted(write),

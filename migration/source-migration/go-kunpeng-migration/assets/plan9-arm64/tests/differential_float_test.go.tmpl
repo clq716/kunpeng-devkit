@@ -78,12 +78,20 @@ func {{TEST_NAME}}(t *testing.T) {
 
 	kpWithinULP32 := func(got, want float32, tol uint64) (uint64, bool) {
 		d := kpULPDiff32(got, want)
-		return d, d <= tol
+		if tol == 0 && d == 0 && math.Float32bits(got) != math.Float32bits(want) {
+			// Numeric equality can hide different zero signs or NaN payloads.
+			return ^uint64(0), false
+		}
+		return d, d != ^uint64(0) && d <= tol
 	}
 
 	kpWithinULP64 := func(got, want float64, tol uint64) (uint64, bool) {
 		d := kpULPDiff64(got, want)
-		return d, d <= tol
+		if tol == 0 && d == 0 && math.Float64bits(got) != math.Float64bits(want) {
+			// Numeric equality can hide different zero signs or NaN payloads.
+			return ^uint64(0), false
+		}
+		return d, d != ^uint64(0) && d <= tol
 	}
 	// A driver can use either precision or provide its own comparison.
 	_, _ = kpWithinULP32, kpWithinULP64
@@ -104,7 +112,7 @@ func {{TEST_NAME}}(t *testing.T) {
 			}
 			if !ok {
 				failedCount++
-				t.Errorf("scenario=%s length=%d seed=%d: ULP diff %d exceeds tolerance %d", tt.scenario, tt.length, tt.seed, caseULP, ulpTol)
+				t.Errorf("scenario=%s length=%d seed=%d: floating-point mismatch (ULP=%d tolerance=%d)", tt.scenario, tt.length, tt.seed, caseULP, ulpTol)
 				return
 			}
 {{PASS_MARKER}}			passedCount++

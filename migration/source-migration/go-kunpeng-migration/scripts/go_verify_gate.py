@@ -1325,8 +1325,8 @@ def render_float_diff_source(
     entries: Sequence[str] = (),
 ) -> str:
     """渲染带 ULP 容差检查的浮点差分 Go 测试源码。"""
-    if not _is_manifest_count(ulp_tolerance):
-        raise ValueError("ulp_tolerance must be a non-negative integer")
+    if not _is_manifest_count(ulp_tolerance) or ulp_tolerance >= 1 << 64:
+        raise ValueError("ulp_tolerance must be a non-negative integer fitting uint64")
     return _render_template(
         FLOAT_DIFF_TEMPLATE,
         {
@@ -1729,7 +1729,8 @@ def _add_render_subparsers(sub: Any) -> None:
     p_fdiff = sub.add_parser("render-float-diff", help="Render ULP-tolerant floating-point differential Go test")
     p_fdiff.add_argument("--package", required=True)
     p_fdiff.add_argument("--test-name", default="TestFloatULPDiff")
-    p_fdiff.add_argument("--ulp-tolerance", type=int, default=8)
+    p_fdiff.add_argument("--ulp-tolerance", type=int, default=8,
+                         help="Zero requires identical float bits, including NaN payloads and signed zero")
     p_fdiff.add_argument("--cases", default='\t\t{name: "default", scenario: "values", length: 64, seed: 1},')
     p_fdiff.add_argument("--calls", default="\t\t\tcaseULP, ok = kpWithinULP32(0, 0, ulpTol)")
     p_fdiff.add_argument("--storage-imports", help='Extra import lines before the fixed block, e.g. \'\\t"reflect"\\r\n\'')

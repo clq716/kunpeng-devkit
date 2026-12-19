@@ -1,12 +1,12 @@
 # Plan 9 汇编迁移工作流
 
-`avo` 路线见 [avo-generation.md](../avo-generation.md)；Sonic Native 专有链见 [native-loader-migration.md](../native-loader-migration.md)；差分清单示例与兼容范围见[故障处理](plan9-failure-handling.md)。
+[avo](../avo-generation.md)、[Sonic Native](../native-loader-migration.md)、[差分清单与故障处理](plan9-failure-handling.md)。
 
-强制 ARM64 汇编、按包串行、单档位直出与验证次数见主 `SKILL.md` 基本原则 3、5、7。
+ARM64 汇编、按包串行、单档直出及验证次数须遵守 `SKILL.md` 原则 3、5、7。
 
 ## 1. 提取 CPG 与函数摘要
 
-按已确认的 `asm_judgment_context` 恢复阶段 1 的 `ASM_CONTEXT` 数组。预检优先用完整版本匹配的 Go >= 1.23。缺少匹配时可用宿主提取器，遇到无法核实的实验标签必须补齐工具链、重扫并重新确认。不得直接改报告或改用更高版本消除错误。
+从已确认的 `asm_judgment_context` 恢复阶段 1 的 `ASM_CONTEXT` 数组。预检优先用完整版本匹配的 Go >= 1.23，否则可用宿主提取器。实验标签无法核实时，必须补齐工具链、重扫并重新确认。不得改报告或升级版本消除错误。
 
 ```bash
 S="$SKILL_DIR/scripts"
@@ -24,7 +24,7 @@ python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-c
 - `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
 - `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
 - `Migration Route`、`C seed`、绑定、候选、无调用方及补证见[摘要读法](plan9-brief-routes.md)。
-- 逐元素浮点向量写回见[双切片读写顺序](plan9-fp-pair.md)或[标量广播适配](plan9-fp-map.md)。定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
+- [整函数与逐位差分](whole-kernel-shapes.md)、[双切片读写顺序](plan9-fp-pair.md)、[标量广播适配](plan9-fp-map.md)。定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
 
 ## 2. 实现计划与编译
 

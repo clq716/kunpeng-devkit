@@ -4,7 +4,8 @@ import json
 
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry
 from plan9_gc_safety import offset, simple_address
-from plan9_isa import GPRS, VECTOR_WIDTHS, integer_immediate, lookup, operation_of, unit, zeroes_register
+from plan9_isa import (GPRS, VECTOR_WIDTHS, integer_immediate, lanes, lookup, operation_of, unit,
+                       zeroes_register, zeroes_vector)
 from plan9_provenance import uses_high_byte
 
 
@@ -126,8 +127,15 @@ def _step(row, ins, registers, fixed):
     if zeroes_register(opcode, actual):
         if ins["roles"] != ["ignore", "write"] or ins.get("constant_result") != 0:
             return False
-    elif list(rule.roles) != ins["roles"] or "constant_result" in ins:
-        return False
+    else:
+        lane = lanes(rule, actual)
+        if list(rule.roles) != ins["roles"] or lane != ins.get("lane_effect"):
+            return False
+        if rule.write_width_bits and zeroes_vector(rule.operation, actual, lane):
+            if ins.get("constant_result") != 0:
+                return False
+        elif "constant_result" in ins:
+            return False
     # LOOP 等指令隐式读写的寄存器不可随普通角色一同重命名。
     for implicit, actual_regs in ((rule.reads, ins["reads"]), (rule.writes, ins["writes"])):
         required = GPRS.intersection(implicit)

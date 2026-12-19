@@ -11,7 +11,7 @@ from plan9_calls import (
     matches_target, memory_barrier, return_definitions, return_dependencies, unknown_clobber,
 )
 from plan9_isa import FLAGS, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
-from plan9_vnni import decode_raw
+from plan9_vnni import DIRECTIVE_BYTES, decode_raw
 from effects import effects, repeat_pairs
 
 
@@ -339,7 +339,7 @@ def _decode_raw_blocks(function):
         if edge.get("to"):
             targets.add(edge["to"])
         if edge.get("unresolved_reason") == "opaque-control-flow":
-            if edge["kind"] != "unresolved" or edge.get("opcode") not in {"BYTE", "LONG"} or edge.get("to"):
+            if edge["kind"] != "unresolved" or edge.get("opcode") not in DIRECTIVE_BYTES or edge.get("to"):
                 return
             opaque.add(edge["from"])
         elif (edge.get("unresolved_reason") or edge["kind"] == "unresolved"

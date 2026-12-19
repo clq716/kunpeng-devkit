@@ -441,7 +441,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		case *ast.Instr:
 			// 必须在过滤对齐等伪指令之前判断相邻性，不能从分块或源码行号推断字节连续。
 			op := strings.ToUpper(s.Mnemonic.Text)
-			raw := goarch == "amd64" && (op == "BYTE" || op == "LONG")
+			raw := goarch == "amd64" && (op == "BYTE" || op == "WORD" || op == "LONG")
 			if raw && prevRaw {
 				rawContinuation[len(ins)] = true
 			}

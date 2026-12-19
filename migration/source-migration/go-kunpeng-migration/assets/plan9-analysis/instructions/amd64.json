@@ -28,7 +28,7 @@
     "HADDPD": {"form": "xmm", "pattern": "66 0f 7c c0"},
     "ADDSUBPS": {"form": "xmm", "pattern": "f2 0f d0 c0"},
     "ADDSUBPD": {"form": "xmm", "pattern": "66 0f d0 c0"},
-    "MOVDDUP": {"form": "xmm", "pattern": "f2 0f 12 c0"},
+    "MOVDDUP": {"form": "xmm", "pattern": "f2 0f 12 c0", "memory_source": "sp-disp8"},
     "MOVSLDUP": {"form": "xmm", "pattern": "f3 0f 12 c0"},
     "MOVSHDUP": {"form": "xmm", "pattern": "f3 0f 16 c0"},
     "PABSD": {"form": "xmm", "pattern": "66 0f 38 1e c0"},

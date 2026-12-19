@@ -14,7 +14,6 @@ import run
 import static_ir
 import plan9_patterns
 from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_assets_dir
-from cpg import live_sets
 from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
 from plan9_regions import applicable_frame, has_write_origin, symbol_returns
@@ -120,9 +119,8 @@ def _segment_bits(index):
     return (SEGMENT_BITS[index - 1] if index else 0), SEGMENT_BITS[index]
 
 
-def _read_segments(name):
-    """寄存器名实际读取的位段数：XMM 只有低段，YMM 两段，ZMM 三段。"""
-    return sum(VECTOR_WIDTHS.get(name, 0) > _segment_bits(i)[0] for i in range(len(SEGMENT_BITS)))
+# 名字到物理单元、实际读取段数的映射只取决于架构表。
+_VECTOR_READS = {name: (unit(name), SEGMENT_BITS.index(bits) + 1) for name, bits in VECTOR_WIDTHS.items()}
 
 
 def _vector_reads(op, returned, transfers):
@@ -135,11 +133,13 @@ def _vector_reads(op, returned, transfers):
     for operand, role in zip(op["operands"], op["roles"]):
         for key in ("register", "index"):
             name = operand.get(key)
-            if name and (key == "index" and role != "ignore" or key == "register"
-                         and role in ("read", "read-write", "target", "unknown")) and unit(name) in VECTOR_UNITS:
-                reads[unit(name)] = max(reads.get(unit(name), 0), _read_segments(name))
-    for name in set(VECTOR_UNITS.intersection(op["reads"])) - set(reads) - set(op["writes"]):
-        reads[name] = WHOLE_REGISTER
+            if name in _VECTOR_READS and (key == "index" and role != "ignore" or key == "register"
+                                          and role in ("read", "read-write", "target", "unknown")):
+                reg, count = _VECTOR_READS[name]
+                reads[reg] = max(reads.get(reg, 0), count)
+    for name in op["reads"]:
+        if name in VECTOR_UNITS and name not in reads and name not in op["writes"]:
+            reads[name] = WHOLE_REGISTER
     boundary = set(transfers.get(op["id"], ()))
     if op["kind"] == "call":
         boundary |= VECTOR_UNITS.intersection(op["reads"])
@@ -178,52 +178,41 @@ def _vector_write(op):
 def _vector_liveness(fn, by_id):
     """按（物理寄存器, 位段）计算每个写向量的操作之后仍被观察的位段及其读者。每个函数只算一次。
 
-    先按块求先读和确定覆盖，再用 cpg.live_sets 沿全部后继求并集迭代到稳定，最后块内逆序回溯：
-    先取写后的活跃集合，再移除确定覆盖的位段，最后加入本操作的读取。保留与未知的位段不被移除。
-    迭代改为待处理队列：块入口读者变化时只把前驱重新入队，已稳定的块不再重算，结果与逐轮全量迭代一致。
-    写向量操作之后按写入单元逐位段直接查读者，不再遍历全部活跃段。
-    调用、返回和转移观察整个寄存器；观察的是本操作写入之后的状态，所以本操作保留的高位也算被观察。
-    不涉及向量单元、调用、返回和转移的操作不影响位段活性，其所在块只作为透传节点。
+    从空集开始，逆序沿边传播各段最近的读者。先计入写后边界观察，再记录结果，
+    删除确定覆盖的段，最后加入操作自身对旧值的读取。保留与未知段继续向前传播。
+    对固定操作，每段要么透传，要么替换为固定集合。后继取并集，入口读者只增不减。
+    入口变化时才重新排入前驱，空块也保留其控制流。无需另算一遍段活性。
     """
     returned = frozenset(VECTOR_UNITS.intersection(fn.get("caller_live_out", ())))
     transfers = fn.get("transfer_live_in", {})
-    order, touched, writes = list(dict.fromkeys(op["block"] for op in by_id.values())), {}, {}
+    blocks, writes = defaultdict(list), {}
     for op in by_id.values():
-        if (op["kind"] in ("call", "return") or op["id"] in transfers
-                or VECTOR_UNITS.intersection(op["reads"]) or VECTOR_UNITS.intersection(op["writes"])):
-            touched[op["id"]] = op
-            if effect := _vector_write(op):
-                writes[op["id"]] = effect
+        block = blocks[op["block"]]
+        effect = _vector_write(op)
+        if effect:
+            writes[op["id"]] = effect
+        if effect or op["kind"] in ("call", "return") or op["id"] in transfers or not VECTOR_UNITS.isdisjoint(op["reads"]):
+            block.append(op)
     if not writes:
         return {"writes": {}, "after": {}, "reads": {}, "widths": {}}
-    reachable = set(order)
-    blocks, succ = defaultdict(list), defaultdict(set)
-    uses, defs, reads, widths, produced, boundaries = defaultdict(set), defaultdict(set), {}, {}, {}, {}
-    for op in touched.values():
-        oid, block = op["id"], op["block"]
-        blocks[block].append(op)
-        reads[oid], boundaries[oid] = _vector_reads(op, returned, transfers)
-        widths[oid] = {**reads[oid], **dict.fromkeys(boundaries[oid], WHOLE_REGISTER)}
-        produced[oid] = {(unit, i) for unit, status in writes.get(oid, {}).items()
-                         for i, state in enumerate(status) if state in ("written", "zero")}
-        own = boundaries[oid] & writes.get(oid, {}).keys()
-        exposed = {(unit, i) for unit, count in widths[oid].items() if unit not in own for i in range(count)}
-        # 被观察的本操作写入单元：写入之后仍保留的位段来自更早的定义。
-        exposed |= {(unit, i) for unit in own for i in range(WHOLE_REGISTER)} - produced[oid]
-        uses[block].update(exposed - defs[block])
-        defs[block].update(produced[oid])
+    reads, widths, boundaries = {}, {}, {}
+    for ops in blocks.values():
+        for op in ops:
+            oid = op["id"]
+            reads[oid], boundary = _vector_reads(op, returned, transfers)
+            if boundary:
+                boundaries[oid] = boundary
+                widths[oid] = {**reads[oid], **dict.fromkeys(boundary, WHOLE_REGISTER)}
+            else:
+                widths[oid] = reads[oid]
+    succ, preds = defaultdict(set), defaultdict(set)
     for edge in fn.get("edges", ()):
-        if edge.get("to") in reachable:
-            succ[edge["from"]].add(edge["to"])
-    live_in, _ = live_sets(order, succ, uses, defs)
-    after, readers = {}, {block: {} for block in order}
-    # 边的起点可能是不含操作的块：不在 order 里，也不会进入队列。
-    preds = defaultdict(set)
-    for block, targets in succ.items():
-        if block in readers:
-            for target in targets:
-                preds[target].add(block)
-    pending, queued = list(order), set(order)
+        source, target = edge["from"], edge.get("to")
+        if source in blocks and target in blocks:
+            succ[source].add(target)
+            preds[target].add(source)
+    after, readers = {}, {block: {} for block in blocks}
+    pending, queued = list(blocks), set(blocks)
     while pending:
         block = pending.pop()
         queued.discard(block)
@@ -240,7 +229,7 @@ def _vector_liveness(fn, by_id):
         for op in reversed(blocks[block]):
             oid = op["id"]
             single = frozenset((oid,))
-            for unit in boundaries[oid]:
+            for unit in boundaries.get(oid, ()):
                 for i in range(WHOLE_REGISTER):
                     live[unit, i] = single
             if oid in writes:
@@ -248,14 +237,15 @@ def _vector_liveness(fn, by_id):
                     (name, i): {reader: SEGMENT_BITS[widths[reader][name] - 1] for reader in who}
                     for name in writes[oid] for i in range(WHOLE_REGISTER)
                     if (who := live.get((name, i))) is not None}
-            for segment in produced[oid]:
-                live.pop(segment, None)
+                for name, status in writes[oid].items():
+                    for i, state in enumerate(status):
+                        if state in ("written", "zero"):
+                            live.pop((name, i), None)
             for unit, count in reads[oid].items():
                 for i in range(count):
                     live[unit, i] = single
-        before = {segment: who for segment, who in live.items() if segment in live_in[block]}
-        if before != readers[block]:
-            readers[block] = before
+        if live != readers[block]:
+            readers[block] = live
             for pred in preds[block] - queued:
                 queued.add(pred)
                 pending.append(pred)

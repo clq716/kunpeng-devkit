@@ -464,7 +464,7 @@ def _feature_fields(entries, queries, rules):
 
 
 def _raw_encodings(entries, rules):
-    """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位及立即数。"""
+    """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位、立即数及已登记的位移。"""
     forms = {
         "implicit": ((), "ff ff ff"),
         "xmm": (("X", "X"), "ff ff ff ff c0"),
@@ -474,8 +474,15 @@ def _raw_encodings(entries, rules):
     if not isinstance(entries, dict) or not entries:
         raise ValueError("缺少原始指令编码表")
     compiled = {}
+
+    def add(op, form, pattern, mask):
+        for (other, _), (old, bits) in compiled.items():
+            if not any((p ^ q) & m & n for p, q, m, n in zip(pattern, old, mask, bits)):
+                raise ValueError(f"原始指令编码重叠 {op} {other}")
+        compiled[op, form] = pattern, mask
+
     for op, spec in entries.items():
-        if (not isinstance(spec, dict) or set(spec) != {"form", "pattern"}
+        if (not isinstance(spec, dict) or set(spec) - {"memory_source"} != {"form", "pattern"}
                 or not isinstance(spec["form"], str) or spec["form"] not in forms
                 or not isinstance(spec["pattern"], str)):
             raise ValueError(f"无效原始指令编码 {op}")
@@ -498,10 +505,15 @@ def _raw_encodings(entries, rules):
                 or form == "implicit" and rule.operation != FORMULA_UNKNOWN
                 or shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3):
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
-        for other, (_, old, bits) in compiled.items():
-            if not any((p ^ q) & m & n for p, q, m, n in zip(pattern, old, mask, bits)):
-                raise ValueError(f"原始指令编码重叠 {op} {other}")
-        compiled[op] = form, pattern, mask
+        add(op, form, pattern, mask)
+        if "memory_source" in spec:
+            memory = rules.get((op, ("memory", "X")))
+            if (spec["memory_source"] != "sp-disp8" or form != "xmm" or not memory
+                    or memory.width_bits != 64 or memory.write_width_bits != 128
+                    or memory.roles != ("read", "write") or memory.operation != rule.operation):
+                raise ValueError(f"不支持的栈内存源编码 {op}")
+            # 无 REX，ModR/M 的 mod=01、r/m=100，SIB 固定为无索引的 SP。
+            add(op, "sp-disp8", pattern[:-1] + bytes.fromhex("44 24 00"), mask[:-1] + bytes.fromhex("c7 ff 00"))
     return compiled
 
 
@@ -509,7 +521,8 @@ _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
-    MAX_RAW_BYTES = max(len(pattern) for _, pattern, _ in RAW_ENCODINGS.values())
+    RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)
+    MAX_RAW_BYTES = max(len(pattern) for pattern, mask in RAW_ENCODINGS.values())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
@@ -606,6 +619,15 @@ def zeroes_register(opcode, operands):
             and bool(operands[0].get("register")) and operands[0]["register"] == operands[1].get("register"))
 
 
+def zeroes_vector(operation, operands, lane):
+    """只证明异或写入的通道为零。保留源读取和通道布局，掩码合并不适用。"""
+    if (operation not in ("xor", "packed-xor") or not lane or lane.get("mask")
+            or len(lane["inputs"]) != 2):
+        return False
+    left, right = (operands[i].get("register") for i in lane["inputs"])
+    return bool(left) and left == right
+
+
 def _operand_class(arg):
     kind = arg.get("kind")
     if "float" in arg:
@@ -700,7 +722,7 @@ def lookup(op, operands, encoding_evidence=None):
         raw = operands[-1].get("raw")
         if raw and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
             return None
-    if op in RAW_ENCODINGS:
+    if op in RAW_OPS:
         for arg in operands:
             if arg["kind"] == "register":
                 if (arg.keys() - {"kind", "register", "register_class", "raw"}
@@ -722,6 +744,9 @@ def lookup(op, operands, encoding_evidence=None):
                 return None
             if expected["kind"] == "immediate":
                 if integer_immediate(actual) != expected["value"]:
+                    return None
+            elif expected["kind"] == "memory":
+                if type(actual.get("offset", 0)) is not int or actual != expected:
                     return None
             elif actual["register"] != expected["register"]:
                 return None

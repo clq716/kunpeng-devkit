@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "ordered-sum-f64",
+  "aliases": [],
+  "title": "Alignment-sensitive binary64 sum",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-sum-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-sum-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "(A+D)+(B+C), fold remaining pairs between stages, low+high",
+    "alignment_peel": "x",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 8
+  },
+  "go_sig": "func Sum(x []float64) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-sum-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-sum-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-reduce-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

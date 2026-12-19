@@ -1,6 +1,9 @@
-"""解码 AMD64 资产登记的 BYTE/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
+"""解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
 from plan9_isa import MAX_RAW_BYTES, RAW_ENCODINGS, integer_immediate, literal_immediate, lookup
+
+
+DIRECTIVE_BYTES = {"BYTE": 1, "WORD": 2, "LONG": 4}
 
 
 def _raw_bytes(instructions):
@@ -11,7 +14,7 @@ def _raw_bytes(instructions):
     for ins in instructions:
         if not isinstance(ins, dict) or not isinstance(ins.get("op"), str) or "encoding_evidence" in ins:
             return
-        size = {"BYTE": 1, "LONG": 4}.get(ins["op"])
+        size = DIRECTIVE_BYTES.get(ins["op"])
         args = ins.get("operands", ins.get("args"))
         if not size or not isinstance(args, (list, tuple)) or len(args) != 1:
             return
@@ -49,7 +52,7 @@ def decode_raw(instructions):
     data = _raw_bytes(instructions)
     if not data:
         return
-    for op, (form, pattern, mask) in RAW_ENCODINGS.items():
+    for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
         if len(data) != len(pattern) or any(v & m != p for v, m, p in zip(data, mask, pattern)):
             continue
         if form == "implicit":
@@ -59,6 +62,13 @@ def decode_raw(instructions):
             operands = [{"raw": f"${count}", "kind": "immediate", "value": count}, _reg(f"X{data[-2] & 7}")]
         elif form == "xmm":
             operands = [_reg(f"X{data[-1] & 7}"), _reg(f"X{data[-1] >> 3 & 7}")]
+        elif form == "sp-disp8":
+            # 此处只恢复机器 SP 相对地址。栈深、返回地址和 FP 槽另行核对。
+            offset = int.from_bytes(data[-1:], "little", signed=True)
+            src = {"raw": "(SP)", "kind": "memory", "base": "SP"}
+            if offset:
+                src.update(raw=f"{offset}(SP)", offset=offset)
+            operands = [src, _reg(f"X{data[-3] >> 3 & 7}")]
         elif form == "vex-nds":
             _, p, q, _, modrm = data
             width = "Y" if q & 4 else "X"
@@ -77,5 +87,5 @@ def decode_raw(instructions):
 def raw_vnni(instructions):
     """保留原 VEX VNNI 查询接口及操作数字符串。"""
     decoded = decode_raw(instructions)
-    if decoded and RAW_ENCODINGS[decoded["op"]][0] == "vex-nds":
+    if decoded and (decoded["op"], "vex-nds") in RAW_ENCODINGS:
         return {"op": decoded["op"], "args": decoded["args"]}

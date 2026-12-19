@@ -13,7 +13,7 @@
 3. 位图与汉明距离优化：
    - 集合基数优先采用 `kp_bitset_and_popcount_neon`（单遍 `AND + CNT`），避免先写临时交集再扫描；31 轮分块用 `vaddlvq_u8` 汇总。
 4. 浮点 ULP 差分验证：
-   - 只有接口允许误差时才可重结合或引入新融合。用 `go_verify_gate.py render-float-diff --entry <符号> --ulp-tolerance <上限>` 生成驱动，真实调用前执行 `hitCount`。设置非负整数 ULP 上限，保留 `NaN`、`Inf` 和 `±0.0` 用例。
+   - 只有接口允许误差时才可重结合或引入新融合。用 `go_verify_gate.py render-float-diff --entry <符号> --ulp-tolerance <上限>` 生成驱动，真实调用前执行 `hitCount`。逐位契约必须用 0 ULP 核对全部输出位，包含零的符号及 NaN 负载。仅当允许数值误差时设置正整数 ULP 上限，保留 `NaN`、`Inf` 和 `±0.0` 用例。
    - 运行驱动后，用 `pkg --stage full --diff-mode float-ulp --diff-manifest <清单> --expect-symbol <符号>` 校验每个入口的命中与实测最大 ULP。
 
 ## 2. 浮点中间值产生离散输出
