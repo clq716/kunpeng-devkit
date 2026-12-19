@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "id": "retry-compare-word",
+  "emits": "retry-compare-word",
+  "match": {
+    "cas": "compare-exchange", "lock": "lock-prefix", "branch": "branch",
+    "addr": "copy", "arg": "copy", "seed": "copy", "read": "copy", "store": "copy", "exit": "return"
+  },
+  "where": [
+    ["in", "$cas.width", [32, 64]],
+    ["eq", "$cas.memory", "read-write"],
+    ["eq", "$cas.prefix_event", "$lock.event"],
+    ["eq", "$cas.retry_branch", "$branch.event"],
+    ["eq", "$cas.direct_base", "$addr.result"],
+    ["eq", "$addr.fp_offset", 0],
+    ["eq", "$addr.memory", "read"],
+    ["eq", "$addr.width", 64],
+    ["eq", "$cas.retry_input", "$arg.event"],
+    ["eq", "$arg.fp_offset", 8],
+    ["eq", "$arg.memory", "read"],
+    ["eq", "$arg.width", "$cas.width"],
+    ["precedes", "$addr.event", "$arg.event", "adjacent"],
+    ["eq", "$cas.retry_start", "$seed.event"],
+    ["eq", "$seed.src", "$arg.result"],
+    ["eq", "$seed.width", "$cas.width"],
+    ["eq", "$cas.old", "$read.result"],
+    ["eq", "$read.direct_base", "$cas.direct_base"],
+    ["eq", "$read.width", "$cas.width"],
+    ["precedes", "$seed.event", "$read.event", "adjacent"],
+    ["eq", "$cas.success_first", "$store.event"],
+    ["eq", "$store.store", "$cas.result"],
+    ["eq", "$store.width", "$cas.width"],
+    ["eq", "$store.memory", "write"],
+    ["eq", "$store.fp_offset", 16],
+    ["eq", "$cas.success_return", "$exit.event"],
+    ["eq", "$exit.previous_event", "$store.event"]
+  ],
+  "emit": {
+    "width": "$cas.width",
+    "address": "$addr.result",
+    "value": "$arg.result",
+    "seed": "$seed.local_result",
+    "observed": "$read.result",
+    "desired": "$cas.src",
+    "previous": "$cas.result",
+    "read_event": "$read.event",
+    "lock_event": "$lock.event",
+    "event": "$cas.event"
+  }
+}

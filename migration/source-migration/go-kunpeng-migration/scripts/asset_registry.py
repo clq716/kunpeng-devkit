@@ -686,6 +686,8 @@ def skeleton_functions(header: Path, meta: Dict[str, Any]) -> Tuple[Set[str], Se
 
 def _entry_contracts(meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """单站点直调入口以位宽和宿主签名选择。声明缺项或重叠时不能任取一个入口。"""
+    if meta.get("entry_flow", "straight-line") not in ("straight-line", "retry-on-failure"):
+        raise ValueError(f"{meta.get('id')}: unknown direct entry_flow")
     if "align_loops" in meta and (type(meta["align_loops"]) is not int or meta["align_loops"] not in (1, 16, 32, 64)):
         raise ValueError(f"{meta.get('id')}: direct entry align_loops must be 1, 16, 32 or 64")
     contracts = meta.get("entry_contracts")

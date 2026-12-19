@@ -42,6 +42,30 @@ def _lines(path, records):
             out.write(encode(item) + "\n")
 
 
+def _write_graph(graph, out):
+    """图按原顺序紧凑编码。节点与边分批，大小不一的函数逐个写出。"""
+    encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+    out.write("{")
+    for pos, (key, value) in enumerate(graph.items()):
+        if pos:
+            out.write(",")
+        out.write(encode(key) + ":")
+        if not isinstance(value, list):
+            out.write(encode(value))
+            continue
+        out.write("[")
+        step = 2048 if key in ("nodes", "edges") else 1
+        for start in range(0, len(value), step):
+            if start:
+                out.write(",")
+            if step == 1:
+                out.write(encode(value[start]))
+            else:
+                out.write(encode(value[start:start + step])[1:-1])
+        out.write("]")
+    out.write("}")
+
+
 def assets_digest():
     """将分析知识及算子/原语声明纳入版本，避免仅以资产名判断两次分析等价。"""
     digest = sha256()
@@ -681,7 +705,7 @@ def export(graph, project, dest, builder, renderer=None, *, consume=False, save_
             if not graph.get("edges"):
                 raise ValueError("no graph edges for plan replay")
             with (stage / "cpg.json").open("w", encoding="utf-8") as out:
-                json.dump(graph, out, ensure_ascii=False, separators=(",", ":"))
+                _write_graph(graph, out)
         report = Report(stage, graph, per_function=consume)
         doc = builder(graph, project, report=report, consume=consume)
         index = report.index(doc)

@@ -2,7 +2,7 @@
 
 from collections import defaultdict, deque
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, unknown_memory
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
@@ -263,6 +263,12 @@ def _scalar_addresses(function, operations):
               and _fp_address(dst)
               and src.get("register") in GPRS and src["register"] != "SP"):
             op["fp_offset"] = offset(dst)
+        elif (op["kind"] == "copy" and op["memory"] == "read" and pos == 0
+              and op["roles"] == ["read", "write"] and simple_address(src)
+              and src.get("base") in GPRS and src["base"] != "SP" and not src.get("symbol")
+              and not offset(src) and op.get("base")
+              and dst.get("register") in GPRS and dst["register"] != "SP"):
+            op["direct_base"] = op["base"]
         elif (op["memory"] == "read-write" and pos == 1
               and (op["roles"] == ["read", "read-write"] or op["kind"] in ("atomic-exchange", "exchange-add"))
               and src.get("register") in GPRS and simple_address(dst) and dst.get("base") in GPRS
@@ -559,6 +565,31 @@ def _zero_replacement(function, operations):
                 merged_return=ret["id"], zero_value=fill["constant"])
 
 
+def _retry_edges(function, operations):
+    """标注比较交换失败的自回边及成功出口，计算表达式和数据来源由关系资产核对。"""
+    path = retry_path(function)
+    if (not path or not plain_entry(function) or frame_bytes(function) != 0
+            or any(op["gaps"] or op.get("used_by_caller") or op.get("traps") for op in operations)):
+        return
+    entry, loop, done = path
+    groups = defaultdict(list)
+    for op in operations:
+        groups[op["block"]].append(op)
+    if not groups[entry] or not groups[done] or len(groups[loop]) < 2:
+        return
+    tail = groups[entry][-1]
+    first, cas, branch = groups[loop][0], groups[loop][-2], groups[loop][-1]
+    store, ret = groups[done][0], groups[done][-1]
+    if (cas["kind"] != "compare-exchange" or branch["kind"] != "branch" or not cas.get("zf_out")
+            or ret["kind"] != "return" or ret["operands"]
+            or branch.get("undefined_flag_inputs") or branch["reads"] != {"ZF": [cas["zf_out"]]}):
+        return
+    code = branch["opcode"][1:]
+    if condition_holds(code, {"ZF": 0}) is True and condition_holds(code, {"ZF": 1}) is False:
+        cas.update(retry_input=tail["id"], retry_start=first["id"], retry_branch=branch["id"],
+                   success_first=store["id"], success_return=ret["id"])
+
+
 def _scan_guards(function, operations):
     """只认所有可达前驱分别证明的同一寄存器。入口、块内改写和未解析路径均不假设。"""
     scans = []
@@ -608,6 +639,7 @@ def lower(function, flow, edges):
     _unknown_inputs(by_id, edges)
     if any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations):
         _scalar_addresses(function, operations)
+        _retry_edges(function, operations)
     _constants(operations)
     _zero_replacement(function, operations)
     _scan_guards(function, operations)

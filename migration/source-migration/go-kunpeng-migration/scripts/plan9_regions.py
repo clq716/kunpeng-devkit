@@ -1371,7 +1371,114 @@ def _restored_slot(flow, ident, offset, restored_calls):
     return {"offset": offset}
 
 
-def _stack_local(flow, ident, access, local_bytes, restored_calls):
+def _stack_source(flow, ident, base, low, high, stable_sp):
+    """反查一次完整的地址写入。区间表示当前访存相对来源寄存器的位移。"""
+    ins = flow.code.get(ident)
+    if (not ins or ins["gaps"] or ins.get("write_width_bits") != 64
+            or not ins["operands"] or base not in ins["writes"]):
+        return None
+    op, source = _operation(ins), ins["operands"][0]
+    if op == "copy" and ins["width_bits"] == 64 and source["kind"] == "register":
+        return source["register"], low, high
+    if base == "SP":
+        return None  # 显式调整栈顶会改变当前帧边界。
+    if stable_sp and op == "exchange" and ins.get("width_bits") == 64:
+        operands = ins["operands"]
+        if len(operands) != 2 or any(o.get("kind") != "register" for o in operands):
+            return None
+        pair = {o["register"] for o in operands}
+        if len(pair) == 2 and base in pair and "SP" not in pair and pair <= GPRS:
+            return (pair - {base}).pop(), low, high
+        return None
+    if op == "address" and simple_address(source, allow_immediate=True) and not source.get("symbol"):
+        delta = source.get("offset", 0)
+        return source.get("base"), low + delta, high + delta
+    if op in ("add", "sub") and source["kind"] == "immediate" and _reads_destination(ins):
+        delta = _immediate(ins, 0)
+        if delta is not None:
+            delta *= 1 if op == "add" else -1
+            return base, low + delta, high + delta
+    if op == "and" and _reads_destination(ins):
+        mask = _alignment_mask(flow, ident, source)
+        if mask is not None:
+            # 向下取整 0 到 N-1 字节，不假定入口的对齐方式。
+            return base, low + mask + 1, high
+    return None
+
+
+def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, stable_sp):
+    """所有可达定义都要追溯到已知栈根。交换回边可重复，位移变化的回边不能收敛。"""
+    low = high = offset
+    # 单定义地址链不需要建图。分支合流时才检查每一条来源及可达环。
+    for depth in range(_LIMITS["address_hops"]):
+        definitions = flow.flow.defs(ident, base)
+        if base not in GPRS or not definitions:
+            return None
+        if len(definitions) > 1:
+            if not stable_sp:
+                return None
+            break
+        ident = next(iter(definitions))
+        if ident == flow.function["id"] or ident in restored_calls:
+            if base != "SP" or low < 0 or high * 8 + bits > local_bytes * 8:
+                return None
+            slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
+            if ident in restored_calls:
+                slot["sp_after_call"] = flow.short(ident)
+            return slot
+        source = _stack_source(flow, ident, base, low, high, stable_sp)
+        if source is None:
+            return None
+        base, low, high = source
+    else:
+        return None
+    budget = _LIMITS["address_hops"] - depth
+    pending = [(ident, base, low, high)]
+    users = defaultdict(set)
+    visited, rooted, origins = set(), set(), set()
+    while pending:
+        state = pending.pop()
+        site, reg, low, high = state
+        if reg not in GPRS or len(visited) >= budget:
+            return None
+        visited.add(state)
+        definitions = flow.flow.defs(site, reg)
+        if not definitions or len(definitions) > budget:
+            return None
+        for definition in definitions:
+            if definition == flow.function["id"] or definition in restored_calls:
+                if reg != "SP" or low < 0 or high * 8 + bits > local_bytes * 8:
+                    return None
+                rooted.add(state)
+                origins.add((low, high, definition))
+                continue
+            source = _stack_source(flow, definition, reg, low, high, stable_sp)
+            if source is None:
+                return None
+            parent = (definition, *source)
+            if parent not in visited and parent not in users:
+                pending.append(parent)
+            users[parent].add(state)
+    # 一条路径到 SP 不能证明另一条纯寄存器环有初值。
+    pending = list(rooted)
+    while pending:
+        for child in users.get(pending.pop(), ()):
+            if child not in rooted:
+                rooted.add(child)
+                pending.append(child)
+    if visited != rooted:
+        return None
+    low = min(x[0] for x in origins)
+    high = max(x[1] for x in origins)
+    slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
+    if len(origins) == 1:
+        root = next(iter(origins))[2]
+        if root in restored_calls:
+            slot["sp_after_call"] = flow.short(root)
+    return slot
+
+
+def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp):
     """反向累计相对入口 SP 的位移区间。只有整个区间的全部访问都在帧内才归为局部。"""
     address = access["address"]
     if not simple_address(address):
@@ -1392,7 +1499,7 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls):
         if "stack_delta" in access:
             return None
         return _restored_slot(flow, ident, offset, restored_calls)
-    low = high = address.get("offset", 0)
+    low = address.get("offset", 0)
     base = address.get("base")
     if base == "SP":
         depth = _stack_depth(flow, ident)
@@ -1410,46 +1517,7 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls):
                 return slot
     if not local_bytes:
         return None
-    for _ in range(_LIMITS["address_hops"]):
-        defs = flow.flow.defs(ident, base)
-        if len(defs) != 1 or base not in GPRS:
-            break
-        ident = next(iter(defs))
-        if ident == flow.function["id"] or ident in restored_calls:
-            if base == "SP" and 0 <= low and high * 8 + bits <= local_bytes * 8:
-                slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
-                if ident in restored_calls:
-                    slot["sp_after_call"] = flow.short(ident)
-                return slot
-            break
-        ins = flow.code.get(ident)
-        if not ins or ins["gaps"] or ins.get("write_width_bits") != 64:
-            break
-        op, source = _operation(ins), ins["operands"][0]
-        if op == "copy" and ins["width_bits"] == 64 and source["kind"] == "register":
-            base = source["register"]
-        elif base == "SP":
-            break  # 显式调整栈顶会改变当前帧边界，不能沿用原帧大小。
-        elif op == "address" and simple_address(source, allow_immediate=True) and not source.get("symbol"):
-            base = source.get("base")
-            low += source.get("offset", 0)
-            high += source.get("offset", 0)
-        elif op in ("add", "sub") and source["kind"] == "immediate" and _reads_destination(ins):
-            delta = _immediate(ins, 0)
-            if delta is None:
-                break
-            delta *= 1 if op == "add" else -1
-            low += delta
-            high += delta
-        elif op == "and" and _reads_destination(ins):
-            mask = _alignment_mask(flow, ident, source)
-            if mask is None:
-                break
-            # x & -N 会向下取整 0 到 N-1 字节，不假定入口的对齐方式。
-            low += mask + 1
-        else:
-            break
-    return None
+    return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp)
 
 
 def _returned_address(flow, ident):
@@ -1497,6 +1565,9 @@ def _sinks(flow, frame):
     local_bytes = frame_bytes(flow.function) or 0
     restored_calls = {ident for ident, ins in flow.code.items()
                       if ins.get("call_effect", {}).get("restores_frame_base")} if local_bytes else set()
+    # 新的多来源证明要求帧基固定，防止写点落在已释放的区间。
+    stable_sp = local_bytes and all("SP" not in ins["writes"] or ident in restored_calls
+                                    for ident, ins in flow.code.items())
     for ident in flow.order:
         ins = flow.code[ident]
         for access in ins["memory"]:
@@ -1531,7 +1602,7 @@ def _sinks(flow, frame):
             if address.get("index"):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
-            stack = _stack_local(flow, ident, access, local_bytes, restored_calls)
+            stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp)
             variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag") if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame)

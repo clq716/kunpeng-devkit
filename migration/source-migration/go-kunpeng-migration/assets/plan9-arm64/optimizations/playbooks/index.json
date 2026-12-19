@@ -66,6 +66,31 @@
     },
     {
       "schema_version": 1,
+      "id": "atomic-and-or-old",
+      "file": "atomic-and-or-old.md",
+      "traits": [
+        "atomic-rmw",
+        "sequentially-consistent",
+        "return-old-value"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "skeleton_ids": [
+          "atomic-and-old",
+          "atomic-or-old"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "barrett-reduce-i16",
       "file": "barrett-reduce-i16.md",
       "traits": [

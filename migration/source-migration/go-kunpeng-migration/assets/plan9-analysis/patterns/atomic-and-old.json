@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "atomic-and-old",
+  "emits": "atomic-and-old",
+  "match": {"word": "retry-compare-word", "combine": "and"},
+  "where": [
+    ["eq", "$word.desired", "$combine.local_result"],
+    ["eq", "$combine.width", "$word.width"],
+    ["eq", "$combine.src", "$word.observed"],
+    ["eq", "$combine.old", "$word.seed"],
+    ["precedes", "$word.read_event", "$combine.event", "adjacent"],
+    ["precedes", "$combine.event", "$word.lock_event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$word.width",
+    "address": "$word.address",
+    "value": "$word.value",
+    "previous": "$word.previous",
+    "event": "$word.event"
+  }
+}

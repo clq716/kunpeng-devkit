@@ -29,7 +29,7 @@ GO_VERSION = "go1.23"
 # 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "dispatch.go", "preprocess.go",
-                "macro_origin.go", "asmheader.go", "address_expr.go")
+                "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "array_types.go")
 
 
 class PreparationError(ValueError):
@@ -165,7 +165,7 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
     return Path(launcher).resolve(strict=True), "PATH"
 
 
-def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False):
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False, *, scratch=None):
     """校验目录隔离性，命中最新缓存时直接复用，否则在临时目录中离线编译并原子发布 `plan9-cfg`。"""
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
@@ -178,8 +178,12 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
     if overlaps(project, work / "build" / "plan9-cfg"):
         raise PreparationError("The CFG helper output directory must be disjoint from the project")
 
-    work.mkdir(parents=True, exist_ok=True)
-    build_dir = output_directory(output_directory(work, "build"), "plan9-cfg")
+    # 只读调用仍核对原工作区的工具链、头与源文件指纹，任何临时写入都放到调用方的空目录。
+    output = work if scratch is None else scratch.resolve(strict=True)
+    if scratch is not None and (overlaps(output, project) or overlaps(output, work)):
+        raise PreparationError("Isolated helper directory must not overlap the project or work directory")
+    output.mkdir(parents=True, exist_ok=True)
+    build_dir = output_directory(output_directory(output, "build"), "plan9-cfg")
     destination = build_dir / "plan9-cfg"
     if destination.is_symlink() or (destination.exists() and not destination.is_file()):
         raise PreparationError(f"Expected a regular CFG helper output: {destination}")
@@ -226,24 +230,30 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         # 缓存必须与当前宿主工具链、头内容和提取器来源一致。
         inputs = sha256(json.dumps(go_info, sort_keys=True).encode())
         inputs.update((temporary / "headers.go").read_bytes())
-        for name in MODULE_FILES:
-            inputs.update(sha256((source / name).read_bytes()).digest())
+        vendor = source / "vendor"
+        files = [source / name for name in MODULE_FILES]
+        if vendor.is_dir():
+            files.extend(sorted(item for item in vendor.rglob("*") if item.is_file()))
+        for path in files:
+            inputs.update(path.relative_to(source).as_posix().encode() + b"\0")
+            inputs.update(sha256(path.read_bytes()).digest())
         fingerprint = inputs.hexdigest()
         result = {
             "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
             "go_launcher": str(launcher), "go_source": launcher_source,
             "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
         }
-        if (not force and destination.is_file() and os.access(destination, os.X_OK)
-                and not receipt.is_symlink() and receipt.is_file() and receipt.read_bytes() == fingerprint.encode()):
-            return dict(result, cached=True)
+        existing = work / "build" / "plan9-cfg" / destination.name
+        saved = existing.with_name(receipt.name)
+        if (not force and existing.resolve() == existing and existing.is_file() and os.access(existing, os.X_OK)
+                and not saved.is_symlink() and saved.is_file() and saved.read_bytes() == fingerprint.encode()):
+            return dict(result, binary=str(existing), cached=True)
         (temporary / receipt.name).write_text(fingerprint, encoding="ascii")
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
-        vendored = False
-        if (source / "vendor").is_dir():
-            shutil.copytree(source / "vendor", temporary / "vendor")
-            vendored = True
+        vendored = vendor.is_dir()
+        if vendored:
+            shutil.copytree(vendor, temporary / "vendor")
         fresh_binary = temporary / "plan9-cfg"
         run_go(
             launcher,
@@ -265,7 +275,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
 
 
 def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go_version="",
-                         amd64_level=1, cgo=False, timeout=300):
+                         amd64_level=1, cgo=False, timeout=300, scratch=None):
     """用提取器 `-classify` 模式按真实 `go/build` 上下文批量判定候选 `.s` 文件的架构归属。
 
     复用 `prepare` 的离线构建与缓存，一次进程判定全部候选，不按文件启动进程。
@@ -283,7 +293,7 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
     requested = sorted(set(files))
     if not requested:
         return empty
-    built = prepare(project_root, work_dir, build_go)
+    built = prepare(project_root, work_dir, build_go, scratch=scratch)
     goversion = go_version or built.get("go_version") or ""
     command = [built["binary"], "-root", str(project_root), "-classify",
                "-tags", tags, "-amd64-level", str(amd64_level)]

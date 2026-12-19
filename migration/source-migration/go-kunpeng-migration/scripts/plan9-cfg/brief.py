@@ -682,6 +682,7 @@ def _build_single_brief(
             "file": host.get("file", ""),
             "signature": sig,
             "gc_pointer_slots": host.get("gc_pointer_slots", []),
+            **({"file_directives": host["file_directives"]} if "file_directives" in host else {}),
         },
         "go_references": go_references,
         # 入口基线只在同包同名实现唯一、基线构建排除原入口且签名兼容时填充；留空原因见 fallback_status。

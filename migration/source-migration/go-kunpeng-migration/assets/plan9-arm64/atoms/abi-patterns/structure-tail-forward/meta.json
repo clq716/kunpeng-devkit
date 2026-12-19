@@ -11,5 +11,17 @@
       "atomic-exchange-old", "atomic-exchange-store"
     ]
   },
+  "word64_view": {
+    "allowed_directives": ["go:build", "go:noescape", "go:nosplit", "go:noinline"],
+    "signatures": {
+      "atomic-exchange-store": ["func(*uintptr, uintptr)", "func(*uint64, uint64)"],
+      "atomic-exchange-old": ["func(*uintptr, uintptr) uintptr", "func(*uint64, uint64) uint64"],
+      "atomic-cas-bool": ["func(*uintptr, uintptr, uintptr) bool", "func(*uint64, uint64, uint64) bool"],
+      "atomic-and-old": ["func(*uintptr, uintptr) uintptr", "func(*uint64, uint64) uint64"],
+      "atomic-or-old": ["func(*uintptr, uintptr) uintptr", "func(*uint64, uint64) uint64"],
+      "atomic-add-signed": ["func(*uintptr, uintptr) uintptr", "func(*uint64, int64) uint64"],
+      "atomic-add-unsigned": ["func(*uintptr, uintptr) uintptr", "func(*uint64, uint64) uint64"]
+    }
+  },
   "files": ["kernel.s.tmpl"]
 }

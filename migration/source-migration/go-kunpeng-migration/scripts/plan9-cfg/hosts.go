@@ -567,9 +567,10 @@ type goSlot struct {
 	Unnamed bool `json:"unnamed,omitempty"`
 }
 type goFrame struct {
-	Params   []goSlot `json:"params"`
-	Results  []goSlot `json:"results"`
-	Complete bool     `json:"complete"`
+	Module   *layoutProof `json:"module,omitempty"`
+	Params   []goSlot     `json:"params"`
+	Results  []goSlot     `json:"results"`
+	Complete bool         `json:"complete"`
 }
 type gcPointerSlot struct {
 	Param         string `json:"param"`
@@ -601,6 +602,8 @@ type goHost struct {
 	DispatchPairs      []goDispatchPair      `json:"dispatch_pairs,omitempty"`
 	Imports            map[string]string     `json:"imports,omitempty"`
 	GCPointerSlots     []gcPointerSlot       `json:"gc_pointer_slots,omitempty"`
+	// 空列表表示已检查本文件的指令和本包的符号改名，字段缺失表示没有证据。
+	FileDirectives *[]string `json:"file_directives,omitempty"`
 	// Frame 给出汇编声明的 ABI0 栈帧布局，用来区分 ABI 返回槽写入与业务状态写入。
 	Frame      *goFrame      `json:"frame,omitempty"`
 	ValueUses  []goValueUse  `json:"function_value_uses,omitempty"`
@@ -1371,11 +1374,17 @@ func assemblyNames(w *callWalker) []string {
 	return sortedUnique(slices.DeleteFunc(names, func(name string) bool { return name == "" }))
 }
 
-// localLayoutImporter 仅解析 `unsafe` 的轻量导入器，在不加载外部依赖导出数据的前提下推导本地结构体布局。
-type localLayoutImporter struct{}
+// 常规宿主、分派与生成头只解析 unsafe。同模块数组仅参加缺帧声明的独立复算。
+type localLayoutImporter struct {
+	libraries map[string]*types.Package
+	used      map[string]bool
+}
 
-// Import 为 `go/types` 提供本地布局推导，仅放行 `unsafe`，其余外部包保守报错。
-func (localLayoutImporter) Import(path string) (*types.Package, error) {
+func (local localLayoutImporter) Import(path string) (*types.Package, error) {
+	if pkg := local.libraries[path]; pkg != nil {
+		local.used[path] = true
+		return pkg, nil
+	}
 	if path == "unsafe" {
 		return types.Unsafe, nil
 	}
@@ -1727,7 +1736,7 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		// 字节已读入：无论随后 cgo 检查或解析结果如何都登记摘要，重放时才能发现这些文件的变化。
 		source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 		var mode parser.Mode
-		if role == roleExcluded {
+		if role == roleExcluded || asmTargets != nil && role == roleMain && bytes.Contains(data, []byte("//go:")) {
 			mode |= parser.ParseComments
 		}
 		tree, err := parser.ParseFile(set, name, data, mode)
@@ -1816,13 +1825,17 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 
 // checkHostFiles 复用已解析文件核对同一构建下的声明，不加载外部依赖。
 func checkHostFiles(pkg string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, bodies bool) *types.Info {
+	return checkPackageTypes(pkg, set, sizes, files, bodies, localLayoutImporter{})
+}
+
+func checkPackageTypes(pkg string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, bodies bool, local localLayoutImporter) *types.Info {
 	// 常规提取只查包级声明。分派前置条件与基线调用链才需要函数体内的值和绑定。
 	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	if bodies {
 		info.Types = map[ast.Expr]types.TypeAndValue{}
 	}
 	config := types.Config{
-		IgnoreFuncBodies: !bodies, Sizes: sizes, Importer: localLayoutImporter{}, Error: func(error) {},
+		IgnoreFuncBodies: !bodies, Sizes: sizes, Importer: local, Error: func(error) {},
 	}
 	asts := make([]*ast.File, 0, len(files))
 	for _, p := range files {
@@ -1833,7 +1846,7 @@ func checkHostFiles(pkg string, set *token.FileSet, sizes types.Sizes, files []p
 }
 
 // extractFileHosts 对包内已解析的 Go 文件做本地类型检查，抽取汇编宿主声明、调用路径、函数值分发、Go 参考实现与基线实现。
-func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
+func extractFileHosts(k hostScope, source packageSource, h *hostFacts, layouts *layoutIndex, layoutOnly bool) {
 	if len(source.files) == 0 {
 		return
 	}
@@ -1853,7 +1866,13 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 	}
 	for _, pkg := range slices.Sorted(maps.Keys(pkgFiles)) {
 		info := checkHostFiles(pkg, set, sizes, pkgFiles[pkg], false)
-		analyzePackage(pkg, k.arch, k.dir, set, sizes, pkgFiles[pkg], info, source, h)
+		start := len(h.Functions)
+		if !layoutOnly {
+			analyzePackage(pkg, k.arch, k.dir, set, sizes, pkgFiles[pkg], info, source, h)
+		}
+		if layouts != nil && source.packageText != nil && len(pkgFiles) == 1 {
+			layouts.collect(pkg, source, info, start, h.Functions[start:])
+		}
 	}
 }
 
@@ -2222,6 +2241,31 @@ func visitPackageReferences(files []parsedGoFile, info *types.Info, watched map[
 	}
 }
 
+func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool) {
+	// 编译指令可与声明隔空行，保守记录同文件的指令名。linkname 在包内按本地符号匹配。
+	names := map[string][]string{}
+	linked := map[string]bool{}
+	for _, p := range files {
+		var list []string
+		for _, group := range p.ast.Comments {
+			for _, comment := range group.List {
+				if !strings.HasPrefix(comment.Text, "//go:") {
+					continue
+				}
+				fields := strings.Fields(comment.Text[2:])
+				if fields[0] == "go:linkname" && len(fields) >= 2 {
+					linked[fields[1]] = true
+				} else {
+					list = append(list, fields[0])
+				}
+			}
+		}
+		slices.Sort(list)
+		names[p.file] = slices.Compact(list)
+	}
+	return names, linked
+}
+
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
 func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, info *types.Info, source packageSource, h *hostFacts) {
 	targets := map[string][]string{}
@@ -2239,6 +2283,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	// assignedValues 记录包级函数变量被赋过的函数值（函数名或闭包占位）。
 	assignedValues := map[string]map[string]bool{}
 	candidates := map[string][]goDispatch{}
+	directives, linked := fileDirectives(files)
 	for _, p := range files {
 		imports := map[string]string{}
 		for _, i := range p.ast.Imports {
@@ -2271,6 +2316,13 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			key := item.Receiver + "|" + item.Name
 			if f.Body == nil {
 				item.Role, item.Assembly = "declaration", source.declared[pkg][f.Name.Name]
+				if len(item.Assembly) == 1 {
+					names := append([]string{}, directives[p.file]...)
+					if linked[item.Name] {
+						names = append(names, "go:linkname")
+					}
+					item.FileDirectives = &names
+				}
 				// 同名函数在基线构建下的实现是这个汇编入口的纯 Go 参考。
 				if found := source.baseline[pkg][key]; f.Recv == nil && len(found) == 1 {
 					item.Baseline = &found[0].location
@@ -2819,7 +2871,7 @@ func goImplementation(source packageSource, pkg, key string, implementations map
 }
 
 // collectHosts 扫描所有包含选中汇编的 Go 包，汇总宿主函数声明、调用点、源文件哈希与不生效汇编列表。
-func collectHosts(root string, out *result, paired bool) hostFacts {
+func collectHosts(root string, out *result, paired bool, layoutDirs []string) hostFacts {
 	h := hostFacts{Functions: []goHost{}, Files: out.Hosts.Files, Diagnostics: []diagnostic{}}
 	addGap := func(file string, err error) {
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
@@ -2836,10 +2888,24 @@ func collectHosts(root string, out *result, paired bool) hostFacts {
 			}
 		}
 	}
+	// 显式目录只参与布局。已有汇编目标的包按原路径处理，根目录也只读本层 Go 文件。
+	for _, dir := range layoutDirs {
+		k := hostScope{dir, "amd64"}
+		if packages[k] == nil {
+			keys = append(keys, k)
+		}
+	}
+	layouts := layoutCandidates(root, keys)
 	hasDual := false
 	for _, k := range keys {
 		before := len(h.Diagnostics)
-		source := parsePackageFiles(root, k, out, packages[k], &h, addGap)
+		targets := packages[k]
+		if targets == nil {
+			// nil 是生成头的精简模式，会缺少被构建标签排除的文件摘要。
+			// 布局依赖没有汇编目标，但重放仍须核对整个包的源文件集合。
+			targets = map[string][]string{}
+		}
+		source := parsePackageFiles(root, k, out, targets, &h, addGap)
 		if paired {
 			source.pairedTargets = packages[hostScope{k.dir, "amd64"}]
 		}
@@ -2858,7 +2924,10 @@ func collectHosts(root string, out *result, paired bool) hostFacts {
 		if len(source.pkg.Sources) > 0 {
 			h.Packages = append(h.Packages, source.pkg)
 		}
-		extractFileHosts(k, source, &h)
+		extractFileHosts(k, source, &h, layouts, packages[k] == nil)
+	}
+	if layouts != nil {
+		layouts.complete(&h)
 	}
 	if hasDual {
 		matchDispatchPairs(h.Functions)

@@ -1,5 +1,13 @@
 # 整核入口与单站点骨架直调
 
+## 跨包帧证据
+
+若无返回值声明的单层指针指向本模块另一包的定长整数数组，可给本包 `run.py --for-plan` 加 `--layout-dir "$DEP_DIR"`，目录相对项目根，每个依赖传一次。只读取依赖的 Go 文件，严禁借此认领其他包的汇编。
+
+确认 `frame.module` 的路径、根模块摘要和依赖目录。新增嵌套模块、改变文件集或构建条件后须重新提取。同名导入别名可能指向不同包，转发时必须核对完整路径。
+
+数组帧完整只能证明槽位，不证明指针可访问的范围。遇到依赖未选、类型冲突、模块替换或外部布局未知，保留缺口。严禁按指针宽度推断目标数据布局。
+
 ## 整核入口
 
 摘要选定 `standard-kernel` 且实现档位声明 `c_func` 时，使用本节。核对原始指令图、唯一声明、完整 ABI0 帧和当前源文件。一个已证站点须覆盖单个来源的全部指令，允许有分支。任何出口或副作用未确认时不得整核替换。
@@ -20,13 +28,12 @@
 
 ## 单站点骨架直调
 
-
 候选带 `entry_point` 且骨架声明 `entry_contracts` 时使用。只获得模式证据或 `partial` 结论不足以选定入口。找不到唯一入口时保留已证站点，补证或按[其他路线](plan9-brief-routes.md)实施。
 
 ## 核验范围
 
 - 用当前活动文件、唯一宿主声明和完整 ABI0 帧核验参数、结果槽与目标同型。每个位宽只允许一个入口，必须同时匹配签名。
-- 只接受一个有完整指令次序的源函数、单块、单站点。证据覆盖全部指令。检查调用处对齐、可读写范围、别名和所有可见副作用，不得依据裸地址、名称或一次运行猜测。
+- 仅限单源单站点，次序已证且覆盖全部指令。默认单块。仅登记 `entry_flow=retry-on-failure` 可用[比较交换重试环](../../../assets/plan9-arm64/optimizations/playbooks/atomic-and-or-old.md)。检查对齐、读写范围、别名和所有可见副作用，不得依据裸地址、名称或一次运行猜测。
 - 逐个核对要求的结果。只允许无返回或按契约返回单个同型定宽整数或布尔值，禁止截宽、转换或重读。
 - 内存操作按需读[原子按位更新](../../../assets/plan9-arm64/optimizations/playbooks/atomic-bitwise-update.md)、[原子加](../../../assets/plan9-arm64/optimizations/playbooks/atomic-add.md)、[原子比较交换](../../../assets/plan9-arm64/optimizations/playbooks/atomic-cas.md)或[原子交换](../../../assets/plan9-arm64/optimizations/playbooks/atomic-exchange.md)。不得将整数写入用于 Go 指针或绕开写屏障。
 

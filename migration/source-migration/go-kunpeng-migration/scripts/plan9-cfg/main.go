@@ -701,7 +701,8 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 
 // run 解析命令行参数、提取选定架构汇编 CFG 与 Go 宿主信息并向 stdout 输出格式化 JSON。
 func run() error {
-	var amd64, arm64 pathFlags
+	var amd64, arm64, layoutDirs pathFlags
+	flag.Var(&layoutDirs, "layout-dir", "project-relative Go package directory for AMD64 frame layout only (repeatable)")
 	flag.Var(&amd64, "amd64", "selected Linux/amd64 Go Plan 9 .s file (repeatable)")
 	flag.Var(&arm64, "arm64", "selected Linux/arm64 Go Plan 9 .s file (repeatable)")
 	candidates := &pathFlags{}
@@ -741,6 +742,24 @@ func run() error {
 		}
 		*root = canonical
 	}
+	if len(layoutDirs) != 0 && (*root == "" || *classify || *paired || len(amd64) == 0) {
+		return fmt.Errorf("-layout-dir requires -root and -amd64 without classification or paired hosts")
+	}
+	for i, dir := range layoutDirs {
+		parts := strings.Split(filepath.ToSlash(dir), "/")
+		if !filepath.IsLocal(dir) || slices.Contains(parts, "..") || slices.Contains(parts, "vendor") {
+			return fmt.Errorf("-layout-dir must be local to the current module: %q", dir)
+		}
+		path, err := selectedPathExt(*root, dir)
+		if err != nil {
+			return fmt.Errorf("-layout-dir: %w", err)
+		}
+		if st, err := os.Stat(path); err != nil || !st.IsDir() {
+			return fmt.Errorf("-layout-dir must identify a directory: %q", dir)
+		}
+		layoutDirs[i] = path
+	}
+	slices.Sort(layoutDirs)
 	if *classify {
 		return classifyFiles(*root, opts, *candidates)
 	}
@@ -768,7 +787,7 @@ func run() error {
 	}
 	slices.Sort(out.Files)
 	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
-	out.Hosts = collectHosts(*root, &out, *paired)
+	out.Hosts = collectHosts(*root, &out, *paired, slices.Compact(layoutDirs))
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(out)

@@ -1,0 +1,216 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// 仅索引本轮已选中、同一架构和构建条件下的包，不加载模块缓存或额外源码。
+type layoutProof struct {
+	Path     string   `json:"path"`
+	SHA256   string   `json:"sha256"`
+	Packages []string `json:"packages"`
+}
+
+type pendingLayout struct {
+	files      []parsedGoFile
+	set        *token.FileSet
+	start, end int
+}
+
+type layoutIndex struct {
+	root, module, sha string
+	packages          map[string]map[string]*types.Package
+	pending           []pendingLayout
+}
+
+func layoutCandidates(root string, keys []hostScope) *layoutIndex {
+	if root == "" || len(keys) < 2 {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(root, "go.work")); !os.IsNotExist(err) {
+		return nil
+	}
+	path := filepath.Join(root, "go.mod")
+	stat, err := os.Lstat(path)
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 1<<20 {
+		return nil
+	}
+	data, err := readSelected(path)
+	if err != nil {
+		return nil
+	}
+	// 只接受单一、未加引号的 module 路径。遇到本地替换或嵌套依赖时保持原帧。
+	var module string
+	for _, line := range strings.Split(string(data), "\n") {
+		text, _, _ := strings.Cut(line, "//")
+		fields := strings.Fields(text)
+		if len(fields) == 0 {
+			continue
+		}
+		if module == "" && fields[0] != "module" {
+			return nil
+		}
+		if fields[0] == "module" {
+			if module != "" || len(fields) != 2 || strings.ContainsAny(fields[1], "\\\"`") || !filepath.IsLocal(fields[1]) || filepath.Clean(fields[1]) != fields[1] {
+				return nil
+			}
+			module = fields[1]
+		}
+		if fields[0] == "replace" || module != "" && slices.ContainsFunc(fields, func(f string) bool { return strings.HasPrefix(f, module+"/") }) {
+			return nil
+		}
+	}
+	if module == "" || module == "." || module == "unsafe" {
+		return nil
+	}
+	return &layoutIndex{root: root, module: module, sha: fmt.Sprintf("%x", sha256.Sum256(data)), packages: map[string]map[string]*types.Package{}}
+}
+
+func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.Info, start int, hosts []goHost) {
+	for _, file := range source.pkg.Sources {
+		if file.SHA256 == "" {
+			return
+		}
+	}
+	dir := source.pkg.Directory
+	if !filepath.IsLocal(dir) || filepath.Clean(dir) != dir {
+		return
+	}
+	for sub := dir; sub != "."; sub = filepath.Dir(sub) {
+		path := filepath.Join(idx.root, sub)
+		if st, err := os.Lstat(path); err != nil || !st.IsDir() || filepath.Base(sub) == "vendor" {
+			return
+		}
+		if _, err := os.Lstat(filepath.Join(path, "go.mod")); !os.IsNotExist(err) {
+			return
+		}
+	}
+	// 导入名和包名允许不同，身份取自模块路径和实际目录。
+	path := filepath.ToSlash(filepath.Join(idx.module, dir))
+	if lib := arrayExports(path, pkg, source.files, info, types.SizesFor("gc", source.pkg.Arch)); lib != nil {
+		if idx.packages[source.pkg.Arch] == nil {
+			idx.packages[source.pkg.Arch] = map[string]*types.Package{}
+		}
+		idx.packages[source.pkg.Arch][path] = lib
+	}
+	for _, h := range hosts {
+		if len(h.Assembly) != 1 || h.Frame == nil || h.Frame.Complete {
+			continue
+		}
+		for _, slot := range h.Frame.Params {
+			alias, _, qualified := strings.Cut(strings.TrimPrefix(slot.Type, "*"), ".")
+			if !qualified || !strings.HasPrefix(slot.Type, "*") || h.Imports[alias] == "" {
+				continue
+			}
+			// 宿主和分派证据已经完成。附加类型检查仅使用声明，提前释放函数体。
+			for _, file := range source.files {
+				for _, decl := range file.ast.Decls {
+					if fn, ok := decl.(*ast.FuncDecl); ok {
+						fn.Body = nil
+					}
+				}
+			}
+			idx.pending = append(idx.pending, pendingLayout{source.files, source.set, start, start + len(hosts)})
+			return
+		}
+	}
+}
+
+// 只复算原本不完整且直接引用同模块数组的无体声明。不改调用、分派或生成头证据。
+func (idx *layoutIndex) complete(h *hostFacts) {
+	for _, part := range idx.pending {
+		hosts := h.Functions[part.start:part.end]
+		pkg, arch := hosts[0].Package, hosts[0].Arch
+		local := idx.packages[arch]
+		if len(local) == 0 {
+			continue
+		}
+		names := uniquePackageNames(part.files)
+		sizes := types.SizesFor("gc", arch)
+		var info *types.Info
+		imports := localLayoutImporter{libraries: local, used: map[string]bool{}}
+		for i := range hosts {
+			host := &hosts[i]
+			id := names[host.Name]
+			if host.Frame == nil || host.Frame.Complete || len(host.Assembly) != 1 || id == nil || id.Obj == nil {
+				continue
+			}
+			decl, ok := id.Obj.Decl.(*ast.FuncDecl)
+			if !ok || decl.Body != nil || decl.Recv != nil || decl.Type.TypeParams != nil {
+				continue
+			}
+			if info == nil {
+				info = checkPackageTypes(pkg, part.set, sizes, part.files, false, imports)
+			}
+			fn, ok := info.Defs[id].(*types.Func)
+			if !ok {
+				continue
+			}
+			sig, ok := fn.Type().(*types.Signature)
+			if !ok {
+				continue
+			}
+			frame := frameLayout(sig, sizes, decl.Type, part.set)
+			if !frame.Complete || len(frame.Params) != len(host.Frame.Params) || sig.Results().Len() != 0 {
+				continue
+			}
+			direct := false
+			for j := range frame.Params {
+				old := host.Frame.Params[j]
+				typ := sig.Params().At(j).Type()
+				// 指针大小已知也可能只解析出部分字段，GC 槽相等不足以证明被指向的结构。
+				if ptr, ok := typ.Underlying().(*types.Pointer); ok && !knownLayout(ptr.Elem()) {
+					direct = false
+					break
+				}
+				ptr, ok := typ.(*types.Pointer)
+				if !ok {
+					continue
+				}
+				named, ok := ptr.Elem().(*types.Named)
+				if !ok || named.Obj().Pkg() == nil {
+					continue
+				}
+				dep := named.Obj().Pkg()
+				if local[dep.Path()] != dep {
+					continue
+				}
+				alias, typeName, found := strings.Cut(strings.TrimPrefix(old.Type, "*"), ".")
+				if !found || host.Imports[alias] != dep.Path() || typeName != named.Obj().Name() {
+					direct = false
+					break
+				}
+				direct = true
+				frame.Params[j].Type = old.Type
+			}
+			if !direct || !slices.Equal(host.Frame.Params, frame.Params) {
+				continue
+			}
+			// 结构体内字段也可能引用另一个包。仅补齐声明，不改变已有 GC 槽。
+			if !slices.Equal(host.GCPointerSlots, pointerSlots(part.set, sig, sizes)) {
+				continue
+			}
+			used := map[string]bool{}
+			for path := range imports.used {
+				dir := strings.TrimPrefix(path, idx.module+"/")
+				if path == idx.module {
+					dir = "."
+				}
+				used[dir] = true
+			}
+			if !used[filepath.Dir(host.File)] && len(used) != 0 {
+				frame.Module = &layoutProof{idx.module, idx.sha, slices.Sorted(maps.Keys(used))}
+				host.Frame = frame
+			}
+		}
+	}
+}

@@ -196,7 +196,7 @@ def verify_replay_build(cpg, requested):
                          + "; ".join(differences) + "); extract the CPG again")
 
 
-def verify_asm_peers(project, work_dir, cpg, directories):
+def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
     """依赖同包目标唯一性时，按提取上下文复核图外 .s。无遗漏时不启动额外进程。"""
     from prepare import classify_constraints
 
@@ -213,13 +213,59 @@ def verify_asm_peers(project, work_dir, cpg, directories):
         return
     context = build_context(cpg)
     selected = classify_constraints(
-        project, work_dir, "go", missing, tags=",".join(context["tags"]), go_version=context["go_version"],
-        amd64_level=context["amd64_level"], cgo=context["cgo"],
+        project, work_dir, None, missing, tags=",".join(context["tags"]), go_version=context["go_version"],
+        amd64_level=context["amd64_level"], cgo=context["cgo"], scratch=scratch,
     )
     for rel in missing:
         if (selected["verdicts"].get(rel) in (None, "unknown")
                 or (selected["active"].get(rel) or {}).get("amd64") is not False):
             raise ValueError(f"missing or unverified assembly {rel}; extract all active AMD64 files in the package")
+
+
+def _verify_frame_modules(project, graph, *, files_checked):
+    """跨包帧只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
+    from plan9_calls import frame_imports
+
+    proofs = []
+    for host in graph.get("go_hosts", ()):
+        frame = host.get("frame") or {}
+        if not frame.get("complete"):
+            continue
+        paths = set(frame_imports(host).values()) - {"unsafe"}
+        if paths or frame.get("module") is not None:
+            proofs.append((host, frame.get("module"), paths))
+    if not proofs:
+        return
+    packages = {(p["goarch"], p["directory"]): p for p in graph.get("go_host_packages") or ()}
+    mod = project / "go.mod"
+    reject_symlinks(mod)
+    if not mod.is_file() or mod.stat().st_size > 1 << 20 or os.path.lexists(project / "go.work"):
+        raise ValueError("go.mod or workspace changed; extract the CPG again")
+    digest = sha256(mod.read_bytes()).hexdigest()
+    checked = set()
+    for host, proof, paths in proofs:
+        if not isinstance(proof, dict) or proof.get("sha256") != digest:
+            raise ValueError("go.mod changed; extract the CPG again")
+        deps = proof.get("packages")
+        if not isinstance(deps, list) or not deps or not all(isinstance(s, str) for s in deps):
+            raise ValueError("missing layout dependencies; extract the CPG again")
+        root = proof.get("path")
+        if not root or not paths or not paths <= {root if dep == "." else f"{root}/{dep}" for dep in deps}:
+            raise ValueError("missing layout import identity; extract the CPG again")
+        owner = str(Path(host["file"]).parent)
+        for name in (owner, *deps):
+            key = host["goarch"], name
+            if key in checked:
+                continue
+            pkg = packages.get(key)
+            if not pkg or not all(row.get("sha256") for row in pkg["sources"].values()):
+                raise ValueError(f"incomplete layout package {name}; extract the CPG again")
+            if not files_checked:
+                _verify_package_files(project, pkg)
+            for parent in (Path(name), *Path(name).parents):
+                if parent.parts and os.path.lexists(project / parent / "go.mod"):
+                    raise ValueError(f"nested go.mod under {parent}; extract the CPG again")
+            checked.add(key)
 
 
 def verify_replay_sources(project, cpg):
@@ -240,6 +286,7 @@ def verify_replay_sources(project, cpg):
     else:
         for package in packages:
             _verify_package_files(project, package)
+    _verify_frame_modules(project, cpg, files_checked=True)
     verify_headers(project, cpg)
     for field in ("source_sha256", "go_source_sha256"):
         names = cpg[field]
@@ -411,6 +458,15 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     paired = graph_only and getattr(args, "paired_go_hosts", False)
     if paired:
         command.append("-paired-go-hosts")
+    for directory in sorted(set(getattr(args, "layout_dir", None) or ())):
+        if not args.amd64 or paired:
+            raise ValueError("--layout-dir requires AMD64 input without paired host comparison")
+        if directory.is_absolute() or ".." in directory.parts or "vendor" in directory.parts:
+            raise ValueError(f"--layout-dir requires a directory in the current module: {directory}")
+        reject_symlinks(project / directory)
+        if not (project / directory).is_dir():
+            raise ValueError(f"--layout-dir not found: {directory}")
+        command.extend(("-layout-dir", directory.as_posix()))
     if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
         command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
     if args.go_version:
@@ -449,6 +505,7 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     cpg = build_cpg(graph, syntax_nodes=not for_plan and (not graph_only or syntax_nodes))
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
+    _verify_frame_modules(project, cpg, files_checked=paired)
     verify_headers(project, cpg)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
@@ -501,6 +558,9 @@ def main():
     parser.add_argument("--revision")
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
+    parser.add_argument("--layout-dir", type=Path, action="append", default=[],
+                        help="Additional project-relative Go directory for same-module AMD64 array layouts "
+                             "(repeatable, does not select other assembly)")
     parser.add_argument("--go-version", help="effective project Go version (default: project go env GOVERSION)")
     parser.add_argument("--project-go", default="go", help="project Go executable for version lookup")
     parser.add_argument("--tags", default="", help="effective project build tags, comma separated")

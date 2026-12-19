@@ -25,6 +25,18 @@ def frame_bytes(function):
     return value if value >= 0 else None
 
 
+def frame_imports(host):
+    """只处理跨包补帧支持的 *别名.类型。类型身份由声明文件的实际导入路径决定。"""
+    imports = host.get("imports") or {}
+    paths = {}
+    for slot in (host.get("frame") or {}).get("params", ()):
+        name = slot["type"]
+        prefix, dot, _ = name.partition(".")
+        if dot and prefix.startswith("*") and prefix[1:] in imports:
+            paths[name] = imports[prefix[1:]]
+    return paths
+
+
 def matches_arg_size(fn, expected):
     """区分合法省略、旧图遗漏及与显式参数区矛盾的帧。"""
     size = fn.get("args_size")
@@ -41,6 +53,22 @@ def plain_entry(function):
     return (function.get("complete_instruction_order") is True
             and function.get("has_stack_metadata") is False and not function.get("macro_incomplete")
             and set(function.get("text_flags") or ()) <= LEAF_ALLOWED)
+
+
+def retry_path(function):
+    """识别唯一入口、带 taken 自回边的重试块和成功返回块，具体失败条件由指令证据给出。"""
+    blocks, edges = function.get("blocks", ()), function.get("edges", ())
+    if (len(blocks) != 3 or len(edges) != 4 or not all(b.get("reachable") for b in blocks)
+            or any(edge.get("unresolved_reason") for edge in edges)):
+        return None
+    entry = function.get("entry")
+    loop = next((e["to"] for e in edges if e["from"] == entry and e["kind"] == "next"), None)
+    done = next((e["from"] for e in edges if e["kind"] == "return"), None)
+    if (len({entry, loop, done}) == 3 and {entry, loop, done} == {b["id"] for b in blocks}
+            and {(e["from"], e["kind"], e.get("to", "")) for e in edges} == {
+                (entry, "next", loop), (loop, "taken", loop), (loop, "fallthrough", done), (done, "return", "")}):
+        return entry, loop, done
+    return None
 
 
 def direct_symbol(ins):

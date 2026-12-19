@@ -7,6 +7,7 @@
 的输入清单。原语调用由脚本按计划里的绑定注入，骨架与原语在 C 源里的实际引用按 Clang AST 核对。
 
 子命令：
+  suggest      从当前分析和资产契约提出可直接复核的入口草稿，列出仍需模型处理的来源
   validate     读取摘要、CPG、计划与资产契约，输出逐区域判断、覆盖明细、冲突和待补信息
   materialize  从已校验的计划生成批次清单，并用 Clang AST 核对绑定资产在 C 源中的实际使用
   usage        诊断：列出若干符号在一份 C 源里的定义、调用与结果去向
@@ -36,6 +37,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from asset_registry import (  # noqa: E402
     ADVISORY_INLINE,
+    annotate_variant_families,
     binding_role,
     compare_go_signatures,
     default_assets_dir,
@@ -678,12 +680,27 @@ def forward_template_sha256(template):
     return hashlib.sha256(template.encode("utf-8")).hexdigest()
 
 
-def _integer_view(alias, signature, body_signature, skeleton):
-    """仅保留位模式的直接入口可改变定宽整数符号。指针层数和布尔返回均须保持。"""
+def _integer_view(alias, signature, body_signature, skeleton, *, declarations=None):
+    """只核对完整的整数视图。首次生成还要核对宿主指令，归档重放仅复核已登记的签名对。"""
     a, b = parse_go_signature(signature), parse_go_signature(body_signature)
     if not a or not b or a["name"] != alias or not skeleton:
         return False
-    rule = json.loads(forward_template().with_name("meta.json").read_bytes())["signed_integer_view"]
+    meta = json.loads(forward_template().with_name("meta.json").read_bytes())
+    if "*uintptr" in a["params"]:
+        import c2plan9
+
+        word = meta["word64_view"]
+        expected = word["signatures"].get(skeleton)
+        if not expected or c2plan9.GO_SCALAR_TYPES["uintptr"][:2] != (8, 8):
+            return False
+        if declarations is not None:
+            for host in declarations:
+                flags = host.get("file_directives")
+                if not isinstance(flags, list) or not all(flag in word["allowed_directives"] for flag in flags):
+                    return False
+        return (len(expected) == 2 and parse_go_signature(expected[0]) == dict(a, name="")
+                and parse_go_signature(expected[1]) == dict(b, name=""))
+    rule = meta["signed_integer_view"]
     if (not isinstance(rule, dict) or not isinstance(rule.get("skeletons"), list)
             or not isinstance(rule.get("widths"), list)
             or any(type(width) is not int or width not in (32, 64) for width in rule["widths"])):
@@ -746,7 +763,7 @@ def forward_entries(variants, sources):
                     signature = spec["go_sig"]
                     if (direct.get("go_name") != body or direct.get("kernel")
                             or not _integer_view(alias, signature, variant["go_sig"], direct.get("skeleton"))):
-                        raise PlanError(f"invalid signed forwarder signature for {alias}")
+                        raise PlanError(f"invalid integer forwarder signature for {alias}")
             else:
                 raise PlanError(f"unknown ABI entry type {kind!r}")
             rows.append({"go_name": alias, "go_sig": signature, key: body,
@@ -810,7 +827,8 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None)
     if dest_layout is None:
         return False
     if _entry_layout(source, hosts.get(fid), rows.get(fid), target) == dest_layout:
-        return True
+        # 两个 Go 文件可为不同的包选同一别名，签名文本相同不保证具名类型同一。
+        return plan9_calls.frame_imports(hosts[fid]) == plan9_calls.frame_imports(hosts[body])
     # 纯尾跳不会重新解释值。仅对已逐条证明的直调主体，按原声明另核对两端帧。
     actual = (hosts.get(fid) or {}).get("signature")
     if (not skeleton or not isinstance(actual, str) or not actual.startswith("func(")
@@ -818,7 +836,7 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None)
         return False
     alias = source["name"]
     signature = f"func {alias}{actual[4:]}"
-    if not _integer_view(alias, signature, target["go_sig"], skeleton):
+    if not _integer_view(alias, signature, target["go_sig"], skeleton, declarations=(hosts[fid], hosts[body])):
         return False
     layout = _entry_layout(source, hosts.get(fid), rows.get(fid), {"go_sig": signature})
     if layout is None:
@@ -883,7 +901,7 @@ def _entry_layout(fn, host, row, target):
             or host.get("goarch") != "amd64" or host.get("assembly") != [fn["id"]]
             or not host.get("package")
             or row.get("file") != fn["file"] or row.get("symbol") != fn["name"]
-            or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package"))
+            or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package", "file_directives"))
             or not frame or not frame.get("complete") or host.get("name") != fn["name"]
             or compare_go_signatures(host.get("signature"), target["go_sig"])["verdict"] != "compatible"):
         return None
@@ -941,6 +959,7 @@ class _Validator:
         self.plan = plan
         self.direct_kernels: Set[str] = set()
         self.kernel_sources: Dict[str, str] = {}
+        self.amd64_inputs: Set[Path] = set()
         self.selections: Dict[Tuple[str, str], Tuple[str, str]] = {}
         self.digests: Dict[Path, str] = {}
         self.project_root = project_root
@@ -987,15 +1006,29 @@ class _Validator:
         if not isinstance(queries, list) or any(not isinstance(q, str) or not q for q in queries):
             raise PlanError("query_sources must be a list of source function IDs")
 
-    def run(self) -> Dict[str, Any]:
-        self.check_plan_shape()
+    def _read_analysis(self):
         briefs_path = self.work_dir / self.plan["briefs"]
         cpg_path = self.work_dir / self.plan["cpg"]
         briefs = _read_json(briefs_path, self.digests)
         cpg = _read_json(cpg_path, self.digests)
-        rows = {row["function_id"]: row for row in briefs.get("briefs") or []}
-        functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
+        source_rows, source_functions = briefs.get("briefs") or [], cpg.get("functions") or []
+        rows = {row["function_id"]: row for row in source_rows}
+        functions = {fn["id"]: fn for fn in source_functions}
+        if len(source_rows) != len(rows) or len(source_functions) != len(functions):
+            raise PlanError("duplicate source function IDs in briefs or CPG")
         inactive = {item.get("function_id") for item in briefs.get("inactive") or [] if item.get("build_active") is False}
+        if inactive & rows.keys() or any(fn.get("build_active") and fid in inactive
+                                        for fid, fn in functions.items()):
+            raise PlanError("conflicting active and inactive sources in analysis")
+        if any(row.get("variant_role") == "redundant-x86-tier" for row in source_rows):
+            # 冗余判定会免除整个来源的实现，先按当前分组规则复核。
+            grouped = [dict(row) for row in source_rows]
+            annotate_variant_families(grouped)
+            for row, actual in zip(source_rows, grouped):
+                if row.get("variant_role") == "redundant-x86-tier" and actual["variant_role"] != row["variant_role"]:
+                    raise PlanError(f"unconfirmed redundant source: {row['function_id']}")
+        self.amd64_inputs = {Path(fn["file"]) for fn in functions.values()
+                             if fn.get("file") and fn.get("goarch") == "amd64"}
         registry_sha256 = registry_digest()
         self.registry = load_registry()
         # 带 C 入口契约的整核和原语、骨架一起复算。即便站点被删除，也不能沿用旧候选。
@@ -1019,19 +1052,13 @@ class _Validator:
                 row["candidates"] = [item for item in row["candidates"] if item["kind"] not in ("primitive", "skeleton")]
                 row["candidates"].extend(item for item in verified["candidates"]
                                          if item["kind"] in ("primitive", "skeleton") or item["id"] in self.direct_kernels)
-        original = self.plan
-        entries = []
-        for pos, spec in enumerate(original["entries"]):
-            try:
-                entry = _direct_spec(spec, rows, self.selections, self.registry)
-            except PlanError as exc:
-                self.fail(f"entries[{pos}]", "-", "direct_asset", str(exc), spec.get("direct_asset"))
-                continue
-            entries.append(entry)
-        self.plan = {**original, "entries": entries}
-        for entry in entries:
-            self.check_entry(entry, rows, functions, inactive)
+        inputs = {
+            "briefs_sha256": self.digests[briefs_path], "cpg_sha256": self.digests[cpg_path],
+            "registry_sha256": registry_sha256,
+        }
+        return cpg, rows, functions, inactive, inputs
 
+    def _rebuild_graph(self, cpg, rows):
         # 仅用摘要重算原语会漏掉被删掉的间接消费者。在放行前从原始指令图独立核对。
         cfg_dir = str(_SCRIPT_DIR / "plan9-cfg")
         if cfg_dir not in sys.path:
@@ -1047,6 +1074,50 @@ class _Validator:
         for fid, missing in binding_mismatches(current, rows, self.registry, hosts, self.kernel_sources):
             self.fail("-", "-", fid, "binding evidence consistent with the current CPG",
                       f"{missing}; regenerate briefs from the current extraction")
+        return current, hosts
+
+    def _check_ordinary(self, claimed, rows, functions):
+        for fid in sorted(claimed):
+            targets = plan9_calls.external_jump_targets(functions.get(fid, {}))
+            recorded = ((rows.get(fid) or {}).get("fingerprints") or {}).get("external_jump_targets")
+            if targets or recorded:
+                self.fail("-", "-", fid, "review-control-flow: prove a direct transfer with forward_sources",
+                          targets or recorded)
+            if any(s.get("symbol_address") for s in ((rows.get(fid) or {}).get("sinks") or {}).get("abi_returns", [])):
+                self.fail("-", "-", fid, "review-symbol-address: require address_sources and a verified target", "ordinary entry")
+
+    def _check_output(self, asm_file):
+        if Path(asm_file) in self.amd64_inputs:
+            raise PlanError(f"ARM64 output would overwrite AMD64 input: {asm_file}")
+
+    def _verify_inputs(self, cpg, *, scratch=None):
+        from run import verify_asm_peers, verify_replay_sources
+
+        if not verify_replay_sources(self.project_root, cpg):
+            raise ValueError("source file set or source digest missing")
+        package = Path(self.plan["package"])
+        if not any(item.get("goarch") == "amd64" and item.get("sources")
+                   and Path(item["directory"]) == package for item in cpg.get("go_host_packages") or ()):
+            raise ValueError(f"missing AMD64 Go package file set for {package}")
+        verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
+
+    def run(self) -> Dict[str, Any]:
+        self.check_plan_shape()
+        cpg, rows, functions, inactive, inputs = self._read_analysis()
+        original = self.plan
+        entries = []
+        for pos, spec in enumerate(original["entries"]):
+            try:
+                entry = _direct_spec(spec, rows, self.selections, self.registry)
+            except PlanError as exc:
+                self.fail(f"entries[{pos}]", "-", "direct_asset", str(exc), spec.get("direct_asset"))
+                continue
+            entries.append(entry)
+        self.plan = {**original, "entries": entries}
+        for entry in entries:
+            self.check_entry(entry, rows, functions, inactive)
+
+        current, hosts = self._rebuild_graph(cpg, rows)
 
         # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
         claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
@@ -1072,12 +1143,12 @@ class _Validator:
             if function_id not in claimed and function_id not in queries:
                 self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
         # 不让完整图、摘要或函数证据跨入编译阶段。只保留生成记录所需的来源。
+        packages = {hosts[fid]["package"] for fid in claimed if (hosts.get(fid) or {}).get("package")}
+        if len(packages) > 1:
+            self.fail("-", "-", "package", "one Go package for the batch", sorted(packages))
+        self.package_name = next(iter(packages), Path(self.plan["package"]).name)
         self.origins = {fid: {"file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
                         for fid, row in rows.items() if fid in claimed}
-        inputs = {
-            "briefs_sha256": self.digests[briefs_path], "cpg_sha256": self.digests[cpg_path],
-            "registry_sha256": registry_sha256,
-        }
         return {
             "schema_version": self.plan["schema_version"],
             "passed": not self.failures,
@@ -1091,14 +1162,7 @@ class _Validator:
 
     def check_source_entries(self, current, rows, functions, claimed, cpg, hosts):
         """外跳没有本地写点。不能只靠写点覆盖就让空 C 函数认领这些来源。"""
-        for fid in sorted(claimed):
-            targets = plan9_calls.external_jump_targets(functions.get(fid, {}))
-            recorded = ((rows.get(fid) or {}).get("fingerprints") or {}).get("external_jump_targets")
-            if targets or recorded:
-                self.fail("-", "-", fid, "review-control-flow: prove a direct transfer with forward_sources",
-                          targets or recorded)
-            if any(s.get("symbol_address") for s in ((rows.get(fid) or {}).get("sinks") or {}).get("abi_returns", [])):
-                self.fail("-", "-", fid, "review-symbol-address: require address_sources and a verified target", "ordinary entry")
+        self._check_ordinary(claimed, rows, functions)
         transfers = any(key in e for e in self.plan["entries"] for key in ("forward_sources", "address_sources"))
         if not transfers and not self.kernel_sources and not any(r.get("entry_point") for rep in self.reports for r in rep["regions"]):
             return
@@ -1109,16 +1173,8 @@ class _Validator:
         if self.project_root is None:
             self.defer("-", "-", requirement, "current source evidence", "missing --project-root")
         else:
-            from run import verify_asm_peers, verify_replay_sources
             try:
-                if not verify_replay_sources(self.project_root, cpg):
-                    raise ValueError("source file set or source digest missing")
-                directories = {Path(functions[fid]["file"]).parent for entry in self.plan["entries"]
-                               for fid in entry.get("sources", []) if fid in functions and (
-                                   entry.get("address_sources") or entry.get("forward_sources")
-                                   or fid in self.kernel_sources)}
-                if directories:
-                    verify_asm_peers(self.project_root, self.work_dir, cpg, directories)
+                self._verify_inputs(cpg)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self.fail("-", "-", requirement, "verify current Go and assembly inputs", str(exc))
         fresh = {fn["id"]: fn for fn in (current or {}).get("functions", []) if fn.get("build_active")}
@@ -1160,7 +1216,7 @@ class _Validator:
                     report.setdefault("forwarders", []).append(spec)
 
     def check_direct_entry(self, entry, report, functions, hosts, rows):
-        """整核与直调骨架共同核对原始参数和全部指令。直调骨架还要求单块。"""
+        """整核与直调骨架共同核对原始参数和全部指令。直调骨架须符合登记的控制流。"""
         sources = entry["sources"]
         fid = sources[0] if len(sources) == 1 else None
         fn = functions.get(fid) or {}
@@ -1174,14 +1230,19 @@ class _Validator:
             _, tier = _kernel_source(self.registry, asset, tier_name) if isinstance(tier_name, (str, type(None))) else (None, {})
             march = target.get("march")
             if (not isinstance(march, str) or not march.strip() or not tier.get("c_func")
-                    or tier["c_func"] != entry.get("c_func") or _missing_tier_features(tier, march)):
+                    or tier["c_func"] != entry.get("c_func")):
                 self.fail(target["symbol"], "-", "kernel", "the selected kernel tier, C entry and features", asset)
-        if (not fn or fn["name"] != target["symbol"] or (not kernel and len(blocks) != 1) or len(regions) != 1
+            elif missing := _missing_tier_features(tier, march):
+                self.fail(target["symbol"], "-", "kernel", f"kernel tier {asset} requires {', '.join(sorted(missing))}", march)
+        flow = self.registry["optimizations"]["skeletons"].get(asset, {}).get("entry_flow", "straight-line")
+        shape = (plan9_calls.retry_path(fn) is not None if flow == "retry-on-failure"
+                 else flow == "straight-line" and len(blocks) == 1)
+        if (not fn or fn["name"] != target["symbol"] or not (kernel or shape) or len(regions) != 1
                 or len(report["regions"]) != 1 or regions[0].get("region") != FUNCTION_REGION
                 or not plan9_calls.plain_entry(fn) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
                 or set(regions[0].get("evidence") or []) != _instruction_ids(fn)
                 or _entry_layout(fn, hosts.get(fid), rows.get(fid), target) is None):
-            self.fail(target["symbol"], "-", "entry_contracts", "one complete source block or whole kernel with the original Go frame, no c_file, wrapper or macros", sources)
+            self.fail(target["symbol"], "-", "entry_contracts", "one complete source block, proven retry loop or whole kernel with the original Go frame, no c_file, wrapper or macros", sources)
 
     def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
         target = entry.get("target") or {}
@@ -1193,6 +1254,7 @@ class _Validator:
             return
         asm_file = str(target.get("asm_file") or "")
         package = self.plan["package"]
+        self._check_output(asm_file)
         # 目标文件必须落在计划声明的包里，避免把入口写进别的包。
         if not asm_file or Path(asm_file).parent.as_posix() != package:
             self.fail(name, "-", "target", f"asm_file directly under {package}", asm_file)
@@ -2090,7 +2152,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         manifest_path = out_dir / f"{slug}__{Path(asm_file).stem}_batch.json"
         manifest = {
             "schema_version": 2, "output_s": os.path.relpath(project_root / asm_file, out_dir),
-            "package": Path(package).name, "build_tags": plan.get("build_tags") or "arm64 && !noasmtest",
+            "package": validator.package_name, "build_tags": plan.get("build_tags") or "arm64 && !noasmtest",
             "include_dirs": [os.path.relpath(directory, out_dir) for directory in directories],
             "plan_digest": result["plan_digest"], "briefs_digest": result["inputs"]["briefs_sha256"],
             "registry_digest": result["inputs"]["registry_sha256"],
@@ -2138,6 +2200,119 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     return {"status": "materialized", "validation": result, "outputs": manifests}
 
 
+def _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons):
+    """只查已确定的被调者或返回地址。实际形态、ABI 和帧仍由计划校验器的证明函数核实。"""
+    by_name = {entry["target"]["symbol"]: fid for fid, (_, entry) in proposals.items()}
+    for fid in rows:
+        if fid not in unique or fid in proposals:
+            continue
+        fn = fresh[fid]
+        blocks = fn.get("blocks") or []
+        if len(blocks) != 1 or not blocks[0].get("instructions"):
+            continue
+        stores = (rows[fid].get("sinks") or {}).get("abi_returns", [])
+        address = stores[0].get("symbol_address") if len(stores) == 1 else None
+        body = (by_name.get(address["symbol"]["name"]) if address else
+                blocks[0]["instructions"][0].get("callee"))
+        if body not in proposals:
+            continue
+        short, entry = proposals[body]
+        target = entry["target"]
+        if address:
+            key = "address_sources"
+            proof = _proven_address(fresh, hosts, rows, fid, body, target)
+        else:
+            key = "forward_sources"
+            region = entry["regions"][0]
+            skeleton = region["asset"] if region["source"] == "skeleton" else None
+            proof = _proven_forward(fresh, hosts, rows, fid, body, target, skeleton=skeleton)
+        if proof:
+            short.setdefault(key, []).append(fid)
+            reasons.pop(fid)
+        else:
+            reasons[fid] = f"unproven {key}"
+
+
+def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
+    """候选仅供编制计划。用同一份证据复算全包一次，不能据此直接生成或跳过校验。"""
+    from collections import Counter
+    from tempfile import TemporaryDirectory
+
+    package_dir = Path(package)
+    if (not package or package_dir.is_absolute() or ".." in package_dir.parts
+            or package_dir.as_posix() != package or Path(asm_file).parent != package_dir
+            or Path(asm_file).suffix != ".s" or not march.strip()):
+        raise PlanError("expected a relative package, a .s file directly inside it and a non-empty march")
+    analysis = (work_dir / analysis_dir).resolve()
+    plan = {"schema_version": SCHEMA_VERSION, "package": package, "entries": []}
+    for key in ("briefs", "cpg"):
+        plan[key] = (analysis / f"{key}.json").resolve().relative_to(work_dir).as_posix()
+    check = _Validator(work_dir, plan, project_root)
+    cpg, rows, functions, inactive, inputs = check._read_analysis()
+    check._check_output(asm_file)
+    # 保持提取顺序，减少同一输入从手写短计划转到建议时的符号重排。
+    wanted = [fid for fid, row in rows.items()
+              if row.get("variant_role") != "redundant-x86-tier" and fid not in inactive]
+    if not any(Path(rows[fid]["file"]).parent == package_dir for fid in wanted):
+        raise PlanError("no active sources requiring migration for this package")
+    names = Counter(fn["name"] for fn in functions.values() if fn.get("build_active")
+                    and fn["goarch"] == "amd64" and Path(fn["file"]).parent == package_dir)
+    choices = {}
+    for fid, asset in check.selections:
+        choices.setdefault(fid, []).append(asset)
+    unique, reasons, trials = set(), {}, {}
+    for fid in wanted:
+        fn = functions[fid]
+        if Path(fn["file"]).parent != package_dir:
+            reasons[fid] = "outside selected package"
+            continue
+        name = fn["name"]
+        if names[name] != 1 or not name.isascii() or not IDENTIFIER.fullmatch(name):
+            reasons[fid] = "ambiguous or unsupported symbol"
+            continue
+        unique.add(fid)
+        assets = choices.get(fid, [])
+        if len(assets) != 1:
+            reasons[fid] = "no proven direct asset" if not assets else "multiple direct assets"
+            continue
+        spec = {"sources": [fid], "direct_asset": assets[0], "target": {"asm_file": asm_file, "march": march}}
+        try:
+            entry = _direct_spec(spec, rows, check.selections, check.registry)
+        except PlanError as exc:
+            reasons[fid] = str(exc)
+            continue
+        # 每个提议独立收集失败项，不能因为其他入口可用而忽略该入口的错误。
+        trial = _Validator(work_dir, {**plan, "entries": [entry]}, project_root)
+        trial.amd64_inputs = check.amd64_inputs
+        trial.registry, trial.direct_kernels, trial.selections = check.registry, check.direct_kernels, check.selections
+        trial.check_entry(entry, rows, functions, inactive)
+        trial._check_ordinary([fid], rows, functions)
+        check.kernel_sources.update(trial.kernel_sources)
+        trials[fid] = spec, entry, trial
+
+    current, hosts = check._rebuild_graph(cpg, rows)
+    if not current or check.failures:
+        raise PlanError(f"regenerate analysis from the current extraction: {check.failures[:1]}")
+    # 图外汇编可能触发构建标签复核。辅助程序只写入本次临时目录。
+    with TemporaryDirectory() as scratch:
+        check._verify_inputs(cpg, scratch=Path(scratch))
+    fresh = {fn["id"]: fn for fn in current["functions"] if fn.get("build_active")}
+    if {fid for fid, fn in fresh.items() if fn["goarch"] == "amd64"} != set(rows):
+        raise PlanError("inconsistent active AMD64 functions in briefs and CPG")
+    proposals = {}
+    for fid, (spec, entry, trial) in trials.items():
+        if not trial.failures and not trial.pending:
+            trial.check_direct_entry(entry, trial.reports[0], fresh, hosts, rows)
+        if trial.failures or trial.pending:
+            reasons[fid] = (trial.failures or trial.pending)[0]["expected"]
+        else:
+            proposals[fid] = spec, entry
+    _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons)
+    return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
+            "entries": [spec for spec, _ in proposals.values()],
+            "unresolved": [{"source": fid, "reason": reasons[fid]} for fid in sorted(reasons)]}
+
+
 def validate(work_dir: Path, plan_path: Path, project_root: Optional[Path] = None) -> Dict[str, Any]:
     """校验一份计划，返回包含逐区域结论、覆盖明细、失败项与待补信息的结果。"""
     return _Validator.from_file(work_dir, plan_path, project_root).run()
@@ -2146,6 +2321,13 @@ def validate(work_dir: Path, plan_path: Path, project_root: Optional[Path] = Non
 def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
+    p_sug = sub.add_parser("suggest", help="Suggest direct entries for review without writing a plan")
+    p_sug.add_argument("--work-dir", required=True, type=Path)
+    p_sug.add_argument("--project-root", required=True, type=Path)
+    p_sug.add_argument("--analysis-dir", required=True, type=Path, help="Analysis under work-dir with briefs.json and cpg.json")
+    p_sug.add_argument("--package", required=True, help="Project-relative package directory")
+    p_sug.add_argument("--asm-file", required=True, help="Project-relative target .s file in this package")
+    p_sug.add_argument("--march", required=True, help="Target ISA for the proposed entries")
     p_val = sub.add_parser("validate", help="Validate a plan against briefs, CPG evidence and asset contracts")
     p_val.add_argument("--work-dir", required=True, type=Path)
     p_val.add_argument("--plan", required=True, type=Path)
@@ -2169,6 +2351,14 @@ def _main() -> int:
     if getattr(args, "plan", None) is not None and not args.plan.is_absolute():
         args.plan = args.work_dir.resolve() / args.plan
     try:
+        if args.cmd == "suggest":
+            try:
+                result = suggest(args.work_dir.resolve(), args.project_root.resolve(), args.analysis_dir,
+                                 args.package, args.asm_file, args.march)
+            except (TypeError, IndexError, AttributeError, RuntimeError, subprocess.SubprocessError) as exc:
+                raise PlanError(f"cannot verify analysis: {exc}") from exc
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.cmd == "validate":
             result = validate(args.work_dir.resolve(), args.plan, args.project_root.resolve() if args.project_root else None)
             print(json.dumps(result, ensure_ascii=False, indent=2))

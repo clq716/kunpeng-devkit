@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "atomic-or-old",
+  "operator_id": "atomic-or-old",
+  "header": "atomic-or-old.h",
+  "entry_points": [
+    "kp_return_or_u32",
+    "kp_return_or_u64"
+  ],
+  "domain": "memory",
+  "traits": [
+    "atomic-rmw",
+    "sequentially-consistent",
+    "return-old-value"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "unaligned-memory",
+    "separate-load-store",
+    "different-width",
+    "reuse-flags"
+  ],
+  "compiler": "c2plan9",
+  "align_loops": 1,
+  "entry_contracts": {
+    "kp_return_or_u32": {
+      "width": 32,
+      "go_sig": "func Or(addr *uint32, val uint32) uint32"
+    },
+    "kp_return_or_u64": {
+      "width": 64,
+      "go_sig": "func Or(addr *uint64, val uint64) uint64"
+    }
+  },
+  "entry_flow": "retry-on-failure"
+}
