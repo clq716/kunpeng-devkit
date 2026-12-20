@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "word-trailing-zero-count",
+  "emits": "word-trailing-zero-count",
+  "match": {"scan": "tzcnt"},
+  "where": [
+    ["in", "$scan.width", [32, 64]],
+    ["eq", "$scan.width", "$scan.write_width"]
+  ],
+  "emit": {
+    "width": "$scan.width",
+    "v": "$scan.src",
+    "result": "$scan.local_result",
+    "event": "$scan.event"
+  }
+}

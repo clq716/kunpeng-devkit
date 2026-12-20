@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "word-first-byte-sar",
+  "emits": "word-first-byte",
+  "match": {"scan": "word-trailing-zero-count", "shift": "sar"},
+  "where": [
+    ["eq", "$scan.width", "$shift.width"],
+    ["eq", "$shift.width", "$shift.write_width"],
+    ["eq", "$shift.old", "$scan.result"],
+    ["eq", "$shift.constant", 3],
+    ["precedes", "$scan.event", "$shift.event", "adjacent"]
+  ],
+  "emit": {
+    "width": "$scan.width",
+    "v": "$scan.v",
+    "result": "$shift.result",
+    "event": "$shift.event"
+  }
+}

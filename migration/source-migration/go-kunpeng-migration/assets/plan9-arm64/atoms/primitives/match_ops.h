@@ -12,6 +12,18 @@
 #include <arm_sve.h>
 #endif
 
+/* Count trailing zero bytes, including a full word for zero. This is the
+ * byte index of the first nonzero byte in little-endian address order.
+ * TZCNT followed by a shift by 3, with no outgoing condition codes.
+ * The scan value never has its sign bit set, so SAR and SHR agree. */
+static inline uint32_t kp_first_byte32(uint32_t v) {
+    return v ? (uint32_t)__builtin_ctz(v) >> 3 : 4;
+}
+
+static inline uint64_t kp_first_byte64(uint64_t v) {
+    return v ? (uint64_t)__builtin_ctzll(v) >> 3 : 8;
+}
+
 /* Bounded first-difference (common prefix length) — scalar 8B+4B + ctzll (RBIT+CLZ). */
 static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, int64_t n) {
     int64_t i = 0;
@@ -21,7 +33,7 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
         __builtin_memcpy(&vb, b + i, 8);
         uint64_t diff = va ^ vb;
         if (diff != 0) {
-            return i + (__builtin_ctzll(diff) >> 3);
+            return i + kp_first_byte64(diff);
         }
         i += 8;
     }
@@ -31,7 +43,7 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
         __builtin_memcpy(&vb, b + i, 4);
         uint32_t diff = va ^ vb;
         if (diff != 0) {
-            return i + (__builtin_ctz(diff) >> 3);
+            return i + kp_first_byte32(diff);
         }
         i += 4;
     }
@@ -52,11 +64,11 @@ static inline int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int6
         uint64x2_t neq64 = vreinterpretq_u64_u8(neq);
         uint64_t lo = vgetq_lane_u64(neq64, 0);
         if (lo != 0) {
-            return i + (__builtin_ctzll(lo) >> 3);
+            return i + kp_first_byte64(lo);
         }
         uint64_t hi = vgetq_lane_u64(neq64, 1);
         if (hi != 0) {
-            return i + 8 + (__builtin_ctzll(hi) >> 3);
+            return i + 8 + kp_first_byte64(hi);
         }
         i += 16;
     }
@@ -76,7 +88,7 @@ static inline int64_t kp_match_len_sve(const uint8_t *a, const uint8_t *b, int64
         __builtin_memcpy(&vb, b, 8);
         uint64_t diff = va ^ vb;
         if (diff != 0) {
-            return (int64_t)(__builtin_ctzll(diff) >> 3);
+            return (int64_t)kp_first_byte64(diff);
         }
         i = 8;
     }

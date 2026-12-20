@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24], ["[]float32", 24, 24]],
+  "results": [["float32", 48, 4]],
+  "kernels": {
+    "ordered-dot-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "x"], ["MOVQ", {"fp": 24}, "y"], ["PXOR", {"xmm": "acc"}, {"xmm": "acc"}],
+        ["MOVQ", {"fp": 8}, "n"], ["CMPQ", {"fp": 32}, "n"], ["CMOVQLE", {"fp": 32}, "n"], ["CMPQ", "n", 0], ["JE"],
+        {"taken": "end", "fallthrough": "align"}
+      ],
+      "align": [
+        ["XORQ", "i", "i"], ["MOVQ", "y", "delta"], ["ANDQ", 15, "delta"], ["JZ"],
+        {"taken": "split", "fallthrough": "adjust"}
+      ],
+      "adjust": [
+        ["SUBQ", 16, "delta"],
+        {"next": "peel"}
+      ],
+      "peel": [
+        ["MOVSS", {"at": "x", "index": "i", "scale": 4}, {"xmm": "u"}],
+        ["MULSS", {"at": "y", "index": "i", "scale": 4}, {"xmm": "u"}], ["ADDSS", {"xmm": "u"}, {"xmm": "acc"}],
+        ["INCQ", "i"], ["DECQ", "n"], ["JZ"],
+        {"taken": "end", "fallthrough": "advance"}
+      ],
+      "advance": [
+        ["ADDQ", 4, "delta"], ["JNZ"],
+        {"taken": "peel", "fallthrough": "split"}
+      ],
+      "split": [
+        ["PXOR", {"xmm": "aux"}, {"xmm": "aux"}], ["MOVQ", "n", "rest"], ["ANDQ", 15, "rest"], ["SHRQ", 4, "n"],
+        ["JZ"],
+        {"taken": "tail", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "x", "index": "i", "scale": 4}, {"xmm": "u"}],
+        ["MOVUPS", {"at": "x", "index": "i", "scale": 4, "offset": 16}, {"xmm": "v"}],
+        ["MOVUPS", {"at": "x", "index": "i", "scale": 4, "offset": 32}, {"xmm": "s"}],
+        ["MOVUPS", {"at": "x", "index": "i", "scale": 4, "offset": 48}, {"xmm": "t"}],
+        ["MULPS", {"at": "y", "index": "i", "scale": 4}, {"xmm": "u"}],
+        ["MULPS", {"at": "y", "index": "i", "scale": 4, "offset": 16}, {"xmm": "v"}],
+        ["MULPS", {"at": "y", "index": "i", "scale": 4, "offset": 32}, {"xmm": "s"}],
+        ["MULPS", {"at": "y", "index": "i", "scale": 4, "offset": 48}, {"xmm": "t"}],
+        ["ADDPS", {"xmm": "u"}, {"xmm": "acc"}], ["ADDPS", {"xmm": "v"}, {"xmm": "aux"}],
+        ["ADDPS", {"xmm": "s"}, {"xmm": "acc"}], ["ADDPS", {"xmm": "t"}, {"xmm": "aux"}], ["ADDQ", 16, "i"],
+        ["DECQ", "n"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "merge"}
+      ],
+      "merge": [
+        ["ADDPS", {"xmm": "aux"}, {"xmm": "acc"}], ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "n"], ["SHRQ", 2, "n"], ["JZ"],
+        {"taken": "rem", "fallthrough": "vector"}
+      ],
+      "vector": [
+        ["MOVUPS", {"at": "x", "index": "i", "scale": 4}, {"xmm": "u"}],
+        ["MULPS", {"at": "y", "index": "i", "scale": 4}, {"xmm": "u"}], ["ADDPS", {"xmm": "u"}, {"xmm": "acc"}],
+        ["ADDQ", 4, "i"], ["DECQ", "n"], ["JNZ"],
+        {"taken": "vector", "fallthrough": "rem"}
+      ],
+      "rem": [
+        ["ANDQ", 3, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "scalar"}
+      ],
+      "scalar": [
+        ["MOVSS", {"at": "x", "index": "i", "scale": 4}, {"xmm": "u"}],
+        ["MULSS", {"at": "y", "index": "i", "scale": 4}, {"xmm": "u"}], ["ADDSS", {"xmm": "u"}, {"xmm": "acc"}],
+        ["INCQ", "i"], ["DECQ", "rest"], ["JNZ"],
+        {"taken": "scalar", "fallthrough": "end"}
+      ],
+      "end": [
+        ["HADDPS", {"xmm": "acc"}, {"xmm": "acc"}], {"next": "second"}
+      ],
+      "second": [
+        ["HADDPS", {"xmm": "acc"}, {"xmm": "acc"}], {"next": "store"}
+      ],
+      "store": [
+        ["MOVSS", {"xmm": "acc"}, {"fp": 48}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

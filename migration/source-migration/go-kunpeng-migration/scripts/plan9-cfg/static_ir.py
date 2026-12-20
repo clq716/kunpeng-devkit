@@ -227,22 +227,23 @@ def _fp_address(operand):
     return simple_address(operand) and not operand.get("base") and operand.get("symbol", {}).get("pseudo") == "FP"
 
 
-def _scalar_addresses(function, operations):
-    """区分等宽 FP 加载、纯基址读改写与其他访问。机器前缀必须有原始语句次序证据。"""
+def _scalar_operands(function, operations, *, addresses):
+    """等宽双寄存器结果不依赖函数形态。需要地址证据时再区分 FP 加载、纯基址读改写。"""
     previous = None
     for op in operations:
         prev, previous = previous, op
-        if prev and op["kind"] == "return" and prev["block"] == op["block"]:
+        if addresses and prev and op["kind"] == "return" and prev["block"] == op["block"]:
             op["previous_event"] = prev["id"]
         if (op["gaps"] or op.get("used_by_caller") or not op["width"]
-                or op["width"] != op["write_width"] or uses_high_byte(op)):
+                or op["width"] != op["write_width"]):
             continue
         args = op["operands"]
-        if ("memory" not in op and op.get("result") and len(args) == 2
-                and all(a.get("register") in GPRS and a["register"] != "SP" for a in args)):
-            op["local_result"] = op["result"]
+        if "memory" not in op:
+            if (op.get("result") and len(args) == 2 and not uses_high_byte(op)
+                    and all(a.get("register") in GPRS and a["register"] != "SP" for a in args)):
+                op["local_result"] = op["result"]
             continue
-        if access_width(op, explicit=True) != op["width"]:
+        if not addresses or uses_high_byte(op) or access_width(op, explicit=True) != op["width"]:
             continue
         pos = op["accesses"][0].get("operand")
         if (op["kind"] == "set" and op["memory"] == "write" and pos == 0 and len(args) == 1
@@ -691,8 +692,8 @@ def lower(function, flow, edges):
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
     _unknown_inputs(by_id, edges)
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
-    if locked or (len(operations) == 4 and operations[-1]["kind"] == "return"):
-        _scalar_addresses(function, operations)
+    addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")
+    _scalar_operands(function, operations, addresses=addresses)
     if locked:
         _retry_edges(function, operations)
     _constants(operations)

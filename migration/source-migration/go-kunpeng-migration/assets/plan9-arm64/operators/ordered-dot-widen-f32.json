@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-widen-f32",
+  "aliases": [],
+  "title": "Ordered binary32 dot product with binary64 accumulation",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-dot-widen-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-dot-widen-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "shorter-slice",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "Peel into A[0] until y is 16-byte aligned. Repeat A,B,A,B, then A+B once. Vector tail into A, scalar tail into A[0], adjacent horizontal sums.",
+    "alignment_peel": "y",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 4,
+    "step": "widen both operands to binary64, then sum + round(x * y), no contraction"
+  },
+  "go_sig": "func WideDot(x, y []float32) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-dot-widen-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-dot-widen-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-widen-binary32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow",
+      "no-multiply-add-contraction",
+      "overlap",
+      "longer-right",
+      "shorter-right"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

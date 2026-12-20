@@ -18,6 +18,34 @@
   "guard_page_safe": false,
   "functions": [
     {
+      "name": "kp_first_byte32",
+      "signature": "uint32_t kp_first_byte32(uint32_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-first-byte"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 32},
+      "analysis_binding": {
+        "pattern": "word-first-byte",
+        "parameters": ["v"],
+        "result": "result"
+      }
+    },
+    {
+      "name": "kp_first_byte64",
+      "signature": "uint64_t kp_first_byte64(uint64_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "operations": ["word-first-byte"],
+      "recognition_fields": ["width"],
+      "requires": {"width": 64},
+      "analysis_binding": {
+        "pattern": "word-first-byte",
+        "parameters": ["v"],
+        "result": "result"
+      }
+    },
+    {
       "name": "kp_match_len_scalar",
       "signature": "int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "scalar",

@@ -1,15 +1,9 @@
 #include <arm_neon.h>
 
 double kp_sqrt_f64(double x) {
-    union { double value; uint64_t bits; } u = {.value = x};
-    const uint64_t magnitude = u.bits & 0x7fffffffffffffffu;
-    if (magnitude > 0x7ff0000000000000u) {
-        u.bits |= 0x8000000000000u;
-        return u.value;
-    }
-    if ((u.bits & 0x8000000000000000u) && magnitude != 0) {
-        u.bits = 0xfff8000000000000u;
-        return u.value;
-    }
-    return vget_lane_f64(vsqrt_f64(vdup_n_f64(x)), 0);
+    // In default FP mode FSQRT preserves the NaN payload and quiets it.
+    // The source result always carries the input sign, including invalid
+    // negative roots, which must produce a negative indefinite NaN.
+    double root = vget_lane_f64(vsqrt_f64(vdup_n_f64(x)), 0);
+    return __builtin_copysign(root, x);
 }

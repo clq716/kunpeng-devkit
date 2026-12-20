@@ -269,7 +269,13 @@ def _step(row, ins, registers, fixed, function):
                 or leaf_registers(function) is None):
             return False
     elif "encoding_evidence" in ins:
-        return False
+        # 单条内联编码的纯向量寄存器运算仍须经 lookup 重解，核实读写及向量布局。
+        if (not isinstance(encoded, list) or len(encoded) != 1 or not isinstance(encoded[0], dict)
+                or not ins.get("id") or encoded[0].get("id") != ins["id"]
+                or not ins.get("line") or encoded[0].get("line") != ins["line"] or not ins.get("lane_effect")
+                or ins["memory"] or not actual or any(a.get("kind") != "register" for a in actual)
+                or ins.get("args") != [a.get("register") for a in actual]):
+            return False
     roles = _checked_roles(opcode, ins, actual, encoded, fixed)
     if roles is None:
         return False

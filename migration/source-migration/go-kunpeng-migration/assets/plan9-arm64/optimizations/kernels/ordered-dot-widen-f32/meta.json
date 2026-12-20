@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-widen-f32",
+  "operator_id": "ordered-dot-widen-f32",
+  "go_sig": "func WideDot(x, y []float32) float64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_dot_widen_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_dot_widen_f32",
+  "neon_variant": "Peel into A[0] until y is 16-byte aligned. Repeat A,B,A,B, then A+B once. Vector tail into A, scalar tail into A[0], adjacent horizontal sums.",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "widen both operands to binary64, then sum + round(x * y), no contraction",
+    "Peel y, stop at the shorter length. Replay only NaN results with source operand order."
+  ],
+  "anti_patterns": [
+    "Reassociating the reduction",
+    "Using fast math",
+    "Reading past the final element"
+  ],
+  "compiler": "c2plan9"
+}
