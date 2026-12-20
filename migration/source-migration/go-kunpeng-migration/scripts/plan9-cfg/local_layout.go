@@ -22,14 +22,15 @@ type layoutProof struct {
 }
 
 type pendingLayout struct {
-	files      []parsedGoFile
-	set        *token.FileSet
-	start, end int
+	files       []parsedGoFile
+	set         *token.FileSet
+	start, end  int
+	packageText map[string]bool
 }
 
 type layoutIndex struct {
 	root, module, sha, goVersion string
-	packages                     map[string]map[string]*types.Package
+	packages, values             map[string]map[string]*types.Package
 	pending                      []pendingLayout
 }
 
@@ -80,7 +81,10 @@ func layoutCandidates(root string) *layoutIndex {
 	if module == "" || module == "." || module == "unsafe" {
 		return nil
 	}
-	return &layoutIndex{root: root, module: module, goVersion: goversion, sha: fmt.Sprintf("%x", sha256.Sum256(data)), packages: map[string]map[string]*types.Package{}}
+	return &layoutIndex{
+		root: root, module: module, goVersion: goversion, sha: fmt.Sprintf("%x", sha256.Sum256(data)),
+		packages: map[string]map[string]*types.Package{}, values: map[string]map[string]*types.Package{},
+	}
 }
 
 func (idx *layoutIndex) validDirectory(dir string) bool {
@@ -111,21 +115,31 @@ func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.In
 	}
 	// 导入名和包名允许不同，身份取自模块路径和实际目录。
 	path := filepath.ToSlash(filepath.Join(idx.module, dir))
-	if lib := arrayExports(path, pkg, source.files, info, types.SizesFor("gc", source.pkg.Arch)); lib != nil {
-		if idx.packages[source.pkg.Arch] == nil {
-			idx.packages[source.pkg.Arch] = map[string]*types.Package{}
+	arch := source.pkg.Arch
+	sizes := types.SizesFor("gc", arch)
+	names := uniquePackageNames(source.files)
+	register := func(index map[string]map[string]*types.Package, lib *types.Package) {
+		if lib != nil {
+			if index[arch] == nil {
+				index[arch] = map[string]*types.Package{}
+			}
+			index[arch][path] = lib
 		}
-		idx.packages[source.pkg.Arch][path] = lib
+	}
+	register(idx.packages, arrayExports(path, pkg, names, info, sizes))
+	// 按值结构体不应改变原有的指针目标或数组布局证据。
+	if pkg != "main" && idx.goVersion != "invalid" {
+		register(idx.values, valueExports(path, pkg, names, info, sizes))
 	}
 	for _, h := range hosts {
 		if len(h.Assembly) != 1 || h.Frame == nil || h.Frame.Complete {
 			continue
 		}
-		for _, slot := range h.Frame.Params {
+		pointer := slices.ContainsFunc(h.Frame.Params, func(slot goSlot) bool {
 			alias, _, qualified := strings.Cut(strings.TrimPrefix(slot.Type, "*"), ".")
-			if !qualified || !strings.HasPrefix(slot.Type, "*") || h.Imports[alias] == "" {
-				continue
-			}
+			return qualified && strings.HasPrefix(slot.Type, "*") && h.Imports[alias] != ""
+		})
+		if pointer || (source.packageText[h.Assembly[0]] && idx.hasValue(&h, names[h.Name])) {
 			// 宿主和分派证据已经完成。附加类型检查仅使用声明，提前释放函数体。
 			for _, file := range source.files {
 				for _, decl := range file.ast.Decls {
@@ -134,24 +148,25 @@ func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.In
 					}
 				}
 			}
-			idx.pending = append(idx.pending, pendingLayout{source.files, source.set, start, start + len(hosts)})
+			idx.pending = append(idx.pending, pendingLayout{source.files, source.set, start, start + len(hosts), source.packageText})
 			return
 		}
 	}
 }
 
-// 只复算原本不完整且直接引用同模块数组的无体声明。不改调用、分派或生成头证据。
+// 只复算原本不完整且直接引用同模块布局的无体声明。不改调用、分派或生成头证据。
 func (idx *layoutIndex) complete(h *hostFacts) {
 	for _, part := range idx.pending {
 		hosts := h.Functions[part.start:part.end]
 		pkg, arch := hosts[0].Package, hosts[0].Arch
-		local := idx.packages[arch]
-		if len(local) == 0 {
+		local, values := idx.packages[arch], idx.values[arch]
+		if len(local) == 0 && len(values) == 0 {
 			continue
 		}
 		names := uniquePackageNames(part.files)
 		sizes := types.SizesFor("gc", arch)
-		var info *types.Info
+		var info, valueInfo *types.Info
+		valueImports := localLayoutImporter{libraries: values, used: map[string]bool{}}
 		imports := localLayoutImporter{libraries: local, used: map[string]bool{}}
 		for i := range hosts {
 			host := &hosts[i]
@@ -161,6 +176,16 @@ func (idx *layoutIndex) complete(h *hostFacts) {
 			}
 			decl, ok := id.Obj.Decl.(*ast.FuncDecl)
 			if !ok || decl.Body != nil || decl.Recv != nil || decl.Type.TypeParams != nil {
+				continue
+			}
+			if len(values) != 0 && part.packageText[host.Assembly[0]] && idx.hasValue(host, id) {
+				if valueInfo == nil {
+					valueInfo = checkPackageTypes(pkg, part.set, sizes, part.files, false, valueImports)
+				}
+				idx.completeValue(host, decl, part.set, names, sizes, valueInfo, valueImports)
+				continue
+			}
+			if len(local) == 0 {
 				continue
 			}
 			if info == nil {
@@ -214,18 +239,24 @@ func (idx *layoutIndex) complete(h *hostFacts) {
 			if !slices.Equal(host.GCPointerSlots, pointerSlots(part.set, sig, sizes)) {
 				continue
 			}
-			used := map[string]bool{}
-			for path := range imports.used {
-				dir := strings.TrimPrefix(path, idx.module+"/")
-				if path == idx.module {
-					dir = "."
-				}
-				used[dir] = true
-			}
-			if !used[filepath.Dir(host.File)] && len(used) != 0 {
-				frame.Module = &layoutProof{idx.module, idx.sha, slices.Sorted(maps.Keys(used))}
+			if frame.Module = idx.proof(host, imports.used); frame.Module != nil {
 				host.Frame = frame
 			}
 		}
 	}
+}
+
+func (idx *layoutIndex) proof(host *goHost, paths map[string]bool) *layoutProof {
+	used := map[string]bool{}
+	for path := range paths {
+		dir := strings.TrimPrefix(path, idx.module+"/")
+		if path == idx.module {
+			dir = "."
+		}
+		used[dir] = true
+	}
+	if len(used) == 0 || used[filepath.Dir(host.File)] {
+		return nil
+	}
+	return &layoutProof{idx.module, idx.sha, slices.Sorted(maps.Keys(used))}
 }

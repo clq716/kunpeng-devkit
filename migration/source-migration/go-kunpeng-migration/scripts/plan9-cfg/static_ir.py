@@ -4,7 +4,7 @@ from collections import defaultdict, deque
 
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, unknown_memory
 from plan9_isa import (
-    CONDITIONS, GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
+    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
 )
 from plan9_gc_safety import offset, simple_address
@@ -310,6 +310,7 @@ def _constants(ops):
         for role in ("old", "src"):
             if op.get(role) in known:
                 op[role + "_constant"] = known[op[role]]
+    return known
 
 
 def _memory_outputs(effect):
@@ -648,10 +649,36 @@ def _proving_branches(op, blocks, incoming, entry):
     return list(guards)
 
 
-def _scan_guards(function, operations):
-    """只认所有可达前驱分别证明的同一寄存器。入口、块内改写和未解析路径均不假设。"""
-    scans = []
+def _division_guards(ops, constants):
+    """高半全零时，被除数最多是 2^w-1。无符号除数非零、或有符号正除数至少为 2，商必能放入 w 位。"""
+    local = {}
+    for op in ops:
+        if op["gaps"] or op["kind"] == "call" or op.get("call_effect"):
+            local.clear()
+            continue
+        # 只接纳本块先前已证明的整寄存器定义和块内复制，不沿入口、合流或回边猜测常量。
+        result = op.get("result")
+        if result in constants and ("constant_result" in op or "constant" in op or op.get("src") in local):
+            local[result] = constants[result]
+        if not op.get("traps"):
+            continue
+        kind, width = op["kind"], op["width"]
+        high, src = op["reads"].get("DX", ()), op.get("src")
+        if (kind not in TRAPS or op["traps"] != TRAPS[kind] or width not in (32, 64)
+                or op["write_width"] != width or len(high) != 1 or local.get(high[0]) != 0 or src not in local
+                or len(op["operands"]) != 1 or op["operands"][0].get("register") not in GPRS):
+            continue
+        divisor = local[src] % (1 << width)
+        if (kind == "div" and divisor) or (kind == "idiv" and 2 <= divisor < (1 << (width - 1))):
+            op.pop("traps")
+
+
+def _scan_guards(function, operations, constants):
+    """只认同块常量或所有可达前驱分别证明的保护条件。"""
+    scans, division_blocks = [], set()
     for op in operations:
+        if op.get("traps") and function.get("edges") and not function.get("possible_interior_entry"):
+            division_blocks.add(op["block"])
         if not op.get("result_requires_nonzero"):
             continue
         if op.get("src_constant", 0) % (1 << op["width"]):
@@ -659,7 +686,7 @@ def _scan_guards(function, operations):
         elif (not op["gaps"] and op["block"] != function["entry"] and op.get("src")
               and op["operands"] and op["operands"][0].get("kind") == "register"):
             scans.append(op)
-    if not scans:
+    if not scans and not division_blocks:
         return
     blocks, incoming = defaultdict(list), defaultdict(list)
     for op in operations:
@@ -669,6 +696,8 @@ def _scan_guards(function, operations):
             if edge.get("unresolved_reason") or edge["kind"] == "unresolved":
                 return
             incoming[edge.get("to")].append(edge)
+    for block in division_blocks:
+        _division_guards(blocks[block], constants)
     for op in scans:
         if guards := _proving_branches(op, blocks, incoming, function["entry"]):
             op["nonzero_guards"] = guards
@@ -696,9 +725,9 @@ def lower(function, flow, edges):
     _scalar_operands(function, operations, addresses=addresses)
     if locked:
         _retry_edges(function, operations)
-    _constants(operations)
+    constants = _constants(operations)
     _zero_replacement(function, operations)
-    _scan_guards(function, operations)
+    _scan_guards(function, operations, constants)
     return operations, edges
 
 

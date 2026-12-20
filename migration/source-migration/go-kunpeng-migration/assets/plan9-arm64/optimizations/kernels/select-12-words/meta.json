@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "select-12-words",
+  "operator_id": "select-12-words",
+  "go_sig": "func Select12(dst, a, b []uint64, cond int)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "c_func": "kp_select_12_words"
+    }
+  },
+  "uses_atoms": [],
+  "compiler": "c2plan9",
+  "notes": [
+    "A low 32-bit test selects between two snapshots. Both inputs must be loaded at fixed addresses."
+  ],
+  "anti_patterns": [
+    "Testing all 64 bits",
+    "Selecting an address or branching on the condition",
+    "Writing one half before reading the other half"
+  ],
+  "entry_review": "核实三段都至少有 12 个可访问的字。只看条件的低 32 位。两端输入各读 96 字节后才写目标，核对偏移重叠，验证目标码的分支与读写地址均不依赖条件值。"
+}

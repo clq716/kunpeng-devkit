@@ -411,14 +411,16 @@ def _raw_exclusions(functions, data_refs):
             if ((fn.get("symbol") or {}).get("name") or fn["name"].lstrip("·")) in offsets}
 
 
-def _decode_raw_functions(functions, data_refs=()):
+def _decode_raw_functions(functions, data_refs=(), excluded=None):
     candidates = [f for f in functions if f["goarch"] == "amd64"
                   and any(e.get("unresolved_reason") == "opaque-control-flow" for e in f["edges"])]
     if candidates:
-        excluded = _raw_exclusions(functions, data_refs)
+        if excluded is None:
+            excluded = _raw_exclusions(functions, data_refs)
         for fn in candidates:
             if fn["id"] not in excluded:
                 _decode_raw_blocks(fn)
+    return excluded
 
 
 def _location(function, item):
@@ -439,7 +441,7 @@ def _emit_encoding(function, ins, nodes, edges):
         edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
 
 
-def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes):
+def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, divisions):
     """将函数的所有基本块、标签、指令、操作数与访存访问边写入属性图。"""
     base = function["id"]
     for name, b in blocks.items():
@@ -460,6 +462,8 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
+            if ins.get("traps") and b["reachable"] and ins["width_bits"] in (32, 64):
+                divisions[base] = function
             if "encoding_evidence" in ins:
                 _emit_encoding(function, ins, nodes, edges)
             # 分析按块内指令顺序和函数 CFG 查询后继。编码证据、调用和数据流仍须保留。
@@ -531,9 +535,10 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
                 })
 
 
-def _prepare_function(function, graph, inactive, syntax_nodes):
+def _prepare_function(function, graph, inactive, syntax_nodes, divisions):
     """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
     function.pop("caller_live_out", None)
+    function.pop("possible_interior_entry", None)
     nodes, edges = graph["nodes"], graph["edges"]
     base = function["id"]
     nodes.append({"id": base, "kind": "asm_text", **_location(function, function)})
@@ -559,7 +564,7 @@ def _prepare_function(function, graph, inactive, syntax_nodes):
     order = [] if inactive else reverse_postorder(function["entry"], succ)
     reached = set(order)
     function["reachable_blocks"] = sorted(reached)
-    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes)
+    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, divisions)
 
     function["regions"] = []
     if not order:
@@ -846,11 +851,12 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
                         return None
                     encoded.add(fn["id"])
                     _emit_encoding(fn, ins, nodes, edges)
+    excluded = _raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ()) if encoded else None
     # 原始证据丢失时绝不能把 VEX 当成直接助记符的 EVEX 再分析。
     if (nodes != [n for n in graph.get("nodes", []) if n.get("kind") == "encoding"]
             or edges != [e for e in graph["edges"] if e.get("kind") == "encoded_by"]
             or len({n["id"] for n in nodes}) != len(nodes)
-            or encoded and encoded & _raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ())):
+            or encoded and encoded & excluded):
         return None
 
     # CLI 独占刚读入的图，可先释放旧节点和边。库调用只复制建图会改写的函数。
@@ -876,7 +882,7 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
         "package_var_init_calls": graph.get("package_var_init_calls", []),
         "package_name_references": graph.get("package_name_references", []),
     }
-    return build_cpg(cfg, syntax_nodes=syntax_nodes)
+    return build_cpg(cfg, syntax_nodes=syntax_nodes, _excluded=excluded)
 
 
 def dispatch_targets(call):
@@ -889,7 +895,7 @@ def dispatch_targets(call):
     return dict.fromkeys(values)
 
 
-def build_cpg(cfg, *, syntax_nodes=True):
+def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
     """由 CFG 和宿主信息组装 CPG。syntax_nodes=False 供内部分析与迁移计划重放使用。
 
     轻量图省略语法节点及指令后继边。导出完整图或使用 ValueFlow.successors 前必须按默认参数重建。
@@ -908,10 +914,18 @@ def build_cpg(cfg, *, syntax_nodes=True):
         "package_name_references": hosts.get("package_name_references") or [],
     }
     inactive = set(hosts.get("inactive_assembly", []))
-    _decode_raw_functions(graph["functions"], graph.get("data_symbol_references") or ())
+    functions, data_refs = graph["functions"], graph.get("data_symbol_references") or ()
+    excluded = _decode_raw_functions(functions, data_refs, _excluded)
+    divisions = {}
     # 次序不变：先完成全部函数准备与调用解析，再按原顺序逐个执行数据流；
     # 队列消费让已结束函数的 order/succ/pred/incoming/by_source 立即释放。
-    prepared = deque(_prepare_function(f, graph, f["id"] in inactive, syntax_nodes) for f in graph["functions"])
+    prepared = deque(_prepare_function(f, graph, f["id"] in inactive, syntax_nodes, divisions) for f in functions)
+    # 其他 TEXT 或 DATA 可直接指向除法之前的块内地址，绕过局部赋值。与原始编码复用一次引用扫描。
+    if divisions:
+        if excluded is None:
+            excluded = _raw_exclusions(functions, data_refs)
+        for fid in divisions.keys() & excluded:
+            divisions[fid]["possible_interior_entry"] = True
     linked = connect_calls(graph)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
     while prepared:

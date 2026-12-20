@@ -2197,6 +2197,8 @@ def _validate_optimizations(
                     if isinstance(tinfo, dict):
                         try:
                             loop_alignment(tinfo)
+                            if not isinstance(tinfo.get("strict_fp", False), bool):
+                                raise ValueError("strict_fp must be boolean")
                         except ValueError as exc:
                             errors.append(f"{meta.relative_to(base)} tier {tname}: {exc}")
                     src = tinfo.get("src") if isinstance(tinfo, dict) else None

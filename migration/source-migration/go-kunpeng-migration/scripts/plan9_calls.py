@@ -26,14 +26,18 @@ def frame_bytes(function):
 
 
 def frame_imports(host):
-    """只处理跨包补帧支持的 *别名.类型。类型身份由声明文件的实际导入路径决定。"""
+    """跨包补帧只支持声明中直接引用的别名.类型及其单层指针。"""
+    frame = host.get("frame") or {}
     imports = host.get("imports") or {}
     paths = {}
-    for slot in (host.get("frame") or {}).get("params", ()):
-        name = slot["type"]
-        prefix, dot, _ = name.partition(".")
-        if dot and prefix.startswith("*") and prefix[1:] in imports:
-            paths[name] = imports[prefix[1:]]
+    for group in ("params", "results"):
+        for slot in frame.get(group) or ():
+            name = slot["type"]
+            alias, dot, typ = name.removeprefix("*").partition(".")
+            if not name.startswith("*") and alias == host.get("package"):
+                continue
+            if dot and alias in imports and typ.isidentifier():
+                paths[name] = imports[alias]
     return paths
 
 

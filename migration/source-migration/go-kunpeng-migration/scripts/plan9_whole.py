@@ -3,6 +3,7 @@
 import json
 import re
 
+import plan9_lane_graph
 from plan9_calls import frame_bytes, leaf_registers, matches_arg_size, plain_entry
 from plan9_gc_safety import offset, simple_address
 from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
@@ -52,6 +53,15 @@ def _valid_operand(a, params):
             and a["at"].isidentifier() and type(a.get("offset", 0)) is int)
 
 
+def _valid_step(row, params):
+    if not isinstance(row, list) or not row or not isinstance(row[0], str):
+        return False
+    if row[0] == "lane_graph":
+        return len(row) == 2 and plan9_lane_graph.valid_layout(row[1])
+    return ((operation_of(row[0]) != "opaque" or row[0] in _DYNAMIC)
+            and all(_valid_operand(a, params if i == 1 else ()) for i, a in enumerate(row[1:], 1)))
+
+
 def _load(path):
     """按 ABI 布局和块数索引。坏资产不能静默退化成空结果。"""
     try:
@@ -82,10 +92,8 @@ def _load(path):
                 edges = steps[-1]
                 if (len(steps) < 2 or set(edges) not in ({"next"}, {"jump"}, {"taken", "fallthrough"}, {"return"})
                         or any((target != "" if kind == "return" else target not in blocks) for kind, target in edges.items())
-                        or any(not isinstance(row, list) or not row or not isinstance(row[0], str)
-                               or (operation_of(row[0]) == "opaque" and row[0] not in _DYNAMIC)
-                               or not all(_valid_operand(a, layout[0] if idx == 1 else ())
-                                          for idx, a in enumerate(row[1:], 1)) for row in steps[:-1])):
+                        or any(not _valid_step(row, layout[0]) for row in steps[:-1])
+                        or sum(row[0] == "lane_graph" for row in steps[:-1]) > 1):
                     raise ValueError(f"invalid instructions or edges in {key}")
         words = spec.get("word_view", False)
         if type(words) is not bool or words and (
@@ -261,11 +269,15 @@ def _static_read(arg, bits, value, function, raw):
             and data[2 * start:2 * start + len(value)] == value)
 
 
+def _unsupported(ins):
+    return (ins["gaps"] or ins.get("repeat") or ins.get("traps") or ins.get("call_effect")
+            or ins.get("undefined_flag_inputs") or uses_high_byte(ins))
+
+
 def _step(row, ins, registers, fixed, function):
     opcode, *args = row
     actual = ins["operands"]
-    if (ins["op"] != opcode or ins["gaps"] or ins.get("repeat")
-            or ins.get("traps") or ins.get("call_effect") or ins.get("undefined_flag_inputs") or uses_high_byte(ins)):
+    if ins["op"] != opcode or _unsupported(ins):
         return False
     # 只允许资产显式引用完整参数槽的编码读。机器 SP 不得在其他地址中替代 FP。
     stack = args and isinstance(args[0], dict) and "stack_param" in args[0]
@@ -300,6 +312,39 @@ def _step(row, ins, registers, fixed, function):
             return False
     # 整函数资产仅支持定宽访存，不把带掩码的分通道访问当成完整向量访问。
     return all(m["width_bits"] == width and "mask" not in m for m in ins["memory"])
+
+
+def _match_rows(rows, code, registers, fixed, function):
+    """每块至多一段自包含的通道计算。前后仍按逐条规则核实，不跨块借用向量值。"""
+    if len(code) == len(rows):
+        return all(_step(row, ins, registers, fixed, function) for row, ins in zip(rows, code))
+    if len(code) < len(rows) or not any(row[0] == "lane_graph" for row in rows):
+        return False
+
+    def constant(ins, expected):
+        return (len(ins.get("args") or ()) == 2
+                and _static_read(ins["operands"][0], ins["width_bits"], expected, function, ins["args"][0]))
+
+    def checked(ins):
+        if _unsupported(ins) or "encoding_evidence" in ins:
+            return None
+        return _checked_roles(ins["op"], ins, ins["operands"], None, fixed)
+
+    extra = len(code) - len(rows)
+    cursor = 0
+    for row in rows:
+        if row[0] == "lane_graph":
+            spec = row[1]
+            base = registers.get(spec["at"])
+            end = cursor + extra + 1
+            if base not in GPRS or not plan9_lane_graph.matches(spec, code[cursor:end], base, constant, checked):
+                return False
+            cursor = end
+        elif not _step(row, code[cursor], registers, fixed, function):
+            return False
+        else:
+            cursor += 1
+    return cursor == len(code)
 
 
 def _branch_target(edge, branch, flow):
@@ -352,7 +397,7 @@ def _matches(flow, blocks, fixed):
         block = mapping[role]
         code = flow.blocks[block]["instructions"]
         *rows, exits = blocks[role]
-        if len(code) != len(rows) or not all(_step(row, ins, registers, fixed, flow.function) for row, ins in zip(rows, code)):
+        if not _match_rows(rows, code, registers, fixed, flow.function):
             return False
         edges = outgoing[block]
         if len(edges) != len(exits) or {e["kind"] for e in edges} != set(exits):

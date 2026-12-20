@@ -268,7 +268,7 @@ def _verify_layout_modules(project, graph, *, files_checked):
         if std and (project.name != "src" or graph.get("module") != "std"):
             raise ValueError("unconfirmed standard library root; extract the CPG again")
         expected = set(deps) if std else {root if dep == "." else f"{root}/{dep}" for dep in deps}
-        if not root or not paths or not paths <= expected or (header and (paths != expected or owner in deps)):
+        if not root or not paths or owner in deps or not paths <= expected or (header and paths != expected):
             raise ValueError("missing layout import identity; extract the CPG again")
         for name in (owner, *deps):
             if (Path(name).is_absolute() or Path(name).as_posix() != name

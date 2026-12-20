@@ -80,8 +80,7 @@ func arrayTypeSource(id *ast.Ident, names map[string]*ast.Ident, info *types.Inf
 	return array, elem.Name
 }
 
-func arrayExports(path, name string, files []parsedGoFile, info *types.Info, sizes types.Sizes) *types.Package {
-	names := uniquePackageNames(files)
+func arrayExports(path, name string, names map[string]*ast.Ident, info *types.Info, sizes types.Sizes) *types.Package {
 	pkg := types.NewPackage(path, name)
 	for key, id := range names {
 		if !token.IsExported(key) {

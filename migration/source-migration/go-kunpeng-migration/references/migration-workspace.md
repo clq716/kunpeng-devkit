@@ -50,9 +50,11 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
 
 脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从工作副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
-`build/csrc` 存在且含文件时，`patch` 同时把 freestanding C 源导出到 `reports/csrc/` 并写 `reports/csrc_manifest.json`（文件哈希、批次清单与再生命令）。c2plan9 内核的 C 不在工作副本里，没有这份清单就无法从交付补丁复现 `*_arm64.s`；存在 c2plan9 入口时，阶段 5 门禁要求 `build/csrc` 有 C 源或清单非空，阶段 6 闭合前必须有非空清单。
+若 `build/csrc` 含文件，`patch` 同时导出独立重建所需的 `reports/csrc/` 和 `reports/csrc_manifest.json`（文件摘要、批次与再生命令）。c2plan9 的 C 源不在补丁内。有此类入口时，阶段 5 要求 `build/csrc` 有 C 源或清单非空，阶段 6 必须有非空清单。
 
-嵌套目录下的批次清单逐个登记，再生命令先进入清单所在目录。生成记录（`reports/plan9/<包>/*.build.json`）里位于 C 源目录之外的头文件依赖（如 `build/layout/` 下的布局头）归档到 `reports/csrc/_deps/`，归档的批次清单改用这个目录。阶段 6 闭合前核对可重建性：清单引用的输入、包含目录与生成记录里的依赖都要在归档里且摘要一致，缺失时拒绝闭合。
+不同目录可声明相同包名并生成同名汇编。按批次相对路径独立归档和重建。用清单的 `manifest` 与 `output` 关联原件，`output_s` 定位重建文件。再生命令先进入批次所在目录。外部头按编译搜索顺序归档，保留相对层级。
+
+阶段 6 关闭前必须逐批核对 `reports/plan9/<包>/*.build.json`、汇编路径及摘要、输入、包含目录和依赖。不得缺项或覆盖同名文件。须在空目录重建并逐符号对比 ABI、机器码和数据，不符时停止并重新导出。
 
 `--allow-partial` 需显式设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 才生效，并在 `migration_state.json` 记 `partial_bypass`；带该记录时 `state_manager.py phase --phase 6 --event end` 会拒绝闭合。重新执行不带该参数的 `render` 与 `patch` 且门禁通过后，记录自动清除。
 

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "fwht256-f32",
+  "operator_id": "fwht256-f32",
+  "go_sig": "func F256(x *float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "c_func": "kp_fwht256_f32_entry",
+      "no_vectorize": true,
+      "strict_fp": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fwht-f32.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "The caller must establish the full input bound before any store. Floating-point exceptions must not trap and their flags must be unobservable."
+  ],
+  "anti_patterns": [
+    "Selecting by name, signature or sample outputs alone",
+    "Moving the scale past a butterfly, contracting operations or reassociating stages",
+    "Permuting output lanes or testing the input bound after partial writes"
+  ],
+  "entry_review": "从实际分派、长度检查和短输入路径证明 x 按 4 字节对齐，连续 256 个 float32 可原地读写。写回前须证明所有输入有限且绝对值严格小于 2^124。核对先乘 1/16 单独舍入，步长从 1 倍增至 128，逐级低段加高段、低段减高段，自然序输出。要求就近舍入、平局取偶、次正规不刷零、异常不触发中断且标志不可观察。不得仅凭名称放行。"
+}

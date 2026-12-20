@@ -2028,9 +2028,13 @@ def _materialize_entry(
     if not isinstance(entry.get("c_func"), str) or not IDENTIFIER.fullmatch(entry["c_func"]):
         return {"problems": [{"entry": name, "expected": "a C function identifier", "actual": entry.get("c_func")}]}
     variant = {"c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": entry.get("defines") or {}}
-    if entry.get("strict_fp"):
+
+    def use_strict_fp():
         # 浮点环境属于入口语义。AST、生成与仅凭归档的重建必须接收同一组选项。
         variant["cflags"] = ["-ffp-model=strict", "-ffp-contract=off"]
+
+    if entry.get("strict_fp"):
+        use_strict_fp()
 
     def apply_alignment(meta):
         size = loop_alignment(meta)
@@ -2076,6 +2080,10 @@ def _materialize_entry(
         if lacking:
             problems.append({"entry": name, "expected": "march providing the kernel tier features", "actual": lacking})
             return {"problems": problems}
+        if not isinstance(tier.get("strict_fp", False), bool):
+            return {"problems": [{"entry": name, "expected": "boolean strict_fp", "actual": tier["strict_fp"]}]}
+        if tier.get("strict_fp"):
+            use_strict_fp()
         apply_alignment(tier)
         headers = []
         if tier.get("c_func"):

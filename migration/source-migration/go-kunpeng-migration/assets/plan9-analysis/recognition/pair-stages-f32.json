@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "params": [["*float32", 0, 8]],
+  "results": [],
+  "kernels": {
+    "fwht64-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "p"],
+        ["lane_graph", {"at":"p", "vectors":8, "spacing":32, "scale":"0000003e", "discarded":128,
+          "pairs":[[1,"high-first"], [2,"low-first"], [4,"low-first"], [8,"low-first"], [16,"low-first"], [32,"low-first"]]}],
+        ["VZEROUPPER"], ["RET"], {"return":""}
+      ]
+    },
+    "fwht256-f32": {
+      "entry": [["MOVQ", {"fp":0}, "p"], ["MOVQ", 4, "n"], {"next":"blocks"}],
+      "blocks": [
+        ["lane_graph", {"at":"p", "vectors":8, "spacing":32, "scale":"0000803d", "discarded":128,
+          "pairs":[[1,"high-first"], [2,"low-first"], [4,"low-first"], [8,"low-first"], [16,"low-first"], [32,"low-first"]]}],
+        ["ADDQ", 256, "p"], ["DECQ", "n"], ["JNZ"], {"taken":"blocks","fallthrough":"reload"}
+      ],
+      "reload": [["MOVQ", {"fp":0}, "q"], ["MOVQ", 8, "n"], {"next":"merge"}],
+      "merge": [
+        ["lane_graph", {"at":"q", "vectors":4, "spacing":256, "pairs":[[8,"low-first"], [16,"low-first"]]}],
+        ["ADDQ", 32, "q"], ["DECQ", "n"], ["JNZ"], {"taken":"merge","fallthrough":"done"}
+      ],
+      "done": [["VZEROUPPER"], ["RET"], {"return":""}]
+    }
+  }
+}

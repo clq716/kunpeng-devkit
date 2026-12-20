@@ -175,6 +175,10 @@ def _check_lane_attributes(attributes, rules):
                 valid = value in ("mxcsr", "toward-zero", "up")
             elif key == "exceptions":
                 valid = value == "mxcsr"
+            elif key == "lane_cycle":
+                valid = (op == "float-addsub" and isinstance(value, list) and len(value) == 2
+                         and all(isinstance(name, str) and name in sizes for name in value)
+                         and set(value) == {"float-add", "float-sub"})
             elif key in {"source_order", "table_operands"}:
                 valid = (isinstance(value, list) and bool(value) and
                          all(type(i) is int and 0 <= i < sizes[op] for i in value) and len(value) == len(set(value)))
@@ -884,15 +888,23 @@ def lanes(rule, operands):
         detail["lane_map"] = [[0, (i & ~1) + odd] for i in range(count)]
     elif operation in ("broadcast", "duplicate-low"):
         detail["lane_map"] = [[0, 0] for _ in range(count)]
-    elif operation == "shuffle-pair":
-        # 低半组取旧目的（AVX 为第二个输入），高半组取第一个输入。
+    elif operation == "permute-128":
+        # 每个半块的选择码从低到高。位 3 置零，位 2 忽略，位 1 按计算源序选向量。
+        control = detail["immediate"]
+        detail["lane_map"] = []
+        for i in range(count):
+            code = control >> (4 * i)
+            src = inputs[0] if code & 2 else inputs[1]
+            detail["lane_map"].append(None if code & 8 else [src, code & 1])
+    elif operation in ("shuffle-pair", "permute"):
+        # 双源指令低半组取旧目的（AVX 为第二个输入），单源重排始终取同一输入。
         # 每个 128 位组独立选道。单精度复用 imm8，双精度依次消耗两位。
         group = 128 // bits
         control = detail["immediate"]
         mapping = []
         for i in range(count):
             pos = i % group
-            source = inputs[1] if pos < group // 2 else inputs[0]
+            source = inputs[1] if len(inputs) == 2 and pos < group // 2 else inputs[0]
             selected = (control >> (2 * pos)) & 3 if bits == 32 else (control >> i) & 1
             mapping.append([source, i - pos + selected])
         detail.update(group_bits=128, lane_map=mapping)

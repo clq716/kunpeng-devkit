@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "fwht256-f32",
+  "aliases": [],
+  "title": "Normalized in-place 256-point binary32 Walsh-Hadamard transform",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fwht256-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "fwht256-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "The first 256 elements at x must be readable, writable and aligned to 4 bytes. Each input must be finite with abs(x[i]) < 2^124.",
+    "alias": "in-place",
+    "effects": "Update exactly 256 elements at x in place. No return value.",
+    "result": "Natural order. Compare every output bit, including the sign of zero.",
+    "step": "Round x[i] * (1/16) to binary32 before the first butterfly. Double the stride from 1 through 128. Round each pair (a+b, a-b) separately, with a from the lower half.",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "Excluded by the finite input bound."
+  },
+  "go_sig": "func F256(x *float32)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "fwht256-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "fwht256-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary32",
+    "edge_cases": [
+      "signed-zero",
+      "subnormal",
+      "largest-in-bound",
+      "cancellation",
+      "natural-lane-order",
+      "one-element-offset",
+      "guard-page",
+      "reject-unproven-bounds",
+      "reject-nonfinite"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fwht-f32.h"
+  ]
+}

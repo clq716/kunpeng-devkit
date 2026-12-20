@@ -21,7 +21,7 @@ _CARRY = {"adc": ("+", "CF"), "sbb": ("-", "CF"), "adcx": ("+", "CF"), "adox": (
 _SHIFT = {"shl": "<<", "shr": ">>u", "sar": ">>s"}
 _FUNCTION = {"bswap", "popcnt", "tzcnt", "lzcnt", "bsf", "bsr", "bextr", "bzhi"}
 # 向量类别的中缀形式，键去掉 `packed-` 前缀。
-_PACKED = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "and-not": "&~", "not": "~", "abs": "abs",
+_PACKED = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "and-not": "&", "not": "~", "abs": "abs",
            "min-unsigned": "min.u", "min-signed": "min.s", "max-unsigned": "max.u", "max-signed": "max.s",
            "shift-left": "<<", "shift-right": ">>u", "sar": ">>s", "average-unsigned": "avg.u"}
 _ARITHMETIC = set(_INFIX) | set(_CARRY) | set(_SHIFT) | set(_FUNCTION) | {
@@ -459,8 +459,17 @@ class _Projector:
             rhs = f"load{bits}[{self._address(op)}]; SP := SP {delta:+d}"
         elif kind.startswith("packed-") and lhs and op.get("lane_effect", {}).get("operation", "").removeprefix("packed-") in _PACKED:
             name = op["lane_effect"]["operation"].removeprefix("packed-")
-            left = self._qualified(op, "lhs") if "lhs" in op else old
-            right = self._qualified(op, "rhs") if "rhs" in op else src
+            if name == "and-not":
+                # 取反的是规范左源（SSE 旧目的，AVX 第二个输入）。不从 old/src 猜测缺失的源序。
+                effect = op["lane_effect"]
+                if effect.get("mask") or not op.get("lhs") or not op.get("rhs"):
+                    return None
+                if op.get("accesses") and (effect.get("source_order") != [1, 0] or op.get("loaded") != op["rhs"]):
+                    return None
+                left, right = "~" + self._qualified(op, "lhs"), self._qualified(op, "rhs")
+            else:
+                left = self._qualified(op, "lhs") if "lhs" in op else old
+                right = self._qualified(op, "rhs") if "rhs" in op else src
             lane = op.get("lane_bits") or op["lane_effect"].get("lane_bits") or 0
             suffix = f" {{i{lane} x{op['write_width'] // lane}}}" if lane and op["write_width"] % lane == 0 else ""
             written |= data

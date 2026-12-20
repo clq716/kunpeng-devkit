@@ -437,6 +437,20 @@ def _word_replay(manifest, record):
     return words
 
 
+def _batch_directory(relative):
+    """批次目录保留相对层级，不能匹配清单的 *_batch.json 模式。"""
+    batch = Path(relative)
+    if batch.is_absolute() or ".." in batch.parts or not batch.name.endswith("_batch.json"):
+        raise ValueError(f"批次相对路径无效：{relative}")
+    return batch.with_suffix(".d")
+
+
+def _rebuilt_asm(relative):
+    directory = _batch_directory(relative)
+    stem = directory.stem.removesuffix("_batch")
+    return Path("csrc_rebuilt") / directory / f"{stem}.s"
+
+
 def export_csrc(csrc_dir, reports):
     """按实际依赖图归档 C 源、批次输入、头文件和汇编产物，并写出溯源清单。
 
@@ -544,16 +558,16 @@ def export_csrc(csrc_dir, reports):
             order = _compile_include_order(doc)
             if order:
                 data["include_dirs"] = [os.path.relpath(dest / layout.include_root(Path(directory)), archived_path.parent) for directory in order]
-            stem = archived_path.name[:-len("_batch.json")] if archived_path.name.endswith("_batch.json") else archived_path.stem
-            # 重编结果写到归档之外，不覆盖归档里的原件。
-            data["output_s"] = os.path.relpath(reports / "csrc_rebuilt" / f"{stem}.s", archived_path.parent)
+            data["output_s"] = os.path.relpath(reports / _rebuilt_asm(rel), archived_path.parent)
             archived_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             add_file(archived_path, rel, _hash_file(archived_path))
             original_asm = str(((doc or {}).get("output") or {}).get("asm") or "")
             if original_asm and Path(original_asm).is_file():
-                slug = re.sub(r"[^A-Za-z0-9]+", "_", str(data.get("package") or "pkg"))
-                output = f"{ARCHIVED_OUTPUTS}/{slug}/{Path(original_asm).name}"
+                # 不同目录可以声明同一 Go 包名，产物必须随源批次分开。
+                output = (Path(ARCHIVED_OUTPUTS) / _batch_directory(rel) / Path(original_asm).name).as_posix()
                 target = dest / output
+                if target.exists():
+                    raise ValueError(f"汇编产物与已有归档文件冲突：{output}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(original_asm, target)
                 add_file(target, output, _hash_file(original_asm))
@@ -603,7 +617,7 @@ def export_csrc(csrc_dir, reports):
     return len(files)
 
 
-def verify_archive(reports):
+def verify_archive(reports, *, require_records=False):
     """核对归档的可重建性：登记的生成记录所用的批次清单、输入、C 源与头文件都要在归档里且摘要一致。
 
     以生成记录和批次清单登记的对象为准，不以归档目录里扫到的文件为准。
@@ -625,9 +639,15 @@ def verify_archive(reports):
             problems.append(f"归档文件缺失：{relative}")
         elif _hash_file(root / relative) != digest:
             problems.append(f"归档文件与清单摘要不一致：{relative}")
+    outputs, paths = {}, set()
     for output in doc.get("outputs") or []:
-        if output.get("asm") not in digests:
-            problems.append(f"汇编产物未归档：{output.get('original') or output.get('asm')}")
+        rel, asm = output.get("manifest"), output.get("asm")
+        if not rel or rel in outputs or asm in paths:
+            problems.append(f"汇编产物缺少独立批次或路径重复：{rel}，{asm}")
+        if not asm or asm not in digests or digests[asm] != output.get("sha256"):
+            problems.append(f"汇编产物未归档或摘要不一致：{rel}，{asm}")
+        outputs[rel] = output
+        paths.add(asm)
 
     def located(original):
         """原始路径在归档里的位置；既不在 C 源目录也不在依赖表里时返回 None。"""
@@ -649,8 +669,13 @@ def verify_archive(reports):
     directs = {}
     forwards = {}
     verified = set()
+    batches = set()
     for batch in doc.get("batch_manifests") or []:
-        path = root / batch["manifest"]
+        rel = batch["manifest"]
+        if rel in batches or batch.get("output") != outputs.get(rel, {}).get("asm"):
+            problems.append(f"归档批次重复或汇编产物不匹配：{rel}")
+        batches.add(rel)
+        path = root / rel
         if not path.is_file():
             problems.append(f"归档的批次清单缺失：{batch['manifest']}")
             continue
@@ -678,6 +703,9 @@ def verify_archive(reports):
                 problems.append(f"{batch['manifest']}：输入未归档：{variant['input']}")
             elif _hash_file(source) != digests[relative]:
                 problems.append(f"{batch['manifest']}：归档的输入摘要与清单不一致：{variant['input']}")
+    for rel in outputs.keys() - batches:
+        problems.append(f"汇编产物缺少归档批次：{rel}")
+    recorded = set()
     for record in sorted((reports / "plan9").rglob("*.build.json")):
         try:
             data = json.loads(record.read_text(encoding="utf-8"))
@@ -688,6 +716,13 @@ def verify_archive(reports):
         if batch:
             relative = located(batch)
             check(batch, relative, None, f"{record.name}：批次清单")
+            original = data.get("output") or {}
+            if original.get("asm"):
+                copy = outputs.get(relative, {})
+                if (copy.get("original") != original["asm"]
+                        or original.get("sha256") and copy.get("sha256") != original["sha256"]):
+                    problems.append(f"{relative}：归档汇编与生成记录不一致：{record.name}")
+                recorded.add(relative)
             try:
                 direct = directs.get(relative, {})
                 if direct:
@@ -728,6 +763,10 @@ def verify_archive(reports):
                 if dependency.get("kind") == SYSTEM_KIND or not dependency.get("path"):
                     continue
                 check(dependency["path"], located(dependency["path"]), dependency.get("sha256"), f"{record.name}：依赖")
+    # 独立归档可以只带 C 源树与清单。阶段 6 在原任务里还须逐批核对生成记录。
+    if require_records:
+        for rel in sorted(outputs.keys() - recorded):
+            problems.append(f"汇编产物缺少生成记录：{rel}")
     problems.extend(f"{rel}：缺少匹配的直调记录" for rel in sorted(directs.keys() - verified))
     problems.extend(f"{rel}：缺少匹配的转发记录" for rel in sorted(forwards.keys() - verified))
     return problems
@@ -811,13 +850,12 @@ def rebuild_check(reports, scratch):
         if not batch.get("output"):
             continue
         relative = Path(batch["manifest"])
-        stem = relative.name[:-len("_batch.json")] if relative.name.endswith("_batch.json") else relative.stem
-        output = scratch / f"{stem}.s"
+        output = scratch / _rebuilt_asm(relative)
         names = [re.sub(r"^func\s+(\w+).*", r"\1", signature) for signature in batch.get("entries") or []]
         label = f"{batch['manifest']}（入口：{', '.join(names) or relative.name}）"
         proc = subprocess.run(
             [sys.executable, "-B", str(Path(__file__).resolve().parent / "c2plan9.py"), "--batch", str(scratch / "csrc" / relative),
-             "--output", str(output), "--clang", _clang_path(reports), "--build-record", str(scratch / f"{stem}.build.json")],
+             "--output", str(output), "--clang", _clang_path(reports), "--build-record", str(output.with_suffix(".build.json"))],
             capture_output=True, text=True, env=env, cwd=scratch,
         )
         if proc.returncode != 0 or not output.is_file():
@@ -831,7 +869,7 @@ def rebuild_check(reports, scratch):
 
 def check_rebuildable(reports):
     """阶段 6 闭合前的可重建性核对：先核对归档，再在临时空目录里实际重编比较。"""
-    problems = verify_archive(reports)
+    problems = verify_archive(reports, require_records=True)
     if problems:
         return problems
     reports = Path(reports)

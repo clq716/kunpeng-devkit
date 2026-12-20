@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "select-12-words",
+  "aliases": [],
+  "title": "Select twelve words by a low 32-bit condition",
+  "domain": "memory",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/select-12-words",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "select-12-words",
+    "access": "contiguous",
+    "element_bits": 64,
+    "element_type": "uint64",
+    "bounds": "Each slice permits access to the first 12 words.",
+    "alias": "Read both inputs before the first write, including partial overlap.",
+    "effects": "Read 96 bytes from each input and write exactly 96 bytes.",
+    "result": "Copy a if the low 32 bits are nonzero, otherwise b.",
+    "constant_time": true
+  },
+  "go_sig": "func Select12(dst, a, b []uint64, cond int)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "select-12-words"
+    ],
+    "requires_facts": {
+      "whole_shape": "select-12-words"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "low-32-zero-high-nonzero",
+      "negative",
+      "partial-overlap",
+      "exact-alias",
+      "guard-page"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}
