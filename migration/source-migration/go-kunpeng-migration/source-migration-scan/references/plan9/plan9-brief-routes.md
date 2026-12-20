@@ -34,7 +34,7 @@
 
 `Call path: no caller in this build context` 只说明本构建无调用方。须查更高 GOAMD64 档位和其他标签，不得放弃迁移。
 
-`go_references` 标出调用后续写、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。均只作阅读线索，不能作为整函数基线。
+`go_references` 包含尾跳目标、后续逻辑、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。均只作阅读线索，不能作为整函数基线。
 
 旧摘要可能只有 `pure_go_fallback` 而没有 `fallback_status`。这种回退没有资格记录，可能来自续写：复算时保留文件与函数名作线索，`c_seed_reason` 写明 `re-extract`，重新提取后才有可用的入口基线。
 

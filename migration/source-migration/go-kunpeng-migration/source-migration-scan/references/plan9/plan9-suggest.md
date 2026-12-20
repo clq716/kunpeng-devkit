@@ -18,7 +18,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 | 输出 | 下一步 |
 | --- | --- |
 | `suggested` | 逐条核对 `entries` 的来源、目标与档位。核实[直调条件](plan9-direct-entry.md)，以及转发和取址的独立证据。 |
-| `partial` | 按 `unresolved[].source` 回查摘要和缺口。保留确认过的条目，逐一补充未认领的来源。不得删掉无法处理的源函数。 |
+| `partial` | 按 `unresolved[].source` 回查摘要。`go_jump_target` 只定位[同包跳转](plan9-external-jumps.md)。保留已确认条目，不得删除未决来源。 |
 | `query_sources` | 同包已证实的单特性私有布尔查询源 ID。validate 与 materialize 会按当前源码独立重算查询证据。 |
 | `required_reviews` | 按来源 ID 列出的调用条件。主体、尾跳和取址各自核对，缺证据时不得生成。 |
 | `target_review` | 先对照当前 ARM64 包、声明与负向实现。只用于接入前复核，不复制进计划。 |

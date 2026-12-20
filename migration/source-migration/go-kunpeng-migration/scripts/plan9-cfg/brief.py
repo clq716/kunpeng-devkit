@@ -31,7 +31,7 @@ from asset_registry import (  # noqa: E402
 )
 from cpg import dispatch_targets, graph_for_analysis  # noqa: E402
 import run  # noqa: E402
-from plan9_calls import external_jump_targets  # noqa: E402
+from plan9_calls import external_jump_targets, go_jump_target  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
@@ -540,9 +540,10 @@ _REFERENCE_ROLES = {
     "other-build-implementation": "other-build-implementation",
     "alternate-branch": "alternate-branch-logic",
     "continuation": "post-call-logic",
+    "assembly-jump-target": "jump-target",
 }
 _ROLE_ORDER = [
-    "entry-baseline", "caller-baseline", "wrapper-baseline", "alternative-implementation",
+    "entry-baseline", "jump-target", "caller-baseline", "wrapper-baseline", "alternative-implementation",
     "other-build-implementation", "alternate-branch-logic", "post-call-logic", "unclassified",
 ]
 # 提取器给出的 baseline_state 到留空原因的映射；located 以外的状态都不能充当入口基线。
@@ -570,7 +571,10 @@ def _same_line_implementations(hosts: List[Dict[str, Any]]) -> Set[Tuple[str, in
     """找出整个 CPG 里被不同实现共享的 `file:line`，供参考键区分同一行的多个声明。"""
     locations: Dict[Tuple[str, int], Set[Tuple[str, str]]] = {}
     for host in hosts:
-        for reference in (host.get("go_references") or []) + (host.get("other_build_implementations") or []):
+        refs = (host.get("go_references") or []) + (host.get("other_build_implementations") or [])
+        if host.get("jump_body"):
+            refs.append(host["jump_body"])
+        for reference in refs:
             names = locations.setdefault((reference["file"], reference["line"]), set())
             names.add((reference.get("receiver", ""), reference["function"]))
     return {location for location, names in locations.items() if len(names) > 1}
@@ -697,6 +701,20 @@ def _build_single_brief(
     init_candidates = host.get("init_call_candidates") or []
     call_status = _call_status(found_uses, init_calls, init_candidates)
     uses = _host_uses(found_uses)
+    jump = go_jump_target(fn, host)
+    if jump:
+        relation = "assembly-jump-target"
+        site = {"relation": relation, "via": go_name, "file": fn["file"], "line": jump["jump_line"]}
+        refs = list(host.get("go_references") or [])
+        for i, old in enumerate(refs):
+            if not old.get("receiver") and all(old[k] == jump[k] for k in ("file", "line", "function")):
+                # 例如调用方的互补分支也执行同一个实现。保留两个站点，不改写原图。
+                refs[i] = {**old, "relation": [*old["relation"], relation], "via": [*old["via"], go_name],
+                           "sites": [*(old.get("sites") or []), site]}
+                break
+        else:
+            refs.append({**jump, "relation": [relation], "via": [go_name], "sites": [site]})
+        host = {**host, "go_references": refs}
     go_references, fallback, fallback_status, other_build = _go_references(
         host, references, project_root, source_checked, same_line)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。

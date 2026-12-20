@@ -2635,12 +2635,19 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
         query_sources = _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
                                                proposals, reasons, names, Path(scratch))
     reviews = _required_reviews(({**entry, **spec} for spec, entry in proposals.values()), check.registry)
+    unresolved = []
+    for fid, reason in sorted(reasons.items()):
+        row = {"source": fid, "reason": reason}
+        jump = plan9_calls.go_jump_target(fresh.get(fid), hosts.get(fid))
+        if jump:
+            row["go_jump_target"] = jump
+        unresolved.append(row)
     return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
             "target_review": _target_review(cpg, package, proposals, fresh, hosts, peers, project_root, asm_file),
             **({"required_reviews": reviews} if reviews else {}),
             **({"query_sources": query_sources} if query_sources else {}),
             "entries": [spec for spec, _ in proposals.values()],
-            "unresolved": [{"source": fid, "reason": reasons[fid]} for fid in sorted(reasons)]}
+            "unresolved": unresolved}
 
 
 def validate(work_dir: Path, plan_path: Path, project_root: Optional[Path] = None) -> Dict[str, Any]:

@@ -564,6 +564,12 @@ const (
 	hopFunctionValue    = "function-value"
 )
 
+type goJumpBody struct {
+	goLocation
+	Function  string `json:"function"`
+	Signature string `json:"signature"`
+}
+
 type goLocation struct {
 	File    string `json:"file"`
 	Line    int    `json:"line"`
@@ -624,6 +630,8 @@ type goHost struct {
 	ValueUses  []goValueUse  `json:"function_value_uses,omitempty"`
 	Unresolved []goIndirect  `json:"unresolved_calls,omitempty"`
 	References []goReference `json:"go_references,omitempty"`
+	// 同名 Go 实现的位置，跳转形态由指令图核对。不能作为链接或等价证明。
+	JumpBody *goJumpBody `json:"jump_body,omitempty"`
 	// DispatchVariables 列出分发到该汇编入口的包级函数变量。
 	DispatchVariables []string `json:"dispatch_variables,omitempty"`
 	// VarInitCalls 是严格资格表内的包级初值直调记录，按本构建文件集提取并附在唯一目标声明上；
@@ -689,6 +697,7 @@ type packageSource struct {
 	declared        map[string]map[string][]string
 	pairedTargets   map[string][]string // 仅临时对照时保留两端与活动 AMD64 TEXT 同名的包级声明和实现。
 	packageText     map[string]bool     // 已核对链接作用域和零偏移的包内 TEXT ID。
+	jumpTargets     map[string]string   // 源入口 ID 到单次跳转引用的同包名字。
 	amd64Only       bool                // 本次只提取源端，不能声称已验证目标端。
 	dualAssembly    bool                // 当前包两种架构都选中了真实汇编。
 	baseline        map[string]map[string][]baselineFunc
@@ -2357,7 +2366,8 @@ func visitPackageReferences(files []parsedGoFile, info *types.Info, watched map[
 func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool) {
 	// 编译指令可与声明隔空行，保守记录同文件的指令名。linkname 在包内按本地符号匹配。
 	names := map[string][]string{}
-	linked := map[string]bool{}
+	// 表中存在即有 linkname。单参数保留本包默认符号，显式改名或重复指令阻断跳转定位。
+	renamed := map[string]bool{}
 	for _, p := range files {
 		var list []string
 		for _, group := range p.ast.Comments {
@@ -2367,7 +2377,8 @@ func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool)
 				}
 				fields := strings.Fields(comment.Text[2:])
 				if fields[0] == "go:linkname" && len(fields) >= 2 {
-					linked[fields[1]] = true
+					_, duplicate := renamed[fields[1]]
+					renamed[fields[1]] = duplicate || len(fields) != 2
 				} else {
 					list = append(list, fields[0])
 				}
@@ -2376,7 +2387,7 @@ func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool)
 		slices.Sort(list)
 		names[p.file] = slices.Compact(list)
 	}
-	return names, linked
+	return names, renamed
 }
 
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
@@ -2396,7 +2407,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	// assignedValues 记录包级函数变量被赋过的函数值（函数名或闭包占位）。
 	assignedValues := map[string]map[string]bool{}
 	candidates := map[string][]pendingDispatch{}
-	directives, linked := fileDirectives(files)
+	directives, renamed := fileDirectives(files)
 	for _, p := range files {
 		imports := map[string]string{}
 		for _, i := range p.ast.Imports {
@@ -2431,7 +2442,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 				item.Role, item.Assembly = "declaration", source.declared[pkg][f.Name.Name]
 				if len(item.Assembly) == 1 {
 					names := append([]string{}, directives[p.file]...)
-					if linked[item.Name] {
+					if _, linked := renamed[item.Name]; linked {
 						names = append(names, "go:linkname")
 					}
 					item.FileDirectives = &names
@@ -2789,6 +2800,22 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			continue
 		}
 		target := item.Assembly[0]
+		// 只定位当前包唯一且活动的普通函数。物理行号供按文件读取，不受 //line 改写。
+		if name := source.jumpTargets[target]; name != "" && !renamed[name] && !renamed[item.Name] && item.node.Recv == nil {
+			if names == nil {
+				names = uniquePackageNames(files)
+			}
+			if indices := implItems["|"+name]; len(indices) == 1 && names[item.Name] == item.node.Name {
+				body := &items[indices[0]]
+				f := body.node
+				if _, ok := info.Defs[f.Name].(*types.Func); ok && names[name] == f.Name && f.Recv == nil && f.Type.TypeParams == nil {
+					item.JumpBody = &goJumpBody{
+						goLocation: goLocation{body.File, set.PositionFor(f.Pos(), false).Line, set.PositionFor(f.End(), false).Line},
+						Function:   name, Signature: body.Signature,
+					}
+				}
+			}
+		}
 		// 同名函数在基线构建下的实现：这个入口自己的纯 Go 参考。
 		if item.Baseline != nil {
 			addReference(target, baselineReference(*item, source), "baseline-implementation", item.Name,
@@ -2985,6 +3012,18 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
 	}
 	packages, keys, packageText := collectActivePackages(root, out, &h, paired, layoutDirs)
+	jumps := map[string]string{}
+	for _, f := range out.Functions {
+		if f.Arch != "amd64" || !packageText[f.ID] || len(f.Blocks) != 1 || len(f.Blocks[0].Instructions) != 1 {
+			continue
+		}
+		ins := f.Blocks[0].Instructions[0]
+		if ins.Op == "JMP" && len(ins.Operands) == 1 {
+			if sym := ins.Operands[0].Symbol; sym != nil && sym.Linkage == "package" && !sym.Static && sym.Package == "" {
+				jumps[f.ID] = sym.Name
+			}
+		}
+	}
 	active := map[hostScope]bool{}
 	if out.Arch == "amd64,arm64" {
 		for k, targets := range packages {
@@ -3024,6 +3063,17 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 		// 有文件未能解析时，无法证明声明唯一或引用完整。
 		if len(h.Diagnostics) == before {
 			source.packageText = packageText
+			if k.arch == "amd64" && len(jumps) > 0 {
+				source.jumpTargets = map[string]string{}
+				for _, ids := range targets {
+					if len(ids) != 1 {
+						continue
+					}
+					if name := jumps[ids[0]]; name != "" && len(targets[name]) == 0 {
+						source.jumpTargets[ids[0]] = name
+					}
+				}
+			}
 			source.amd64Only = out.Arch == "amd64" && k.arch == "amd64"
 			source.dualAssembly = active[hostScope{k.dir, "amd64"}] && active[hostScope{k.dir, "arm64"}]
 			hasDual = hasDual || source.dualAssembly

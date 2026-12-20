@@ -1,6 +1,7 @@
 """为直接调用确定正常返回时的帧基址和可保留寄存器。调用本身始终保留缺口。"""
 
 from collections import defaultdict, deque
+from pathlib import PurePosixPath
 
 from plan9_gc_safety import simple_address
 from plan9_isa import FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS, literal_immediate, unit
@@ -216,6 +217,28 @@ def forwards_call(function, ins):
     edge = function["edges"][0]
     return (edge["kind"] == "jump" and not edge.get("to") and ins["operation"] == "jump"
             and not ins["gaps"] and len(function["blocks"][0]["instructions"]) == 1)
+
+
+def go_jump_target(function, host):
+    """为未解析的包内纯尾跳提供当前 Go 源码位置。不会建立指令图调用边或推断签名等价。"""
+    body = (host or {}).get("jump_body")
+    if (not body or not function or not function.get("build_active") or not plain_entry(function)
+            or host.get("role") != "declaration" or host.get("receiver") or host.get("goarch") != "amd64"
+            or host.get("assembly") != [function["id"]] or host["name"] != function["name"]
+            or function["symbol"].get("linkage") != "package"
+            or PurePosixPath(body["file"]).parent != PurePosixPath(function["file"]).parent):
+        return None
+    blocks = function["blocks"]
+    if not blocks or not blocks[0]["instructions"]:
+        return None
+    ins = blocks[0]["instructions"][0]
+    if (ins.get("callee") or ins.get("macro_id") or ins.get("source_file", function["file"]) != function["file"]
+            or not forwards_call(function, ins)):
+        return None
+    symbol = direct_symbol(ins)
+    if symbol["linkage"] != "package" or symbol.get("static") or symbol["name"] != body["function"]:
+        return None
+    return {**body, "jump_line": ins["line"]}
 
 
 def leaf_registers(function):
