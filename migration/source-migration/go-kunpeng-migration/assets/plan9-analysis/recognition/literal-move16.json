@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "params": [["[]byte", 0, 24], ["[]byte", 24, 24]],
+  "results": [["int", 48, 8]],
+  "kernels": {
+    "lz-emit-literal-move16": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "out"], ["MOVQ", {"fp": 24}, "src"], ["MOVQ", {"fp": 32}, "length"],
+        ["MOVQ", "length", "total"], ["MOVL", "length", "tag"], ["SUBL", 1, "tag"],
+        ["CMPL", "tag", 60], ["JLT"], {"taken": "compact", "fallthrough": "width"}
+      ],
+      "width": [
+        ["CMPL", "tag", 256], ["JLT"], {"taken": "byte", "fallthrough": "word"}
+      ],
+      "word": [
+        ["MOVB", 244, {"at": "out"}], ["MOVW", "tag", {"at": "out", "offset": 1}],
+        ["ADDQ", 3, "out"], ["ADDQ", 3, "total"], ["JMP"], {"jump": "move"}
+      ],
+      "byte": [
+        ["MOVB", 240, {"at": "out"}], ["MOVB", "tag", {"at": "out", "offset": 1}],
+        ["ADDQ", 2, "out"], ["ADDQ", 2, "total"], ["JMP"], {"jump": "move"}
+      ],
+      "compact": [
+        ["SHLB", 2, "tag"], ["MOVB", "tag", {"at": "out"}],
+        ["ADDQ", 1, "out"], ["ADDQ", 1, "total"], {"next": "move"}
+      ],
+      "move": [
+        ["MOVQ", "total", {"fp": 48}],
+        ["abi0_memmove", "out", "src", "length"],
+        {"next": "done"}
+      ],
+      "done": [
+        ["RET"], {"return": ""}
+      ]
+    }
+  }
+}

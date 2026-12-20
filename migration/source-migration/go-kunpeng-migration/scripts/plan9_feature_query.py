@@ -1,7 +1,7 @@
 """按 ISA 已登记的常量选择值与位号，核验单块布尔特性查询的读写证据。"""
 
 import plan9_isa as isa
-from plan9_calls import _eligible_frame, matches_arg_size
+from plan9_calls import eligible_frame, matches_arg_size
 from plan9_gc_safety import offset, simple_address
 from plan9_regions import applicable_frame
 
@@ -113,7 +113,7 @@ def feature_query_evidence(fn, frame):
         if (len(blocks) != 1 or not fn.get("build_active") or fn.get("macro_incomplete")
                 or symbol.get("linkage") != "package" or symbol.get("pseudo") != "SB"
                 or symbol.get("offset") or symbol.get("package") or symbol.get("static")
-                or symbol.get("name") != fn["name"] or fn["name"][:1].isupper() or _eligible_frame(fn) != 0):
+                or symbol.get("name") != fn["name"] or fn["name"][:1].isupper() or eligible_frame(fn) != 0):
             raise ValueError("expected one active, private, zero-frame AMD64 ABI0 leaf")
         block = blocks[0]
         code = block["instructions"]

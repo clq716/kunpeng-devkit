@@ -5,7 +5,8 @@ import re
 
 import plan9_lane_graph
 from script_common import align_up, go_abi_slot
-from plan9_calls import frame_bytes, leaf_registers, matches_arg_size, plain_entry
+from plan9_calls import (abi0_move_effect, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
+                         matches_arg_size, plain_entry)
 from plan9_gc_safety import offset, simple_address
 from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
                        lookup, mask, operation_of, unit,
@@ -57,6 +58,8 @@ def _valid_operand(a, params):
 def _valid_step(row, params):
     if not isinstance(row, list) or not row or not isinstance(row[0], str):
         return False
+    if row[0] == "abi0_memmove":
+        return len(row) == 4 and all(isinstance(x, str) and x.isidentifier() for x in row[1:])
     if row[0] == "lane_graph":
         return len(row) == 2 and plan9_lane_graph.valid_layout(row[1])
     return ((operation_of(row[0]) != "opaque" or row[0] in _DYNAMIC)
@@ -90,6 +93,13 @@ def _load(path):
         for key, blocks in spec["kernels"].items():
             if not key or "entry" not in blocks:
                 raise ValueError("missing name or entry")
+            moves = [(steps, i) for steps in blocks.values() for i, row in enumerate(steps[:-1])
+                     if isinstance(row, list) and row and row[0] == "abi0_memmove"]
+            if moves:
+                (steps, i), = moves
+                if (i != len(steps) - 2 or set(steps[-1]) != {"next"}
+                        or blocks[steps[-1]["next"]] != [["RET"], {"return": ""}]):
+                    raise ValueError("ABI0 copy must immediately precede a return block")
             for steps in blocks.values():
                 edges = steps[-1]
                 if (len(steps) < 2 or set(edges) not in ({"next"}, {"jump"}, {"taken", "fallthrough"}, {"return"})
@@ -374,7 +384,64 @@ def _branch_target(edge, branch, flow):
             and literal_immediate("$" + raw[:-4]) == symbol.get("offset", 0) == distance)
 
 
-def _matches(flow, blocks, fixed):
+def _terminal_move(flow):
+    """只核对末尾 ABI0 搬移的调用边，不改变图中其他调用或寄存器的保守效果。"""
+    fn = flow.function
+    if eligible_frame(fn) != 3 * RETURN_BYTES or fn.get("args_size") is None:
+        return None
+    calls = [ins for ins in flow.code.values() if ins["operation"] == "call"]
+    if len(calls) != 1:
+        return None
+    call = calls[0]
+    symbol = direct_symbol(call)
+    if (call["op"] != "CALL" or call.get("flow") != "call" or call.get("roles") != ["target"]
+            or call["gaps"] != ["call-effects-require-summary"] or call["memory"]
+            or call.get("call_effect") != {"restores_frame_base": True}
+            or call.get("repeat") or call.get("traps") or "encoding_evidence" in call
+            or symbol != {"package": "runtime", "name": "memmove", "pseudo": "SB", "linkage": "package"}
+            or (fn.get("caller_live_out") or {}) not in ({}, {"SP": [call["id"]]})):
+        return None
+    target = call["operands"][0]
+    if (target.get("kind") != "memory" or target.keys() - {"kind", "symbol", "raw"}
+            or not isinstance(target.get("raw"), str) or call["args"] != [target["raw"]]
+            or "".join(call["args"][0].split()) != "runtime·memmove(SB)"):
+        return None
+    # 建图时已将未知调用的读写展开到整个函数的活跃寄存器集合。
+    active = sorted({r for i in flow.code.values() if i is not call for r in i["reads"] + i["writes"]})
+    if call["reads"] != active or call["writes"] != active:
+        return None
+    edges = [e for e in fn["edges"] if e["kind"] == "call"]
+    if len(edges) != 1:
+        return None
+    edge = edges[0]
+    block = flow.blocks.get(edge["from"])
+    if (not block or block["instructions"][-1] != call or edge.get("to") or edge.get("unresolved_reason")
+            or edge.get("target") != call["args"][0] or edge.get("target_kind") != "symbol"
+            or edge.get("opcode") != "CALL"):
+        return None
+    return call
+
+
+def _move_slots(row, code, registers, fixed):
+    """按资产的目标、源、长度角色复核三个栈槽。禁止别名、短写与偏移变化。"""
+    if len(code) != 3:
+        return False
+    for pos, (role, ins) in enumerate(zip(row[1:], code)):
+        args = ins["operands"]
+        if (ins["op"] != "MOVQ" or _unsupported(ins) or "encoding_evidence" in ins or len(args) != 2
+                or _checked_roles("MOVQ", ins, args, None, fixed) != ("read", "write")
+                or not _operand(role, args[0], registers, 64, None)
+                or args[1].get("kind") != "memory" or args[1].get("base") != "SP"
+                or args[1].keys() - {"kind", "base", "offset", "raw"}
+                or offset(args[1]) != pos * RETURN_BYTES
+                or ins.get("args") != [args[0]["register"], args[1].get("raw")]
+                or not isinstance(args[1].get("raw"), str)
+                or "".join(args[1]["raw"].split()) != f"{pos * RETURN_BYTES}(SP)"):
+            return False
+    return True
+
+
+def _matches(flow, blocks, fixed, move=None):
     """由入口和出边角色给出唯一对应，拒绝额外边、合并不同角色或未覆盖的块。"""
     order = list(flow.blocks)
     entry = flow.function["entry"]
@@ -384,6 +451,8 @@ def _matches(flow, blocks, fixed):
     outgoing = {block: [] for block in order}
     for edge in flow.function["edges"]:
         block, kind, target = edge["from"], edge["kind"], edge.get("to")
+        if move and kind == "call":
+            continue  # _terminal_move 已逐项核对唯一外调边。
         if (edge.get("unresolved_reason") or block not in outgoing
                 or (kind != "return" and target not in outgoing)
                 or (kind == "return" and target)
@@ -399,6 +468,11 @@ def _matches(flow, blocks, fixed):
         block = mapping[role]
         code = flow.blocks[block]["instructions"]
         *rows, exits = blocks[role]
+        if rows[-1][0] == "abi0_memmove":
+            if (not move or len(code) != len(rows) + 3 or code[-1] != move
+                    or not _move_slots(rows[-1], code[-4:-1], registers, fixed)):
+                return False
+            rows, code = rows[:-1], code[:-4]
         if not _match_rows(rows, code, registers, fixed, flow.function):
             return False
         edges = outgoing[block]
@@ -458,9 +532,13 @@ def whole_facts(flow, frame, profiles):
     eligible = profiles.get(len(flow.blocks))
     fn = flow.function
     if (not eligible or not frame or not frame.get("complete") or flow.blocks.keys() != flow.reachable
-            or not all(b.get("reachable") for b in fn["blocks"]) or fn.get("caller_live_out")
-            or not plain_entry(fn, kernel=True) or frame_bytes(fn) != 0):
+            or not all(b.get("reachable") for b in fn["blocks"]) or not plain_entry(fn, kernel=True)):
         return []
+    move = None
+    if frame_bytes(fn) != 0 or fn.get("caller_live_out"):
+        move = _terminal_move(flow)
+        if not move:
+            return []
     actual = [[[s.get("type"), s.get("offset"), s.get("size")] for s in (frame.get(k) or [])]
               for k in ("params", "results")]
     result = []
@@ -472,9 +550,11 @@ def whole_facts(flow, frame, profiles):
     for layout, size, fixed, key, blocks, words in eligible:
         if actual != layout and (not words or normalized != layout):
             continue
-        if matches_arg_size(fn, size) and _matches(flow, blocks, fixed):
+        if matches_arg_size(fn, size) and _matches(flow, blocks, fixed, move):
             fact = {"operation": key, "whole_shape": key, "anchor": flow.order[0], "certainty": "observed",
                     "evidence": [flow.short(i) for i in flow.order]}
+            if move:
+                fact["terminal_call"] = abi0_move_effect(flow.short(move["id"]))
             if actual != layout:
                 fact["word_view"] = view
             result.append(fact)

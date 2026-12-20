@@ -911,7 +911,7 @@ def _dependency_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> 
     return conflicts
 
 
-def _effects_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> List[str]:
+def _effects_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any], *, covered_call=False) -> List[str]:
     """对照算子契约的记忆效果与函数指纹，列出整核替换无法覆盖的可观察结果。"""
     conflicts: List[str] = []
     effects = str(contract.get("effects") or "")
@@ -923,7 +923,7 @@ def _effects_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> Lis
         conflicts.append(f"function does not write memory but the kernel effect is {effects}")
     if fn_info.get("gc_pointer_writes"):
         conflicts.append("gc-pointer-writes: Go pointer fields must be written by the Go host")
-    if fn_info.get("has_calls"):
+    if fn_info.get("has_calls") and not covered_call:
         conflicts.append("calls: the function calls other assembly entries the kernel does not cover")
     conflicts.extend(_dependency_conflicts(contract, fn_info))
     return conflicts
@@ -1124,6 +1124,24 @@ def _named_array_parameters(actual, declared, sites):
             and expected["params"][0] == "*" + str(site.get("array_type")))
 
 
+def _terminal_call_covered(op, fn_info, facts, meta):
+    from plan9_calls import abi0_move_effect
+
+    effect = (fn_info.get("observable") or {}).get("terminal_call")
+    if (not fn_info.get("has_calls") or not isinstance(effect, dict) or not entry_review(meta or {})
+            or op["semantic_contract"]["terminal_call"] != effect.get("operation")):
+        return False
+    sites = _site_facts(facts, _covered_operations(op))
+    if len(sites) != 1 or not _observed(sites[0]):
+        return False
+    site = sites[0]
+    evidence = site["evidence"]
+    return (site.get("whole_shape") == op["id"] and site.get("certainty") == "observed"
+            and len(evidence) == len(set(evidence)) == fn_info.get("instruction_count")
+            and len(evidence) >= 5 and evidence[0] == site.get("anchor")
+            and effect == site.get("terminal_call") == abi0_move_effect(evidence[-2]))
+
+
 def _kernel_applicability(
     op: Dict[str, Any],
     fn_info: Dict[str, Any],
@@ -1164,8 +1182,14 @@ def _kernel_applicability(
     checks.append(f"signature:{signature['verdict']}")
     conflicts.extend(signature["differences"])
     checks.append("effects")
-    conflicts.extend(_effects_conflicts(contract, fn_info))
     observable = fn_info.get("observable") or {}
+    expected = contract.get("terminal_call")
+    if expected:
+        if not _terminal_call_covered(op, fn_info, facts, meta):
+            conflicts.append("terminal call requires a whole-function proof and caller review")
+        else:
+            checks.append("terminal_call:" + expected)
+    conflicts.extend(_effects_conflicts(contract, fn_info, covered_call=bool(expected and not conflicts)))
     exits = _exit_findings(observable)
     checks.extend(exits["checks"])
     conflicts.extend(exits["conflicts"])

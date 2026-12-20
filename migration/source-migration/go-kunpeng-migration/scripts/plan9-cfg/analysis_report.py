@@ -400,6 +400,26 @@ def _residuals(ops, uses, levels, bound):
     return remaining
 
 
+def _terminal_copy(fn, row, by_id):
+    """只在整函数模板证明唯一尾调时补全局部效果。原图、通用模式与寄存器破坏信息保持原样。"""
+    sites = [s for s in row["operations"] if s.get("terminal_call")]
+    if len(sites) != 1 or row["observable"].get("gap_count") != 1:
+        return
+    site, = sites
+    effect = site["terminal_call"]
+    ident = effect["instruction"]
+    op = by_id.get(ident)
+    if (site.get("whole_shape") != site["operation"] or effect["operation"] != "abi0_memmove"
+            or not op or op["kind"] != "call" or op["gaps"] != ["call-effects-require-summary"]
+            or set(site["evidence"]) != set(by_id)
+            or fn["regions"][0].get("gaps") != [{"instruction": fn["id"] + "/" + ident, "reason": op["gaps"][0]}]):
+        return
+    # CALL 的通用缺口和传参依据仍可复核，不能将它当作不读写内存的空操作。
+    op["source_gaps"], op["gaps"] = op["gaps"], []
+    op["terminal_call"] = effect
+    row["observable"].update(terminal_call=effect, gap_count=0)
+
+
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
     gaps.extend({"operation": op["id"], "reason": "possible-arithmetic-trap", "traps": op["traps"]}
@@ -533,6 +553,7 @@ class Report:
 
     def analyze(self, fn, host, row, flow, registry):
         ops, edges, facts, diagnostics, trace, by_id, uses = self.match_sites(fn, row, flow, registry)
+        _terminal_copy(fn, row, by_id)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         uncertain = {op["id"] for op in ops if op["gaps"]}

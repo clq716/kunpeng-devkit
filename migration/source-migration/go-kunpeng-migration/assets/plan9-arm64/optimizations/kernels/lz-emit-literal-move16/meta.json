@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "lz-emit-literal-move16",
+  "operator_id": "lz-emit-literal-move16",
+  "go_sig": "func Put(dst, src []byte) int",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_lz_emit_literal_move16",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ],
+  "anti_patterns": [
+    "Using dst length when an assembly caller provides only its base",
+    "Reading any source byte before the header is complete",
+    "Assuming disjoint slices or extra padding",
+    "Using the signed low word as the copy count"
+  ],
+  "entry_review": "逐个核实 1 ≤ n ≤ 65536，源可读 n 字节。n ≤ 60、61 至 256、更长时，目标分别可写 n+1、n+2、n+3 字节。汇编调用可能只传目标基址，不能依赖目标长度。两段不得指向当前函数的调用参数栈槽。核实源端使用 ABI0 搬移入口，先写头再按当时内容复制。",
+  "compiler": "c2plan9",
+  "notes": [
+    "Encode length minus one using 1, 2 or 3 bytes. Copy exactly the full original length after the header, permitting overlap in either direction."
+  ]
+}

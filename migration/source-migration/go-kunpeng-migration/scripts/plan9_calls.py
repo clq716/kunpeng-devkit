@@ -199,12 +199,19 @@ def local_transfer(function, ins):
                 and target.get("abi", "") in ("", "ABI0"))
 
 
-def _eligible_frame(function):
+def abi0_move_effect(ident):
+    """调用时的栈依次提供目标、源及字节数。复制允许重叠，起点在先前的写入之后。"""
+    return {"instruction": ident, "operation": "abi0_memmove", "args": ["dst", "src", "byte_count"],
+            "read": "src[:byte_count]", "write": "dst[:byte_count]", "overlap": True}
+
+
+def eligible_frame(function):
     flags = set(function.get("text_flags") or ())
     size = frame_bytes(function)
-    if (function["goarch"] != "amd64" or not LEAF_REQUIRED <= flags <= LEAF_ALLOWED
+    symbol = function.get("symbol")
+    if (function.get("goarch") != "amd64" or not LEAF_REQUIRED <= flags <= LEAF_ALLOWED
             or size is None or (size and "NOFRAME" in flags)
-            or function["symbol"].get("abi", "") not in ("", "ABI0")):
+            or not isinstance(symbol, dict) or symbol.get("abi", "") not in ("", "ABI0")):
         return None
     return size
 
@@ -212,7 +219,7 @@ def _eligible_frame(function):
 def forwards_call(function, ins):
     """只有无帧、无附加指令、目标已解析的单次直接跳转，才原样传递调用上下文。"""
     if (len(function["blocks"]) != 1 or len(function["edges"]) != 1
-            or _eligible_frame(function) != 0 or not local_transfer(function, ins)):
+            or eligible_frame(function) != 0 or not local_transfer(function, ins)):
         return False
     edge = function["edges"][0]
     return (edge["kind"] == "jump" and not edge.get("to") and ins["operation"] == "jump"
@@ -243,7 +250,7 @@ def go_jump_target(function, host):
 
 def leaf_registers(function):
     """汇总所有可达路径的改写并集。非叶、外跳和不透明形态都无法缩小改写范围。"""
-    size = _eligible_frame(function)
+    size = eligible_frame(function)
     if size is None:
         return None
     reached = set(function["reachable_blocks"])
