@@ -58,7 +58,9 @@ func fileStaticTables(tree *ast.File) map[string]string {
 		switch d := decl.(type) {
 		case *ast.Globl:
 			n, ok := staticImmediateUint(d.Size, 64)
-			t.invalid = t.size != 0 || sym.HasOff || !ok || n == 0 || n > 64 ||
+			// 只接受省略偏移或显式 +0，不能把表达式求值后的零当作同一声明。
+			base := !sym.HasOff || (sym.Offset == 0 && sym.Raw == name+"<>+0(SB)")
+			t.invalid = t.size != 0 || !base || !ok || n == 0 || n > 64 ||
 				(d.FlagVal != rodata && d.FlagVal != rodata|noptr)
 			t.size = n
 		case *ast.Data:

@@ -90,11 +90,6 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$P
   --gate-receipt "$PKG_RECEIPT" --fix-note "<说明>"
 ```
 
-- 计算交付、查询核实且覆盖全部源符号才标 `migrated`。重复登记合并来源，保留记录与计划摘要。
-- 安全边界后缀不同（如 `safe` 与 `unsafe`）不得合并。
-- 阶段 5 核对记录、汇编、计划摘要与 C 源。阶段 6 递归归档清单和依赖，核对完整性与摘要。
-- 混合文件须单独核实登记 CPU 查询。未证明仅用于平台分派不得跳过。
-
-正例。自写循环列写入、携带值、检查和证据。反例。改 C 沿用旧记录，或丢弃结果却称复用。
+必须按[交付入口复核证据](plan9-entry-evidence.md)，分别检查档位、来源、单包与性能回执、退化处置和归档。不同安全边界不得合并。
 
 见[算子工作流](plan9-operator-workflow.md)和[失败处理](plan9-failure-handling.md)。

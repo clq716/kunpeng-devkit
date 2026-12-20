@@ -611,7 +611,84 @@ def _record_symbol_mapping(
             "assets_used": record_info.get("assets_used") or [],
         })
         item["target_key"]["variant"] = variant
+    item["selected_isa"] = str(args.selected_isa or previous.get("selected_isa") or "").strip()
     mapping[args.symbol] = item
+
+
+def _refresh_selected_isa_summary(t: Dict[str, Any]) -> None:
+    """文件级档位只供展示，不得从拼接值推断某入口的实现。"""
+    items = [item for item in (t.get("symbol_map") or {}).values()
+             if not _is_na_route(item.get("route"))]
+    if any("selected_isa" in item for item in items):
+        t["selected_isa"] = ",".join(sorted({i["selected_isa"] for i in items if i.get("selected_isa")}))
+
+
+def _entry_declared_isa(t: Dict[str, Any], entry: Optional[str]) -> str:
+    """仅整份旧映射均无入口档位字段时读取历史文件级声明。"""
+    mapping = t.get("symbol_map") or {}
+    if any("selected_isa" in item for item in mapping.values() if not _is_na_route(item.get("route"))):
+        return str((mapping.get(entry) or {}).get("selected_isa") or "").strip()
+    return str(t.get("selected_isa") or "").strip()
+
+
+def _preserve_legacy_evidence(t: Dict[str, Any]) -> None:
+    """在新增或更新入口前归属旧证据。多个入口不得共享无明确归属的豁免。"""
+    mapping = t.get("symbol_map") or {}
+    migrated = [k for k, item in mapping.items() if not _is_na_route(item.get("route"))]
+    legacy_isa = _entry_declared_isa(t, None)
+    for name in migrated:
+        item = mapping[name]
+        item.setdefault("selected_isa", legacy_isa)
+        for key in ("cutoff_applied", "exempt_reason", "regressed_unfixed"):
+            if key not in item and (len(migrated) == 1 or key == "regressed_unfixed"):
+                item[key] = t.get(key)
+        for mode, bound in (t.get("abba") or {}).items():
+            if bound.get("entry") == name:
+                item.setdefault("abba", {}).setdefault(mode, bound)
+
+
+def _update_entry_perf(item, args, metrics, evidence):
+    if args.cutoff_applied:
+        item["cutoff_applied"] = True
+    if args.exempt_reason:
+        item["exempt_reason"] = args.exempt_reason
+    unresolved = metrics.get("regressed", item.get("regressed_unfixed"))
+    item["regressed_unfixed"] = bool(unresolved and not item.get("cutoff_applied") and not item.get("exempt_reason"))
+    if evidence:
+        item.setdefault("abba", {}).update(evidence)
+
+
+def _refresh_performance_summary(t: Dict[str, Any]) -> None:
+    mapping = t.get("symbol_map") or {}
+    items = [(k, v) for k, v in mapping.items() if not _is_na_route(v.get("route"))]
+    if not items:
+        return
+    for key in ("cutoff_applied", "regressed_unfixed"):
+        t[key] = any(v.get(key) for _, v in items)
+    if len(items) == 1:
+        item = items[0][1]
+        t["exempt_reason"] = item.get("exempt_reason") or ""
+        if item.get("abba"):
+            t["abba"] = dict(item["abba"])
+        else:
+            t.pop("abba", None)
+    else:
+        t.pop("abba", None)
+        t["exempt_reason"] = ", ".join(f"{k}: {v['exempt_reason']}" for k, v in sorted(items)
+                                        if v.get("exempt_reason"))
+
+
+def _performance_labels(t, key):
+    """报告与门禁均只对有登记的入口说明处置，兼容文件级旧记录。"""
+    tid = str(t.get("id") or "<unknown>")
+    items = [(name, item) for name, item in (t.get("symbol_map") or {}).items()
+             if not _is_na_route(item.get("route"))]
+    labels = [f"{tid} entry {name}" for name, item in items if item.get(key)]
+    if labels:
+        return sorted(labels)
+    if not t.get(key) or (key == "cutoff_applied" and len(items) > 1):
+        return []
+    return [tid]
 
 
 def _refresh_target_status(
@@ -1056,6 +1133,9 @@ def _rebuild_required_targets(
         for key in ("symbol_map", "pkg_receipt", "pkg_source_digest", "pkg_gate_elapsed_s", "abba", "fix_note"):
             if prev.get(key):
                 targets[-1][key] = prev[key] if key != "symbol_map" else kept
+        _refresh_selected_isa_summary(targets[-1])
+        if any("regressed_unfixed" in item for item in kept.values()):
+            _refresh_performance_summary(targets[-1])
         dispositions = {
             symbol: dict(rec) for symbol, rec in (prev.get("source_dispositions") or {}).items()
             if symbol in required
@@ -1463,6 +1543,8 @@ def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
     variants = entry.get("variants") or {}
     selected = entry.get("selected")
     row = variants.get(selected) if isinstance(variants.get(selected), dict) else {}
+    if entry.get("selected_tier") and row.get("tier") and entry["selected_tier"] != row["tier"]:
+        raise ValueError(f"ABBA entry {entry.get('entry')} selected_tier disagrees with winner tier")
     vector_vs = entry.get("vector_vs_winner") or {}
     return {
         "entry": str(entry.get("entry") or ""),
@@ -1624,7 +1706,7 @@ def _sync_entry_ledger(
             if prov_failures:
                 raise ValueError("entry 登记缺少溯源信息：\n- " + "\n- ".join(prov_failures))
     t = targets[indexes[0]]
-    rec = next((e for e in doc["entries"] if e["package"] == args.pkg and e["symbol"] == args.symbol), None)
+    rec = next((e for e in doc["entries"] if _norm_pkg(e["package"]) == _norm_pkg(args.pkg) and e["symbol"] == args.symbol), None)
     if rec is not None:
         for key in (
             "operator_id", "c2plan9_generated", "asm2arm_generated",
@@ -1726,10 +1808,10 @@ def _apply_target_updates(
     if t_status:
         t["status"] = t_status
     t["route"] = args.route
-    if args.selected_isa:
+    if sources:
+        _preserve_legacy_evidence(t)
+    elif args.selected_isa:
         t["selected_isa"] = args.selected_isa
-    if args.exempt_reason:
-        t["exempt_reason"] = args.exempt_reason
     if new_note or replace_note:
         t["note"] = _merge_note(str(t.get("note") or ""), new_note, replace_note)
 
@@ -1764,17 +1846,14 @@ def _apply_target_updates(
         t["dual_tags_ok"] = True
     if args.abi0_verified:
         t["abi0_verified"] = True
-    if args.cutoff_applied:
-        t["cutoff_applied"] = True
     if getattr(args, "fix_note", None):
         t["fix_note"] = str(args.fix_note).strip()
-
-    regressed = metrics.get("regressed")
-    has_regression = bool(regressed) and regressed != 0
-    t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
-    if abba_for_target:
-        t.setdefault("abba", {}).update(abba_for_target)
     _record_symbol_mapping(t, args, record_info, sources or [])
+    item = t["symbol_map"][args.symbol] if sources else t
+    _update_entry_perf(item, args, metrics, abba_for_target)
+    if sources:
+        _refresh_performance_summary(t)
+    _refresh_selected_isa_summary(t)
     if not t.get("source_dispositions"):
         _refresh_target_status(t, args.project_root)
 
@@ -1907,6 +1986,7 @@ def _cmd_source_disposition(args: argparse.Namespace) -> int:
     if entries:
         doc["entries"].remove(entries[0])
     (t.get("symbol_map") or {}).pop(symbol, None)
+    _refresh_selected_isa_summary(t)
     dispositions = t.setdefault("source_dispositions", {})
     dispositions[symbol] = {
         "route": "na", "registered_at": (dispositions.get(symbol) or {}).get("registered_at") or now_iso(),
@@ -1949,7 +2029,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
 
     entries: List[Dict[str, Any]] = doc["entries"]
     for i, e in enumerate(entries):
-        if e["package"] == args.pkg and e["symbol"] == args.symbol:
+        if _norm_pkg(e["package"]) == _norm_pkg(args.pkg) and e["symbol"] == args.symbol:
             merged_metrics = {**(e.get("metrics") or {}), **metrics} if metrics else (e.get("metrics") or {})
             final_note = _merge_note(str(e.get("note") or ""), new_note, replace_note)
             entries[i] = {
@@ -2051,27 +2131,68 @@ def _check_target_abba(
             warnings.append(f"Target {tid} ABBA geomean {ratio} is within the noise band; inconclusive")
 
 
-def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]) -> None:
-    """校验包源码摘要是否与单包门禁回执一致，改动源码后未重跑验证时阻止放行。"""
+def _check_target_freshness(
+    t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str],
+    package_digests: Optional[Dict[str, str]] = None,
+) -> None:
+    """同一包本轮只计算一次生产源码摘要，各交付入口分别核对登记时的单包回执。"""
     tid = t.get("id", "<unknown>")
+    mapped = {
+        name: item for name, item in (t.get("symbol_map") or {}).items()
+        if item.get("status") == "done" and not _is_na_route(item.get("route") or "")
+        and ("gate_receipt" in item or "gate_receipt_sha256" in item)
+    }
     recorded = t.get("pkg_source_digest")
-    if not t.get("pkg_receipt"):
-        return
-    if not recorded:
-        warnings.append(f"Target {tid} pkg gate receipt has no source digest; freshness was not checked")
-        return
+    if not mapped:
+        # 旧目标只保存文件级摘要，无法按入口重读回执。
+        if not t.get("pkg_receipt"):
+            return
+        if not recorded:
+            warnings.append(f"Target {tid} pkg gate receipt has no source digest; freshness was not checked")
+            return
+    pkg = _norm_pkg(t.get("package"))
+    if package_digests is None:
+        package_digests = {}
     try:
-        from go_verify_gate import package_source_digest  # type: ignore
+        from go_verify_gate import package_source_digest
 
-        current = package_source_digest(proj, str(t.get("package") or "."))["digest"]
+        if pkg not in package_digests:
+            package_digests[pkg] = package_source_digest(proj, pkg)["digest"]
+        current = package_digests[pkg]
     except (ImportError, ValueError, OSError) as exc:
-        warnings.append(f"Target {tid} source digest could not be recomputed: {exc}")
+        (failures if mapped else warnings).append(f"Target {tid} source digest could not be recomputed: {exc}")
         return
-    if current != recorded:
+    if recorded and current != recorded:
         failures.append(
             f"Target {tid} package sources changed since pkg gate receipt {t.get('pkg_receipt')}; "
             "rerun go_verify_gate.py pkg --stage full and the final ABBA"
         )
+
+    # 同一文件多入口常共用回执。只在这次复核内复用读取结果，避免沿用上次验收的缓存。
+    receipts = {}
+    for symbol, item in sorted(mapped.items()):
+        label = f"Target {tid} entry {symbol}"
+        if not item.get("gate_receipt"):
+            failures.append(f"{label}: missing gate receipt; re-register with --gate-receipt")
+            continue
+        path = Path(str(item["gate_receipt"]))
+        try:
+            if path not in receipts:
+                receipts[path] = _load_passed_receipt(path), _file_sha256(path)
+            receipt, digest = receipts[path]
+        except (OSError, ValueError) as exc:
+            failures.append(f"{label}: {exc}")
+            continue
+        if "gate_receipt_sha256" in item and digest != item["gate_receipt_sha256"]:
+            failures.append(f"{label}: gate receipt {path} changed after registration; re-register with --gate-receipt")
+        elif receipt.get("source_digest") != current:
+            failures.append(f"{label}: package sources changed since pkg gate receipt {path} or missing source digest")
+        elif not item.get("build_record"):
+            # 有构建记录的入口已由 _verified_delivery_sources 核对包、文件与符号。
+            asm = (item.get("target_key") or {}).get("asm_file") or t.get("arm64_file") or ""
+            reason = _receipt_problem(path, symbol, pkg, asm, {}, proj)
+            if reason:
+                failures.append(f"{label}: {reason}")
 
 
 def _verified_delivery_sources(
@@ -2905,6 +3026,24 @@ def _bound_final_abba(
     return evidence
 
 
+def _entry_final_abba(t, name, index, work_dir, failures):
+    """登记过的入口只认其当前原始回执，即使丢失也不得用旧索引替代。"""
+    pkg = _norm_pkg(t.get("package"))
+    item = (t.get("symbol_map") or {}).get(name) or {}
+    bound = (item.get("abba") or {}).get("final")
+    if not bound:
+        legacy = (t.get("abba") or {}).get("final")
+        if legacy and legacy.get("entry") == name:
+            bound = legacy
+    if not bound:
+        return index.get((pkg, name))
+    label = f"{t.get('id')} entry {name}"
+    if bound.get("entry") != name or _norm_pkg(bound.get("package_dir")) != pkg:
+        failures.append(f"Target {label} bound final ABBA evidence does not match {pkg}/{name}")
+        return None
+    return _bound_final_abba({"id": label, "abba": {"final": bound}}, work_dir, failures)
+
+
 def _review_dispositions(
     doc: Dict[str, Any], work_dir: Path, proj: Path, *, args: Optional[argparse.Namespace] = None,
     registering: Optional[Tuple[str, str]] = None, failures: Optional[List[str]] = None,
@@ -3012,6 +3151,7 @@ def _check_targets_abba_and_freshness(
 ) -> None:
     """逐项核验强制迁移目标的汇编产物、双标签、溯源、源码新鲜度、ABBA 与路线锁。"""
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
+    package_digests: Dict[str, str] = {}
     abba_by_pkg_entry, abba_problems = _index_final_abba(work_dir)
     failures.extend(abba_problems)
     skill_builtin = _is_skill_builtin_locked(doc)
@@ -3030,8 +3170,9 @@ def _check_targets_abba_and_freshness(
 
     for t in targets:
         tid = t.get("id", "<unknown>")
-        if t.get("regressed_unfixed"):
-            failures.append(f"Target {tid} has unresolved micro-input performance regression (apply cutoff dispatch or exempt_reason)")
+        unresolved = _performance_labels(t, "regressed_unfixed")
+        for label in unresolved:
+            failures.append(f"Target {label} has unresolved micro-input performance regression (apply cutoff dispatch or exempt_reason)")
         if t.get("kernel_kind") != "hw-probe" and t.get("status") != "migrated":
             failures.append(
                 f"Actionable amd64 Plan 9 target {tid} must be migrated to arm64 asm "
@@ -3069,23 +3210,27 @@ def _check_targets_abba_and_freshness(
             failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
         _check_target_provenance(t, doc, failures, warnings)
         if not mixed:
-            _check_target_freshness(t, proj, failures, warnings)
+            _check_target_freshness(t, proj, failures, warnings, package_digests)
         if t.get("kernel_kind") != "hw-probe" and (mixed or doc.get("track") in ("perf-kernel", "generator")):
-            pkg_norm = _norm_pkg(t.get("package"))
-            bound = _bound_final_abba(t, work_dir, failures)
             names = _delivered_abba_names(t)
             missing: List[str] = []
             for name in names:
-                if bound and str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm:
-                    evidence = bound
-                else:
-                    evidence = abba_by_pkg_entry.get((pkg_norm, name))
+                evidence = _entry_final_abba(t, name, abba_by_pkg_entry, work_dir, failures)
                 if evidence is None:
                     missing.append(name)
                     continue
                 # 逐入口结果各自判定并保留：多入口目标的失败消息必须指明是哪个交付入口。
+                item = (t.get("symbol_map") or {}).get(name) or {}
+                disposition = item if len(names) > 1 or "regressed_unfixed" in item else t
                 label = tid if len(names) == 1 else f"{tid} entry {name}"
-                t_eval = {**t, "id": label, "abba": {**(t.get("abba") or {}), "final": evidence}}
+                t_eval = {
+                    **t,
+                    "id": label,
+                    "abba": {**(t.get("abba") or {}), "final": evidence},
+                    "selected_isa": _entry_declared_isa(t, name),
+                    "cutoff_applied": disposition.get("cutoff_applied"),
+                    "exempt_reason": disposition.get("exempt_reason"),
+                }
                 _check_target_abba(t_eval, failures, warnings, require_measurements=mixed)
             if missing:
                 listing = ", ".join(missing)
@@ -3098,10 +3243,9 @@ def _check_targets_abba_and_freshness(
                         f"Target {tid} has no final ABBA evidence for delivered entry(es) {listing} "
                         "(run plan9_verify_entries.py run --mode final, then state_manager.py entry --abba-receipt final=<results.json>)"
                     )
-            if bound and not any(
-                str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm
-                for name in names
-            ):
+            bound = (t.get("abba") or {}).get("final")
+            if bound and bound.get("entry") not in names:
+                _bound_final_abba(t, work_dir, failures)
                 warnings.append(
                     f"Target {tid} bound final ABBA evidence is for {bound.get('package_dir')}/{bound.get('entry')}, "
                     "which is not a delivered entry of this target; check the registered entry name"
@@ -3442,17 +3586,10 @@ def _resolve_target_abba_view(
     """
     if t.get("kernel_kind") == "hw-probe" or t.get("status") != "migrated":
         return t
-    pkg_norm = _norm_pkg(t.get("package"))
-    bound = _bound_final_abba(t, work_dir, [])
     names = _delivered_abba_names(t)
     if not names:
         return t
-    per: List[Tuple[str, Optional[Dict[str, Any]]]] = []
-    for name in names:
-        if bound and str(bound.get("entry") or "") == name and str(bound.get("package_dir") or "") == pkg_norm:
-            per.append((name, bound))
-        else:
-            per.append((name, abba_index.get((pkg_norm, name))))
+    per = [(name, _entry_final_abba(t, name, abba_index, work_dir, [])) for name in names]
     if not any(ev is not None for _, ev in per):
         return {**t, "abba": {k: v for k, v in (t.get("abba") or {}).items() if k != "final"}}
     if len(per) == 1:
@@ -3483,7 +3620,7 @@ def _collect_summary_facts(doc: Dict[str, Any], work_dir: Path, proj: Optional[P
     go_mod = build_sys.get("go_mod") or {}
     phases = doc["phases"]
     unprofiled = [t.get("id", "") for t in targets if not t.get("covered") or t.get("profile_status") not in ("covered",)]
-    cutoff_targets = [t.get("id", "") for t in targets if t.get("cutoff_applied")]
+    cutoff_targets = [label for t in targets for label in _performance_labels(t, "cutoff_applied")]
     abba_pending, abba_failed = _abba_scan(inputs["abba_results"])
     unknown_mods = [
         str(m.get("name", "")) for m in (inputs["dep_analysis"] or {}).get("modules", []) or []
@@ -3577,7 +3714,7 @@ def _render_summary_advisory(doc: Dict[str, Any], facts: Dict[str, Any]) -> List
     if facts["unprofiled"]:
         attention.append(f"以下目标未被基准覆盖，性能排序依据不足：{', '.join(facts['unprofiled'][:8])}")
     if facts["cutoff_targets"]:
-        attention.append(f"以下目标已加长度 cutoff 消除小输入退化：{', '.join(facts['cutoff_targets'][:8])}")
+        attention.append(f"以下入口已登记长度 cutoff，短输入结果见各自实测：{', '.join(facts['cutoff_targets'][:8])}")
     if facts["abba_pending"] or facts["abba_failed"]:
         attention.append(
             f"ABBA 存在待验证 {len(facts['abba_pending'])} 项、功能失败 {len(facts['abba_failed'])} 项，详见「三、待验证与未实测项」"

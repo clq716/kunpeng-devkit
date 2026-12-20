@@ -52,6 +52,8 @@
 
 正例。三个乘积依次为 2⁵³、1、1，先高后低分配，尾数进低位，得到 2⁵³ + 2。反例。尾数进高位或先做水平相加会得到 2⁵³。两种点积均先对乘积舍入，必须排除融合乘加。单精度融合归约另见[完整形态](whole-kernel-shapes.md)。
 
+缩放范数、负步起址和矩阵填充的反例见[跨步边界](plan9-float-stride.md)。
+
 ## 浮点逐位差分
 
 用 `render-float-diff` 生成驱动，配合 `--diff-mode float-ulp`。逐位契约必须传 `--ulp-tolerance 0`，在 `--calls` 中逐项用 `kpWithinULP32(got, want, ulpTol)` 或 `kpWithinULP64(got, want, ulpTol)` 核对，记录最大差异，任何一项失败都须保留失败。正负零、不同 NaN 负载必须能触发反例。旧驱动重新生成后再验收。

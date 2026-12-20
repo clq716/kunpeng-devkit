@@ -10,7 +10,8 @@
                      "axpy-strided-f64.json", "axpy-strided-to-f64.json", "fused-f32.json",
                      "dot-f32.json", "dot-widen-f32.json", "dot-strided-f32.json", "dot-widen-strided-f32.json", "dot-f64.json", "dot-strided-f64.json",
                      "byte-fill.json", "byte-count.json", "byte-equality-mask.json", "select-12-words.json", "gray-u8.json", "channels-u8.json", "round-f64.json",
-                     "sqrt-f32.json", "sqrt-f64.json", "extrema-f64.json", "scaled-norm-f64.json", "pair-stages-f32.json"],
+                     "sqrt-f32.json", "sqrt-f64.json", "extrema-f64.json", "scaled-norm-f64.json",
+                     "ordered-norm-f64.json", "ordered-norm-step-f64.json", "ordered-norm-distance-f64.json", "pair-stages-f32.json"],
   "limits": {
     "evidence_sites": 8,
     "hash_multiplier_min": 65536,

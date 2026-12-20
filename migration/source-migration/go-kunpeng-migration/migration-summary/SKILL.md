@@ -110,7 +110,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 ## 6. 快速检查清单
 
 - [ ] 阶段 5 `state_manager.py gate` 已通过，`migration_state.json` 的 `gate.passed` 为 true
-- [ ] 每个已迁移目标在 `build/verify/abba/final/results.json` 或 `entry` 回执中有通过且满足容差要求的实测记录，`selected_isa` 一致
+- [ ] 每个交付入口都必须有满足容差的 final 实测，核对包、交付名、胜选档位与 `selected_isa`。逐入口重读 `entry` 指定的原始回执，未指定时才查 `build/verify/abba/final/results.json`。不得跨入口套用分派或豁免
 - [ ] `render` 已生成三份报告，且报告含「必须执行」「建议关注」「待验证与未实测项」三段
 - [ ] 报告「各阶段执行时长」含阶段 1–6 与合计行，阶段 6 已闭合不再显示「进行中」
 - [ ] 编译命令取自回执实际值，产物路径无法确认时写「未记录」

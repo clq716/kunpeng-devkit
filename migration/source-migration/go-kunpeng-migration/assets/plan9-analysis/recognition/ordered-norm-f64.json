@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24]],
+  "results": [["float64", 24, 8]],
+  "kernels": {
+    "ordered-norm-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "count"], ["MOVQ", {"fp": 0}, "x"], ["PXOR", {"xmm": "zero"}, {"xmm": "zero"}],
+        ["CMPQ", "count", 0], ["JZ"],
+        {"taken": "zero", "fallthrough": "init"}
+      ],
+      "init": [
+        ["PXOR", {"xmm": "seenInf"}, {"xmm": "seenInf"}], ["PXOR", {"xmm": "seenNaN"}, {"xmm": "seenNaN"}],
+        ["MOVSD", {"constant_symbol": "$f64.3ff0000000000000"}, {"xmm": "squares"}],
+        ["XORPS", {"xmm": "scale"}, {"xmm": "scale"}],
+        ["MOVSD", {"static_bytes": "ffffffffffffff7f"}, {"xmm": "absMask"}],
+        ["MOVSD", {"static_bytes": "000000000000f07f"}, {"xmm": "inf"}],
+        ["XORQ", "pos", "pos"],
+        {"next": "scan"}
+      ],
+      "scan": [
+        ["MOVSD", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "value"}],
+        ["UCOMISD", {"xmm": "value"}, {"xmm": "zero"}], ["JP"],
+        {"taken": "nan", "fallthrough": "nonzero"}
+      ],
+      "nonzero": [
+        ["JNE"],
+        {"taken": "loop", "fallthrough": "skip"}
+      ],
+      "skip": [
+        ["INCQ", "pos"], ["CMPQ", "pos", "count"], ["JE"],
+        {"taken": "zero", "fallthrough": "repeat"}
+      ],
+      "repeat": [
+        ["JMP"],
+        {"jump": "scan"}
+      ],
+      "loop": [
+        ["MOVSD", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "value"}],
+        ["MOVUPS", {"xmm": "value"}, {"xmm": "tmp"}], ["CMPSD", {"xmm": "value"}, {"xmm": "tmp"}, 3],
+        ["ORPD", {"xmm": "tmp"}, {"xmm": "seenNaN"}], ["MOVSD", {"xmm": "inf"}, {"xmm": "tmp"}],
+        ["ANDPD", {"xmm": "absMask"}, {"xmm": "value"}], ["CMPSD", {"xmm": "value"}, {"xmm": "tmp"}, 0],
+        ["ORPD", {"xmm": "tmp"}, {"xmm": "seenInf"}], ["UCOMISD", {"xmm": "scale"}, {"xmm": "value"}],
+        ["JA"],
+        {"taken": "rescale", "fallthrough": "accumulate"}
+      ],
+      "accumulate": [
+        ["DIVSD", {"xmm": "scale"}, {"xmm": "value"}], ["MULSD", {"xmm": "value"}, {"xmm": "value"}],
+        ["ADDSD", {"xmm": "value"}, {"xmm": "squares"}],
+        ["INCQ", "pos"], ["CMPQ", "pos", "count"], ["JNE"],
+        {"taken": "loop", "fallthrough": "finish"}
+      ],
+      "finish": [
+        ["JMP"],
+        {"jump": "result"}
+      ],
+      "rescale": [
+        ["DIVSD", {"xmm": "value"}, {"xmm": "scale"}],
+        ["MULSD", {"xmm": "scale"}, {"xmm": "squares"}], ["MULSD", {"xmm": "scale"}, {"xmm": "squares"}],
+        ["ADDSD", {"constant_symbol": "$f64.3ff0000000000000"}, {"xmm": "squares"}],
+        ["MOVUPS", {"xmm": "value"}, {"xmm": "scale"}],
+        ["INCQ", "pos"], ["CMPQ", "pos", "count"], ["JNE"],
+        {"taken": "loop", "fallthrough": "result"}
+      ],
+      "result": [
+        ["SQRTSD", {"xmm": "squares"}, {"xmm": "squares"}], ["MULSD", {"xmm": "scale"}, {"xmm": "squares"}],
+        ["MOVQ", {"xmm": "squares"}, "bits"], ["UCOMISD", {"xmm": "zero"}, {"xmm": "seenInf"}],
+        ["CMOVQPS", {"static_bytes": "000000000000f07f"}, "bits"],
+        ["UCOMISD", {"xmm": "zero"}, {"xmm": "seenNaN"}],
+        ["CMOVQPS", {"static_bytes": "000000000000f8ff"}, "bits"],
+        ["MOVQ", "bits", {"fp": 24}], ["RET"],
+        {"return": ""}
+      ],
+      "zero": [
+        ["MOVSD", {"xmm": "zero"}, {"fp": 24}], ["RET"],
+        {"return": ""}
+      ],
+      "nan": [
+        ["MOVSD", {"static_bytes": "000000000000f8ff"}, {"xmm": "tmp"}],
+        ["MOVSD", {"xmm": "tmp"}, {"fp": 24}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

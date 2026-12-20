@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ordered-norm-step-f64",
+  "operator_id": "ordered-norm-step-f64",
+  "go_sig": "func NormStep(x []float64, n, incX uintptr) (norm float64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_norm_step_f64",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true,
+      "strict_fp": true,
+      "slice_mode": "ptr-only"
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-norm-order.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Read n samples with incX measured in elements. The C entry receives only the slice base followed by n and incX. For n = 0, return positive zero without dereferencing x.",
+    "Assume round-to-nearest-even, masked exceptions and gradual underflow. Preserve both consecutive multiplications in the rescaling step.",
+    "Any NaN sample takes precedence over infinity and returns bits 0xfff8000000000000. A Go fallback may choose a different NaN encoding."
+  ],
+  "anti_patterns": [
+    "Returning immediately on the first infinity",
+    "Replacing (ssq * r) * r with ssq * (r * r)",
+    "Fusing, reassociating or parallelizing the ordered reduction",
+    "Computing unscaled squares before summing",
+    "Using the slice length as the iteration count"
+  ],
+  "entry_review": "逐处确认 n 为零，或 incX 大于零且 n*incX 不发生 uintptr 溢出、(n-1)*incX < uintptr(len(x))。检查步长换算为字节后的有效访问范围。n 非零而 incX 为零时汇编重复读取首项，Go 回退会跳过遍历。核对默认浮点舍入、次正规数和 NaN 位模式要求。"
+}

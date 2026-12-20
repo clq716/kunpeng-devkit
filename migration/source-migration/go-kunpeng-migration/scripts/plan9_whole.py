@@ -273,8 +273,8 @@ def _static_read(arg, bits, value, function, raw):
             or not isinstance(raw, str) or arg.get("raw") != raw or bits != len(value) * 4):
         return False
     # 仅收简单表名和已核对的非负十进制偏移。拒绝回放记录中被替换的表。
-    suffix = ("+" + str(start)) if start else ""
-    if raw.replace(" ", "") != f"{name}<>{suffix}(SB)":
+    token = raw.replace(" ", "")
+    if token != f"{name}<>+{start}(SB)" and (start != 0 or token != f"{name}<>(SB)"):
         return False
     data = tables.get(name)
     return (isinstance(data, str) and _BYTE_SEQUENCE.fullmatch(data) is not None

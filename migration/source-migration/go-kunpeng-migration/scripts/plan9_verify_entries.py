@@ -978,25 +978,45 @@ def _match_status_section(results, state_doc):
     return lines
 
 
+def _delivered_operator_tiers(state_doc):
+    """按交付入口汇总档位。旧文件声明只在该文件没有逐入口档位时有效。"""
+    if not isinstance(state_doc, dict):
+        return {}
+    from state_manager import _delivered_abba_names, _entry_declared_isa, _is_na_route
+
+    registered = defaultdict(set)
+    for target in state_doc.get("required_targets") or []:
+        if not isinstance(target, dict) or target.get("status") != "migrated" or target.get("kernel_kind") == "hw-probe":
+            continue
+        pkg = _norm_pkg_dir(target.get("package"))
+        mapping = target.get("symbol_map") or {}
+        for name in _delivered_abba_names(target):
+            if mapping:
+                # 未完成任何映射时，旧格式的源名回退也不能充当已交付入口。
+                item = mapping.get(name) or {}
+                key = item.get("target_key") or {}
+                if item.get("status") != "done" or _is_na_route(item.get("route")):
+                    continue
+                if (item.get("target", name) != name or key.get("symbol", name) != name
+                        or _norm_pkg_dir(key.get("package", pkg)) != pkg):
+                    continue
+            registered[pkg, name].add(_entry_declared_isa(target, name).lower())
+    return {key: next(iter(tiers)) for key, tiers in registered.items()
+            if len(tiers) == 1 and tiers.issubset(TIERS)}
+
+
 def _format_operator_rows(results, state_doc):
     """提取已接入算子候选与同入口实测两张 Markdown 表的行数据。"""
-    migrated_pkgs = set()
-    migrated_isas_by_pkg = {}
-    if isinstance(state_doc, dict):
-        for t in state_doc.get("required_targets", []) or []:
-            if isinstance(t, dict) and t.get("status") == "migrated":
-                pnorm = _norm_pkg_dir(t.get("package"))
-                migrated_pkgs.add(pnorm)
-                isa = str(t.get("selected_isa") or "").strip().lower()
-                if isa:
-                    migrated_isas_by_pkg.setdefault(pnorm, set()).add(isa)
-
+    registered = _delivered_operator_tiers(state_doc)
     applied, samples = [], []
     effects = {"faster": "显著加快", "slower": "显著变慢", "unclear": "差异不明确"}
     for entry in results["entries"]:
         name = entry["package_dir"] + "/" + entry["entry"]
         pkg_norm = _norm_pkg_dir(entry.get("package_dir"))
         non_base_ids = [k for k in entry["variants"] if k != entry.get("baseline")]
+        declared = registered.get((pkg_norm, entry["entry"]))
+        matching = [k for k in non_base_ids if declared and
+                    str((entry["variants"][k] or {}).get("tier") or "").strip().lower() == declared]
         entry_has_accepted = bool(entry.get("selected") and entry.get("selected") != entry.get("baseline")) or any(
             (entry["variants"][k] or {}).get("performance") == "已采用" for k in non_base_ids
         )
@@ -1019,12 +1039,8 @@ def _format_operator_rows(results, state_doc):
             else:
                 geomean_str = "—"
             perf_label = row.get("performance")
-            if not entry_has_accepted and perf_label == "已测未采用" and pkg_norm in migrated_pkgs:
-                pkg_isas = migrated_isas_by_pkg.get(pkg_norm, set())
-                ident_l = str(ident or "").lower()
-                feats_l = {str(f).lower() for f in (row.get("features") or [])}
-                if len(non_base_ids) == 1 or any(isa in ident_l or isa in feats_l for isa in pkg_isas):
-                    perf_label = "已接入（强制汇编约束）"
+            if not entry_has_accepted and perf_label == "已测未采用" and matching == [ident]:
+                perf_label = "已接入（强制汇编约束）"
             status = " · ".join(filter(None, (perf_label, sel_reason, row.get("reason") or entry.get("reason"))))
             applied.append(line((name, ident, rule_desc, row.get("migration"), row.get("functional"), geomean_str, status, entry.get("logs"))))
             for workload, data in meas.items():

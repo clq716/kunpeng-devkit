@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "ordered-norm-f64",
+  "aliases": [],
+  "title": "Ordered scaled Euclidean norm of a binary64 slice",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-norm-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-norm-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "Process x[i] for i < len(x) in index order. Return 0xfff8000000000000 for any NaN sample, otherwise +Inf for any infinite sample, +0 for empty or all-zero input, or sqrt(ssq) * scale.",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "initial": "scale = +0, ssq = 1. Skip leading signed zeros.",
+    "reduction_lanes": 1,
+    "step": "Let a be the sample magnitude. If a > scale, set r = scale / a, ssq = ((ssq * r) * r) + 1, then scale = a. Otherwise set r = a / scale and ssq = ssq + (r * r). Round each operation separately to binary64."
+  },
+  "go_sig": "func Norm(x []float64) (norm float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-norm-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-norm-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "signed-zero",
+      "leading-zeros",
+      "single-nonzero",
+      "equal-magnitudes",
+      "repeated-rescaling",
+      "subnormal",
+      "extreme-ratios",
+      "round-each-multiply-before-add",
+      "overflow",
+      "both-infinity-signs",
+      "nan-before-and-after-infinity",
+      "signaling-and-quiet-nan-payloads"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-norm-order.h"
+  ]
+}

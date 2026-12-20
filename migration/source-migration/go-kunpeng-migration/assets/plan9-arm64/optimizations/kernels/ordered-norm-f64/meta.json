@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "ordered-norm-f64",
+  "operator_id": "ordered-norm-f64",
+  "go_sig": "func Norm(x []float64) (norm float64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_norm_f64",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true,
+      "strict_fp": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-norm-order.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Read exactly len(x) samples. Return positive zero without dereferencing an empty slice.",
+    "Assume round-to-nearest-even, masked exceptions and gradual underflow. Preserve both consecutive multiplications in the rescaling step.",
+    "Any NaN sample takes precedence over infinity and returns bits 0xfff8000000000000. A Go fallback may choose a different NaN encoding."
+  ],
+  "anti_patterns": [
+    "Returning immediately on the first infinity",
+    "Replacing (ssq * r) * r with ssq * (r * r)",
+    "Fusing, reassociating or parallelizing the ordered reduction",
+    "Computing unscaled squares before summing"
+  ]
+}
