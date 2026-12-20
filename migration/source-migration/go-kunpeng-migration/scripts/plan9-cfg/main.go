@@ -25,23 +25,25 @@ type result struct {
 	DataSymbolReferences []string     `json:"data_symbol_references,omitempty"`
 	InactiveDiagnostics  []diagnostic `json:"inactive_diagnostics,omitempty"`
 
-	generated   map[hostScope]*generatedHeader
-	Derived     map[string]string `json:"generated_include_sha256,omitempty"`
-	Missing     map[string]bool   `json:"missing_include_paths,omitempty"`
-	Module      string            `json:"module"`
-	Revision    string            `json:"source_revision"`
-	Parser      string            `json:"parser"`
-	OS          string            `json:"goos"`
-	Arch        string            `json:"goarch"`
-	Status      string            `json:"status"`
-	Files       []string          `json:"files"`
-	FileDigests map[string]string `json:"source_sha256"`
-	Includes    map[string]string `json:"include_sha256"`
-	Builtins    map[string]string `json:"builtin_include_sha256"`
-	Functions   []function        `json:"functions"`
-	Diagnostics []diagnostic      `json:"diagnostics"`
-	Hosts       hostFacts         `json:"go_host_facts"`
-	Build       buildOptions      `json:"build_context"`
+	headerSources *headerSources
+	HeaderLayouts []headerLayout `json:"header_layouts,omitempty"`
+	generated     map[hostScope]*generatedHeader
+	Derived       map[string]string `json:"generated_include_sha256,omitempty"`
+	Missing       map[string]bool   `json:"missing_include_paths,omitempty"`
+	Module        string            `json:"module"`
+	Revision      string            `json:"source_revision"`
+	Parser        string            `json:"parser"`
+	OS            string            `json:"goos"`
+	Arch          string            `json:"goarch"`
+	Status        string            `json:"status"`
+	Files         []string          `json:"files"`
+	FileDigests   map[string]string `json:"source_sha256"`
+	Includes      map[string]string `json:"include_sha256"`
+	Builtins      map[string]string `json:"builtin_include_sha256"`
+	Functions     []function        `json:"functions"`
+	Diagnostics   []diagnostic      `json:"diagnostics"`
+	Hosts         hostFacts         `json:"go_host_facts"`
+	Build         buildOptions      `json:"build_context"`
 }
 
 type diagnostic struct {
@@ -807,7 +809,7 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 // run 解析命令行参数、提取选定架构汇编 CFG 与 Go 宿主信息并向 stdout 输出格式化 JSON。
 func run() error {
 	var amd64, arm64, layoutDirs pathFlags
-	flag.Var(&layoutDirs, "layout-dir", "project-relative Go package directory for AMD64 frame layout only (repeatable)")
+	flag.Var(&layoutDirs, "layout-dir", "Go package directory for AMD64 frame and go_asm.h field layouts only (repeatable)")
 	flag.Var(&amd64, "amd64", "selected Linux/amd64 Go Plan 9 .s file (repeatable)")
 	flag.Var(&arm64, "arm64", "selected Linux/arm64 Go Plan 9 .s file (repeatable)")
 	candidates := &pathFlags{}
@@ -864,7 +866,6 @@ func run() error {
 		}
 		layoutDirs[i] = path
 	}
-	slices.Sort(layoutDirs)
 	if *classify {
 		return classifyFiles(*root, opts, *candidates)
 	}
@@ -875,6 +876,7 @@ func run() error {
 		Hosts: hostFacts{Files: map[string]string{}}, DataDeclarationFiles: []string{},
 		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
 	}
+	out.headerSources = newHeaderSources(*root, layoutDirs, &out)
 	files := map[string]bool{}
 	if len(amd64) != 0 {
 		out.Arch = "amd64"
@@ -892,7 +894,15 @@ func run() error {
 	}
 	slices.Sort(out.Files)
 	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
+	// 未提取到活动 TEXT 的生成头也需复核宿主源文件集。
+	for _, hdr := range out.HeaderLayouts {
+		layoutDirs = append(layoutDirs, filepath.Join(*root, hdr.Owner))
+	}
+	slices.Sort(layoutDirs)
 	out.Hosts = collectHosts(*root, &out, *paired, slices.Compact(layoutDirs))
+	if err := out.headerSources.verify(&out); err != nil {
+		return err
+	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(out)

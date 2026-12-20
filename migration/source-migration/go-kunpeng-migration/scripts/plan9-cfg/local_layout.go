@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
 	"maps"
 	"os"
 	"path/filepath"
@@ -27,13 +28,13 @@ type pendingLayout struct {
 }
 
 type layoutIndex struct {
-	root, module, sha string
-	packages          map[string]map[string]*types.Package
-	pending           []pendingLayout
+	root, module, sha, goVersion string
+	packages                     map[string]map[string]*types.Package
+	pending                      []pendingLayout
 }
 
-func layoutCandidates(root string, keys []hostScope) *layoutIndex {
-	if root == "" || len(keys) < 2 {
+func layoutCandidates(root string) *layoutIndex {
+	if root == "" {
 		return nil
 	}
 	if _, err := os.Lstat(filepath.Join(root, "go.work")); !os.IsNotExist(err) {
@@ -49,7 +50,7 @@ func layoutCandidates(root string, keys []hostScope) *layoutIndex {
 		return nil
 	}
 	// 只接受单一、未加引号的 module 路径。遇到本地替换或嵌套依赖时保持原帧。
-	var module string
+	var module, goversion string
 	for _, line := range strings.Split(string(data), "\n") {
 		text, _, _ := strings.Cut(line, "//")
 		fields := strings.Fields(text)
@@ -65,6 +66,13 @@ func layoutCandidates(root string, keys []hostScope) *layoutIndex {
 			}
 			module = fields[1]
 		}
+		if fields[0] == "go" {
+			if len(fields) != 2 || goversion != "" || !version.IsValid("go"+fields[1]) {
+				goversion = "invalid"
+			} else {
+				goversion = "go" + fields[1]
+			}
+		}
 		if fields[0] == "replace" || module != "" && slices.ContainsFunc(fields, func(f string) bool { return strings.HasPrefix(f, module+"/") }) {
 			return nil
 		}
@@ -72,7 +80,23 @@ func layoutCandidates(root string, keys []hostScope) *layoutIndex {
 	if module == "" || module == "." || module == "unsafe" {
 		return nil
 	}
-	return &layoutIndex{root: root, module: module, sha: fmt.Sprintf("%x", sha256.Sum256(data)), packages: map[string]map[string]*types.Package{}}
+	return &layoutIndex{root: root, module: module, goVersion: goversion, sha: fmt.Sprintf("%x", sha256.Sum256(data)), packages: map[string]map[string]*types.Package{}}
+}
+
+func (idx *layoutIndex) validDirectory(dir string) bool {
+	if !filepath.IsLocal(dir) || filepath.Clean(dir) != dir {
+		return false
+	}
+	for sub := dir; sub != "."; sub = filepath.Dir(sub) {
+		path := filepath.Join(idx.root, sub)
+		if st, err := os.Lstat(path); err != nil || !st.IsDir() || filepath.Base(sub) == "vendor" {
+			return false
+		}
+		if _, err := os.Lstat(filepath.Join(path, "go.mod")); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
 }
 
 func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.Info, start int, hosts []goHost) {
@@ -82,17 +106,8 @@ func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.In
 		}
 	}
 	dir := source.pkg.Directory
-	if !filepath.IsLocal(dir) || filepath.Clean(dir) != dir {
+	if !idx.validDirectory(dir) {
 		return
-	}
-	for sub := dir; sub != "."; sub = filepath.Dir(sub) {
-		path := filepath.Join(idx.root, sub)
-		if st, err := os.Lstat(path); err != nil || !st.IsDir() || filepath.Base(sub) == "vendor" {
-			return
-		}
-		if _, err := os.Lstat(filepath.Join(path, "go.mod")); !os.IsNotExist(err) {
-			return
-		}
 	}
 	// 导入名和包名允许不同，身份取自模块路径和实际目录。
 	path := filepath.ToSlash(filepath.Join(idx.module, dir))

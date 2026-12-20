@@ -1408,7 +1408,7 @@ func assemblyNames(w *callWalker, byID map[string]string) []string {
 	return sortedUnique(slices.DeleteFunc(names, func(name string) bool { return name == "" }))
 }
 
-// 常规宿主、分派与生成头只解析 unsafe。同模块数组仅参加缺帧声明的独立复算。
+// 常规检查只解析 unsafe。跨包帧和生成头各自只传入已核对的布局依赖。
 type localLayoutImporter struct {
 	libraries map[string]*types.Package
 	used      map[string]bool
@@ -2934,7 +2934,10 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 			keys = append(keys, k)
 		}
 	}
-	layouts := layoutCandidates(root, keys)
+	var layouts *layoutIndex
+	if len(keys) > 1 {
+		layouts = layoutCandidates(root)
+	}
 	hasDual := false
 	for _, k := range keys {
 		before := len(h.Diagnostics)

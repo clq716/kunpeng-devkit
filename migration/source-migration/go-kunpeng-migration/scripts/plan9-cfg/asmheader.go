@@ -237,6 +237,7 @@ func (p *preprocessor) asmHeader() (header *generatedHeader, err error) {
 			}
 		}
 	}
+	p.out.headerSources.offsets(p.out, source, files, define)
 	var text strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(defs)) {
 		if !h.blocked[name] {

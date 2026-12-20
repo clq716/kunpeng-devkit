@@ -222,8 +222,8 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
             raise ValueError(f"missing or unverified assembly {rel}; extract all active AMD64 files in the package")
 
 
-def _verify_frame_modules(project, graph, *, files_checked):
-    """跨包帧只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
+def _verify_layout_modules(project, graph, *, files_checked):
+    """跨包帧与生成头只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
     from plan9_calls import frame_imports
 
     proofs = []
@@ -233,7 +233,21 @@ def _verify_frame_modules(project, graph, *, files_checked):
             continue
         paths = set(frame_imports(host).values()) - {"unsafe"}
         if paths or frame.get("module") is not None:
-            proofs.append((host, frame.get("module"), paths))
+            proofs.append((host["goarch"], str(Path(host["file"]).parent), frame.get("module"), paths, False))
+    headers = graph.get("header_layouts", [])
+    if not isinstance(headers, list):
+        raise ValueError("invalid header layouts; extract the CPG again")
+    for proof in headers:
+        if not isinstance(proof, dict) or not isinstance(proof.get("owner"), str):
+            raise ValueError("invalid header layout; extract the CPG again")
+        paths = proof.get("imports")
+        if not isinstance(paths, list) or not paths or not all(isinstance(s, str) for s in paths):
+            raise ValueError("invalid header imports; extract the CPG again")
+        owner = proof["owner"]
+        header = (Path(owner) / "go_asm.h").as_posix()
+        if f"amd64:{header}" not in graph.get("generated_include_sha256", {}):
+            raise ValueError("missing generated header; extract the CPG again")
+        proofs.append(("amd64", owner, proof, set(paths), True))
     if not proofs:
         return
     packages = {(p["goarch"], p["directory"]): p for p in graph.get("go_host_packages") or ()}
@@ -243,18 +257,24 @@ def _verify_frame_modules(project, graph, *, files_checked):
         raise ValueError("go.mod or workspace changed; extract the CPG again")
     digest = sha256(mod.read_bytes()).hexdigest()
     checked = set()
-    for host, proof, paths in proofs:
+    for arch, owner, proof, paths, header in proofs:
         if not isinstance(proof, dict) or proof.get("sha256") != digest:
             raise ValueError("go.mod changed; extract the CPG again")
         deps = proof.get("packages")
         if not isinstance(deps, list) or not deps or not all(isinstance(s, str) for s in deps):
             raise ValueError("missing layout dependencies; extract the CPG again")
         root = proof.get("path")
-        if not root or not paths or not paths <= {root if dep == "." else f"{root}/{dep}" for dep in deps}:
+        std = header and root == "std"
+        if std and (project.name != "src" or graph.get("module") != "std"):
+            raise ValueError("unconfirmed standard library root; extract the CPG again")
+        expected = set(deps) if std else {root if dep == "." else f"{root}/{dep}" for dep in deps}
+        if not root or not paths or not paths <= expected or (header and (paths != expected or owner in deps)):
             raise ValueError("missing layout import identity; extract the CPG again")
-        owner = str(Path(host["file"]).parent)
         for name in (owner, *deps):
-            key = host["goarch"], name
+            if (Path(name).is_absolute() or Path(name).as_posix() != name
+                    or {"..", "vendor"}.intersection(Path(name).parts)):
+                raise ValueError(f"invalid layout directory {name}")
+            key = arch, name
             if key in checked:
                 continue
             pkg = packages.get(key)
@@ -286,7 +306,7 @@ def verify_replay_sources(project, cpg):
     else:
         for package in packages:
             _verify_package_files(project, package)
-    _verify_frame_modules(project, cpg, files_checked=True)
+    _verify_layout_modules(project, cpg, files_checked=True)
     verify_headers(project, cpg)
     for field in ("source_sha256", "go_source_sha256"):
         names = cpg[field]
@@ -505,7 +525,7 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     cpg = build_cpg(graph, syntax_nodes=not for_plan and (not graph_only or syntax_nodes))
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
-    _verify_frame_modules(project, cpg, files_checked=paired)
+    _verify_layout_modules(project, cpg, files_checked=paired)
     verify_headers(project, cpg)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
@@ -559,7 +579,7 @@ def main():
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
     parser.add_argument("--layout-dir", type=Path, action="append", default=[],
-                        help="Additional project-relative Go directory for same-module AMD64 array layouts "
+                        help="Project-relative Go directory for AMD64 array frames and go_asm.h field offsets "
                              "(repeatable, does not select other assembly)")
     parser.add_argument("--go-version", help="effective project Go version (default: project go env GOVERSION)")
     parser.add_argument("--project-go", default="go", help="project Go executable for version lookup")

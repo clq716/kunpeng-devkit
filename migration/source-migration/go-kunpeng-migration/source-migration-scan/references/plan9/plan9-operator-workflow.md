@@ -15,9 +15,9 @@ python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-c
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
 ```
 
-同包生效文件逐个传 `--amd64`，每包使用独立标签。仅在成功后读取 `analysis/<slug>/briefs.md` 和同目录的图与明细。失败时停止本包，不沿用旧结果。完整 CFG 需另行去掉 `--for-plan` 运行。
+同包生效文件逐个传 `--amd64`，每包独立标签。缺帧或 `go_asm.h` 偏移时先核对[布局依赖](plan9-layout-inputs.md)。成功后读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。完整 CFG 去掉 `--for-plan` 重跑。
 
-同一函数多区域回查用 `brief.py --cpg <图> --function <ID>`，重复传 `--region`。
+多区域回查用 `brief.py --cpg <图> --function <ID>`，重复传 `--region`。
 
 禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
