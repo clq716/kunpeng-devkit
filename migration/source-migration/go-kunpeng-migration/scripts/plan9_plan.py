@@ -54,6 +54,7 @@ from asset_registry import (  # noqa: E402
 )
 import plan9_calls  # noqa: E402
 import plan9_regions  # noqa: E402
+import plan9_whole  # noqa: E402
 from script_common import hash_file_sha256 as _sha256  # noqa: E402
 
 SCHEMA_VERSION = 2
@@ -736,7 +737,7 @@ def forward_entries(variants, sources):
     import c2plan9
 
     try:
-        names = [c2plan9.parse_go_signature(v["go_sig"])["go_name"] for v in variants]
+        names = [c2plan9.parse_go_signature(c2plan9.variant_abi_signature(v))["go_name"] for v in variants]
     except c2plan9.TranspileError as exc:
         raise PlanError(f"invalid forwarder signature: {exc}") from exc
     reserved = set(names)
@@ -800,7 +801,7 @@ def forward_snapshot(manifest, record):
         raise PlanError("forwarder template or entry count differs from the generation record")
     by_name = {e["go_name"]: e for e in entries}
     import c2plan9
-    bodies = [(c2plan9.parse_go_signature(v["go_sig"])["go_name"], v["go_sig"].strip()) for v in manifest["variants"]]
+    bodies = [(c2plan9.parse_go_signature(c2plan9.variant_abi_signature(v))["go_name"], v["go_sig"].strip()) for v in manifest["variants"]]
     seen = [(e["go_name"], e.get("go_sig")) for e in entries if "forward_to" not in e and "address_of" not in e]
     if len(by_name) != len(entries) or seen != bodies:
         raise PlanError("duplicate symbol or changed target signature in forwarder generation record")
@@ -908,11 +909,14 @@ def _entry_layout(fn, host, row, target, *, typed=False):
     if not fn or not host or not row or not isinstance(target.get("go_sig"), str):
         return None
     try:
-        width = c2plan9.parse_go_signature(target["go_sig"])["argsize"]
+        view = target.get("word_view")
+        width = c2plan9.parse_go_signature(c2plan9.word_abi_signature(target["go_sig"], view))["argsize"]
     except c2plan9.TranspileError:
         return None
     symbol = fn["symbol"]
     frame = plan9_regions.applicable_frame(fn, host.get("frame"))
+    if view is not None and (typed or plan9_whole.word_view(frame) != view or view["package"] != host.get("package")):
+        return None
     saved = row.get("go_host") or {}
     if (symbol.get("linkage") != "package" or symbol.get("static") or symbol.get("package")
             or symbol.get("offset") or fn.get("macro_incomplete") or fn.get("has_stack_metadata") is not False
@@ -939,6 +943,8 @@ def _entry_layout(fn, host, row, target, *, typed=False):
 
 def _direct_spec(entry, rows, selections, registry):
     """从本轮重算的唯一站点与受管实现补齐计划，仍按完整入口校验。"""
+    if "word_view" in (entry.get("target") or {}):
+        raise PlanError("word_view must come from a verified whole-kernel site")
     if "direct_asset" not in entry:
         return entry
     asset, sources, target = entry.get("direct_asset"), entry.get("sources"), entry.get("target")
@@ -958,6 +964,10 @@ def _direct_spec(entry, rows, selections, registry):
             or not signature.startswith("func(") or row.get("variant_role") == "redundant-x86-tier"):
         raise PlanError(f"direct_asset {asset}: {fid} needs a unique current full-entry site and named Go declaration")
     site = sites[0]
+    if "word_view" in site:
+        if kind != "kernel" or "address_sources" in entry or "forward_sources" in entry:
+            raise PlanError("unsigned word views require a single direct kernel entry")
+        target = {**target, "word_view": site["word_view"]}
     if kind == "kernel":
         _, tier = _kernel_source(registry, asset, target.get("tier"))
         c_func = tier.get("c_func")
@@ -1031,6 +1041,7 @@ class _Validator:
         self.amd64_inputs: Set[Path] = set()
         self.selections: Dict[Tuple[str, str], Tuple[str, str]] = {}
         self.digests: Dict[Path, str] = {}
+        self.layout_inputs = {}
         self.project_root = project_root
         self.failures: List[Dict[str, Any]] = []
         self.pending: List[Dict[str, Any]] = []
@@ -1203,6 +1214,15 @@ class _Validator:
                    and Path(item["directory"]) == package for item in cpg.get("go_host_packages") or ()):
             raise ValueError(f"missing AMD64 Go package file set for {package}")
         verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
+        if any("word_view" in (e.get("target") or {}) for e in self.plan["entries"]):
+            from run import _recorded_digests
+
+            for item in cpg["go_host_packages"]:
+                if Path(item["directory"]) == package:
+                    for relative, digest in _recorded_digests(item).items():
+                        path = self.project_root / relative
+                        self.digests[path] = digest
+                        self.layout_inputs["layout:" + relative] = {"path": str(path), "sha256": digest}
 
     def run(self) -> Dict[str, Any]:
         self.check_plan_shape()
@@ -1253,6 +1273,9 @@ class _Validator:
         self.package_name = next(iter(packages), Path(self.plan["package"]).name)
         self.origins = {fid: {"file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
                         for fid, row in rows.items() if fid in claimed}
+        for entry in entries:
+            if "word_view" in (entry.get("target") or {}):
+                self.origins[entry["sources"][0]]["word_view"] = entry["target"]["word_view"]
         return {
             "schema_version": self.plan["schema_version"],
             "passed": not self.failures,
@@ -1410,7 +1433,8 @@ class _Validator:
         try:
             import c2plan9
 
-            parsed = c2plan9.parse_go_signature(str(target.get("go_sig") or ""))
+            abi = c2plan9.word_abi_signature(str(target.get("go_sig") or ""), target.get("word_view"))
+            parsed = c2plan9.parse_go_signature(abi)
         except Exception as exc:  # c2plan9 用 TranspileError 报告不支持的签名
             self.fail(name, "-", "target", "a named Go signature that c2plan9 accepts", f"{type(exc).__name__}: {exc}")
             return
@@ -1904,6 +1928,28 @@ def _reference_problems(name: str, region: Dict[str, Any], asset: str, function:
     return problems, status
 
 
+def verify_layout_inputs(sources, declaration=None):
+    """重新检查布局所在包的文件集合，只允许已核对过摘要的新增声明文件。"""
+    paths = [Path(row["path"]) for k, row in sources.items() if k.startswith("layout:")]
+    if not paths:
+        return
+    cfg_dir = str(_SCRIPT_DIR / "plan9-cfg")
+    if cfg_dir not in sys.path:
+        sys.path.insert(0, cfg_dir)
+    from run import _verify_package_files
+
+    directory = paths[0].parent
+    files = {p.name: {} for p in paths}
+    if declaration:
+        path = Path(declaration["go_decl"])
+        if (not path.is_file() or not declaration.get("go_decl_sha256")
+                or _sha256(path) != declaration["go_decl_sha256"]):
+            raise PlanError("generated Go declaration changed after generation")
+        if path.resolve().parent == directory.resolve():
+            files[path.name] = {}
+    _verify_package_files(directory, {"directory": ".", "sources": files})
+
+
 def verify_direct_entries(manifest, record, *, locate=Path):
     """核对每个入口的来源和实际编译尝试。归档调用方用原始路径的归档位置解析清单与输入。"""
     import c2plan9
@@ -2324,8 +2370,9 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         "files": [{"path": str(path), "sha256": _sha256(path)} for group in outputs.values() for path in group["files"]],
         # 计划的输入：摘要与 CPG 的路径和摘要，编译前据此确认它们没有变化。
         "sources": {
-            label: {"path": str((work_dir / plan[label]).resolve()), "sha256": result["inputs"][f"{label}_sha256"]}
-            for label in ("briefs", "cpg")
+            **{label: {"path": str((work_dir / plan[label]).resolve()), "sha256": result["inputs"][f"{label}_sha256"]}
+               for label in ("briefs", "cpg")},
+            **validator.layout_inputs,
         },
         "inputs": result["inputs"],
     }

@@ -667,6 +667,8 @@ def _operand_class(arg):
                 or arg.get("index") and (arg["index"] not in GPRS or arg.get("scale") not in (1, 2, 4, 8))):
             return None
         return "address-immediate"
+    if kind == "register" and arg.get("shift"):
+        return None  # 旧图中可能有尚未拆分的双寄存器，不能按单寄存器匹配。
     if kind == "memory" and arg.get("index") in _VECTORS:
         return None  # 向量变址交由 gather/scatter 通道模型解析
     if kind != "register":

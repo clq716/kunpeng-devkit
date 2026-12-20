@@ -69,10 +69,23 @@ func goRegister(raw, target string) (name, class string) {
 	return "", ""
 }
 
-// operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。
 // 由 prepare.py 根据 AMD64 语法资产填充。
 var bareTailImmediate = map[string]bool{}
 
+// Go 的旧式 AMD64 寄存器对 left:right 等价于 right, left。
+// 只拆分完整的两个寄存器，不能将地址、常量或符号中的冒号当作分隔符。
+func registerPair(raw string) (asmOperand, asmOperand, bool) {
+	left, right, _ := strings.Cut(raw, ":")
+	reg := func(text string) asmOperand {
+		text = strings.TrimSpace(text)
+		name, class := goRegister(text, "amd64")
+		return asmOperand{Raw: text, Kind: "register", Register: name, Class: class}
+	}
+	a, b := reg(left), reg(right)
+	return b, a, a.Register != "" && b.Register != ""
+}
+
+// operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。
 func operandFacts(o *ast.Operand, target, op string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}

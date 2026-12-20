@@ -387,6 +387,8 @@ def _generation_record_link(
             direct = any("direct_entry" in v for v in manifest.get("variants") or [])
             if direct:
                 plan9_plan.verify_direct_entries(manifest, record)
+                generated = record.get("output") or {}
+                plan9_plan.verify_layout_inputs(output["sources"], generated if generated.get("go_decl") else None)
             forwarding = plan9_plan.forward_snapshot(manifest, record)
             if (forwarding or direct) and record.get("entry_sources") != output.get("entry_sources"):
                 kind = "forwarder" if forwarding else "direct entry"

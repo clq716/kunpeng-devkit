@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "params": [["[]uint64", 0, 24], ["[]uint64", 24, 24], ["uint", 48, 8]],
+  "results": [["uint64", 56, 8]],
+  "word_view": true,
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-shift-left-words": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "last"], ["SUBQ", 1, "last"], ["JL"],
+        {"taken": "empty", "fallthrough": "start"}
+      ],
+      "start": [
+        ["MOVQ", {"fp": 0}, "z"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "count"],
+        ["MOVQ", {"at": "x", "index": "last", "scale": 8}, "v"], ["MOVQ", 0, "w"], ["SHLQ", "count", "v", "w"],
+        ["MOVQ", "w", {"fp": 56}], ["CMPQ", "last", 0], ["JLE"],
+        {"taken": "last", "fallthrough": "step"}
+      ],
+      "step": [
+        ["MOVQ", "v", "w"], ["MOVQ", {"at": "x", "index": "last", "scale": 8, "offset": -8}, "v"],
+        ["SHLQ", "count", "v", "w"], ["MOVQ", "w", {"at": "z", "index": "last", "scale": 8}],
+        ["SUBQ", 1, "last"], ["JG"],
+        {"taken": "step", "fallthrough": "last"}
+      ],
+      "last": [
+        ["SHLQ", "count", "v"], ["MOVQ", "v", {"at": "z"}], ["RET"],
+        {"return": ""}
+      ],
+      "empty": [
+        ["MOVQ", 0, {"fp": 56}], ["RET"],
+        {"return": ""}
+      ]
+    },
+    "ordered-shift-right-words": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "last"], ["SUBQ", 1, "last"], ["JL"],
+        {"taken": "empty", "fallthrough": "start"}
+      ],
+      "start": [
+        ["MOVQ", {"fp": 0}, "z"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "count"],
+        ["MOVQ", {"at": "x"}, "v"], ["MOVQ", 0, "w"], ["SHRQ", "count", "v", "w"], ["MOVQ", "w", {"fp": 56}],
+        ["MOVQ", 0, "i"], ["JMP"],
+        {"jump": "test"}
+      ],
+      "step": [
+        ["MOVQ", "v", "w"], ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "v"],
+        ["SHRQ", "count", "v", "w"], ["MOVQ", "w", {"at": "z", "index": "i", "scale": 8}], ["ADDQ", 1, "i"],
+        {"next": "test"}
+      ],
+      "test": [
+        ["CMPQ", "i", "last"], ["JL"],
+        {"taken": "step", "fallthrough": "last"}
+      ],
+      "last": [
+        ["SHRQ", "count", "v"], ["MOVQ", "v", {"at": "z", "index": "last", "scale": 8}], ["RET"],
+        {"return": ""}
+      ],
+      "empty": [
+        ["MOVQ", 0, {"fp": 56}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

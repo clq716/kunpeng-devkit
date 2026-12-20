@@ -567,6 +567,8 @@ type goSlot struct {
 	Unnamed bool `json:"unnamed,omitempty"`
 	// Array 记录指针形参指向的同包定长无符号整型数组，供核对汇编访问的完整对象长度。
 	Array *arrayParam `json:"array,omitempty"`
+	// Word 记录双端核实的具名无符号 64 位整型布局：形参或结果按值传入 T 或 []T。
+	Word *wordLayout `json:"word,omitempty"`
 }
 type goFrame struct {
 	Module   *layoutProof `json:"module,omitempty"`
@@ -1461,16 +1463,13 @@ func knownPrefix(count int, at func(int) *types.Var, sizes types.Sizes) []*types
 	return vars
 }
 
-// explicitPointer 只信任签名中明确写出的 *T，不把未解析的命名类型猜成指针。
-func explicitPointer(fields *ast.FieldList, index int) ast.Expr {
+// 槽位索引按签名中各组形参与返回值的实际数量展开。
+func explicitSlotType(fields *ast.FieldList, index int) ast.Expr {
 	if fields != nil {
 		for _, f := range fields.List {
 			index -= max(1, len(f.Names))
 			if index < 0 {
-				if _, ok := ast.Unparen(f.Type).(*ast.StarExpr); ok {
-					return f.Type
-				}
-				break
+				return f.Type
 			}
 		}
 	}
@@ -1503,8 +1502,8 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 				if g != 0 {
 					return frame
 				}
-				expr := explicitPointer(syntax.Params, i)
-				if expr == nil {
+				expr := explicitSlotType(syntax.Params, i)
+				if _, ok := ast.Unparen(expr).(*ast.StarExpr); !ok {
 					return frame
 				}
 				// 仅获知指针本身的宽度，保留可证输入前缀。不得推导目标布局或完整返回区。
@@ -1783,7 +1782,7 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			continue
 		}
 		// 即使文件仅在其他标签下生效，包级声明也可能改变未加标签的数组元素类型。
-		if tree.Scope == nil || tree.Scope.Lookup("uint8") != nil || tree.Scope.Lookup("uint16") != nil ||
+		if tree.Scope == nil || tree.Scope.Lookup("uint") != nil || tree.Scope.Lookup("uint8") != nil || tree.Scope.Lookup("uint16") != nil ||
 			tree.Scope.Lookup("uint32") != nil || tree.Scope.Lookup("uint64") != nil {
 			source.arrayLayoutUncertain = true
 		}
@@ -2755,7 +2754,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			}
 		}
 	}
-	attachArrayParams(items, files, info, names, source, dir, pkg, arch)
+	attachTypeLayouts(items, files, info, names, source, dir, pkg, arch)
 	for i := range items {
 		item := items[i]
 		sortReferences(&item)

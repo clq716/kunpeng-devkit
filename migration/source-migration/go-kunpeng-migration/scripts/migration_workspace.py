@@ -425,6 +425,18 @@ def _read_json(path):
     return doc if isinstance(doc, dict) else None
 
 
+def _word_replay(manifest, record):
+    """直调来源核对后，仅保留具名无符号字的重建证据，入口不能遗漏或重复。"""
+    sources = (record or {}).get("entry_sources") or {}
+    words = {name: origins for name, origins in sources.items()
+             if any("word_view" in origin for origin in origins)}
+    names = [entry["go_name"] for variant in manifest.get("variants") or []
+             if (entry := variant.get("direct_entry")) and "word_view" in entry["origin"]]
+    if sorted(names) != sorted(words):
+        raise ValueError("具名无符号字入口与生成记录不匹配")
+    return words
+
+
 def export_csrc(csrc_dir, reports):
     """按实际依赖图归档 C 源、批次输入、头文件和汇编产物，并写出溯源清单。
 
@@ -502,6 +514,8 @@ def export_csrc(csrc_dir, reports):
         doc = records.get(str(manifest.resolve()))
         output = None
         replay = None
+        if "word_replay" in data:
+            raise ValueError(f"原始批次不得自带具名无符号字重建记录：{rel}")
         if data.get("variants"):
             direct = any("direct_entry" in v for v in data["variants"])
             forward = "forward_template" in data or any("forwarders" in v for v in data["variants"])
@@ -514,6 +528,9 @@ def export_csrc(csrc_dir, reports):
                     raise ValueError(f"转发或直调批次缺少匹配的生成记录或批次已修改：{rel}")
                 if direct:
                     plan9_plan.verify_direct_entries(data, doc)
+            words = _word_replay(data, doc)
+            if words:
+                data["word_replay"] = words
             if forward:
                 replay = plan9_plan.forward_snapshot(data, doc)
                 if not replay:
@@ -642,7 +659,7 @@ def verify_archive(reports):
         except (OSError, ValueError) as exc:
             problems.append(f"归档的批次清单无法解析：{batch['manifest']}：{exc}")
             continue
-        if any("direct_entry" in v for v in data.get("variants") or []):
+        if "word_replay" in data or any("direct_entry" in v for v in data.get("variants") or []):
             directs[batch["manifest"]] = data
         if ("forward_replay" in data or "forward_template" in data
                 or any("forwarders" in v for v in data.get("variants") or [])):
@@ -671,17 +688,22 @@ def verify_archive(reports):
         if batch:
             relative = located(batch)
             check(batch, relative, None, f"{record.name}：批次清单")
-            if relative in directs:
-                import plan9_plan
+            try:
+                direct = directs.get(relative, {})
+                if direct:
+                    import plan9_plan
 
-                try:
-                    direct = directs[relative]
                     if not direct.get("plan_digest") or direct["plan_digest"] != data["inputs"].get("plan_digest"):
                         raise ValueError("直调批次计划摘要不一致")
                     plan9_plan.verify_direct_entries(direct, data, locate=archived_input)
+                words = _word_replay(direct, data)
+                if direct:
+                    if (bool(words) != ("word_replay" in direct)
+                            or words and plan9_plan.digest_of(direct["word_replay"]) != plan9_plan.digest_of(words)):
+                        raise ValueError("具名无符号字重建记录与入口来源不一致")
                     verified.add(relative)
-                except (AttributeError, TypeError, KeyError, ValueError) as exc:
-                    problems.append(f"{record.name}：直调记录不匹配：{exc}")
+            except (AttributeError, TypeError, KeyError, ValueError) as exc:
+                problems.append(f"{record.name}：直调记录不匹配：{exc}")
             if relative in forwards:
                 import plan9_plan
 

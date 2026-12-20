@@ -324,9 +324,22 @@ func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[in
 			if len(args) != 0 {
 				repr += " " + strings.Join(args, ", ")
 			}
+			// Text 保留源码记法。Args 与 Operands 按 Go 汇编器的顺序供分析使用。
 			operands := make([]asmOperand, 0, len(node.Operands))
 			for _, v := range node.Operands {
+				if goarch == "amd64" && strings.Contains(v.Raw, ":") {
+					if right, left, ok := registerPair(v.Raw); ok {
+						operands = append(operands, right, left)
+						continue
+					}
+				}
 				operands = append(operands, operandFacts(v, goarch, op))
+			}
+			if len(operands) != len(args) {
+				args = args[:0]
+				for _, operand := range operands {
+					args = append(args, operand.Raw)
+				}
 			}
 			b.Instructions = append(b.Instructions, instruction{
 				Line: node.Pos().Line, Column: node.Pos().Column, Op: op, Args: args, Text: repr,

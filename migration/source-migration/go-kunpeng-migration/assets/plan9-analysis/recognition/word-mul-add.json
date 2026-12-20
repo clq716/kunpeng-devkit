@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "params": [["[]uint64", 0, 24], ["[]uint64", 24, 24], ["uint64", 48, 8], ["uint64", 56, 8]],
+  "results": [["uint64", 64, 8]],
+  "word_view": true,
+  "fixed_registers": {"lo": "AX", "hi": "DX"},
+  "kernels": {
+    "ordered-mul-add-word": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "z"], ["MOVQ", {"fp": 24}, "x"],
+        ["MOVQ", {"fp": 48}, "factor"], ["MOVQ", {"fp": 56}, "carry"],
+        ["MOVQ", {"fp": 8}, "n"], ["MOVQ", 0, "i"], ["CMPQ", "n", 4], ["JL"],
+        {"taken": "test", "fallthrough": "four"}
+      ],
+      "four": [
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "lo"],
+        ["MULQ", "factor"], ["ADDQ", "carry", "lo"], ["ADCQ", 0, "hi"],
+        ["MOVQ", "lo", {"at": "z", "index": "i", "scale": 8}], ["MOVQ", "hi", "carry"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "lo"],
+        ["MULQ", "factor"], ["ADDQ", "carry", "lo"], ["ADCQ", 0, "hi"],
+        ["MOVQ", "lo", {"at": "z", "index": "i", "scale": 8, "offset": 8}], ["MOVQ", "hi", "carry"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 16}, "lo"],
+        ["MULQ", "factor"], ["ADDQ", "carry", "lo"], ["ADCQ", 0, "hi"],
+        ["MOVQ", "lo", {"at": "z", "index": "i", "scale": 8, "offset": 16}], ["MOVQ", "hi", "carry"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 24}, "lo"],
+        ["MULQ", "factor"], ["ADDQ", "carry", "lo"], ["ADCQ", 0, "hi"],
+        ["MOVQ", "lo", {"at": "z", "index": "i", "scale": 8, "offset": 24}], ["MOVQ", "hi", "carry"],
+        ["ADDQ", 4, "i"], ["LEAQ", {"at": "i", "offset": 4}, "hi"], ["CMPQ", "hi", "n"], ["JLE"],
+        {"taken": "four", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["JMP"],
+        {"jump": "test"}
+      ],
+      "one": [
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "lo"],
+        ["MULQ", "factor"], ["ADDQ", "carry", "lo"], ["ADCQ", 0, "hi"],
+        ["MOVQ", "lo", {"at": "z", "index": "i", "scale": 8}], ["MOVQ", "hi", "carry"],
+        ["ADDQ", 1, "i"],
+        {"next": "test"}
+      ],
+      "test": [
+        ["CMPQ", "i", "n"], ["JL"],
+        {"taken": "one", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVQ", "carry", {"fp": 64}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

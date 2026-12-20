@@ -12,6 +12,7 @@ import sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from plan9_isa import COUNTER_READS, CPU_QUERIES
+from script_common import word_abi_types
 
 PLATFORM_REVIEW = "review-platform"
 CONTROL_FLOW_REVIEW = "review-control-flow"
@@ -1098,6 +1099,18 @@ def _uniform_array_signature(signature):
     return bool(re.fullmatch(r"\*\[[1-9][0-9]*\]uint(?:8|16|32|64)", signature["params"][0]))
 
 
+def _named_word_signature(actual, declared, sites):
+    """只按唯一整核站点的逐槽证据比较原始签名和资产 ABI。"""
+    if (len(sites) != 1 or "word_view" not in sites[0] or not sites[0].get("whole_shape")
+            or sites[0]["whole_shape"] != sites[0].get("operation")):
+        return False
+    mine, expected = parse_go_signature(actual), parse_go_signature(declared)
+    if not mine or not expected:
+        return False
+    abi = word_abi_types(sites[0].get("word_view"), mine["params"], mine["results"])
+    return abi == (expected["params"], expected["results"])
+
+
 def _named_array_parameters(actual, declared, sites):
     """实现签名给出数组形状，来源站点确认每一个实参指向相同的包内具名数组。"""
     mine, expected = parse_go_signature(actual), parse_go_signature(declared)
@@ -1140,6 +1153,10 @@ def _kernel_applicability(
                 and results[0].get("size") == 8 and results[0].get("type") == "int"):
             signature = {"verdict": "compatible", "differences": []}
             checks.append("native_int_result:64")
+    if (signature["verdict"] == "incompatible"
+            and _named_word_signature(actual, declared, _site_facts(facts, _covered_operations(op)))):
+        signature = {"verdict": "compatible", "differences": []}
+        checks.append("word_view")
     if (signature["verdict"] == "incompatible" and (meta or {}).get("same_array_params") is True
             and _named_array_parameters(actual, declared, _site_facts(facts, _covered_operations(op)))):
         signature = {"verdict": "compatible", "differences": []}

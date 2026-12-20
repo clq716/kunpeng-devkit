@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "ordered-sub-word",
+  "aliases": [],
+  "title": "Single-word sub with propagated borrow",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-sub-word",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-sub-word",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "destination-length",
+    "alias": "ascending-snapshot-four-then-single",
+    "effects": "output-writes",
+    "initial": "y",
+    "result": "borrow",
+    "step": "x[i] - state, then state = borrow",
+    "empty_result": "y"
+  },
+  "go_sig": "func SubWord(z, x []uint64, y uint64) uint64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-sub-word"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-sub-word"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-word-scalar",
+    "edge_cases": [
+      "empty-returns-input-word",
+      "full-width-first-operand",
+      "shifted-overlap",
+      "four-then-tail",
+      "chain-across-groups",
+      "zero-word",
+      "longer-input"
+    ],
+    "guard_page_sensitive": true
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-scalar.h"
+  ]
+}

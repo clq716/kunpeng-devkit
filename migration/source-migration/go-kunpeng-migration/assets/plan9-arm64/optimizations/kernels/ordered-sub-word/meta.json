@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "ordered-sub-word",
+  "operator_id": "ordered-sub-word",
+  "go_sig": "func SubWord(z, x []uint64, y uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_sub_word",
+      "march": "armv8-a",
+      "requires": [],
+      "align_loops": 16,
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-scalar.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Start with y, then propagate only the borrow. Return y unchanged when len(z) is zero.",
+    "Read four words before writing each group. Process the remaining words individually."
+  ],
+  "anti_patterns": [
+    "Truncating y to one bit before the first operation",
+    "Moving the scalar remainder to the beginning",
+    "Skipping the remaining writes when the flag clears"
+  ],
+  "entry_review": "确认 x 至少可读取 len(z) 项。首项使用完整的 y，空切片原样返回 y。每四项读完再写回，余项逐个更新。"
+}

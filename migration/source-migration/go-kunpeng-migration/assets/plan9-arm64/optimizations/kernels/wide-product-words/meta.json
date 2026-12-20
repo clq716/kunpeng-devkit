@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "wide-product-words",
+  "operator_id": "wide-product-words",
+  "go_sig": "func WideProductWords(x, y uint64) (hi, lo uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_wide_product_words",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "compiler": "c2plan9",
+  "notes": [
+    "Keep the product unsigned and wide before splitting. The natural two-field return places the high word first."
+  ],
+  "anti_patterns": [
+    "Truncating before the high-word shift",
+    "Returning the low word first",
+    "Using signed high multiplication"
+  ]
+}

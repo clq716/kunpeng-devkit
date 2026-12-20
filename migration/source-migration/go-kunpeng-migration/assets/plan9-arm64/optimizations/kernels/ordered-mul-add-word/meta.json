@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "ordered-mul-add-word",
+  "operator_id": "ordered-mul-add-word",
+  "go_sig": "func MulAddWord(z, x []uint64, factor, carry uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_mul_add_word",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "compiler": "c2plan9",
+  "notes": [
+    "Process exactly len(z) words in ascending order. Each store must be visible to subsequent reads, even within a group of four.",
+    "A full-width initial carry may be added without overflowing the 128-bit product accumulator."
+  ],
+  "anti_patterns": [
+    "Taking a four-word snapshot when the output overlaps later inputs",
+    "Reading z[i] into the sum",
+    "Reducing the initial carry to a bit",
+    "Using the shorter slice as the bound"
+  ],
+  "entry_review": "确认输入 x 至少有 len(z) 个可读元素。按下标递增逐项读取 x 后写入 z，下一次读取必须可见前一次写入。空输出返回初始进位。"
+}

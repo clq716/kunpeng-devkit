@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "ordered-shift-right-words",
+  "operator_id": "ordered-shift-right-words",
+  "go_sig": "func ShiftRightWords(z, x []uint64, s uint) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_shift_right_words",
+      "march": "armv8-a",
+      "requires": [],
+      "align_loops": 16,
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-shift.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Use ascending traversal. Read the next word before storing. Empty returns zero."
+  ],
+  "anti_patterns": [
+    "Reading one past the input",
+    "Shifting by the full word width",
+    "Reversing traversal for overlapping operands"
+  ],
+  "entry_review": "确认输入长度不小于输出长度。按移位量的低六位计算，保留逐项预读与覆盖顺序。"
+}

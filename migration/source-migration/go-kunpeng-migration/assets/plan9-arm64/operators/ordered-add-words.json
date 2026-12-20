@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "ordered-add-words",
+  "aliases": [],
+  "title": "Four-word snapshots with propagated carry",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-add-words",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-add-words",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "destination-length",
+    "alias": "ascending-snapshot-four-then-single",
+    "effects": "output-writes",
+    "initial": 0,
+    "result": "carry"
+  },
+  "go_sig": "func AddWords(z, x, y []uint64) uint64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-add-words"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-add-words"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-word-snapshots",
+    "edge_cases": [
+      "empty",
+      "shifted-overlap",
+      "four-then-tail",
+      "chain-across-groups",
+      "all-ones"
+    ],
+    "guard_page_sensitive": true
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-groups.h"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "ordered-add-words",
+  "operator_id": "ordered-add-words",
+  "go_sig": "func AddWords(z, x, y []uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_ordered_add_words",
+      "march": "armv8-a",
+      "requires": [],
+      "align_loops": 16,
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-groups.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Process len(z) words, returning the final carry. Read four pairs before writing, then one pair at a time."
+  ],
+  "anti_patterns": [
+    "Using the shortest slice",
+    "Moving the scalar remainder to the beginning",
+    "Dropping the flag between groups"
+  ],
+  "entry_review": "确认两个输入都可读取目标切片长度的元素。保持每四项先读后写，余项逐个更新，首项进位或借位为零。"
+}

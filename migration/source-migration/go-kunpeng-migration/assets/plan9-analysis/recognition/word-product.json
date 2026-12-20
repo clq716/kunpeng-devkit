@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "params": [["uint64", 0, 8], ["uint64", 8, 8]],
+  "results": [["uint64", 16, 8], ["uint64", 24, 8]],
+  "word_view": true,
+  "fixed_registers": {"lo": "AX", "hi": "DX"},
+  "kernels": {
+    "wide-product-words": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "lo"], ["MULQ", {"fp": 8}],
+        ["MOVQ", "hi", {"fp": 16}], ["MOVQ", "lo", {"fp": 24}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

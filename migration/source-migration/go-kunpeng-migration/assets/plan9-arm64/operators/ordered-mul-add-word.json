@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "ordered-mul-add-word",
+  "aliases": [],
+  "title": "Ordered word multiplication with a full initial carry",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-mul-add-word",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-mul-add-word",
+    "element_bits": 64,
+    "element_type": "uint64",
+    "access": "contiguous",
+    "bounds": "destination-length",
+    "alias": "ascending-read-one-write-one",
+    "effects": "output-writes",
+    "initial": "carry argument (full uint64)",
+    "step": "Read x[i], form the unsigned 128-bit sum x[i] * factor + carry, write its low word to z[i], then use its high word as the next carry.",
+    "result": "Final carry, unchanged for empty z."
+  },
+  "go_sig": "func MulAddWord(z, x []uint64, factor, carry uint64) uint64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-mul-add-word"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-mul-add-word"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-word-multiply-add",
+    "edge_cases": [
+      "nil-and-empty",
+      "full-width-initial-carry",
+      "zero-factor",
+      "all-ones",
+      "in-place",
+      "shifted-overlap-both-directions",
+      "four-then-tail",
+      "input-longer-than-output"
+    ],
+    "guard_page_sensitive": true
+  },
+  "uses_atoms": []
+}

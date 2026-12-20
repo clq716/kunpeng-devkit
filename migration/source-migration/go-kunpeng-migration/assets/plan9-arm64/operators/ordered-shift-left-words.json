@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "ordered-shift-left-words",
+  "aliases": [],
+  "title": "Ordered descending word shift left",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-shift-left-words",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-shift-left-words",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "destination-length",
+    "alias": "descending-one-word-lookahead",
+    "effects": "output-writes",
+    "shift": "s & 63",
+    "result": "bits shifted out, zero at count zero or empty input"
+  },
+  "go_sig": "func ShiftLeftWords(z, x []uint64, s uint) uint64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-shift-left-words"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-shift-left-words"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-adjacent-word-shift",
+    "edge_cases": [
+      "empty",
+      "zero",
+      "shift-by-63",
+      "shift-by-64",
+      "shifted-overlap",
+      "longer-input"
+    ],
+    "guard_page_sensitive": true
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/word-shift.h"
+  ]
+}

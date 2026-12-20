@@ -1,7 +1,7 @@
 """Go 鲲鹏迁移脚本共享基础工具库（纯标准库，无命令行入口，Python 3.9+）。
 
 集中维护多个脚本复用的确定性基础能力：JSON 容错读写、原子落盘、时间戳与 slug、
-文件哈希、Go 版本与构建标签头注释解析、汇编 TEXT 符号提取、SVE VL 选择解析、
+文件哈希、Go 版本与构建标签头注释解析、整字 ABI 核对、汇编 TEXT 符号提取、SVE VL 选择解析、
 可执行文件查找、进程组超时控制与 Clang 向量化诊断解析。
 """
 
@@ -159,6 +159,25 @@ def atomic_write_json(
     """将对象格式化为 UTF-8 JSON 后原子落盘。"""
     payload = json.dumps(doc, ensure_ascii=False, indent=indent) + "\n"
     atomic_write_text(path, payload, tmp_name=tmp_name)
+
+
+def word_abi_types(view, params, results):
+    """按已证明的整字布局逐槽核对 Go 声明。返回资产 ABI 类型，证据不足或声明不符时返回 None。"""
+    if (not isinstance(view, dict)
+            or set(view) != {"name", "underlying", "package", "parameters", "abi_params", "results"}
+            or any(not isinstance(view[k], str) or not view[k].isidentifier() or view[k] == "_"
+                   for k in ("name", "package"))
+            or view["underlying"] not in ("uint", "uint64")
+            or type(view["parameters"]) is not int or view["parameters"] != len(params) or not params
+            or type(view["results"]) is not int or view["results"] not in (1, 2)
+            or not isinstance(view["abi_params"], list) or len(view["abi_params"]) != len(params)):
+        return None
+    name, abi = view["name"], view["abi_params"]
+    declared = {"uint64": name, "[]uint64": "[]" + name, "uint": "uint"}
+    if (results != [name] * view["results"]
+            or any(not isinstance(t, str) or declared.get(t) != p for t, p in zip(abi, params))):
+        return None
+    return abi, ["uint64"] * len(results)
 
 
 def parse_go_semver(text: str) -> Optional[Tuple[int, int, int]]:

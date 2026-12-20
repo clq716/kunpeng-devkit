@@ -13,6 +13,7 @@ from plan9_provenance import uses_high_byte
 from plan9_vector import MASK_MOVES, UNSIGNED_COMPARE, condition_mask, vector_operation
 
 
+_WORD_SLOT_BYTES = {"uint": 8, "uint64": 8, "[]uint64": 24}
 _VECTOR_BITS = {"xmm": 128, "ymm": 256, "zmm": 512}
 _VECTOR_KINDS = _VECTOR_BITS.keys() | {"mask"}
 _DYNAMIC = VECTOR_LAYOUTS.keys() | MASK_MOVES | UNSIGNED_COMPARE
@@ -86,7 +87,13 @@ def _load(path):
                                or not all(_valid_operand(a, layout[0] if idx == 1 else ())
                                           for idx, a in enumerate(row[1:], 1)) for row in steps[:-1])):
                     raise ValueError(f"invalid instructions or edges in {key}")
-        return layout, cursor, fixed, spec["kernels"]
+        words = spec.get("word_view", False)
+        if type(words) is not bool or words and (
+                not layout[0] or len(layout[1]) not in (1, 2)
+                or any(_WORD_SLOT_BYTES.get(t) != size for t, _, size in layout[0])
+                or any(t != "uint64" or size != 8 for t, _, size in layout[1])):
+            raise ValueError("invalid unsigned word view")
+        return layout, cursor, fixed, spec["kernels"], words
     except (OSError, TypeError, AttributeError, KeyError, IndexError, ValueError) as exc:
         raise ValueError(f"Invalid whole-function rules {path}: {exc}") from exc
 
@@ -99,12 +106,12 @@ def load_profiles(root, profiles):
     for path in profiles:
         if not isinstance(path, str) or not path.endswith(".json") or (root / path).name != path:
             raise ValueError(f"Invalid whole profile: {path!r}")
-        layout, size, fixed, kernels = _load(root / path)
+        layout, size, fixed, kernels, words = _load(root / path)
         for key, blocks in kernels.items():
             if key in names:
                 raise ValueError(f"Repeated whole shape: {key}")
             names.add(key)
-            index.setdefault(len(blocks), []).append((layout, size, fixed, key, blocks))
+            index.setdefault(len(blocks), []).append((layout, size, fixed, key, blocks, words))
     return index
 
 
@@ -368,6 +375,38 @@ def _matches(flow, blocks, fixed):
     return len(mapping) == len(blocks)
 
 
+def word_view(frame):
+    """同一具名整字及其切片可按 uint64 布局计算。原生 uint 参数须独立保留。"""
+    if not frame or frame.get("complete") is not True:
+        return None
+    params, results = frame.get("params"), frame.get("results")
+    if not params or not results or len(results) not in (1, 2):
+        return None
+    word = results[0].get("word")
+    if not isinstance(word, dict):
+        return None
+    name, base = word.get("name"), word.get("underlying")
+    if (not isinstance(name, str) or not name.isidentifier() or name == "_"
+            or base not in ("uint", "uint64") or type(word.get("bytes")) is not int
+            or type(word.get("align")) is not int or word["bytes"] != 8 or word["align"] != 8):
+        return None
+    typ = results[0].get("type")
+    if (not isinstance(typ, str) or not typ.endswith("." + name)
+            or not typ.removesuffix("." + name).isidentifier()
+            or any(r.get("word") != word or r.get("type") != typ or r.get("size") != 8 for r in results)):
+        return None
+    types = {typ: "uint64", "[]" + typ: "[]uint64", "uint": "uint"}
+    abi = []
+    for p in params:
+        t = types.get(p["type"]) if isinstance(p.get("type"), str) else None
+        if (not t or p.get("size") != _WORD_SLOT_BYTES[t]
+                or ("word" in p if t == "uint" else p.get("word") != word)):
+            return None
+        abi.append(t)
+    return {"name": name, "underlying": base, "package": typ.removesuffix("." + name),
+            "parameters": len(params), "abi_params": abi, "results": len(results)}
+
+
 def whole_facts(flow, frame, profiles):
     eligible = profiles.get(len(flow.blocks))
     fn = flow.function
@@ -377,7 +416,19 @@ def whole_facts(flow, frame, profiles):
         return []
     actual = [[[s.get("type"), s.get("offset"), s.get("size")] for s in (frame.get(k) or [])]
               for k in ("params", "results")]
-    return [{"operation": key, "whole_shape": key, "anchor": flow.order[0], "certainty": "observed",
-             "evidence": [flow.short(i) for i in flow.order]}
-            for layout, size, fixed, key, blocks in eligible
-            if actual == layout and matches_arg_size(fn, size) and _matches(flow, blocks, fixed)]
+    result = []
+    view = word_view(frame)
+    normalized = None
+    if view:
+        abi = [view["abi_params"], ["uint64"] * view["results"]]
+        normalized = [[[t, off, n] for t, (_, off, n) in zip(types, slots)] for types, slots in zip(abi, actual)]
+    for layout, size, fixed, key, blocks, words in eligible:
+        if actual != layout and (not words or normalized != layout):
+            continue
+        if matches_arg_size(fn, size) and _matches(flow, blocks, fixed):
+            fact = {"operation": key, "whole_shape": key, "anchor": flow.order[0], "certainty": "observed",
+                    "evidence": [flow.short(i) for i in flow.order]}
+            if actual != layout:
+                fact["word_view"] = view
+            result.append(fact)
+    return result

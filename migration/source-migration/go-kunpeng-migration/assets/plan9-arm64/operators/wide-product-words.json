@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "wide-product-words",
+  "aliases": [],
+  "title": "Unsigned 64-bit product returning high and low words",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/wide-product-words",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "wide-product-words",
+    "element_bits": 64,
+    "element_type": "uint64",
+    "access": "scalar",
+    "bounds": "by-value",
+    "alias": "by-value",
+    "effects": "no-memory-writes",
+    "result": "Upper 64 bits followed by lower 64 bits of the unsigned 128-bit product."
+  },
+  "go_sig": "func WideProductWords(x, y uint64) (hi, lo uint64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "wide-product-words"
+    ],
+    "requires_facts": {
+      "whole_shape": "wide-product-words"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "unsigned-wide-product",
+    "edge_cases": [
+      "zero",
+      "unit",
+      "high-bit",
+      "all-ones",
+      "different-high-and-low"
+    ],
+    "guard_page_sensitive": false
+  },
+  "uses_atoms": []
+}

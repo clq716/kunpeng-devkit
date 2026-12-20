@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "params": [["[]uint64", 0, 24], ["[]uint64", 24, 24], ["[]uint64", 48, 24]],
+  "results": [["uint64", 72, 8]],
+  "word_view": true,
+  "kernels": {
+    "ordered-add-words": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "n"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "y"], ["MOVQ", {"fp": 0}, "z"],
+        ["MOVQ", 0, "flag"], ["MOVQ", 0, "i"], ["SUBQ", 4, "n"], ["JL"],
+        {"taken": "remainder", "fallthrough": "four"}
+      ],
+      "four": [
+        ["ADDQ", "flag", "flag"], ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 24}, "v3"],
+        ["ADCQ", {"at": "y", "index": "i", "scale": 8}, "v0"],
+        ["ADCQ", {"at": "y", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["ADCQ", {"at": "y", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["ADCQ", {"at": "y", "index": "i", "scale": 8, "offset": 24}, "v3"],
+        ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["MOVQ", "v1", {"at": "z", "index": "i", "scale": 8, "offset": 8}],
+        ["MOVQ", "v2", {"at": "z", "index": "i", "scale": 8, "offset": 16}],
+        ["MOVQ", "v3", {"at": "z", "index": "i", "scale": 8, "offset": 24}], ["SBBQ", "flag", "flag"],
+        ["ADDQ", 4, "i"], ["SUBQ", 4, "n"], ["JGE"],
+        {"taken": "four", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["ADDQ", 4, "n"], ["JLE"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["ADDQ", "flag", "flag"], ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["ADCQ", {"at": "y", "index": "i", "scale": 8}, "v0"], ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["SBBQ", "flag", "flag"], ["ADDQ", 1, "i"], ["SUBQ", 1, "n"], ["JG"],
+        {"taken": "one", "fallthrough": "end"}
+      ],
+      "end": [
+        ["NEGQ", "flag"], ["MOVQ", "flag", {"fp": 72}], ["RET"],
+        {"return": ""}
+      ]
+    },
+    "ordered-sub-words": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "n"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "y"], ["MOVQ", {"fp": 0}, "z"],
+        ["MOVQ", 0, "flag"], ["MOVQ", 0, "i"], ["SUBQ", 4, "n"], ["JL"],
+        {"taken": "remainder", "fallthrough": "four"}
+      ],
+      "four": [
+        ["ADDQ", "flag", "flag"], ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 24}, "v3"],
+        ["SBBQ", {"at": "y", "index": "i", "scale": 8}, "v0"],
+        ["SBBQ", {"at": "y", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["SBBQ", {"at": "y", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["SBBQ", {"at": "y", "index": "i", "scale": 8, "offset": 24}, "v3"],
+        ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["MOVQ", "v1", {"at": "z", "index": "i", "scale": 8, "offset": 8}],
+        ["MOVQ", "v2", {"at": "z", "index": "i", "scale": 8, "offset": 16}],
+        ["MOVQ", "v3", {"at": "z", "index": "i", "scale": 8, "offset": 24}], ["SBBQ", "flag", "flag"],
+        ["ADDQ", 4, "i"], ["SUBQ", 4, "n"], ["JGE"],
+        {"taken": "four", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["ADDQ", 4, "n"], ["JLE"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["ADDQ", "flag", "flag"], ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["SBBQ", {"at": "y", "index": "i", "scale": 8}, "v0"], ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["SBBQ", "flag", "flag"], ["ADDQ", 1, "i"], ["SUBQ", 1, "n"], ["JG"],
+        {"taken": "one", "fallthrough": "end"}
+      ],
+      "end": [
+        ["NEGQ", "flag"], ["MOVQ", "flag", {"fp": 72}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

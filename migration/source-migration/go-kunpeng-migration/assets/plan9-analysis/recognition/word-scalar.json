@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "params": [["[]uint64", 0, 24], ["[]uint64", 24, 24], ["uint64", 48, 8]],
+  "results": [["uint64", 56, 8]],
+  "word_view": true,
+  "kernels": {
+    "ordered-add-word": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "n"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "state"], ["MOVQ", {"fp": 0}, "z"],
+        ["MOVQ", 0, "i"], ["SUBQ", 4, "n"], ["JL"],
+        {"taken": "remainder", "fallthrough": "four"}
+      ],
+      "four": [
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 24}, "v3"], ["ADDQ", "state", "v0"], ["ADCQ", 0, "v1"],
+        ["ADCQ", 0, "v2"], ["ADCQ", 0, "v3"], ["SBBQ", "state", "state"], ["NEGQ", "state"],
+        ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["MOVQ", "v1", {"at": "z", "index": "i", "scale": 8, "offset": 8}],
+        ["MOVQ", "v2", {"at": "z", "index": "i", "scale": 8, "offset": 16}],
+        ["MOVQ", "v3", {"at": "z", "index": "i", "scale": 8, "offset": 24}], ["ADDQ", 4, "i"], ["SUBQ", 4, "n"], ["JGE"],
+        {"taken": "four", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["ADDQ", 4, "n"], ["JLE"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["ADDQ", {"at": "x", "index": "i", "scale": 8}, "state"],
+        ["MOVQ", "state", {"at": "z", "index": "i", "scale": 8}], ["SBBQ", "state", "state"], ["NEGQ", "state"],
+        ["ADDQ", 1, "i"], ["SUBQ", 1, "n"], ["JG"],
+        {"taken": "one", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVQ", "state", {"fp": 56}], ["RET"],
+        {"return": ""}
+      ]
+    },
+    "ordered-sub-word": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "n"], ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "state"], ["MOVQ", {"fp": 0}, "z"],
+        ["MOVQ", 0, "i"], ["SUBQ", 4, "n"], ["JL"],
+        {"taken": "remainder", "fallthrough": "four"}
+      ],
+      "four": [
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 8}, "v1"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 16}, "v2"],
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8, "offset": 24}, "v3"], ["SUBQ", "state", "v0"], ["SBBQ", 0, "v1"],
+        ["SBBQ", 0, "v2"], ["SBBQ", 0, "v3"], ["SBBQ", "state", "state"], ["NEGQ", "state"],
+        ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}],
+        ["MOVQ", "v1", {"at": "z", "index": "i", "scale": 8, "offset": 8}],
+        ["MOVQ", "v2", {"at": "z", "index": "i", "scale": 8, "offset": 16}],
+        ["MOVQ", "v3", {"at": "z", "index": "i", "scale": 8, "offset": 24}], ["ADDQ", 4, "i"], ["SUBQ", 4, "n"], ["JGE"],
+        {"taken": "four", "fallthrough": "remainder"}
+      ],
+      "remainder": [
+        ["ADDQ", 4, "n"], ["JLE"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["MOVQ", {"at": "x", "index": "i", "scale": 8}, "v0"], ["SUBQ", "state", "v0"],
+        ["MOVQ", "v0", {"at": "z", "index": "i", "scale": 8}], ["SBBQ", "state", "state"], ["NEGQ", "state"],
+        ["ADDQ", 1, "i"], ["SUBQ", 1, "n"], ["JG"],
+        {"taken": "one", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVQ", "state", {"fp": 56}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}
