@@ -312,9 +312,24 @@ def inspect_asm_header(text: str) -> Dict[str, Any]:
 
 
 def to_legacy_build_tags(build_tags: str) -> str:
-    """将 Go 1.17+ 的 `//go:build` 布尔表达式转换为兼容 Go 1.16 的 `// +build` 写法。"""
-    s = " ".join((build_tags or "").strip().split())
-    return s.replace(" && ", ",").replace(" || ", " ")
+    """返回首个 // +build 之后的文本，保留后续约束行。"""
+    if not isinstance(build_tags, str) or not build_tags.strip() or build_tags.splitlines() != [build_tags]:
+        raise ValueError("build_tags must be a non-empty, single-line Go build constraint")
+    expr = build_tags.strip()
+    # 常见的单组交集不依赖 Go 工具链。复合条件必须由 Go 自己处理分组和否定。
+    if re.fullmatch(r"!?[\w.]+(?:[ \t]*&&[ \t]*!?[\w.]+)*", expr, re.ASCII):
+        return ",".join(tag.strip() for tag in expr.split("&&"))
+    gofmt = shutil.which("gofmt")
+    if not gofmt:
+        raise ValueError("complex build_tags require gofmt (Go 1.17+) on PATH")
+    # gofmt 只在已有旧标签时重建；解析失败时可能原样保留该行或输出 error: 注释。
+    source = f"//go:build {expr}\n// +build ?\n\npackage sample\n"
+    result = subprocess.run([gofmt], input=source, capture_output=True, text=True, timeout=10)
+    prefix = "// +build "
+    lines = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+    if result.returncode or not lines or any(line == "?" or line.startswith("error:") for line in lines):
+        raise ValueError(f"cannot render equivalent // +build lines for {expr!r} with {gofmt}")
+    return ("\n" + prefix).join(lines)
 
 
 def pick_executable(

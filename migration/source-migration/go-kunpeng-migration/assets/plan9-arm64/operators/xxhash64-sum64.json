@@ -2,16 +2,26 @@
   "schema_version": 1,
   "id": "xxhash64-sum64",
   "aliases": [],
-  "title": "xxhash64-sum64",
+  "title": "XXH64 of a byte slice with seed zero",
   "domain": "crypto-storage",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/xxhash64-sum64",
   "playbook_ref": null,
   "semantic_contract": {
-    "operation": "xxhash64-sum64"
+    "operation": "xxhash64-sum64",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "slice-length",
+    "effects": "read-only",
+    "result": "uint64"
   },
   "go_sig": "func Sum64XXH64(p []byte) uint64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": ["xxhash64-sum64"],
+    "requires_facts": {"whole_shape": "xxhash64-sum64"}
+  },
   "match_rules": {
     "require_magic_or_name_tokens": [
       "xxhash"
@@ -39,6 +49,12 @@
       "len=1",
       "len=15",
       "len=16",
+      "len=31",
+      "len=32",
+      "len=33",
+      "all-tail-lengths",
+      "readonly-prime-table",
+      "different-prime-or-seed-rejected",
       "len=63",
       "unaligned-1B",
       "guard-page-4KB"

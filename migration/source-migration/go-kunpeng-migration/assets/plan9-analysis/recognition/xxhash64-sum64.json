@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "params": [["[]byte", 0, 24]],
+  "results": [["uint64", 24, 8]],
+  "kernels": {
+    "xxhash64-sum64": {
+      "entry": [
+        ["MOVQ", -7046029288634856825, "p1"], ["MOVQ", -4417276706812531889, "p2"],
+        ["MOVQ", -8796714831421723037, "p4"], ["MOVQ", {"fp": 0}, "cursor"], ["MOVQ", {"fp": 8}, "length"],
+        ["LEAQ", {"at": "cursor", "index": "length", "scale": 1}, "limit"], ["SUBQ", 32, "limit"],
+        ["CMPQ", "length", 32], ["JLT"], {"taken": "short", "fallthrough": "initial"}
+      ],
+      "initial": [
+        ["MOVQ", "p1", "v1"], ["ADDQ", "p2", "v1"], ["MOVQ", "p2", "v2"], ["XORQ", "v3", "v3"],
+        ["XORQ", "v4", "v4"], ["SUBQ", "p1", "v4"], {"next": "stripe"}
+      ],
+      "stripe": [
+        ["MOVQ", {"at": "cursor"}, "word"], ["ADDQ", 8, "cursor"], ["IMULQ", "p2", "word"],
+        ["ADDQ", "word", "v1"], ["ROLQ", 31, "v1"], ["IMULQ", "p1", "v1"], ["MOVQ", {"at": "cursor"}, "word"],
+        ["ADDQ", 8, "cursor"], ["IMULQ", "p2", "word"], ["ADDQ", "word", "v2"], ["ROLQ", 31, "v2"],
+        ["IMULQ", "p1", "v2"], ["MOVQ", {"at": "cursor"}, "word"], ["ADDQ", 8, "cursor"],
+        ["IMULQ", "p2", "word"], ["ADDQ", "word", "v3"], ["ROLQ", 31, "v3"], ["IMULQ", "p1", "v3"],
+        ["MOVQ", {"at": "cursor"}, "word"], ["ADDQ", 8, "cursor"], ["IMULQ", "p2", "word"],
+        ["ADDQ", "word", "v4"], ["ROLQ", 31, "v4"], ["IMULQ", "p1", "v4"], ["CMPQ", "cursor", "limit"],
+        ["JLE"], {"taken": "stripe", "fallthrough": "merge"}
+      ],
+      "merge": [
+        ["MOVQ", "v1", "sum"], ["ROLQ", 1, "sum"], ["MOVQ", "v2", "word"], ["ROLQ", 7, "word"],
+        ["ADDQ", "word", "sum"], ["MOVQ", "v3", "word"], ["ROLQ", 12, "word"], ["ADDQ", "word", "sum"],
+        ["MOVQ", "v4", "word"], ["ROLQ", 18, "word"], ["ADDQ", "word", "sum"], ["IMULQ", "p2", "v1"],
+        ["ROLQ", 31, "v1"], ["IMULQ", "p1", "v1"], ["XORQ", "v1", "sum"], ["IMULQ", "p1", "sum"],
+        ["ADDQ", "p4", "sum"], ["IMULQ", "p2", "v2"], ["ROLQ", 31, "v2"], ["IMULQ", "p1", "v2"],
+        ["XORQ", "v2", "sum"], ["IMULQ", "p1", "sum"], ["ADDQ", "p4", "sum"], ["IMULQ", "p2", "v3"],
+        ["ROLQ", 31, "v3"], ["IMULQ", "p1", "v3"], ["XORQ", "v3", "sum"], ["IMULQ", "p1", "sum"],
+        ["ADDQ", "p4", "sum"], ["IMULQ", "p2", "v4"], ["ROLQ", 31, "v4"], ["IMULQ", "p1", "v4"],
+        ["XORQ", "v4", "sum"], ["IMULQ", "p1", "sum"], ["ADDQ", "p4", "sum"], ["JMP"], {"jump": "length"}
+      ],
+      "short": [
+        ["MOVQ", 2870177450012600261, "sum"], {"next": "length"}
+      ],
+      "length": [
+        ["ADDQ", "length", "sum"], ["ADDQ", 24, "limit"], ["CMPQ", "cursor", "limit"], ["JG"],
+        {"taken": "four-test", "fallthrough": "eight"}
+      ],
+      "eight": [
+        ["MOVQ", {"at": "cursor"}, "v1"], ["ADDQ", 8, "cursor"], ["IMULQ", "p2", "v1"], ["ROLQ", 31, "v1"],
+        ["IMULQ", "p1", "v1"], ["XORQ", "v1", "sum"], ["ROLQ", 27, "sum"], ["IMULQ", "p1", "sum"],
+        ["ADDQ", "p4", "sum"], ["CMPQ", "cursor", "limit"], ["JLE"],
+        {"taken": "eight", "fallthrough": "four-test"}
+      ],
+      "four-test": [
+        ["ADDQ", 4, "limit"], ["CMPQ", "cursor", "limit"], ["JG"],
+        {"taken": "byte-test", "fallthrough": "four"}
+      ],
+      "four": [
+        ["MOVL", {"at": "cursor"}, "v1"], ["ADDQ", 4, "cursor"], ["IMULQ", "p1", "v1"], ["XORQ", "v1", "sum"],
+        ["ROLQ", 23, "sum"], ["IMULQ", "p2", "sum"], ["ADDQ", {"static_bytes": "f979379eb1675616"}, "sum"],
+        {"next": "byte-test"}
+      ],
+      "byte-test": [
+        ["ADDQ", 4, "limit"], ["CMPQ", "cursor", "limit"], ["JGE"], {"taken": "finish", "fallthrough": "byte"}
+      ],
+      "byte": [
+        ["MOVBQZX", {"at": "cursor"}, "word"], ["ADDQ", 1, "cursor"],
+        ["IMULQ", {"static_bytes": "c56756162febd427"}, "word"], ["XORQ", "word", "sum"], ["ROLQ", 11, "sum"],
+        ["IMULQ", "p1", "sum"], ["CMPQ", "cursor", "limit"], ["JL"],
+        {"taken": "byte", "fallthrough": "finish"}
+      ],
+      "finish": [
+        ["MOVQ", "sum", "word"], ["SHRQ", 33, "word"], ["XORQ", "word", "sum"], ["IMULQ", "p2", "sum"],
+        ["MOVQ", "sum", "word"], ["SHRQ", 29, "word"], ["XORQ", "word", "sum"],
+        ["IMULQ", {"static_bytes": "f979379eb1675616"}, "sum"], ["MOVQ", "sum", "word"], ["SHRQ", 32, "word"],
+        ["XORQ", "word", "sum"], ["MOVQ", "sum", {"fp": 24}], ["RET"], {"return": ""}
+      ]
+    }
+  }
+}
