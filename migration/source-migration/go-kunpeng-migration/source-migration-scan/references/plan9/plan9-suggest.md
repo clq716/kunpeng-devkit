@@ -30,6 +30,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 
 同名函数的 `source_signature` 比较参数和返回类型序列。`go_files` 按文件列出命中的函数和其余非导入顶层声明组数。非零或未知时严禁整文件排除。即使为零也须查导入、初始化和其他构建条件。
 
+查看预检 `arm64_text_candidates`，用 `--package-dir` 复查异名、拆分与重复的同包 TEXT。候选不算覆盖。
+
 核查 `asm_files`。若 `uninspected_asm_files` 非空，显式提取时为各待查文件追加 `--arm64 路径`，再运行建议。图外文件仍可能有同名 TEXT。
 
 `text_pairs` 按同包唯一同名的活动 TEXT 给出两端 ID，包含尚未生成建议的函数。`signature` 比较 Go 签名类型序列，`layout` 对照 ABI0 槽类型、偏移和宽度。`different` 要先解释差异，`unknown` 要补证据。两者均为 `same` 时仍须逐项核对实际计算、访存范围和调用条件。空列表不能排除异名实现。

@@ -1101,6 +1101,48 @@ def _recompute_compat_go(host: Optional[Dict[str, Any]], build_sys: Dict[str, An
                 go_mod_ver_req = gv
     tools_ref["compat_go"] = select_compat_go(tools_ref.get("go_installations") or [], go_mod_ver_req)
 
+def _record_arm64_candidates(asm_files: List[Dict[str, Any]]) -> None:
+    """按目录和普通包内 TEXT 查重。异名和拆分实现只供复核，不据此缩小迁移范围。"""
+    targets = [a for a in asm_files if amd64_target_state(a) == "target"]
+    if not targets:
+        return
+    sources, peers = {}, {}
+    for entry in asm_files:
+        if amd64_target_state(entry) == "unverified":
+            continue
+        path = entry["path"]
+        parent = Path(path).parent
+        for symbol in entry.get("text_symbols") or ():
+            # 索引只接受 ·Name，排除本地静态名、包限定、偏移和 ABI 修饰。
+            if symbol == "·_" or not re.fullmatch(r"·[^\W\d]\w*", symbol):
+                continue
+            key = parent, symbol
+            if entry["amd64_active"]:
+                sources[key] = sources.get(key, 0) + 1
+            if entry["arm64_active"]:
+                counts = peers.setdefault(key, {})
+                counts[path] = counts.get(path, 0) + 1
+
+    for entry in targets:
+        parent = Path(entry["path"]).parent
+        matches, duplicates = [], []
+        for name in sorted(set(entry.get("text_symbols") or ())):
+            key = parent, name
+            if sources.get(key, 0) > 1:
+                duplicates.append(f"duplicate TEXT on amd64 side: {name}")
+            files = peers.get(key)
+            if not files:
+                continue
+            matches.append({"symbol": name, "files": sorted(files)})
+            if len(files) > 1 or next(iter(files.values())) > 1:
+                details = ", ".join(f"{path} x{files[path]}" for path in sorted(files)[:4])
+                duplicates.append(f"duplicate arm64-active TEXT in same package: {name} ({details})")
+        if duplicates and entry["has_sibling_arm64"]:
+            entry["has_sibling_arm64"] = False
+            entry["sibling_unverified_reason"] = "sibling ambiguous: " + "; ".join(duplicates[:4])
+        if matches and not entry["has_sibling_arm64"]:
+            entry["arm64_text_candidates"] = matches
+
 
 def _scan_asm_targets(
     project_root: Path,
@@ -1124,6 +1166,10 @@ def _scan_asm_targets(
     必须在本 arm64 构建配置下真实生效，且其 TEXT 符号覆盖 amd64 侧目标符号；同名
     文件只有其他函数、被 ignore、判定失败或未判定都不得当作已覆盖。判定为 amd64
     只表示本次架构对（amd64 对 arm64）加中性对照下的候选，其他架构未验证。
+    判定为目标（两端真实 (T,F)）且未获得已验证同臂的条目，按同目录包本地普通符号
+    索引生成 `arm64_text_candidates` 供人工核对异名与拆分实现；候选一律不得当作已
+    覆盖。已验证覆盖若遇源端或同包 arm64 生效文件重复定义同一普通 TEXT（含单文件
+    重复），降级为未覆盖且原因明示歧义。
     """
     asm_files: List[Dict[str, Any]] = []
     sonic_native_asm_files: List[Dict[str, Any]] = []
@@ -1203,6 +1249,7 @@ def _scan_asm_targets(
                 else "sibling not active in this arm64 build")
             continue
         entry["has_sibling_arm64"] = True
+    _record_arm64_candidates(asm_files)
     unconfirmed = [a["path"] for a in asm_files if a.get("arch_pending")]
     return asm_files, sonic_native_asm_files, unconfirmed
 
@@ -2774,11 +2821,24 @@ def _dep_plan9_lines(proj: Dict[str, Any]) -> List[str]:
         if (state == "target" and not f.get("has_sibling_arm64")
                 and f.get("kernel_kind") != "hw-probe" and not f.get("has_go_fallback") and not uc_files):
             need_synth += 1
+        cand_files = sorted({
+            str(loc) for c in (f.get("arm64_text_candidates") or [])
+            for loc in (c.get("files") or [])})
+        if state == "unverified":
+            sibling_cell = "待判定"
+        elif f.get("has_sibling_arm64"):
+            sibling_cell = "有"
+        elif cand_files:
+            sibling_cell = "候选待核 " + ", ".join(p.replace("|", "&#124;") for p in cand_files[:2])
+            if len(cand_files) > 2:
+                sibling_cell += f" 等 {len(cand_files)} 个，见 `preflight.json`"
+        else:
+            sibling_cell = "缺"
         asm_rows.append([
             f.get("path", ""),
             f.get("lines", 0),
             ", ".join(f.get("isa_tags") or []),
-            "待判定" if state == "unverified" else ("有" if f.get("has_sibling_arm64") else "缺"),
+            sibling_cell,
             "有" if f.get("has_go_fallback") else "无",
             uc_cell,
             f.get("kernel_kind", ""),
