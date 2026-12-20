@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "ordered-divide-to-f64",
+  "aliases": [],
+  "title": "Ordered binary64 division into a destination prefix",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-divide-to-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-divide-to-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "shortest-of-all-slices",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "slice_result": "prefix-of-first",
+    "result": "For n = min(len(dst), len(x), len(y)), write x[i] / y[i] to dst[:n] and return dst[:n] with the original dst base, capacity and nil status. After an optional scalar first element, read both inputs for eight elements before storing the group. Later groups and scalar tail elements observe earlier writes.",
+    "alignment_peel": "y",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      8,
+      1
+    ]
+  },
+  "go_sig": "func DivTo(dst, x, y []float64) []float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-divide-to-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-divide-to-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "non-nil-empty-result",
+      "each-slice-shortest",
+      "result-base-and-capacity",
+      "misaligned",
+      "group-tail",
+      "in-place",
+      "both-overlap-directions",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "divisor-offset-eight",
+      "overlap-both-inputs",
+      "division-by-zero",
+      "infinity-over-infinity"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/kernels/inplace-add-f64/ordered_f64.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

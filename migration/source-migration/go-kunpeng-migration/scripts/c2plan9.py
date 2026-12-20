@@ -503,14 +503,38 @@ def variant_abi_signature(variant):
     return word_abi_signature(variant.get("go_sig"), origin.get("word_view"))
 
 
-def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
+def parse_variant_signature(variant):
+    origin = (variant.get("direct_entry") or {}).get("origin") or {}
+    return parse_go_signature(variant_abi_signature(variant), variant.get("slice_mode", "ptr-len"),
+                              slice_result=origin.get("slice_result"))
+
+
+def parse_go_signature(sig: str, slice_mode: str = "ptr-len", *, slice_result=None) -> Dict[str, Any]:
     """解析 Go 函数签名，计算精确的 ABI0 FP 偏移并生成寄存器/栈加载序言与回写尾声。"""
     _require_slice_mode(slice_mode)
     go_name, params, results = _go_fields(sig)
     offset, reg_prologue, stack_slots, c_params_desc = _alloc_go_params(params, slice_mode, sig)
-    argsize, stack_arg_alloc, prologue, epilogue = _build_go_prologue_epilogue(
-        reg_prologue, stack_slots, results, offset
-    )
+    # 仅完整整核可声明第一参数的前缀。C 返回有效长度，基址和容量只从原始槽位读取。
+    if slice_result is not None:
+        if (slice_result != "prefix-of-first" or slice_mode != "ptr-len" or len(results) != 1
+                or not params or not results[0][1].startswith("[]")
+                or any(typ != results[0][1] for _, typ in params)):
+            raise TranspileError("invalid slice prefix result or parameter layout")
+        argsize, stack_arg_alloc, prologue, epilogue = _build_go_prologue_epilogue(
+            reg_prologue, stack_slots, [], offset)
+        # 栈参数已还原。加载须在返回区写入之前完成，不能沿用 C 已破坏的寄存器。
+        first, result = params[0][0], results[0][0]
+        epilogue.extend([
+            f"\tMOVD {first}_base+0(FP), R1",
+            f"\tMOVD {first}_cap+16(FP), R2",
+            f"\tMOVD R1, {result}_base+{offset}(FP)",
+            f"\tMOVD R0, {result}_len+{offset+8}(FP)",
+            f"\tMOVD R2, {result}_cap+{offset+16}(FP)",
+        ])
+        argsize = offset + 24
+    else:
+        argsize, stack_arg_alloc, prologue, epilogue = _build_go_prologue_epilogue(
+            reg_prologue, stack_slots, results, offset)
     return {
         "go_name": go_name,
         "signature": sig.strip(),
@@ -521,6 +545,7 @@ def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
         "stack_arg_alloc": stack_arg_alloc,
         "go_params": params,
         "go_results": results,
+        **({"slice_result": slice_result} if slice_result is not None else {}),
     }
 
 
@@ -871,7 +896,7 @@ def validate_go_c_signature(
 
     for idx, ((g_cls, g_bits, g_desc), (cp_name, cp_raw, cp_canon)) in enumerate(zip(go_slots, c_params)):
         c_cls, c_bits = classify_c_type(cp_canon, cp_raw)
-        if c_cls == "unknown":
+        if c_cls == "unknown" and not sig_info.get("slice_result"):
             continue
         if (g_cls, g_bits) != (c_cls, c_bits):
             raise TranspileError(
@@ -887,6 +912,9 @@ def validate_go_c_signature(
                 f"Go/C return mismatch for `{c_name}`: `{go_sig}` returns void, "
                 f"but C returns `{c_proto.get('return_raw')}`"
             )
+    elif sig_info.get("slice_result"):
+        if c_proto.get("return_fields") or (ret_cls, ret_bits) != ("int", 64):
+            raise TranspileError(f"slice prefix {c_name} requires a 64-bit length result")
     elif len(go_results) == 1:
         r_name, r_typ = go_results[0]
         expected = _go_result_slots(go_results)[0][1]
@@ -2582,9 +2610,10 @@ def lower_clang_assembly(
     helper_scope: Optional[str] = None,
     emitted_helpers: Optional[Set[str]] = None,
     emitted_rodata_syms: Optional[Set[str]] = None,
+    slice_result=None,
 ) -> Dict[str, Any]:
     """把 Clang -S 输出下沉为互相隔离的 Plan 9 rodata 与 TEXT 块（可在单元测试中直接调用）。"""
-    sig_info = parse_go_signature(go_sig, slice_mode=slice_mode)
+    sig_info = parse_go_signature(go_sig, slice_mode=slice_mode, slice_result=slice_result)
     parsed = parse_clang_asm_unit(asm_text, c_func)
     func_name = parsed["chosen"]
     all_functions = parsed["functions"]
@@ -3242,7 +3271,8 @@ def _publish_build_record(
         # 区域状态只到编译引用；是否有效复用由验证回执关联计算，构建记录不自行升级。
         record["regions"] = linkage.get("regions") or []
         record["entry_sources"] = linkage.get("entry_sources") or {}
-        if go_decl and any("word_view" in item for group in record["entry_sources"].values() for item in group):
+        if go_decl and any("word_view" in item or "slice_result" in item
+                           for group in record["entry_sources"].values() for item in group):
             record["output"].update(go_decl=str(Path(go_decl).resolve()), go_decl_sha256=_sha256_file(Path(go_decl)))
     elif mode == "batch":
         record["plan_link"] = "none"
@@ -3340,13 +3370,17 @@ def _resolve_c_proto_and_go_sig(
     check_c_proto: bool,
     protos: Dict[str, Dict[str, Any]],
     flags: List[str],
+    slice_result=None,
 ) -> Tuple[str, Optional[str]]:
     """按当前优化档实际可见的 C 定义推导或核对 Go 签名。"""
     _require_slice_mode(slice_mode)
     pointers = slice_mode == "ptr-only"
     if pointers and (not go_sig or not check_c_proto or not _is_real_clang_pipeline()):
         raise TranspileError("ptr-only requires --go-sig and Clang C prototype checks")
-    info = parse_go_signature(go_sig, slice_mode=slice_mode) if go_sig else None
+    if slice_result is not None and (not go_sig or not c_func or not check_c_proto
+                                     or not _is_real_clang_pipeline() or c_func not in protos):
+        raise TranspileError("slice prefix requires the verified C prototype")
+    info = parse_go_signature(go_sig, slice_mode=slice_mode, slice_result=slice_result) if go_sig else None
     if pointers and not any(typ.startswith("[]") for _, typ in info["go_params"]):
         raise TranspileError("ptr-only requires at least one Go slice parameter")
 
@@ -3508,6 +3542,7 @@ def _compile_and_lower_with_opt(
     target: Optional[str] = None,
     mtune: str = "auto",
     align_loops: int = 64,
+    slice_result=None,
 ) -> Tuple[str, Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     """按指定优化档位（或 auto 择优）编译并下沉 C 函数，返回 (档位, 单元, 健康结果, opt_comparison)。
 
@@ -3541,7 +3576,7 @@ def _compile_and_lower_with_opt(
             )
             protos, narrow = _inspect_c_source(c_path, flags, c_src)
         resolved_sig, resolved_func = _resolve_c_proto_and_go_sig(
-            c_path, go_sig, c_func, slice_mode, check_c_proto, protos, flags,
+            c_path, go_sig, c_func, slice_mode, check_c_proto, protos, flags, slice_result=slice_result,
         )
         label_prefix = ""
         if variant_idx is not None:
@@ -3588,7 +3623,7 @@ def _compile_and_lower_with_opt(
             allow_local_calls=allow_local_calls,
             allow_jump_tables=allow_jump_tables,
             target=target,
-            elf_info=elf_info,
+            elf_info=elf_info, slice_result=slice_result,
         )
         u["vectorize_remarks"] = vec_remarks
         u["no_vectorize"] = ("-fno-vectorize" in (extra_cflags or []))
@@ -3625,8 +3660,9 @@ def _format_go_decls_file(
     for s in go_sigs:
         # 读出的指针可能来自入参指向的槽。无逃逸承诺会让返回对象留在调用方的栈帧。
         abi = (abi_signatures or {}).get(s, s)
-        slots = _go_result_slots(parse_go_signature(abi)["go_results"])
-        if not any(kind == "ptr" for _, (kind, _), _, _ in slots):
+        results = _go_fields(abi)[2]
+        if not any(typ.startswith("[]") for _, typ in results) and not any(
+                kind == "ptr" for _, (kind, _), _, _ in _go_result_slots(results)):
             lines.append("//go:noescape")
         lines.append(s.strip())
         lines.append("")
@@ -4125,6 +4161,7 @@ def _lower_batch_variant(
         opt_level=v_opt,
         check_c_proto=v_check_proto,
         variant_idx=idx,
+        slice_result=((v.get("direct_entry") or {}).get("origin") or {}).get("slice_result"),
         allow_local_calls=v_local,
         allow_jump_tables=v_jt,
         target=v_target,
@@ -4250,6 +4287,50 @@ def _emit_batch_output(
     return go_asm_verified
 
 
+def slice_origins(manifest):
+    """按实际签名逐个核对会从原参数写回切片的入口。"""
+    origins = {}
+    for variant in manifest.get("variants") or []:
+        spec = variant.get("direct_entry") or {}
+        origin = spec.get("origin") or {}
+        if not isinstance(origin, dict):
+            raise TranspileError("invalid direct entry origin")
+        if "slice_result" not in origin:
+            continue
+        if not isinstance(variant.get("go_sig"), str):
+            raise TranspileError("missing slice result declaration")
+        name = parse_variant_signature(variant)["go_name"]
+        if (not spec.get("kernel") or "word_view" in origin or "forwarders" in variant
+                or not origin["slice_result"] or origin.get("symbol") != name
+                or spec.get("go_name") != name or name in origins):
+            raise TranspileError(f"invalid slice prefix origin for {name}")
+        origins[name] = [origin]
+    return origins
+
+
+def _verify_direct_origins(manifest, linkage, output_go, origins, replay, field, label):
+    """来源必须双向一致。导出后仅能以归档内的原声明重建汇编。"""
+    if linkage and linkage.get("plan_digest"):
+        sources = linkage.get("entry_sources", {})
+        if (not isinstance(sources, dict)
+                or any(not isinstance(values, list) or not all(isinstance(item, dict) for item in values)
+                       for values in sources.values())):
+            raise TranspileError("invalid entry_sources in materialize records")
+        expected = {name: values for name, values in sources.items()
+                    if any(field in origin for origin in values)}
+        if replay in manifest or origins != expected:
+            raise TranspileError(f"{label} origin changed after materialize")
+    elif origins or replay in manifest:
+        if (not origins or os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") != "1"
+                or output_go or manifest.get(replay) != origins):
+            raise TranspileError(f"{label} requires materialize records or an exported assembly replay")
+
+
+def _check_slice_results(manifest, linkage, output_go):
+    _verify_direct_origins(manifest, linkage, output_go, slice_origins(manifest),
+                           "slice_replay", "slice_result", "slice result")
+
+
 def _batch_word_signatures(manifest, linkage, package, output_go):
     """只在物化直调或已导出批次中使用布局证据，保留原始声明与记录。"""
     signatures, origins = {}, {}
@@ -4267,13 +4348,8 @@ def _batch_word_signatures(manifest, linkage, package, output_go):
             raise TranspileError(f"invalid unsigned word entry for {name}")
         signatures[sig] = variant_abi_signature(variant)
         origins[name] = [origin]
-    if linkage and linkage.get("plan_digest"):
-        if "word_replay" in manifest or any(linkage["entry_sources"].get(k) != v for k, v in origins.items()):
-            raise TranspileError("unsigned word origin changed after materialize")
-    elif origins or "word_replay" in manifest:
-        if (not origins or os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") != "1"
-                or output_go or manifest.get("word_replay") != origins):
-            raise TranspileError("unsigned word ABI requires materialize records or an exported assembly replay")
+    _verify_direct_origins(manifest, linkage, output_go, origins,
+                           "word_replay", "word_view", "unsigned word ABI")
     return signatures
 
 
@@ -4370,6 +4446,7 @@ def transpile_batch(
     deduped_helpers = 0
     seen_go_names: Dict[str, int] = {}
 
+    _check_slice_results(manifest, linkage, output_go)
     abi_signatures = _batch_word_signatures(manifest, linkage, pkg_name, output_go)
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["[]float64", 24, 24], ["[]float64", 48, 24]],
+  "results": [["[]float64", 72, 24]],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-divide-to-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "count"],
+        ["MOVQ", {"fp": 24}, "x"], ["MOVQ", {"fp": 48}, "y"],
+        ["CMPQ", {"fp": 32}, "count"], ["CMOVQLE", {"fp": 32}, "count"],
+        ["CMPQ", {"fp": 56}, "count"], ["CMOVQLE", {"fp": 56}, "count"],
+        ["MOVQ", "count", {"fp": 80}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "alignment"}
+      ],
+      "alignment": [
+        ["XORQ", "pos", "pos"], ["MOVQ", "y", "rest"], ["ANDQ", 15, "rest"], ["JZ"],
+        {"taken": "split", "fallthrough": "first"}
+      ],
+      "first": [
+        ["MOVSD", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["DIVSD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVSD", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}],
+        ["INCQ", "pos"], ["DECQ", "count"], ["JZ"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["ANDQ", 7, "rest"], ["SHRQ", 3, "count"], ["JZ"],
+        {"taken": "tail_count", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["DIVPD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["DIVPD", {"at": "y", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["DIVPD", {"at": "y", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["DIVPD", {"at": "y", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}],
+        ["MOVUPS", {"xmm": "pair1"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 16}],
+        ["MOVUPS", {"xmm": "pair2"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 32}],
+        ["MOVUPS", {"xmm": "pair3"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 48}],
+        ["ADDQ", 8, "pos"], ["LOOP"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail_count"}
+      ],
+      "tail_count": [
+        ["MOVQ", "rest", "count"],
+        {"next": "tail"}
+      ],
+      "tail": [
+        ["MOVSD", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["DIVSD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVSD", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}], ["INCQ", "pos"], ["LOOP"],
+        {"taken": "tail", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVQ", "dst", {"fp": 72}], ["MOVQ", {"fp": 16}, "dst"], ["MOVQ", "dst", {"fp": 88}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

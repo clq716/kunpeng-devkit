@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "ordered-prefix-mul-f64",
+  "operator_id": "ordered-prefix-mul-f64",
+  "go_sig": "func CumProd(dst, s []float64) []float64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_prefix_mul_f64",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_prefix_mul_f64",
+  "neon_variant": "Bitwise first-element copy, two ordered pairs per group, then a scalar tail",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-prefix-f64.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "The C entry returns the effective length n as int64_t. The ABI0 epilogue preserves the original destination base and capacity, even when n is zero.",
+    "For nonempty input copy the first element unchanged into both the destination and the carry before reading the next group. Keep its signaling NaN bits intact until arithmetic uses the carry.",
+    "Use round-to-nearest-even with gradual underflow. For arithmetic quiet the first NaN operand and preserve its payload. Use the SSE indefinite result for invalid operations without NaN inputs."
+  ],
+  "anti_patterns": [
+    "Returning the original destination length when a source is shorter",
+    "Assuming disjoint inputs or taking a snapshot of the entire source",
+    "Using fast math or reordering operands",
+    "Multiplying the first element by one",
+    "Using the second output as the next carry when both operands are NaNs"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "逐处核对调用。汇编按两切片最短长度写入并返回 dst 前缀，Go 回退按 s 长度写入并返回完整 dst，目标较短时可能越界。核实部分重叠时先复制首项、随后每四项先读后写、尾部逐项处理符合预期。确认默认浮点环境及分组舍入，尤其首项 NaN 原始位、乘积溢出及零乘无穷。"
+}

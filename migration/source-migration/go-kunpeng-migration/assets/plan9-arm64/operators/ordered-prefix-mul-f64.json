@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "ordered-prefix-mul-f64",
+  "aliases": [],
+  "title": "Ordered binary64 prefix products into a destination prefix",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-prefix-mul-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-prefix-mul-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "shortest-of-all-slices",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "slice_result": "prefix-of-first",
+    "result": "For n = min(len(dst), len(s)), write ordered prefix products to dst[:n] and return dst[:n] with the original dst base, capacity and nil status. If n > 0, copy s[0] first. Read each subsequent group of four before storing it, then process the tail one element at a time. Later reads observe earlier writes.",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      4,
+      1
+    ],
+    "initial": "copy-first-if-nonempty",
+    "step": "For each pair (a, b) in a group, p = a * b. Store a * carry and p * carry, then use carry * p for the next pair. The scalar tail uses carry * s[i]."
+  },
+  "go_sig": "func CumProd(dst, s []float64) []float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-prefix-mul-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-prefix-mul-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "non-nil-empty-result",
+      "each-slice-shortest",
+      "result-base-and-capacity",
+      "misaligned",
+      "group-tail",
+      "in-place",
+      "both-overlap-directions",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "single-signaling-nan",
+      "zero-times-infinity",
+      "intermediate-overflow"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-prefix-f64.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

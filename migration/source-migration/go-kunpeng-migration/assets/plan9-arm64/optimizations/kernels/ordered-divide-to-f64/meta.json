@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "ordered-divide-to-f64",
+  "operator_id": "ordered-divide-to-f64",
+  "go_sig": "func DivTo(dst, x, y []float64) []float64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_divide_to_f64",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_divide_to_f64",
+  "neon_variant": "Optional scalar first element based on divisor alignment, four pairs per group and a scalar tail",
+  "uses_atoms": [
+    "optimizations/kernels/inplace-add-f64/ordered_f64.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "The C entry returns the effective length n as int64_t. The ABI0 epilogue preserves the original destination base and capacity, even when n is zero.",
+    "If n > 0 and y starts off a 16-byte boundary, divide and store one element before the grouped loop. Read all eight dividends and divisors before writing that group. Divide remaining elements individually.",
+    "Use round-to-nearest-even with gradual underflow. For arithmetic quiet the first NaN operand and preserve its payload. Use the SSE indefinite result for invalid operations without NaN inputs."
+  ],
+  "anti_patterns": [
+    "Returning the original destination length when a source is shorter",
+    "Assuming disjoint inputs or taking a snapshot of the entire source",
+    "Using fast math or reordering operands",
+    "Peeling based on the dividend or destination address",
+    "Replacing division with reciprocal multiplication"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "逐处核对调用。汇编按三个切片最短长度写入并返回 dst 前缀，Go 回退按 x 长度运算并返回完整 dst，dst 或 y 较短时可能越界。核实除数 y 的 16 字节对齐决定是否先处理一项，dst 与任一或两个输入部分重叠时每八项先读后写、尾部逐项处理符合预期。确认默认浮点环境以及零除、无穷和 NaN 次序。"
+}

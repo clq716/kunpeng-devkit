@@ -737,7 +737,7 @@ def forward_entries(variants, sources):
     import c2plan9
 
     try:
-        names = [c2plan9.parse_go_signature(c2plan9.variant_abi_signature(v))["go_name"] for v in variants]
+        names = [c2plan9.parse_variant_signature(v)["go_name"] for v in variants]
     except c2plan9.TranspileError as exc:
         raise PlanError(f"invalid forwarder signature: {exc}") from exc
     reserved = set(names)
@@ -801,7 +801,7 @@ def forward_snapshot(manifest, record):
         raise PlanError("forwarder template or entry count differs from the generation record")
     by_name = {e["go_name"]: e for e in entries}
     import c2plan9
-    bodies = [(c2plan9.parse_go_signature(c2plan9.variant_abi_signature(v))["go_name"], v["go_sig"].strip()) for v in manifest["variants"]]
+    bodies = [(c2plan9.parse_variant_signature(v)["go_name"], v["go_sig"].strip()) for v in manifest["variants"]]
     seen = [(e["go_name"], e.get("go_sig")) for e in entries if "forward_to" not in e and "address_of" not in e]
     if len(by_name) != len(entries) or seen != bodies:
         raise PlanError("duplicate symbol or changed target signature in forwarder generation record")
@@ -920,7 +920,10 @@ def _entry_layout(fn, host, row, target, *, typed=False):
         return None
     try:
         view = target.get("word_view")
-        width = c2plan9.parse_go_signature(c2plan9.word_abi_signature(target["go_sig"], view))["argsize"]
+        if typed and "slice_result" in target:
+            return None
+        width = c2plan9.parse_go_signature(c2plan9.word_abi_signature(target["go_sig"], view),
+                                           slice_result=target.get("slice_result"))["argsize"]
     except c2plan9.TranspileError:
         return None
     symbol = fn["symbol"]
@@ -952,6 +955,8 @@ def _entry_layout(fn, host, row, target, *, typed=False):
 
 def _direct_spec(entry, rows, selections, registry):
     """从本轮重算的唯一站点与受管实现补齐计划，仍按完整入口校验。"""
+    if "slice_result" in (entry.get("target") or {}):
+        raise PlanError("slice_result must come from a verified whole-kernel site")
     if "word_view" in (entry.get("target") or {}):
         raise PlanError("word_view must come from a verified whole-kernel site")
     if "direct_asset" not in entry:
@@ -973,6 +978,12 @@ def _direct_spec(entry, rows, selections, registry):
             or not signature.startswith("func(") or row.get("variant_role") == "redundant-x86-tier"):
         raise PlanError(f"direct_asset {asset}: {fid} needs a unique current full-entry site and named Go declaration")
     site = sites[0]
+    contract = registry.get("operators", {}).get(asset, {}).get("semantic_contract") or {}
+    if "slice_result" in contract:
+        if (contract["slice_result"] != "prefix-of-first" or kind != "kernel" or site.get("whole_shape") != asset
+                or "word_view" in site or "address_sources" in entry or "forward_sources" in entry):
+            raise PlanError("slice result requires a direct whole kernel without forwarding")
+        target = {**target, "slice_result": contract["slice_result"]}
     if "word_view" in site:
         if kind != "kernel" or "address_sources" in entry or "forward_sources" in entry:
             raise PlanError("unsigned word views require a single direct kernel entry")
@@ -1223,7 +1234,7 @@ class _Validator:
                    and Path(item["directory"]) == package for item in cpg.get("go_host_packages") or ()):
             raise ValueError(f"missing AMD64 Go package file set for {package}")
         peers = verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
-        if any("word_view" in (e.get("target") or {}) for e in self.plan["entries"]):
+        if any({"word_view", "slice_result"}.intersection(e.get("target") or {}) for e in self.plan["entries"]):
             from run import _recorded_digests
 
             for item in cpg["go_host_packages"]:
@@ -1285,8 +1296,9 @@ class _Validator:
         self.origins = {fid: {"file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
                         for fid, row in rows.items() if fid in claimed}
         for entry in entries:
-            if "word_view" in (entry.get("target") or {}):
-                self.origins[entry["sources"][0]]["word_view"] = entry["target"]["word_view"]
+            for field in ("word_view", "slice_result"):
+                if field in (entry.get("target") or {}):
+                    self.origins[entry["sources"][0]][field] = entry["target"][field]
         return {
             "schema_version": self.plan["schema_version"],
             "passed": not self.failures,
@@ -1445,7 +1457,7 @@ class _Validator:
             import c2plan9
 
             abi = c2plan9.word_abi_signature(str(target.get("go_sig") or ""), target.get("word_view"))
-            parsed = c2plan9.parse_go_signature(abi)
+            parsed = c2plan9.parse_go_signature(abi, slice_result=target.get("slice_result"))
         except Exception as exc:  # c2plan9 用 TranspileError 报告不支持的签名
             self.fail(name, "-", "target", "a named Go signature that c2plan9 accepts", f"{type(exc).__name__}: {exc}")
             return
@@ -1965,6 +1977,10 @@ def verify_direct_entries(manifest, record, *, locate=Path):
     """核对每个入口的来源和实际编译尝试。归档调用方用原始路径的归档位置解析清单与输入。"""
     import c2plan9
 
+    try:
+        c2plan9.slice_origins(manifest)
+    except c2plan9.TranspileError as exc:
+        raise PlanError(str(exc)) from exc
     entries = record.get("entries") or []
     compiles = record.get("compiles") or []
     tagged = any("go_name" in item for item in compiles)
@@ -2094,6 +2110,8 @@ def _materialize_entry(
             return {"problems": problems}
         if not isinstance(tier.get("strict_fp", False), bool):
             return {"problems": [{"entry": name, "expected": "boolean strict_fp", "actual": tier["strict_fp"]}]}
+        if "slice_result" in target and tier.get("slice_mode", "ptr-len") != "ptr-len":
+            return {"problems": [{"entry": name, "expected": "slice result requires pointer and length"}]}
         if tier.get("strict_fp"):
             use_strict_fp()
         if "slice_mode" in tier:
@@ -2423,6 +2441,9 @@ def _suggest_transfers(proposals, rows, fresh, hosts, unique, reasons, registry)
             continue
         short, entry = proposals[body]
         target = entry["target"]
+        if "slice_result" in target or "word_view" in target:
+            reasons[fid] = "direct ABI requires a single source without forwarding"
+            continue
         if address:
             key = "address_sources"
             proof = _proven_address(fresh, hosts, rows, fid, body, target)

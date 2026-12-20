@@ -425,16 +425,35 @@ def _read_json(path):
     return doc if isinstance(doc, dict) else None
 
 
-def _word_replay(manifest, record):
-    """直调来源核对后，仅保留具名无符号字的重建证据，入口不能遗漏或重复。"""
+_DIRECT_REPLAYS = {
+    "word_replay": ("word_view", "具名无符号字"),
+    "slice_replay": ("slice_result", "切片返回"),
+}
+
+
+def _direct_replays(manifest, record):
+    """从已核对的直调来源取出各类重建证据，入口不能遗漏或重复。"""
     sources = (record or {}).get("entry_sources") or {}
-    words = {name: origins for name, origins in sources.items()
-             if any("word_view" in origin for origin in origins)}
-    names = [entry["go_name"] for variant in manifest.get("variants") or []
-             if (entry := variant.get("direct_entry")) and "word_view" in entry["origin"]]
-    if sorted(names) != sorted(words):
-        raise ValueError("具名无符号字入口与生成记录不匹配")
-    return words
+    variants = manifest.get("variants") or []
+    replays = {}
+    for key, (field, label) in _DIRECT_REPLAYS.items():
+        tagged = {name: origins for name, origins in sources.items()
+                  if any(field in origin for origin in origins)}
+        if field == "slice_result" and variants:
+            import c2plan9
+
+            try:
+                names = c2plan9.slice_origins(manifest)
+            except c2plan9.TranspileError as exc:
+                raise ValueError(f"{label}入口不符合重建条件：{exc}") from exc
+        else:
+            names = [entry["go_name"] for variant in variants
+                     if (entry := variant.get("direct_entry")) and field in entry["origin"]]
+        if sorted(names) != sorted(tagged):
+            raise ValueError(f"{label}入口与生成记录不匹配")
+        if tagged:
+            replays[key] = tagged
+    return replays
 
 
 def _batch_directory(relative):
@@ -528,8 +547,9 @@ def export_csrc(csrc_dir, reports):
         doc = records.get(str(manifest.resolve()))
         output = None
         replay = None
-        if "word_replay" in data:
-            raise ValueError(f"原始批次不得自带具名无符号字重建记录：{rel}")
+        for key, (_, label) in _DIRECT_REPLAYS.items():
+            if key in data:
+                raise ValueError(f"原始批次不得自带{label}重建记录：{rel}")
         if data.get("variants"):
             direct = any("direct_entry" in v for v in data["variants"])
             forward = "forward_template" in data or any("forwarders" in v for v in data["variants"])
@@ -542,9 +562,7 @@ def export_csrc(csrc_dir, reports):
                     raise ValueError(f"转发或直调批次缺少匹配的生成记录或批次已修改：{rel}")
                 if direct:
                     plan9_plan.verify_direct_entries(data, doc)
-            words = _word_replay(data, doc)
-            if words:
-                data["word_replay"] = words
+            data.update(_direct_replays(data, doc))
             if forward:
                 replay = plan9_plan.forward_snapshot(data, doc)
                 if not replay:
@@ -684,7 +702,7 @@ def verify_archive(reports, *, require_records=False):
         except (OSError, ValueError) as exc:
             problems.append(f"归档的批次清单无法解析：{batch['manifest']}：{exc}")
             continue
-        if "word_replay" in data or any("direct_entry" in v for v in data.get("variants") or []):
+        if _DIRECT_REPLAYS.keys() & data.keys() or any("direct_entry" in v for v in data.get("variants") or []):
             directs[batch["manifest"]] = data
         if ("forward_replay" in data or "forward_template" in data
                 or any("forwarders" in v for v in data.get("variants") or [])):
@@ -731,11 +749,13 @@ def verify_archive(reports, *, require_records=False):
                     if not direct.get("plan_digest") or direct["plan_digest"] != data["inputs"].get("plan_digest"):
                         raise ValueError("直调批次计划摘要不一致")
                     plan9_plan.verify_direct_entries(direct, data, locate=archived_input)
-                words = _word_replay(direct, data)
+                replays = _direct_replays(direct, data)
                 if direct:
-                    if (bool(words) != ("word_replay" in direct)
-                            or words and plan9_plan.digest_of(direct["word_replay"]) != plan9_plan.digest_of(words)):
-                        raise ValueError("具名无符号字重建记录与入口来源不一致")
+                    for key, (_, label) in _DIRECT_REPLAYS.items():
+                        expected = replays.get(key)
+                        if (bool(expected) != (key in direct)
+                                or expected and plan9_plan.digest_of(direct[key]) != plan9_plan.digest_of(expected)):
+                            raise ValueError(f"{label}重建记录与入口来源不一致")
                     verified.add(relative)
             except (AttributeError, TypeError, KeyError, ValueError) as exc:
                 problems.append(f"{record.name}：直调记录不匹配：{exc}")

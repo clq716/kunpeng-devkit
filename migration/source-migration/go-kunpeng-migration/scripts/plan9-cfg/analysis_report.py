@@ -471,7 +471,9 @@ def binding_mismatches(current, rows, registry, hosts=None, kernels=None):
                 fresh = _build_single_brief(fn, (hosts or {}).get(fid) or {}, {}, registry, None, None,
                                             flow, {}, {}, report)
                 if (fresh["matched_standard_kernel"] != kernels[fid] or fresh["migration_route"] != "standard-kernel"
-                        or fresh["operations"] != rows[fid].get("operations")):
+                        or fresh["operations"] != rows[fid].get("operations")
+                        or any(fresh["sinks"][key] != (rows[fid].get("sinks") or {}).get(key)
+                               for key in ("abi_returns", "state_writes"))):
                     yield fid, "whole kernel"
             else:
                 report.match_sites(fn, fresh, flow, registry)

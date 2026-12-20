@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["[]float64", 24, 24]],
+  "results": [["[]float64", 48, 24]],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-prefix-add-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "count"], ["MOVQ", {"fp": 24}, "src"],
+        ["CMPQ", {"fp": 32}, "count"], ["CMOVQLE", {"fp": 32}, "count"],
+        ["MOVQ", "count", {"fp": 56}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["XORQ", "pos", "pos"], ["PXOR", {"xmm": "carry"}, {"xmm": "carry"}],
+        ["MOVQ", "count", "rest"], ["ANDQ", 3, "rest"], ["SHRQ", 2, "count"], ["JZ"],
+        {"taken": "tail_count", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"at": "src", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["MOVAPS", {"xmm": "pair0"}, {"xmm": "fold0"}], ["MOVAPS", {"xmm": "pair1"}, {"xmm": "fold1"}],
+        ["SHUFPD", 1, {"xmm": "fold0"}, {"xmm": "fold0"}], ["SHUFPD", 1, {"xmm": "fold1"}, {"xmm": "fold1"}],
+        ["ADDPD", {"xmm": "pair0"}, {"xmm": "fold0"}], ["ADDPD", {"xmm": "pair1"}, {"xmm": "fold1"}],
+        ["SHUFPD", 2, {"xmm": "fold0"}, {"xmm": "pair0"}], ["SHUFPD", 3, {"xmm": "fold0"}, {"xmm": "fold0"}],
+        ["SHUFPD", 2, {"xmm": "fold1"}, {"xmm": "pair1"}], ["SHUFPD", 3, {"xmm": "fold1"}, {"xmm": "fold1"}],
+        ["ADDPD", {"xmm": "carry"}, {"xmm": "pair0"}], ["ADDPD", {"xmm": "fold0"}, {"xmm": "carry"}],
+        ["ADDPD", {"xmm": "carry"}, {"xmm": "pair1"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "dst", "index": "pos", "scale": 8}],
+        ["MOVUPS", {"xmm": "pair1"}, {"at": "dst", "index": "pos", "scale": 8, "offset": 16}],
+        ["ADDPD", {"xmm": "fold1"}, {"xmm": "carry"}], ["ADDQ", 4, "pos"], ["LOOP"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail_count"}
+      ],
+      "tail_count": [
+        ["MOVQ", "rest", "count"],
+        {"next": "tail"}
+      ],
+      "tail": [
+        ["ADDSD", {"at": "src", "index": "pos", "scale": 8}, {"xmm": "carry"}],
+        ["MOVSD", {"xmm": "carry"}, {"at": "dst", "index": "pos", "scale": 8}], ["INCQ", "pos"], ["LOOP"],
+        {"taken": "tail", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVQ", "dst", {"fp": 48}], ["MOVQ", {"fp": 16}, "src"], ["MOVQ", "src", {"fp": 64}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}
