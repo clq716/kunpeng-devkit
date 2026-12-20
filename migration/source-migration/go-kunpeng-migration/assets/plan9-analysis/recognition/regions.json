@@ -2,7 +2,9 @@
   "schema_version": 1,
   "whole_profiles": ["byte-windows.json", "broadcast-f64.json", "pair-f64.json", "sum-f64.json", "abs-sum-f64.json", "distance-f64.json",
                      "scale-f64.json", "scale-to-f64.json",
-                     "axpy-f64.json", "axpy-to-f64.json", "fused-f32.json",
+                     "scale-strided-f64.json", "scale-strided-to-f64.json",
+                     "axpy-f64.json", "axpy-to-f64.json",
+                     "axpy-strided-f64.json", "axpy-strided-to-f64.json", "fused-f32.json",
                      "dot-f64.json", "dot-strided-f64.json",
                      "byte-fill.json", "byte-count.json"],
   "limits": {

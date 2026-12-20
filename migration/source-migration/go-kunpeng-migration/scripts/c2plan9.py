@@ -3050,13 +3050,22 @@ def _collect_dependencies(clang_cmd: List[str], c_path: Path, workdir: Path) -> 
     names = _dependency_names(body)
     if not names and real:
         raise TranspileError(f"dependency extraction returned nothing for {c_path}; the build record cannot prove which inputs were read")
-    dependencies = []
+    dependencies, seen = [], set()
+    source = Path(c_path).resolve()
+    includes = [flag[2:] for flag in clang_cmd if flag.startswith("-I")]
     for raw in names:
         path = Path(raw)
         if not path.is_file():
             continue
-        kind = "source" if path.resolve() == Path(c_path).resolve() else _classify_header(
-            path, [flag[2:] for flag in clang_cmd if flag.startswith("-I")], str(clang_cmd[0]) if clang_cmd else "clang"
+        # Clang 可同时列出公共头及经子目录 ../ 访问的同一头。
+        # 两种路径都要相同，避免跨符号链接的 .. 指向另一个文件。
+        resolved = path.resolve()
+        key = (os.path.normpath(path), resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = "source" if resolved == source else _classify_header(
+            path, includes, str(clang_cmd[0]) if clang_cmd else "clang"
         )
         dependencies.append({
             "path": str(path), "kind": kind,

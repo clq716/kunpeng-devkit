@@ -89,11 +89,16 @@ static inline void kp_mul_grouped_f32(float *dst, const float *src, int64_t n, f
 }
 
 /* The caller supplies a verified sequence of snapshot sizes in elements. */
-static inline void kp_mul_grouped_f64(double *dst, const double *src, int64_t n, double c,
-        const uint16_t *groups, unsigned count, int constant_first, int tail_constant_first) {
+/* A finite nonzero factor cannot produce an invalid product or override a source NaN. */
+static inline int kp_mul_regular_f64(double c) {
     kp_float64 k = {.value = c};
     uint64_t magnitude = k.bits << 1;
-    if (magnitude < (0x7ff0000000000000ull << 1) && magnitude != 0) {
+    return magnitude < (0x7ff0000000000000ull << 1) && magnitude != 0;
+}
+
+static inline void kp_mul_grouped_f64(double *dst, const double *src, int64_t n, double c,
+        const uint16_t *groups, unsigned count, int constant_first, int tail_constant_first) {
+    if (kp_mul_regular_f64(c)) {
         if (n == 1) {
             dst[0] = src[0] * c;
             return;

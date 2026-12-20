@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "ordered-scale-strided-to-f64",
+  "operator_id": "ordered-scale-strided-to-f64",
+  "go_sig": "func StepScaleTo(dst []float64, dd uintptr, alpha float64, x []float64, n, dx uintptr)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_scale_strided_to_f64",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_scale_strided_to_f64",
+  "neon_variant": "Unit steps with SIMD, strided steps in groups of four, two, one",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-scale-strided.h",
+    "optimizations/skeletons/vector-fp-mul-map/vector-fp-mul-map.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Read each group before writing. A zero stride reuses an address. Preserve all groups in forward order.",
+    "Measure short inputs and non-unit strides independently. Call setup and scattered accesses can cost more than the arithmetic."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Multiplying each element independently when a step is zero"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "确认 n 为零或用无溢出整数核实 (n-1)*dx < len(x) 且 (n-1)*dd < len(dst)。步长按无符号元素数计算，允许为零。"
+}

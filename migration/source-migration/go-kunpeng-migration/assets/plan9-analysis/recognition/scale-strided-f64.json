@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]float64", 8, 24], ["uintptr", 32, 8], ["uintptr", 40, 8]],
+  "results": [],
+  "kernels": {
+    "ordered-scale-strided-f64": {
+      "entry": [
+        ["MOVSD", {"fp": 0}, {"xmm": "factor"}], ["MOVQ", {"fp": 8}, "src"], ["MOVQ", {"fp": 40}, "dsrc"],
+        ["SHLQ", 3, "dsrc"], ["MOVQ", {"fp": 32}, "count"], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["ANDQ", 3, "rest"], ["SHRQ", 2, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "prepare"}
+      ],
+      "prepare": [
+        ["MOVUPS", {"xmm": "factor"}, {"xmm": "other"}], ["LEAQ", {"at": "dsrc", "index": "dsrc", "scale": 2}, "dsrc3"],
+        {"next": "groups"}
+      ],
+      "groups": [
+        ["MOVSD", {"at": "src"}, {"xmm": "lane0"}],
+        ["MOVSD", {"at": "src", "index": "dsrc", "scale": 1}, {"xmm": "lane1"}],
+        ["MOVSD", {"at": "src", "index": "dsrc", "scale": 2}, {"xmm": "lane2"}],
+        ["MOVSD", {"at": "src", "index": "dsrc3", "scale": 1}, {"xmm": "lane3"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "other"}, {"xmm": "lane1"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane2"}], ["MULSD", {"xmm": "other"}, {"xmm": "lane3"}],
+        ["MOVSD", {"xmm": "lane0"}, {"at": "src"}],
+        ["MOVSD", {"xmm": "lane1"}, {"at": "src", "index": "dsrc", "scale": 1}],
+        ["MOVSD", {"xmm": "lane2"}, {"at": "src", "index": "dsrc", "scale": 2}],
+        ["MOVSD", {"xmm": "lane3"}, {"at": "src", "index": "dsrc3", "scale": 1}],
+        ["LEAQ", {"at": "src", "index": "dsrc", "scale": 4}, "src"], ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "one", "fallthrough": "pair"}
+      ],
+      "pair": [
+        ["MOVSD", {"at": "src"}, {"xmm": "lane0"}],
+        ["MOVSD", {"at": "src", "index": "dsrc", "scale": 1}, {"xmm": "lane1"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "factor"}, {"xmm": "lane1"}],
+        ["MOVSD", {"xmm": "lane0"}, {"at": "src"}],
+        ["MOVSD", {"xmm": "lane1"}, {"at": "src", "index": "dsrc", "scale": 1}],
+        ["LEAQ", {"at": "src", "index": "dsrc", "scale": 2}, "src"], ["ANDQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "src"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}],
+        ["MOVSD", {"xmm": "lane0"}, {"at": "src"}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

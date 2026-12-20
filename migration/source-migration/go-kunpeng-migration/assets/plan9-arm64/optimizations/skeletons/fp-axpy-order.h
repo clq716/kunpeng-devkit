@@ -35,6 +35,14 @@ static inline __attribute__((always_inline)) void kp_axpy_group(
             vst1q_f64(dst + 6, d);
             return;
         }
+    } else if (width == 4) {
+        float64x2_t b = kp_axpy_pair(x + 2, factor, y + 2);
+        double high = vmaxvq_f64(vmaxq_f64(a, b));
+        if (high == high) {
+            vst1q_f64(dst, a);
+            vst1q_f64(dst + 2, b);
+            return;
+        }
     } else {
         double high = vmaxvq_f64(a);
         if (high == high) {

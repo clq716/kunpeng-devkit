@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["uintptr", 24, 8], ["uintptr", 32, 8], ["float64", 40, 8], ["[]float64", 48, 24], ["[]float64", 72, 24], ["uintptr", 96, 8], ["uintptr", 104, 8], ["uintptr", 112, 8], ["uintptr", 120, 8], ["uintptr", 128, 8]],
+  "results": [],
+  "kernels": {
+    "ordered-axpy-strided-to-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "out"], ["MOVQ", {"fp": 48}, "x"], ["MOVQ", {"fp": 72}, "y"], ["MOVQ", {"fp": 96}, "count"],
+        ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", {"fp": 120}, "dx"], ["LEAQ", {"at": "x", "index": "dx", "scale": 8}, "x"], ["MOVQ", {"fp": 128}, "dy"],
+        ["LEAQ", {"at": "y", "index": "dy", "scale": 8}, "y"], ["MOVQ", {"fp": 32}, "dout"],
+        ["LEAQ", {"at": "out", "index": "dout", "scale": 8}, "out"], ["MOVQ", {"fp": 104}, "dx"], ["SHLQ", 3, "dx"],
+        ["MOVQ", {"fp": 112}, "dy"], ["SHLQ", 3, "dy"], ["MOVQ", {"fp": 24}, "dout"], ["SHLQ", 3, "dout"],
+        ["MOVSD", {"fp": 40}, {"xmm": "factor"}], ["MOVQ", "count", "rest"], ["ANDQ", 3, "rest"], ["SHRQ", 2, "count"],
+        ["JZ"],
+        {"taken": "tail", "fallthrough": "prepare"}
+      ],
+      "prepare": [
+        ["MOVSD", {"xmm": "factor"}, {"xmm": "other"}], ["LEAQ", {"at": "dx", "index": "dx", "scale": 2}, "dx3"],
+        ["LEAQ", {"at": "dy", "index": "dy", "scale": 2}, "dy3"],
+        ["LEAQ", {"at": "dout", "index": "dout", "scale": 2}, "dout3"],
+        {"next": "groups"}
+      ],
+      "groups": [
+        ["MOVSD", {"at": "x"}, {"xmm": "lane0"}], ["MOVSD", {"at": "x", "index": "dx", "scale": 1}, {"xmm": "lane1"}],
+        ["MOVSD", {"at": "x", "index": "dx", "scale": 2}, {"xmm": "lane2"}],
+        ["MOVSD", {"at": "x", "index": "dx3", "scale": 1}, {"xmm": "lane3"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "other"}, {"xmm": "lane1"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane2"}], ["MULSD", {"xmm": "other"}, {"xmm": "lane3"}],
+        ["ADDSD", {"at": "y"}, {"xmm": "lane0"}], ["ADDSD", {"at": "y", "index": "dy", "scale": 1}, {"xmm": "lane1"}],
+        ["ADDSD", {"at": "y", "index": "dy", "scale": 2}, {"xmm": "lane2"}],
+        ["ADDSD", {"at": "y", "index": "dy3", "scale": 1}, {"xmm": "lane3"}], ["MOVSD", {"xmm": "lane0"}, {"at": "out"}],
+        ["MOVSD", {"xmm": "lane1"}, {"at": "out", "index": "dout", "scale": 1}],
+        ["MOVSD", {"xmm": "lane2"}, {"at": "out", "index": "dout", "scale": 2}],
+        ["MOVSD", {"xmm": "lane3"}, {"at": "out", "index": "dout3", "scale": 1}],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 4}, "x"], ["LEAQ", {"at": "y", "index": "dy", "scale": 4}, "y"],
+        ["LEAQ", {"at": "out", "index": "dout", "scale": 4}, "out"], ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "one", "fallthrough": "pair"}
+      ],
+      "pair": [
+        ["MOVSD", {"at": "x"}, {"xmm": "lane0"}], ["MOVSD", {"at": "x", "index": "dx", "scale": 1}, {"xmm": "lane1"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "factor"}, {"xmm": "lane1"}],
+        ["ADDSD", {"at": "y"}, {"xmm": "lane0"}], ["ADDSD", {"at": "y", "index": "dy", "scale": 1}, {"xmm": "lane1"}],
+        ["MOVSD", {"xmm": "lane0"}, {"at": "out"}],
+        ["MOVSD", {"xmm": "lane1"}, {"at": "out", "index": "dout", "scale": 1}],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 2}, "x"], ["LEAQ", {"at": "y", "index": "dy", "scale": 2}, "y"],
+        ["LEAQ", {"at": "out", "index": "dout", "scale": 2}, "out"], ["ANDQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "x"}, {"xmm": "lane0"}], ["MULSD", {"xmm": "factor"}, {"xmm": "lane0"}],
+        ["ADDSD", {"at": "y"}, {"xmm": "lane0"}], ["MOVSD", {"xmm": "lane0"}, {"at": "out"}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}
