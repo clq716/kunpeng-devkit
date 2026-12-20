@@ -78,4 +78,3 @@ static inline void kp_fwht256_f32(float *x) {
     }
 }
 #endif
-

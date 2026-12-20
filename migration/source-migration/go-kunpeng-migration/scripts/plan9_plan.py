@@ -1213,7 +1213,7 @@ class _Validator:
         if not any(item.get("goarch") == "amd64" and item.get("sources")
                    and Path(item["directory"]) == package for item in cpg.get("go_host_packages") or ()):
             raise ValueError(f"missing AMD64 Go package file set for {package}")
-        verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
+        peers = verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
         if any("word_view" in (e.get("target") or {}) for e in self.plan["entries"]):
             from run import _recorded_digests
 
@@ -1223,6 +1223,8 @@ class _Validator:
                         path = self.project_root / relative
                         self.digests[path] = digest
                         self.layout_inputs["layout:" + relative] = {"path": str(path), "sha256": digest}
+
+        return peers
 
     def run(self) -> Dict[str, Any]:
         self.check_plan_shape()
@@ -2465,6 +2467,49 @@ def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
     return candidates
 
 
+def _target_review(cpg, package, proposals, fresh, arm64_peers, project, asm_file):
+    """列出放回原包前需核对的同名定义，不把名字相同当作 ABI 或实现等价。"""
+    from run import build_context
+
+    # 转发也会生成独立入口。处置为源端查询的函数不在这里认领。
+    names = {fresh[fid]["name"] for spec, _ in proposals.values()
+             for key in ("sources", "forward_sources", "address_sources") for fid in spec.get(key, ())}
+    directory = Path(package)
+    peers = set(arm64_peers)
+    peers.update(fn["file"] for fn in fresh.values()
+                 if fn["goarch"] == "arm64" and Path(fn["file"]).parent == directory)
+    existing = [str(p) for p in (Path(asm_file), Path(asm_file).with_suffix(".go")) if (project / p).exists()]
+    report = {"baseline_tag": build_context(cpg)["baseline_tag"], "asm_files": sorted(peers),
+              "existing_outputs": existing}
+    matches = [item for item in cpg.get("go_host_packages", ())
+               if item["goarch"] == "arm64" and Path(item["directory"]) == directory]
+    if len(matches) != 1 or "target_definitions" not in matches[0]:
+        return {**report, "status": "unavailable"}
+    by_name = {name: [] for name in sorted(names)}
+    for row in matches[0]["target_definitions"]:
+        path = Path(row["file"])
+        if (path.parent != directory or path.name not in matches[0]["sources"]
+                or row["kind"] not in ("body", "declaration", "other")
+                or type(row["main"]) is not bool or type(row["baseline"]) not in (bool, type(None))
+                or type(row["line"]) is not int or row["line"] < 1):
+            raise PlanError("invalid ARM64 package definition in CPG")
+        if row["name"] in by_name:
+            by_name[row["name"]].append(row)
+    entries = {}
+    for name, rows in by_name.items():
+        main = [row["kind"] for row in rows if row["main"]]
+        baseline = [row["kind"] for row in rows if row["baseline"]]
+        issues = []
+        if main:
+            issues.append("existing-declaration" if main == ["declaration"] else "name-conflict")
+        if not report["baseline_tag"] or any(row["baseline"] is None for row in rows):
+            issues.append("baseline-unknown")
+        elif baseline != ["body"]:
+            issues.append("check-baseline" if baseline else "no-go-baseline")
+        entries[name] = {"definitions": rows, "review": issues}
+    return {**report, "status": "review", "symbols": entries}
+
+
 def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
     """候选仅供编制计划。用同一份证据复算全包一次，不能据此直接生成或跳过校验。"""
     from collections import Counter
@@ -2527,7 +2572,7 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
         raise PlanError(f"regenerate analysis from the current extraction: {check.failures[:1]}")
     # 图外汇编与查询分派复核可能触发构建标签检查。辅助程序只写入本次临时目录。
     with TemporaryDirectory() as scratch:
-        check._verify_inputs(cpg, scratch=Path(scratch))
+        peers = check._verify_inputs(cpg, scratch=Path(scratch))
         fresh = {fn["id"]: fn for fn in current["functions"] if fn.get("build_active")}
         if {fid for fid, fn in fresh.items() if fn["goarch"] == "amd64"} != set(rows):
             raise PlanError("inconsistent active AMD64 functions in briefs and CPG")
@@ -2544,6 +2589,7 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
                                                proposals, reasons, names, Path(scratch))
     reviews = _required_reviews(({**entry, **spec} for spec, entry in proposals.values()), check.registry)
     return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
+            "target_review": _target_review(cpg, package, proposals, fresh, peers, project_root, asm_file),
             **({"required_reviews": reviews} if reviews else {}),
             **({"query_sources": query_sources} if query_sources else {}),
             "entries": [spec for spec, _ in proposals.values()],

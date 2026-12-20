@@ -480,6 +480,7 @@ def _raw_encodings(entries, rules):
     """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位、立即数及已登记的位移。"""
     forms = {
         "implicit": ((), "ff ff ff"),
+        "prefetch-disp32": (("memory",), "ff ff f8 00 00 00 00"),
         "xmm": (("X", "X"), "ff ff ff ff c0"),
         "xmm-imm8": (("immediate", "X"), "ff ff ff f8 00"),
         "vex-nds": (("X", "X", "X"), "ff 1f 83 ff c0"),
@@ -515,8 +516,15 @@ def _raw_encodings(entries, rules):
                 or form.startswith("xmm") and (not rule.legacy_vectors or rule.write_width_bits != 128
                                               or rule.width_bits not in (64, 128))
                 or form == "vex-nds" and not rule.encoding
-                or form == "implicit" and rule.operation != FORMULA_UNKNOWN
-                or shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3):
+                or form == "implicit" and rule.operation != FORMULA_UNKNOWN):
+            raise ValueError(f"编码与操作数形态不匹配 {op}")
+        if form == "prefetch-disp32":
+            # 0F 双字节指令表。ModR/M 的 reg 是扩展操作码，只放开基址与四个位移字节。
+            if (pattern[0] != 0x0F or pattern[1] in (0x38, 0x3A) or pattern[2] >> 6 != 2
+                    or rule.operation != "prefetch" or rule.roles != ("prefetch",)
+                    or rule.reads or rule.writes or rule.width_bits or rule.write_width_bits):
+                raise ValueError(f"预取编码与地址形态不匹配 {op}")
+        elif shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:

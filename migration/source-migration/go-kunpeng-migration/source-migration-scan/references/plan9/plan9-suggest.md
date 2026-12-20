@@ -21,7 +21,18 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 | `partial` | 按 `unresolved[].source` 回查摘要和缺口。保留确认过的条目，逐一补充未认领的来源。不得删掉无法处理的源函数。 |
 | `query_sources` | 同包已证实的单特性私有布尔查询源 ID。validate 与 materialize 会按当前源码独立重算查询证据。 |
 | `required_reviews` | 按来源 ID 列出的调用条件。主体、尾跳和取址各自核对，缺证据时不得生成。 |
+| `target_review` | 先对照当前 ARM64 包、声明与负向实现。只用于接入前复核，不复制进计划。 |
 | `inputs` | 记录本轮摘要、图和资产指纹，证据更新后重算。 |
+
+### 接回原包
+
+`--for-plan` 同时读取同包 ARM64 Go 文件。`symbols` 列出每个建议入口的同名定义、行号、默认和基线选用情况。`unavailable` 表示无配对证据（如旧图或显式 `--layout-dir`），必须补查。`asm_files` 只列待核对的活动目标汇编，不能据此认定同名 TEXT 或等价实现。
+
+- `existing-declaration` 先核对原签名、ABI 和别名。保留可用声明时不得重复输出。核对 `existing_outputs` 提示的同名路径，不能覆盖无关代码。`name-conflict` 要先查有体 Go 函数或其他包级同名定义。
+- `check-baseline`、`no-go-baseline` 或 `baseline-unknown` 要查实际负向入口、标签与调用路径。同名 Go 体也可能转发到汇编。逐个核对所有支持的负向标签，再做真实构建、链接、差分与分尺寸计时。
+- 正例。已有主构建声明和互补的 Go 体，复用声明并确认负向不再链接汇编。反例。声明同时在两组生效，替换的汇编却被基线排除，剩下声明没有实现。
+
+### 形成计划
 
 将确认过的 `entries` 写入[版本 2 计划](plan9-plan-records.md)，保留本轮 `package`、`briefs`、`cpg`，`query_sources` 原样并入计划顶层。生成前必须运行 `materialize`，仍有失败或待补项就停止。建议不计入编译、正确性或性能验收。
 

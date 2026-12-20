@@ -198,25 +198,82 @@ def _reject_all(verdicts, reason):
         item["verdict"] = "rejected"
 
 
-def _replayed_source(graph):
-    """只接受本次提取在计算函数里完全还原的原始编码，保留原图 partial 状态。"""
+def _source_site(fn, item):
+    """长路径保留文件名，为行号、操作码及失败原因留出空间。"""
+    path = item.get("source_file") or fn.get("file") or "?"
+    name = fn.get("name") or "?"
+    opcode = item.get("opcode") or item.get("op") or item.get("kind") or "?"
+    return f"{path[-80:]}:{name[:48]} line {item.get('line') or '?'} {opcode[:24]}"
+
+
+def _source_replay_failure(graph):
+    """仅完整重放返回 None。保留原图状态，在原有拒绝点报告首因。"""
     from cpg import graph_for_analysis
     from render import unresolved
 
-    if (graph.get("status") != "partial" or graph.get("diagnostics") or graph.get("host_diagnostics")
-            or not any(n["kind"] == "encoding" for n in graph.get("nodes", []))):
-        return False
+    if graph.get("status") != "partial" or graph.get("diagnostics"):
+        return "expected partial graph without extractor diagnostics"
+    if graph.get("host_diagnostics"):
+        return f"host_diagnostics: {graph['host_diagnostics'][0]}"
+    if not any(n["kind"] == "encoding" for n in graph.get("nodes", [])):
+        return "missing encoding evidence"
     replayed = graph_for_analysis(graph)
     if not replayed:
-        return False
+        return "graph_for_analysis could not rebuild the graph"
     for fn in replayed["functions"]:
         if fn.get("build_active") is False:
             continue
-        if (fn["goarch"] != "amd64" or fn.get("macro_incomplete")
-                or any(unresolved(e) for e in fn["edges"])
-                or any(i["gaps"] for b in fn["blocks"] for i in b["instructions"])):
-            return False
-    return True
+        if fn["goarch"] != "amd64" or fn.get("macro_incomplete"):
+            reason = "macro_incomplete" if fn.get("macro_incomplete") else f"goarch={fn['goarch']}"
+            return f"{_source_site(fn, fn)}: {reason}"
+        if any(unresolved(edge) for edge in fn["edges"]):
+            return "unresolved control transfer"  # 位置由原图的有界预览统一列出。
+        for block in fn["blocks"]:
+            for ins in block["instructions"]:
+                if ins["gaps"]:
+                    return f"{_source_site(fn, ins)}: {ins['gaps'][0]}"
+    return None
+
+
+def _unresolved_edges(cpg, limit=3):
+    """按文件、函数和行选前几个位置，优先生效的 AMD64 函数，另计所有未解析边。"""
+    from render import unresolved
+
+    priority, others, total = {}, {}, 0
+    for fn in cpg.get("functions") or []:
+        bucket = priority if (fn.get("goarch") == "amd64"
+                              and fn.get("build_active") is not False) else others
+        for edge in fn.get("edges") or []:
+            if not unresolved(edge):
+                continue
+            total += 1
+            if len(bucket) < limit:
+                key = (edge.get("source_file") or fn.get("file"), fn.get("name"), edge.get("line"))
+                bucket.setdefault(key, (fn, edge))
+    for key, pair in others.items():
+        priority.setdefault(key, pair)
+    return list(priority.values())[:limit], total
+
+
+def _incomplete_graph_message(cpg, replay_failure):
+    """不完整图的失败信息：保留原状态与诊断文本，追加有限的未解析转移定位行。"""
+    diagnostics = ""
+    for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(cpg.get("diagnostics") or []):
+        diagnostics += chunk[:600 - len(diagnostics)]
+        if len(diagnostics) == 600:
+            break
+    message = f"extractor status is {cpg.get('status')!r}; a source disposition needs a complete graph: {diagnostics}"
+    if replay_failure:
+        message += "\nsource replay failed: " + replay_failure[:300]
+    picked, total = _unresolved_edges(cpg)
+    if not picked:
+        return message
+    lines = [message,
+             f"unresolved control transfers (showing {len(picked)} of {total}, active amd64 first):"]
+    for fn, edge in picked:
+        reason = edge.get("unresolved_reason") or edge.get("kind") or "unresolved"
+        lines.append(f"  {_source_site(fn, edge)}: {reason[:80]}")
+    return "\n".join(lines)[:2000]
 
 
 def _partition_shape(pair, source_only):
@@ -585,11 +642,10 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     features = {h["name"] for h in cpg["go_hosts"]
                 if h["name"] in symbols and h["role"] == "declaration" and h["goarch"] == "amd64"
                 and any(slot.get("type") == "bool" for slot in (h.get("frame") or {}).get("results", []))}
-    if cpg.get("status") != "complete" and not (features and _replayed_source(cpg)):
-        raise VerificationError(
-            f"extractor status is {cpg.get('status')!r}; a source disposition needs a complete graph: "
-            + json.dumps(cpg.get("diagnostics") or [], ensure_ascii=False)[:600]
-        )
+    if cpg.get("status") != "complete":
+        failure = _source_replay_failure(cpg) if features else None
+        if not features or failure is not None:
+            raise VerificationError(_incomplete_graph_message(cpg, failure))
     if cpg.get("host_diagnostics"):
         raise VerificationError("incomplete Go source evidence: " + str(cpg["host_diagnostics"][:3]))
     assembly, declarations, implementations, refs, initializers = (defaultdict(list) for _ in range(5))

@@ -210,7 +210,7 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
                 if path.is_file():
                     missing.append(rel)
     if not missing:
-        return
+        return []
     context = build_context(cpg)
     selected = classify_constraints(
         project, work_dir, None, missing, tags=",".join(context["tags"]), go_version=context["go_version"],
@@ -220,6 +220,7 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
         if (selected["verdicts"].get(rel) in (None, "unknown")
                 or (selected["active"].get(rel) or {}).get("amd64") is not False):
             raise ValueError(f"missing or unverified assembly {rel}; extract all active AMD64 files in the package")
+    return [rel for rel in missing if selected["active"][rel].get("arm64") is True]
 
 
 def _verify_layout_modules(project, graph, *, files_checked):
@@ -475,7 +476,9 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     checksums = digest_inputs(selected)
     command = [str(extractor), "-root", str(project), "-tags", args.tags,
                "-amd64-level", str(args.amd64_level)]
-    paired = graph_only and getattr(args, "paired_go_hosts", False)
+    # 起草计划时一次提取两端的 Go 声明。只读布局目录仍使用原有单架构路径。
+    paired = (graph_only and getattr(args, "paired_go_hosts", False)) or (
+        for_plan and not getattr(args, "layout_dir", None))
     if paired:
         command.append("-paired-go-hosts")
     for directory in sorted(set(getattr(args, "layout_dir", None) or ())):

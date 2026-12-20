@@ -30,7 +30,7 @@ python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-c
 
 ## 2. 实现计划与编译
 
-1. 可先[起草直调入口](plan9-suggest.md)。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
+1. 先[核对目标声明与负向构建](plan9-suggest.md)（`target_review`）。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
 2. 运行 `plan9_plan.py materialize`，内部先完整校验。失败或有 `pending` 须停止并按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断可用 `validate`。见[生成记录](plan9-plan-records.md)。
 3. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。
 

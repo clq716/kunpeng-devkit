@@ -48,11 +48,19 @@ def _reg(name):
     return {"raw": name, "kind": "register", "register": name}
 
 
-def _load_address(data, start, rex, stack):
+def _load_address(data, start, rex, stack, *, hint=False):
     """仅接受明确基址及可选变址。拒绝无基址、相对 PC 与非规范的额外前缀。"""
     modrm = data[start]
     mod, rm = modrm >> 6, modrm & 7
-    if len(data) != start + 1 + (rm == 4) + mod or rex == 0x40:
+    if hint:
+        if mod != 2 or rm == 4 or rex:
+            return
+        disp_bytes = 4
+    else:
+        if mod > 1 or rex == 0x40:
+            return
+        disp_bytes = mod
+    if len(data) != start + 1 + (rm == 4) + disp_bytes:
         return
     base, index, scale = rm, None, None
     if rm == 4:
@@ -70,7 +78,7 @@ def _load_address(data, start, rex, stack):
     name = MODRM_REGISTERS[base | ((rex & 1) << 3)]
     if name == "SP" and (not stack or rex or not mod or index):
         return
-    disp = int.from_bytes(data[-1:], "little", signed=True) if mod else 0
+    disp = int.from_bytes(data[-disp_bytes:], "little", signed=True) if disp_bytes else 0
     raw = (str(disp) if disp else "") + f"({name})"
     src = {"kind": "memory", "base": name}
     if disp:
@@ -79,6 +87,8 @@ def _load_address(data, start, rex, stack):
         raw += f"({index}*{scale})"
         src.update(index=index, scale=scale)
     src["raw"] = raw
+    if hint:
+        return [src]
     dst = ((modrm >> 3) & 7) | ((rex & 4) << 1)
     return [src, _reg(f"X{dst}")]
 
@@ -106,9 +116,10 @@ def decode_raw(instructions):
             src = (data[-1] & 7) | ((rex & 1) << 3)
             dst = (data[-1] >> 3 & 7) | ((rex & 4) << 1)
             operands = [_reg(f"X{src}"), _reg(f"X{dst}")]
-        elif load:
+        elif load or form == "prefetch-disp32":
             rex = data[1] if form == "xmm-load-rex" else 0
-            operands = _load_address(data, len(pattern) - 1, rex, op in RAW_STACK_LOADS)
+            start = len(pattern) - 1 if load else 2
+            operands = _load_address(data, start, rex, op in RAW_STACK_LOADS, hint=not load)
             if not operands:
                 return
         elif form == "vex-nds":

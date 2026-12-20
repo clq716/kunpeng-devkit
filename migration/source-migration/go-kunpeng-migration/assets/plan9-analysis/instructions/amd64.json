@@ -34,6 +34,7 @@
     "PABSD": {"form": "xmm", "rex": "RB", "pattern": "66 0f 38 1e c0"},
     "PMINUD": {"form": "xmm", "rex": "RB", "pattern": "66 0f 38 3b c0"},
     "PSRLL": {"form": "xmm-imm8", "pattern": "66 0f 72 d0 00"},
+    "PREFETCHW": {"form": "prefetch-disp32", "pattern": "0f 0d 88 00 00 00 00"},
     "RDTSCP": {"form": "implicit", "pattern": "0f 01 f9"},
     "XGETBV": {"form": "implicit", "pattern": "0f 01 d0"}
   },
@@ -262,7 +263,7 @@
     {"operations": {"STD": "set-direction", "CLD": "clear-direction"}, "form": "none", "writes": ["DF"]},
     {"operations": {"PUSHQ": "push"}, "form": "push-source", "width_bits": 64, "reads": ["SP"], "writes": ["SP"], "stack_delta": -8},
     {"operations": {"POPQ": "pop"}, "form": "pop-register", "width_bits": 64, "reads": ["SP"], "writes": ["SP"], "stack_delta": 8},
-    {"operations": {"PREFETCHT0": "prefetch", "PREFETCHT1": "prefetch", "PREFETCHT2": "prefetch", "PREFETCHNTA": "prefetch"}, "form": "prefetch"},
+    {"operations": {"PREFETCHT0": "prefetch", "PREFETCHT1": "prefetch", "PREFETCHT2": "prefetch", "PREFETCHNTA": "prefetch", "PREFETCHW": "prefetch"}, "form": "prefetch"},
     {"operations": {"SET": "set"}, "conditional": true, "form": "set", "width_bits": 8},
     {"operations": {"CMOV": "select"}, "conditional": true, "sizes": ["W", "L", "Q"], "form": "update"},
     {"operations": {"LEAL": "address"}, "form": "address", "write_width_bits": 32},

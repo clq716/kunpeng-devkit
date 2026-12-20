@@ -535,6 +535,17 @@ type goPackage struct {
 	Directory string                     `json:"directory"`
 	Arch      string                     `json:"goarch"`
 	Sources   map[string]goPackageSource `json:"sources"`
+	// 仅配对时记录目标包同名定义。空数组表示查过但没有命中，字段缺失不能当成无匹配。
+	TargetDefinitions *[]targetDefinition `json:"target_definitions,omitempty"`
+}
+
+type targetDefinition struct {
+	Name     string `json:"name"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Kind     string `json:"kind"`
+	Main     bool   `json:"main"`
+	Baseline *bool  `json:"baseline"` // 未配置基线或无法判定时为 null。
 }
 
 // 汇编声明的 baseline_state 取值。
@@ -682,7 +693,7 @@ type packageSource struct {
 	dualAssembly    bool                // 当前包两种架构都选中了真实汇编。
 	baseline        map[string]map[string][]baselineFunc
 	baselineAssigns map[string]map[string][]goAssign
-	baselineOnly    []parsedGoFile // 仅在双架构分析时保留 ARM64 基线独有的声明。
+	baselineOnly    []parsedGoFile // 双架构分析或目标声明核对时保留 ARM64 基线独有的声明。
 	// activeInBaseline 记录主构建下生效的文件在基线构建下是否仍生效。
 	activeInBaseline map[string]bool
 	// otherBuild 按包与 `接收者|函数名` 索引两种构建下都不生效的同名实现。
@@ -1822,7 +1833,8 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		// 主构建与基线构建实际读取的文件都进入摘要，重放时才能发现基线源码的变化。
 		h.Files[name] = sum
 		if isBaseline {
-			if k.arch == "arm64" && out.Arch == "amd64,arm64" {
+			// 只输入 AMD64 汇编时，仅配对模式会补读同目录的 ARM64 Go 文件。
+			if k.arch == "arm64" && (out.Arch == "amd64,arm64" || out.Arch == "amd64") {
 				source.baselineOnly = append(source.baselineOnly, parsedGoFile{name, tree})
 			}
 			if source.baseline[pkg] == nil {
@@ -2058,10 +2070,33 @@ func dispatchCall(block *ast.BlockStmt, params []*ast.Object, declared map[strin
 	return id.Name
 }
 
+// visitPackageNames 保留声明顺序和重名记录，不含方法或文件作用域的导入名。
+func visitPackageNames(tree *ast.File, add func(*ast.Ident, *ast.FuncDecl)) {
+	for _, decl := range tree.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				add(d.Name, d)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					add(s.Name, nil)
+				case *ast.ValueSpec:
+					for _, name := range s.Names {
+						add(name, nil)
+					}
+				}
+			}
+		}
+	}
+}
+
 // uniquePackageNames 保留唯一包级声明。局部类型检查容许错误，不能把重名时选中的第一个对象当作证明。
 func uniquePackageNames(files []parsedGoFile) map[string]*ast.Ident {
 	names := map[string]*ast.Ident{}
-	add := func(id *ast.Ident) {
+	add := func(id *ast.Ident, _ *ast.FuncDecl) {
 		if _, seen := names[id.Name]; seen {
 			names[id.Name] = nil
 		} else {
@@ -2069,27 +2104,48 @@ func uniquePackageNames(files []parsedGoFile) map[string]*ast.Ident {
 		}
 	}
 	for _, p := range files {
-		for _, decl := range p.ast.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				if d.Recv == nil {
-					add(d.Name)
-				}
-			case *ast.GenDecl:
-				for _, spec := range d.Specs {
-					switch s := spec.(type) {
-					case *ast.TypeSpec:
-						add(s.Name)
-					case *ast.ValueSpec:
-						for _, name := range s.Names {
-							add(name)
-						}
-					}
-				}
-			}
-		}
+		visitPackageNames(p.ast, add)
 	}
 	return names
+}
+
+// pairedDefinitions 只核对源端唯一的包级 TEXT。主构建文件可能也在基线生效，不能从 role 反推。
+func pairedDefinitions(source packageSource, pkg string, packageText map[string]bool) *[]targetDefinition {
+	defs := []targetDefinition{}
+	for _, file := range slices.Concat(source.files, source.baselineOnly) {
+		if file.ast.Name.Name != pkg {
+			continue
+		}
+		main := source.pkg.Sources[filepath.Base(file.file)].Role == roleMain
+		var baseline *bool
+		if source.options.BaselineTag != "" {
+			active, known := source.activeInBaseline[file.file]
+			if !main {
+				active, known = true, true
+			}
+			if known {
+				baseline = &active
+			}
+		}
+		visitPackageNames(file.ast, func(id *ast.Ident, fn *ast.FuncDecl) {
+			ids := source.pairedTargets[id.Name]
+			if len(ids) != 1 || !packageText[ids[0]] {
+				return
+			}
+			kind := "other"
+			if fn != nil {
+				kind = "declaration"
+				if fn.Body != nil {
+					kind = "body"
+				}
+			}
+			defs = append(defs, targetDefinition{
+				Name: id.Name, File: file.file, Line: source.set.PositionFor(id.Pos(), false).Line,
+				Kind: kind, Main: main, Baseline: baseline,
+			})
+		})
+	}
+	return &defs
 }
 
 // localAsmDecl 校验标识符经类型检查与本包唯一声明的无体汇编函数是同一对象：唯一声明须无函数体、
@@ -2937,6 +2993,11 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 	if len(keys) > 1 {
 		layouts = layoutCandidates(root)
 	}
+	// collectActivePackages 按目录、架构排序，同目录先核对 AMD64 包名。
+	var pairedPackages map[string]string
+	if paired {
+		pairedPackages = map[string]string{}
+	}
 	hasDual := false
 	for _, k := range keys {
 		before := len(h.Diagnostics)
@@ -2949,6 +3010,9 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 		source := parsePackageFiles(root, k, out, targets, &h, addGap)
 		if paired {
 			source.pairedTargets = packages[hostScope{k.dir, "amd64"}]
+			if pkg := pairedPackages[k.dir]; k.arch == "arm64" && pkg != "" && len(h.Diagnostics) == before {
+				source.pkg.TargetDefinitions = pairedDefinitions(source, pkg, packageText)
+			}
 		}
 		// 有文件未能解析时，无法证明声明唯一或引用完整。
 		if len(h.Diagnostics) == before {
@@ -2966,6 +3030,10 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 			h.Packages = append(h.Packages, source.pkg)
 		}
 		extractFileHosts(k, source, &h, layouts, packages[k] == nil)
+		if paired && k.arch == "amd64" && len(source.files) > 0 && len(h.Diagnostics) == before {
+			// extractFileHosts 已排除多个生效包名、源码解析失败及声明冲突。
+			pairedPackages[k.dir] = source.files[0].ast.Name.Name
+		}
 	}
 	if layouts != nil {
 		layouts.complete(&h)
