@@ -57,7 +57,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import clang_ast  # noqa: E402
 from script_common import (  # noqa: E402
-    GO_SCALAR_TYPES, align_up, go_abi_slot,
+    C_SLICE_MODES, GO_SCALAR_TYPES, align_up, go_abi_slot,
     load_json_dict, parse_clang_vec_remarks, pick_executable, to_legacy_build_tags, word_abi_types,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
@@ -316,6 +316,14 @@ def _clang_supports_fixed_x30(clang_path: str, target_args: Tuple[str, ...]) -> 
     return supported
 
 
+def _require_slice_mode(slice_mode: str) -> None:
+    """拒绝未知切片模式，不得回退默认展开。"""
+    if not isinstance(slice_mode, str) or slice_mode not in C_SLICE_MODES:
+        raise TranspileError(
+            f"Unknown slice_mode {slice_mode!r}; expected one of {sorted(C_SLICE_MODES)}"
+        )
+
+
 def _alloc_go_params(
     params: List[Tuple[str, str]],
     slice_mode: str,
@@ -376,10 +384,10 @@ def _alloc_go_params(
         size, align = slot
         offset = align_up(offset, align)
         if typ.startswith("[]"):
-            alloc_gpr_or_stack("MOVD", offset, f"{name}_base", f"{name}.ptr")
-            alloc_gpr_or_stack("MOVD", offset + 8, f"{name}_len", f"{name}.len")
-            if slice_mode == "ptr-len-cap":
-                alloc_gpr_or_stack("MOVD", offset + 16, f"{name}_cap", f"{name}.cap")
+            for lbl_suffix, desc_suffix, sub_off in C_SLICE_MODES[slice_mode]:
+                alloc_gpr_or_stack(
+                    "MOVD", offset + sub_off, f"{name}_{lbl_suffix}", f"{name}.{desc_suffix}"
+                )
         elif typ == "string":
             alloc_gpr_or_stack("MOVD", offset, f"{name}_base", f"{name}.ptr")
             alloc_gpr_or_stack("MOVD", offset + 8, f"{name}_len", f"{name}.len")
@@ -497,6 +505,7 @@ def variant_abi_signature(variant):
 
 def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
     """解析 Go 函数签名，计算精确的 ABI0 FP 偏移并生成寄存器/栈加载序言与回写尾声。"""
+    _require_slice_mode(slice_mode)
     go_name, params, results = _go_fields(sig)
     offset, reg_prologue, stack_slots, c_params_desc = _alloc_go_params(params, slice_mode, sig)
     argsize, stack_arg_alloc, prologue, epilogue = _build_go_prologue_epilogue(
@@ -835,13 +844,13 @@ def validate_go_c_signature(
     slice_mode: str = "ptr-len",
 ) -> None:
     """校验 Go ABI0 签名槽位与 C 函数原型在参数数量、ABI 类别和位宽上是否完全匹配。"""
+    _require_slice_mode(slice_mode)
     go_slots: List[Tuple[str, int, str]] = []
     for pname, typ in sig_info.get("go_params", []):
         if typ.startswith("[]"):
-            go_slots.append(("ptr", 64, f"{pname}.ptr ({typ})"))
-            go_slots.append(("int", 64, f"{pname}.len ({typ})"))
-            if slice_mode == "ptr-len-cap":
-                go_slots.append(("int", 64, f"{pname}.cap ({typ})"))
+            for _, desc_suffix, _ in C_SLICE_MODES[slice_mode]:
+                slot_cls = "ptr" if desc_suffix == "ptr" else "int"
+                go_slots.append((slot_cls, 64, f"{pname}.{desc_suffix} ({typ})"))
         elif typ == "string":
             go_slots.append(("ptr", 64, f"{pname}.ptr (string)"))
             go_slots.append(("int", 64, f"{pname}.len (string)"))
@@ -3333,7 +3342,14 @@ def _resolve_c_proto_and_go_sig(
     flags: List[str],
 ) -> Tuple[str, Optional[str]]:
     """按当前优化档实际可见的 C 定义推导或核对 Go 签名。"""
+    _require_slice_mode(slice_mode)
+    pointers = slice_mode == "ptr-only"
+    if pointers and (not go_sig or not check_c_proto or not _is_real_clang_pipeline()):
+        raise TranspileError("ptr-only requires --go-sig and Clang C prototype checks")
     info = parse_go_signature(go_sig, slice_mode=slice_mode) if go_sig else None
+    if pointers and not any(typ.startswith("[]") for _, typ in info["go_params"]):
+        raise TranspileError("ptr-only requires at least one Go slice parameter")
+
     pair = info is not None and len(info["go_results"]) == 2
     if pair and (not check_c_proto or not _is_real_clang_pipeline()):
         raise TranspileError("Two-result signatures require Clang layout checks; enable C prototype checking")
@@ -3345,7 +3361,7 @@ def _resolve_c_proto_and_go_sig(
         return go_sig, c_func
 
     if not protos:
-        if not go_sig or pair:
+        if not go_sig or pair or pointers:
             raise TranspileError(f"No function definitions found in {c_path}")
         return go_sig, c_func
 
@@ -3356,7 +3372,7 @@ def _resolve_c_proto_and_go_sig(
             chosen_c = non_static[0]
         elif len(protos) == 1:
             chosen_c = next(iter(protos))
-        elif not go_sig or pair:
+        elif not go_sig or pair or pointers:
             raise TranspileError(
                 f"Multiple non-static C functions found ({sorted(non_static or protos)}); "
                 "specify --c-func or --export-all"
@@ -4046,7 +4062,8 @@ def _validate_batch_variants(
         go_sig = v.get("go_sig") or ""
         march = v.get("march") or "armv8-a+sve"
         c_func = v.get("c_func")
-        slice_mode = v.get("slice_mode") or "ptr-len"
+        slice_mode = v.get("slice_mode", "ptr-len")
+        _require_slice_mode(slice_mode)
         v_opt = _variant_opt_level(v, manifest, cli_opt_level)
         v_local = v.get("allow_local_calls", default_local_calls)
         v_jt = v.get("allow_jump_tables", default_jump_tables)
@@ -4080,7 +4097,7 @@ def _lower_batch_variant(
     """按该变体的源文件和编译选项完成一次转译。"""
     march = v.get("march") or "armv8-a+sve"
     c_func = v.get("c_func")
-    slice_mode = v.get("slice_mode") or "ptr-len"
+    slice_mode = v.get("slice_mode", "ptr-len")
     v_opt = _variant_opt_level(v, manifest, cli_opt_level)
     v_local = bool(v.get("allow_local_calls", default_local_calls))
     v_jt = bool(v.get("allow_jump_tables", default_jump_tables))
@@ -4319,6 +4336,8 @@ def transpile_batch(
     # 编译之前先核对这份清单与它的物化记录：输入被替换、被改动或资产库变了，都不能继续编译。
     linkage = _verified_batch_linkage(manifest_path)
     manifest, res_path, shared_cflags = _load_batch_manifest(manifest_path, cli_include_dirs, cli_cflags)
+    if "slice_mode" in manifest:
+        raise TranspileError("Set slice_mode on individual batch variants")
 
     build_tags = manifest.get("build_tags") or "arm64 && !noasmtest"
     pkg_name = cli_package or manifest.get("package")
@@ -4384,6 +4403,7 @@ def transpile_batch(
         go_decls.append(declaration)
         summaries.append({
             **_build_batch_variant_summary(unit, health, chosen_opt, march, opt_cmp),
+            "slice_mode": v.get("slice_mode", "ptr-len"),
             "go_sig": declaration, "c_source": str(c_path), "target_triple": _target_triple(v_target),
         })
 
@@ -4432,7 +4452,9 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--export-all", action="store_true", help="Export all non-static C functions from --input into one *_arm64.s")
     ap.add_argument("--march", default="armv8-a+sve", help="Clang -march value (default: armv8-a+sve)")
     ap.add_argument("--opt-level", choices=list(VALID_OPT_LEVELS), default="auto", help="Clang optimization level (default: auto; tries O2/Os only on CODE_BLOAT/REG_SPILL)")
-    ap.add_argument("--slice-mode", choices=["ptr-len", "ptr-len-cap"], default="ptr-len")
+    ap.add_argument("--slice-mode", choices=list(C_SLICE_MODES), default="ptr-len",
+                    help="C arguments per slice in single-file mode. Set slice_mode per variant for batches.")
+
     ap.add_argument("--build-tags", default="arm64 && !noasmtest")
     ap.add_argument("--clang", help="Explicit clang executable path")
     ap.add_argument("--objdump", help="Explicit objdump/llvm-objdump path")
@@ -4441,7 +4463,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-I", "--include-dir", action="append", type=Path, help="Header include directory (repeatable)")
     ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=...)")
     ap.add_argument("--no-vectorize", action="store_true", help="Disable Clang auto-vectorization (true scalar tier)")
-    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check (not available for two-result signatures)")
+    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check (unavailable for two-result signatures or ptr-only)")
     ap.add_argument("--forbid-local-calls", action="store_true", help="Reject same-TU static helper BL calls")
     ap.add_argument("--allow-jump-tables", action="store_true", help="Allow Clang .LJTI jump tables via 4B branch trampolines")
     ap.add_argument("--mtune", default="auto", help="Clang -mtune target (default: auto -> tsv110 when supported, or pass 'none')")
@@ -4511,12 +4533,14 @@ def main() -> int:
         ) if args.build_record else None
         batch_entries = lambda result: [  # noqa: E731
             {key: item.get(key) for key in (
-                "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "target_triple", "local_helpers", "word_count",
+                "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "target_triple", "local_helpers", "word_count", "slice_mode",
             )}
             for item in result.get("variants") or []
         ] + list(result.get("forwarders") or [])
 
         if args.batch:
+            if args.slice_mode != "ptr-len":
+                raise TranspileError("Set slice_mode on individual batch variants")
             res = transpile_batch(
                 manifest_path=args.batch,
                 clang_path=clang_path,
@@ -4542,6 +4566,12 @@ def main() -> int:
         if args.export_all:
             if not args.input or not args.output:
                 raise TranspileError("--export-all requires --input and --output")
+            if args.slice_mode == "ptr-only":
+                raise TranspileError(
+                    "slice_mode 'ptr-only' requires an explicit Go signature; --export-all "
+                    "derives signatures from C prototypes and would silently ignore it"
+                )
+
             res = transpile_export_all(
                 c_path=args.input,
                 march=args.march,
@@ -4606,11 +4636,12 @@ def main() -> int:
         )
         summary = {k: v for k, v in res.items() if k != "asm"}
         summary["output"] = str(args.output)
+        summary["slice_mode"] = args.slice_mode
         publish({**res, "output": str(args.output)}, "single", [{
             "go_name": res["go_name"], "go_sig": res["go_sig"], "c_func": res["c_func"], "c_source": str(args.input),
             "march": res["march"], "opt_level": res["opt_level"], "target_triple": _target_triple(args.target),
             "local_helpers": res.get("local_helpers"),
-            "word_count": res["word_count"],
+            "word_count": res["word_count"], "slice_mode": args.slice_mode,
         }])
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0

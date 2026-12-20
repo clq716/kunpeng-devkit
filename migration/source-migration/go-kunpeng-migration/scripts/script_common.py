@@ -161,6 +161,13 @@ def atomic_write_json(
     atomic_write_text(path, payload, tmp_name=tmp_name)
 
 
+# 切片传给 C 的各分量，依次为 Go 帧名称后缀、C 槽名称和相对 Go 偏移。
+C_SLICE_MODES = {
+    "ptr-len": (("base", "ptr", 0), ("len", "len", 8)),
+    "ptr-len-cap": (("base", "ptr", 0), ("len", "len", 8), ("cap", "cap", 16)),
+    "ptr-only": (("base", "ptr", 0),),
+}
+
 # Go ABI0 标量/组合类型规格：(大小, 对齐, 类别, 装载操作码, 回存操作码)
 GO_SCALAR_TYPES = {
     "bool":       (1, 1, "gpr", "MOVBU", "MOVB"),

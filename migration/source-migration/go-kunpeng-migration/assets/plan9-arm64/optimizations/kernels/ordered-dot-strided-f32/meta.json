@@ -15,7 +15,8 @@
       "march": "armv8-a+simd",
       "requires": [
         "simd"
-      ]
+      ],
+      "slice_mode": "ptr-only"
     }
   },
   "entry_neon": "kp_ordered_dot_strided_f32",

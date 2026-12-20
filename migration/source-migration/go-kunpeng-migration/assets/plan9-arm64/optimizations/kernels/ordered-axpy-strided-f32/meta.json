@@ -15,7 +15,8 @@
       "requires": [
         "simd"
       ],
-      "align_loops": 16
+      "align_loops": 16,
+      "slice_mode": "ptr-only"
     }
   },
   "entry_neon": "kp_ordered_axpy_strided_f32",

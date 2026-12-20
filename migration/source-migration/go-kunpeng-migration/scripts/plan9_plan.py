@@ -55,7 +55,7 @@ from asset_registry import (  # noqa: E402
 import plan9_calls  # noqa: E402
 import plan9_regions  # noqa: E402
 import plan9_whole  # noqa: E402
-from script_common import hash_file_sha256 as _sha256  # noqa: E402
+from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
 
 SCHEMA_VERSION = 2
 SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written")
@@ -1977,6 +1977,7 @@ def verify_direct_entries(manifest, record, *, locate=Path):
         origins = (record.get("entry_sources") or {}).get(name) or []
         if (len(found) != 1 or found[0].get("go_sig") != variant["go_sig"].strip()
                 or found[0].get("c_func") != variant["c_func"] or found[0].get("march") != variant["march"]
+                or found[0].get("slice_mode", "ptr-len") != variant.get("slice_mode", "ptr-len")
                 or origins != [spec["origin"]] or spec["origin"].get("symbol") != name):
             raise PlanError(f"direct entry {name}: missing or inconsistent source or signature")
         entry = found[0]
@@ -2095,6 +2096,10 @@ def _materialize_entry(
             return {"problems": [{"entry": name, "expected": "boolean strict_fp", "actual": tier["strict_fp"]}]}
         if tier.get("strict_fp"):
             use_strict_fp()
+        if "slice_mode" in tier:
+            if tier["slice_mode"] not in tuple(C_SLICE_MODES):
+                return {"problems": [{"entry": name, "expected": "valid slice_mode", "actual": tier["slice_mode"]}]}
+            variant["slice_mode"] = tier["slice_mode"]
         apply_alignment(tier)
         headers = []
         if tier.get("c_func"):
@@ -2382,6 +2387,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
                 "cflags": [item.get("cflags", []) for item in group["variants"]],
                 "march": sorted({item["march"] for item in group["variants"]}),
                 "no_vectorize": [bool(item.get("no_vectorize")) for item in group["variants"]],
+                "slice_mode": [item.get("slice_mode", "ptr-len") for item in group["variants"]],
             },
         })
     record = {

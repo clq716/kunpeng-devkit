@@ -12,7 +12,7 @@ import sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from plan9_isa import COUNTER_READS, CPU_QUERIES
-from script_common import word_abi_types
+from script_common import C_SLICE_MODES, word_abi_types
 
 PLATFORM_REVIEW = "review-platform"
 CONTROL_FLOW_REVIEW = "review-control-flow"
@@ -1979,6 +1979,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
                 "src": f"{kdir}/{tinfo['src']}",
                 "march": tinfo["march"],
                 "no_vectorize": bool(tinfo.get("no_vectorize", False)),
+                **({"slice_mode": tinfo["slice_mode"]} if "slice_mode" in tinfo else {}),
                 "requires": list(tinfo.get("requires") or []),
             }
             for tname, tinfo in (kmeta.get("tiers") or {}).items()
@@ -2197,6 +2198,8 @@ def _validate_optimizations(
                     if isinstance(tinfo, dict):
                         try:
                             loop_alignment(tinfo)
+                            if tinfo.get("slice_mode", "ptr-len") not in tuple(C_SLICE_MODES):
+                                raise ValueError("invalid slice_mode")
                             if not isinstance(tinfo.get("strict_fp", False), bool):
                                 raise ValueError("strict_fp must be boolean")
                         except ValueError as exc:

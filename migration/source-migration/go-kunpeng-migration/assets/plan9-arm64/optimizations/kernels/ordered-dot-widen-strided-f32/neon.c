@@ -41,11 +41,9 @@ kp_wide_stride(const float *x, const float *y, uintptr_t n, uintptr_t dx, uintpt
     return r;
 }
 
-double kp_ordered_dot_widen_strided_f32(const float *x, int64_t nx, const float *y, int64_t ny,
+double kp_ordered_dot_widen_strided_f32(const float *x, const float *y,
         uintptr_t n, uintptr_t dx, uintptr_t dy, uintptr_t ix, uintptr_t iy)
 {
-    (void)nx;
-    (void)ny;
     double r = kp_wide_stride(x, y, n, dx, dy, ix, iy, 0);
     if (__builtin_expect(__builtin_isnan(r), 0))
         return kp_wide_stride(x, y, n, dx, dy, ix, iy, 1);
