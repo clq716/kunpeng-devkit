@@ -1371,7 +1371,7 @@ class _Validator:
                  else flow == "straight-line" and len(blocks) == 1)
         if (not fn or fn["name"] != target["symbol"] or not (kernel or shape) or len(regions) != 1
                 or len(report["regions"]) != 1 or regions[0].get("region") != FUNCTION_REGION
-                or not plan9_calls.plain_entry(fn) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
+                or not plan9_calls.plain_entry(fn, kernel=kernel) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
                 or set(regions[0].get("evidence") or []) != _instruction_ids(fn)
                 or _entry_layout(fn, hosts.get(fid), rows.get(fid), target, typed=not kernel) is None):
             self.fail(target["symbol"], "-", "entry_contracts", "one complete source block, proven retry loop or whole kernel with the original Go frame, no c_file, wrapper or macros", sources)

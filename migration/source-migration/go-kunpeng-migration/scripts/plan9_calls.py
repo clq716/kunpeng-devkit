@@ -48,9 +48,31 @@ def matches_arg_size(fn, expected):
             and (not sep or literal_immediate("$" + suffix) == size))
 
 
-def plain_entry(function):
-    """不省略有特殊调用约定、附加元数据或缺失指令次序的入口信息。"""
-    return (function.get("complete_instruction_order") is True
+def _aligned_kernel(function):
+    """只为整核按标签重放普通块间 NOP 填充，不为前缀、编码拼接或 PC 位移证明邻接。"""
+    alignment = function.get("block_alignment")
+    if function.get("goarch") != "amd64" or not isinstance(alignment, dict) or not alignment:
+        return False
+    blocks = function.get("blocks") or []
+    labels = {b["id"] for b in blocks if b.get("labels") and b["id"] != function.get("entry")}
+    if not alignment.keys() <= labels:
+        return False
+    if any(type(n) is not int or not 8 <= n <= 2048 or n & (n - 1) for n in alignment.values()):
+        return False
+    for e in function.get("edges") or ():
+        if e.get("kind") in ("jump", "taken") and e.get("target_kind") != "local-label":
+            return False
+    return all(not i.get("encoding_evidence") and not i.get("repeat") and not i.get("gaps")
+               and i.get("operation") not in (None, "lock-prefix", "repeat-prefix")
+               for b in blocks for i in b["instructions"])
+
+
+def plain_entry(function, *, kernel=False):
+    """普通入口要求指令次序完整。整核可单独验证前端记录的对齐填充。"""
+    order = function.get("complete_instruction_order") is True
+    if "block_alignment" in function:
+        order = kernel and not order and _aligned_kernel(function)
+    return (order
             and function.get("has_stack_metadata") is False and not function.get("macro_incomplete")
             and set(function.get("text_flags") or ()) <= LEAF_ALLOWED)
 

@@ -75,6 +75,8 @@ type function struct {
 	HasStackMetadata bool `json:"has_stack_metadata"`
 	// 未过滤指令之间的伪指令时，才能从同块相邻推断机器前缀紧邻。
 	CompleteOrder bool `json:"complete_instruction_order,omitempty"`
+	// 仅标记全部对齐指令均在带标签的非入口块前的情形，不证明相邻机器字节。
+	BlockAlignment map[string]int64 `json:"block_alignment,omitempty"`
 
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
@@ -449,6 +451,8 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	rawContinuation := map[int]bool{}
 	prevRaw := false
 	hasPC := false
+	var alignments map[int]int64
+	alignOnly := goarch == "amd64"
 	f.CompleteOrder = true
 	for _, stmt := range text.Body {
 		switch s := stmt.(type) {
@@ -463,8 +467,10 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 				rawContinuation[len(ins)] = true
 			}
 			prevRaw = raw
-			if len(s.Operands) == 1 && s.Operands[0].Addr.Base == "PC" {
-				hasPC = true
+			for _, operand := range s.Operands {
+				if operand.Addr.Base == "PC" {
+					hasPC = true
+				}
 			}
 			switch op {
 			case "FUNCDATA", "PCDATA":
@@ -473,6 +479,17 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 				continue
 			case "PCALIGN", "PCALIGNMAX":
 				f.CompleteOrder = false
+				if op != "PCALIGN" || len(labels[len(ins)]) != 0 || len(s.Operands) != 1 || !validTextSize(s.Operands[0], "$") {
+					alignOnly = false
+					continue
+				}
+				if alignments == nil {
+					alignments = make(map[int]int64)
+				}
+				if _, exists := alignments[len(ins)]; exists {
+					alignOnly = false
+				}
+				alignments[len(ins)] = s.Operands[0].Imm.Val
 				continue
 			}
 			ins = append(ins, s)
@@ -498,6 +515,17 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 				prev := f.Blocks[i-1].Instructions
 				f.Blocks[i].Instructions[0].RawPrevID = prev[len(prev)-1].ID
 			}
+		}
+	}
+	if alignOnly && !hasPC && !f.HasStackMetadata && len(alignments) > 0 {
+		aligned := make(map[string]int64)
+		for i := 1; i < len(f.Blocks); i++ {
+			if size, ok := alignments[starts[i]]; ok && len(f.Blocks[i].Labels) != 0 {
+				aligned[f.Blocks[i].ID] = size
+			}
+		}
+		if len(aligned) == len(alignments) {
+			f.BlockAlignment = aligned
 		}
 	}
 	f.Entry = f.Blocks[0].ID

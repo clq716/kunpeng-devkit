@@ -412,7 +412,7 @@ def whole_facts(flow, frame, profiles):
     fn = flow.function
     if (not eligible or not frame or not frame.get("complete") or flow.blocks.keys() != flow.reachable
             or not all(b.get("reachable") for b in fn["blocks"]) or fn.get("caller_live_out")
-            or not plain_entry(fn) or frame_bytes(fn) != 0):
+            or not plain_entry(fn, kernel=True) or frame_bytes(fn) != 0):
         return []
     actual = [[[s.get("type"), s.get("offset"), s.get("size")] for s in (frame.get(k) or [])]
               for k in ("params", "results")]

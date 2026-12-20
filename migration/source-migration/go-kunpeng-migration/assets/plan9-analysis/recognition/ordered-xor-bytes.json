@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "params": [["*byte", 0, 8], ["*byte", 8, 8], ["*byte", 16, 8], ["int", 24, 8]],
+  "results": [],
+  "kernels": {
+    "ordered-xor-bytes": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "a"],
+        ["MOVQ", {"fp": 16}, "b"], ["MOVQ", {"fp": 24}, "count"],
+        ["TESTQ", 15, "count"], ["JNZ"], {"taken": "tail", "fallthrough": "init"}
+      ],
+      "init": [
+        ["MOVQ", 0, "index"], {"next": "blocks"}
+      ],
+      "blocks": [
+        ["MOVOU", {"at": "a", "index": "index", "scale": 1}, {"xmm": "left"}],
+        ["MOVOU", {"at": "b", "index": "index", "scale": 1}, {"xmm": "right"}],
+        ["PXOR", {"xmm": "right"}, {"xmm": "left"}],
+        ["MOVOU", {"xmm": "left"}, {"at": "dst", "index": "index", "scale": 1}],
+        ["ADDQ", 16, "index"], ["CMPQ", "count", "index"], ["JNE"],
+        {"taken": "blocks", "fallthrough": "done"}
+      ],
+      "done": [["RET"], {"return": ""}],
+      "bytes": [
+        ["SUBQ", 1, "count"],
+        ["MOVB", {"at": "a", "index": "count", "scale": 1}, "value"],
+        ["MOVB", {"at": "b", "index": "count", "scale": 1}, "index"],
+        ["XORB", "index", "value"],
+        ["MOVB", "value", {"at": "dst", "index": "count", "scale": 1}],
+        ["TESTQ", 7, "count"], ["JNZ"], {"taken": "bytes", "fallthrough": "empty"}
+      ],
+      "empty": [
+        ["CMPQ", "count", 0], ["JE"], {"taken": "end", "fallthrough": "full"}
+      ],
+      "full": [
+        ["TESTQ", 15, "count"], ["JZ"], {"taken": "init", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["TESTQ", 7, "count"], ["JNE"], {"taken": "bytes", "fallthrough": "word"}
+      ],
+      "word": [
+        ["SUBQ", 8, "count"],
+        ["MOVQ", {"at": "a", "index": "count", "scale": 1}, "value"],
+        ["MOVQ", {"at": "b", "index": "count", "scale": 1}, "index"],
+        ["XORQ", "index", "value"],
+        ["MOVQ", "value", {"at": "dst", "index": "count", "scale": 1}],
+        ["CMPQ", "count", 16], ["JGE"], {"taken": "init", "fallthrough": "end"}
+      ],
+      "end": [["RET"], {"return": ""}]
+    }
+  }
+}

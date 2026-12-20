@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "ordered-xor-bytes",
+  "aliases": [],
+  "title": "Counted byte XOR with ordered overlapping windows",
+  "domain": "memory",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-xor-bytes",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-xor-bytes",
+    "access": "contiguous",
+    "element_bits": 8,
+    "element_type": "byte",
+    "bounds": "positive count, each range valid for n bytes",
+    "effects": "read two inputs and overwrite destination",
+    "result": "XOR from the end by bytes and an optional group of eight, then forward in groups of sixteen."
+  },
+  "go_sig": "func XorWindows(dst, a, b *byte, n int)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-xor-bytes"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-xor-bytes"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "exact-alias",
+      "partial-overlap",
+      "tail-before-prefix",
+      "page-end",
+      "unaligned"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}
