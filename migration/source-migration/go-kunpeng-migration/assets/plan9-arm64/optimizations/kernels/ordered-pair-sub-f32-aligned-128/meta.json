@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "ordered-pair-sub-f32-aligned-128",
+  "operator_id": "ordered-pair-sub-f32-aligned-128",
+  "go_sig": "func AlignedSubPair32(x, y, dst []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_pair_sub_f32_aligned_128",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true,
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_pair_sub_f32_aligned_128",
+  "neon_variant": "Ordered binary32 pairs with 128-bit source groups",
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-sub-pair/vector-fp-sub-pair.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Read inputs in groups of 64, then 4, then single values. Preserve forward stores across partial overlap.",
+    "First advance one element at a time to align the second input to 16 bytes, stopping at the first input length."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Truncating to the smallest slice length"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "以第一输入长度为准。核对每个实际调用的另一输入与输出至少同长，切片按元素自然对齐。部分重叠时核对源指令宽度、起始对齐和每组读写次序。不得直接合并不同分组的变体。"
+}

@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24], ["[]float32", 24, 24], ["[]float32", 48, 24]],
+  "results": [],
+  "kernels": {
+    "ordered-pair-add-f32-aligned-128": {
+      "$packed": "ADDPS",
+      "$read": ["MOVSS", {"at": "left"}, {"xmm": "lane0"}],
+      "$single": ["ADDSS", {"at": "right"}, {"xmm": "lane0"}],
+      "$write": ["MOVSS", {"xmm": "lane0"}, {"at": "dst"}]
+    },
+    "ordered-pair-sub-f32-aligned-128": {
+      "$packed": "SUBPS",
+      "$read": ["MOVSS", {"at": "left"}, {"xmm": "lane0"}],
+      "$single": ["SUBSS", {"at": "right"}, {"xmm": "lane0"}],
+      "$write": ["MOVSS", {"xmm": "lane0"}, {"at": "dst"}]
+    },
+    "ordered-pair-div-f32-aligned-128": {
+      "$packed": "DIVPS",
+      "$read": ["MOVSS", {"at": "left"}, {"xmm": "lane0"}],
+      "$single": ["DIVSS", {"at": "right"}, {"xmm": "lane0"}],
+      "$write": ["MOVSS", {"xmm": "lane0"}, {"at": "dst"}]
+    }
+  },
+  "shared_blocks": {
+    "entry": [
+      ["MOVQ", {"fp": 0}, "left"], ["MOVQ", {"fp": 24}, "right"], ["MOVQ", {"fp": 48}, "dst"],
+      ["MOVQ", {"fp": 8}, "n"], ["CMPQ", "n", 0], ["JE"],
+      {"taken": "done", "fallthrough": "align"}
+    ],
+    "align": [
+      ["MOVQ", "right", "off"], ["ANDQ", 15, "off"], ["JZ"],
+      {"taken": "large", "fallthrough": "peel"}
+    ],
+    "peel": [
+      ["XORQ", 15, "off"], ["INCQ", "off"], ["SHRQ", 2, "off"],
+      {"next": "prefix"}
+    ],
+    "prefix": [
+      ["$read"], ["$single"], ["$write"], ["ADDQ", 4, "left"], ["ADDQ", 4, "right"], ["ADDQ", 4, "dst"],
+      ["DECQ", "n"], ["JZ"],
+      {"taken": "done", "fallthrough": "decrement"}
+    ],
+    "decrement": [
+      ["DECQ", "off"], ["JNZ"],
+      {"taken": "prefix", "fallthrough": "large"}
+    ],
+    "large": [
+      ["CMPQ", "n", 64], ["JL"],
+      {"taken": "short", "fallthrough": "largeBody"}
+    ],
+    "largeBody": [
+      ["MOVUPS", {"at": "left"}, {"xmm": "lane0"}], ["MOVUPS", {"at": "left", "offset": 16}, {"xmm": "lane1"}],
+      ["MOVUPS", {"at": "left", "offset": 32}, {"xmm": "lane2"}],
+      ["MOVUPS", {"at": "left", "offset": 48}, {"xmm": "lane3"}],
+      ["MOVUPS", {"at": "left", "offset": 64}, {"xmm": "lane4"}],
+      ["MOVUPS", {"at": "left", "offset": 80}, {"xmm": "lane5"}],
+      ["MOVUPS", {"at": "left", "offset": 96}, {"xmm": "lane6"}],
+      ["MOVUPS", {"at": "left", "offset": 112}, {"xmm": "lane7"}],
+      ["MOVUPS", {"at": "left", "offset": 128}, {"xmm": "lane8"}],
+      ["MOVUPS", {"at": "left", "offset": 144}, {"xmm": "lane9"}],
+      ["MOVUPS", {"at": "left", "offset": 160}, {"xmm": "lane10"}],
+      ["MOVUPS", {"at": "left", "offset": 176}, {"xmm": "lane11"}],
+      ["MOVUPS", {"at": "left", "offset": 192}, {"xmm": "lane12"}],
+      ["MOVUPS", {"at": "left", "offset": 208}, {"xmm": "lane13"}],
+      ["MOVUPS", {"at": "left", "offset": 224}, {"xmm": "lane14"}],
+      ["MOVUPS", {"at": "left", "offset": 240}, {"xmm": "lane15"}], ["$packed", {"at": "right"}, {"xmm": "lane0"}],
+      ["$packed", {"at": "right", "offset": 16}, {"xmm": "lane1"}],
+      ["$packed", {"at": "right", "offset": 32}, {"xmm": "lane2"}],
+      ["$packed", {"at": "right", "offset": 48}, {"xmm": "lane3"}],
+      ["$packed", {"at": "right", "offset": 64}, {"xmm": "lane4"}],
+      ["$packed", {"at": "right", "offset": 80}, {"xmm": "lane5"}],
+      ["$packed", {"at": "right", "offset": 96}, {"xmm": "lane6"}],
+      ["$packed", {"at": "right", "offset": 112}, {"xmm": "lane7"}],
+      ["$packed", {"at": "right", "offset": 128}, {"xmm": "lane8"}],
+      ["$packed", {"at": "right", "offset": 144}, {"xmm": "lane9"}],
+      ["$packed", {"at": "right", "offset": 160}, {"xmm": "lane10"}],
+      ["$packed", {"at": "right", "offset": 176}, {"xmm": "lane11"}],
+      ["$packed", {"at": "right", "offset": 192}, {"xmm": "lane12"}],
+      ["$packed", {"at": "right", "offset": 208}, {"xmm": "lane13"}],
+      ["$packed", {"at": "right", "offset": 224}, {"xmm": "lane14"}],
+      ["$packed", {"at": "right", "offset": 240}, {"xmm": "lane15"}], ["MOVUPS", {"xmm": "lane0"}, {"at": "dst"}],
+      ["MOVUPS", {"xmm": "lane1"}, {"at": "dst", "offset": 16}],
+      ["MOVUPS", {"xmm": "lane2"}, {"at": "dst", "offset": 32}],
+      ["MOVUPS", {"xmm": "lane3"}, {"at": "dst", "offset": 48}],
+      ["MOVUPS", {"xmm": "lane4"}, {"at": "dst", "offset": 64}],
+      ["MOVUPS", {"xmm": "lane5"}, {"at": "dst", "offset": 80}],
+      ["MOVUPS", {"xmm": "lane6"}, {"at": "dst", "offset": 96}],
+      ["MOVUPS", {"xmm": "lane7"}, {"at": "dst", "offset": 112}],
+      ["MOVUPS", {"xmm": "lane8"}, {"at": "dst", "offset": 128}],
+      ["MOVUPS", {"xmm": "lane9"}, {"at": "dst", "offset": 144}],
+      ["MOVUPS", {"xmm": "lane10"}, {"at": "dst", "offset": 160}],
+      ["MOVUPS", {"xmm": "lane11"}, {"at": "dst", "offset": 176}],
+      ["MOVUPS", {"xmm": "lane12"}, {"at": "dst", "offset": 192}],
+      ["MOVUPS", {"xmm": "lane13"}, {"at": "dst", "offset": 208}],
+      ["MOVUPS", {"xmm": "lane14"}, {"at": "dst", "offset": 224}],
+      ["MOVUPS", {"xmm": "lane15"}, {"at": "dst", "offset": 240}], ["ADDQ", 256, "left"], ["ADDQ", 256, "right"],
+      ["ADDQ", 256, "dst"], ["SUBQ", 64, "n"], ["JMP"],
+      {"jump": "large"}
+    ],
+    "short": [
+      ["CMPQ", "n", 4], ["JL"],
+      {"taken": "tail", "fallthrough": "shortBody"}
+    ],
+    "shortBody": [
+      ["MOVUPS", {"at": "left"}, {"xmm": "lane0"}], ["$packed", {"at": "right"}, {"xmm": "lane0"}],
+      ["MOVUPS", {"xmm": "lane0"}, {"at": "dst"}], ["ADDQ", 16, "left"], ["ADDQ", 16, "right"], ["ADDQ", 16, "dst"],
+      ["SUBQ", 4, "n"], ["JMP"],
+      {"jump": "short"}
+    ],
+    "tail": [
+      ["CMPQ", "n", 0], ["JE"],
+      {"taken": "done", "fallthrough": "one"}
+    ],
+    "one": [
+      ["$read"], ["$single"], ["$write"], ["ADDQ", 4, "left"], ["ADDQ", 4, "right"], ["ADDQ", 4, "dst"],
+      ["DECQ", "n"], ["JMP"],
+      {"jump": "tail"}
+    ],
+    "done": [
+      ["RET"],
+      {"return": ""}
+    ]
+  }
+}

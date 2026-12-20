@@ -86,7 +86,11 @@ func (o buildOptions) matchFile(ctx build.Context, dir, name string) (bool, erro
 	if o.sameToolchain() {
 		return ctx.MatchFile(dir, name)
 	}
-	var header bytes.Buffer
+	return o.matchHeader(ctx, dir, name, new(bytes.Buffer))
+}
+
+// 复用 MatchFile 读取的同一份文件头，按需核对实验标签、包名和隐式 cgo 条件。
+func (o buildOptions) matchHeader(ctx build.Context, dir, name string, header *bytes.Buffer) (bool, error) {
 	open := ctx.OpenFile
 	if open == nil {
 		open = func(path string) (io.ReadCloser, error) { return os.Open(path) }
@@ -99,10 +103,10 @@ func (o buildOptions) matchFile(ctx build.Context, dir, name string) (bool, erro
 		return struct {
 			io.Reader
 			io.Closer
-		}{io.TeeReader(f, &header), f}, nil
+		}{io.TeeReader(f, header), f}, nil
 	}
 	active, err := ctx.MatchFile(dir, name)
-	if err == nil && bytes.Contains(header.Bytes(), []byte("goexperiment.")) {
+	if err == nil && !o.sameToolchain() && bytes.Contains(header.Bytes(), []byte("goexperiment.")) {
 		for _, line := range strings.Split(header.String(), "\n") {
 			line = strings.TrimSpace(line)
 			if strings.Contains(line, "goexperiment.") && (constraint.IsGoBuild(line) || constraint.IsPlusBuild(line)) {
@@ -114,8 +118,7 @@ func (o buildOptions) matchFile(ctx build.Context, dir, name string) (bool, erro
 }
 
 // 在解析前按入口和架构判定一次，构建约束、摘要与解析器必须使用同一份源码。
-func (o buildOptions) matchAssembly(path, arch string, data []byte) (bool, error) {
-	ctx := o.context(arch)
+func (o buildOptions) matchAssemblyIn(ctx build.Context, path string, data []byte) (bool, error) {
 	opened := false
 	ctx.OpenFile = func(string) (io.ReadCloser, error) {
 		opened = true
@@ -123,7 +126,7 @@ func (o buildOptions) matchAssembly(path, arch string, data []byte) (bool, error
 	}
 	dir, name := filepath.Split(path)
 	active, err := o.matchFile(ctx, dir, name)
-	if !active && err == nil && !opened {
+	if !active && err == nil && !opened && filepath.Ext(path) == ".s" {
 		// 文件名已被架构或系统后缀排除时，MatchFile 不会读头。仍需报告损坏的构建约束。
 		ctx.UseAllFiles = true
 		_, err = o.matchFile(ctx, dir, name)
@@ -132,14 +135,6 @@ func (o buildOptions) matchAssembly(path, arch string, data []byte) (bool, error
 }
 
 // matchAssemblyIn 在给定的构建配置下判定汇编文件是否生效，数据与解析器使用同一份源码。
-func (o buildOptions) matchAssemblyIn(ctx build.Context, path string, data []byte) (bool, error) {
-	ctx.OpenFile = func(string) (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(data)), nil
-	}
-	dir, name := filepath.Split(path)
-	return o.matchFile(ctx, dir, name)
-}
-
 // neutralArch 中性对照使用的伪架构名：不是任何已知 GOARCH，因此架构标签与文件名后缀规则都不生效。
 const neutralArch = "neutral"
 
@@ -158,6 +153,132 @@ func (o buildOptions) neutralContext() build.Context {
 	return ctx
 }
 
+func goSource(e os.DirEntry) bool {
+	name := e.Name()
+	return !e.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+}
+
+func importsC(tree *ast.File) bool {
+	return slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool {
+		path, err := strconv.Unquote(i.Path.Value)
+		return err == nil && path == "C"
+	})
+}
+
+// 一轮探针按目录和架构复用。纯汇编输入保留文件探针，Go 生产文件
+// 全部被排除时复核源端声明，不能把无关的生成器或回退函数当作排除证据。
+type hostAvailability struct {
+	eligible bool
+	declared map[string]bool
+	err      error
+}
+
+type hostCache map[hostScope]hostAvailability
+
+func (c hostCache) lookup(o buildOptions, path, arch string) hostAvailability {
+	k := hostScope{filepath.Dir(path), arch}
+	if cached, ok := c[k]; ok {
+		return cached
+	}
+	var h hostAvailability
+	h.err = h.check(o, k)
+	c[k] = h
+	return h
+}
+
+func (h *hostAvailability) check(o buildOptions, k hostScope) error {
+	entries, err := os.ReadDir(k.dir)
+	if err != nil {
+		return err
+	}
+	ctx := o.context(k.arch)
+	var sources []os.DirEntry
+	var nonregular string
+	for _, e := range entries {
+		name := e.Name()
+		if !goSource(e) || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !e.Type().IsRegular() {
+			nonregular = name
+			continue
+		}
+		sources = append(sources, e)
+		var header bytes.Buffer
+		active, err := o.matchHeader(ctx, k.dir, name, &header)
+		if err != nil {
+			return err
+		}
+		if !active {
+			continue
+		}
+		tree, err := parser.ParseFile(token.NewFileSet(), name, header.Bytes(), parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		if tree.Name.Name != "documentation" && (ctx.CgoEnabled || !importsC(tree)) {
+			h.eligible = true
+		}
+	}
+	// 已有活动的普通文件可证明包存在。非普通文件不参与判断，收集宿主时仍须报告证据缺口。
+	if nonregular != "" && !h.eligible {
+		return fmt.Errorf("nonregular Go source %s", nonregular)
+	}
+	if len(sources) == 0 {
+		h.eligible = true
+	}
+	if h.eligible || k.arch != "amd64" {
+		return nil
+	}
+	// 只在没有活动 Go 源时解析被排除的声明。每个汇编文件仍须逐一核对 TEXT。
+	var total int64
+	h.declared = map[string]bool{}
+	for _, e := range sources {
+		stat, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if stat.Size() > (32<<20)-total {
+			return fmt.Errorf("inactive Go declarations exceed size limit in %s", k.dir)
+		}
+		total += stat.Size()
+		p := filepath.Join(k.dir, e.Name())
+		data, err := readSelected(p)
+		if err != nil {
+			return err
+		}
+		tree, err := parser.ParseFile(token.NewFileSet(), p, data, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, d := range tree.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Body == nil {
+				h.declared[fn.Name.Name] = true
+			}
+		}
+	}
+	return nil
+}
+
+// 缺省保留未能关联宿主的独立汇编。数据文件、宏未解、混合文件仍需复查。
+func (h hostAvailability) excludes(o buildOptions, root, file string, data []byte) bool {
+	if len(h.declared) == 0 {
+		return false
+	}
+	probe := newResult(o)
+	probe.extract(root, file, "amd64", data, true)
+	if len(probe.Diagnostics) != 0 || len(probe.Functions) == 0 || len(probe.DataDeclarationFiles) != 0 {
+		return false
+	}
+	for _, f := range probe.Functions {
+		s := f.Symbol
+		if s.Static || s.Linkage != "package" || s.Package != "" || (s.ABI != "" && s.ABI != "ABI0") || !h.declared[f.Name] {
+			return false
+		}
+	}
+	return true
+}
+
 // classification 记录一个候选汇编文件在 amd64、arm64 与中性对照下的生效性判定。
 type classification struct {
 	SHA256  string            `json:"sha256,omitempty"`
@@ -174,13 +295,32 @@ type classification struct {
 // amd64 判定只覆盖本次架构对（amd64 对 arm64）加中性对照：`amd64 || 386` 也归 amd64
 // 并可按本次架构对列为迁移候选，但对 386 等其他架构同样生效，不得声称全球独占。
 // `!arm64` 等约束在中性对照下生效，归入 shared，不等价于 amd64。
-func (o buildOptions) classify(path string, data []byte) classification {
+func (o buildOptions) classify(root, path, file string, data []byte, hosts hostCache) classification {
 	amd64, amd64Err := o.matchAssemblyIn(o.context("amd64"), path, data)
 	arm64, arm64Err := o.matchAssemblyIn(o.context("arm64"), path, data)
 	neutral, neutralErr := o.matchAssemblyIn(o.neutralContext(), path, data)
+	if filepath.Ext(path) == ".s" {
+		both := amd64 && arm64
+		if amd64 && amd64Err == nil {
+			h := hosts.lookup(o, path, "amd64")
+			amd64Err = h.err
+			if amd64Err == nil && !h.eligible {
+				amd64 = !h.excludes(o, root, file, data)
+			}
+		}
+		if arm64 && arm64Err == nil {
+			h := hosts.lookup(o, path, "arm64")
+			arm64, arm64Err = h.eligible, h.err
+		}
+		if both && amd64 != arm64 && amd64Err == nil && arm64Err == nil {
+			// 不能把共享指令当作架构专用来源，补齐另一端 Go 文件后它仍会参编。
+			amd64Err = fmt.Errorf("shared assembly has different Go source availability across architectures")
+			arm64Err = amd64Err
+		}
+	}
 	out := classification{
 		SHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
-		File:   path, Active: map[string]bool{"amd64": amd64, "arm64": arm64, "neutral": neutral},
+		File:   file, Active: map[string]bool{"amd64": amd64, "arm64": arm64, "neutral": neutral},
 		Errors: map[string]string{},
 	}
 	for _, pair := range []struct {
@@ -1742,7 +1882,7 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 	var generatedInputBytes, excludedInputBytes int64
 	// 仅把 Go 调用绑定到当前构建配置下真实存在的无体汇编声明。
 	for _, e := range entry {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+		if !goSource(e) {
 			continue
 		}
 		path := filepath.Join(k.dir, e.Name())
@@ -1824,7 +1964,7 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			tree.Scope.Lookup("uint32") != nil || tree.Scope.Lookup("uint64") != nil {
 			source.arrayLayoutUncertain = true
 		}
-		if !ctx.CgoEnabled && slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == "\"C\"" }) {
+		if !ctx.CgoEnabled && importsC(tree) {
 			continue
 		}
 		var spans [][2]token.Pos

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ordered-two-sum-f32-256",
+  "operator_id": "ordered-two-sum-f32-256",
+  "go_sig": "func SumTwo256F32(x []float32) float32",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_two_sum_f32_256",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true
+    }
+  },
+  "entry_neon": "kp_ordered_two_sum_f32_256",
+  "neon_variant": "B+A, high+low, tail+merged, adjacent pairs, then adjacent pairs",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-two-acc.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Process 14, 8 and 4 vectors alternating A and B, remaining vectors only update A. Step: acc + x.",
+    "NaN replay uses the exact reduction tree and operand order."
+  ],
+  "anti_patterns": [
+    "Using fast math",
+    "Reordering partial sums",
+    "Alternating the residual single-vector loop"
+  ],
+  "compiler": "c2plan9"
+}

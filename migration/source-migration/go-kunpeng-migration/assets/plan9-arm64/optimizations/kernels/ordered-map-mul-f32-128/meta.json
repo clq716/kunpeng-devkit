@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "ordered-map-mul-f32-128",
+  "operator_id": "ordered-map-mul-f32-128",
+  "go_sig": "func MulScalar128F32(c float32, x, dst []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_map_mul_f32_128",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true,
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_map_mul_f32_128",
+  "neon_variant": "Grouped binary32 mul with a scalar and 128-bit source vectors",
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-mul-map/vector-fp-mul-map.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Snapshot sizes in elements: [56, 32, 16, 4], then scalar. For two NaNs, prefer the slice value throughout."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Truncating to the smallest slice length"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "由输入切片长度决定写入范围。核对输出至少同长，允许重叠但必须保留每组的读写与双 NaN 优先顺序。不能将不同批长直接合并。"
+}

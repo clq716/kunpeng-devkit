@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "ordered-pair-div-f32-256",
+  "operator_id": "ordered-pair-div-f32-256",
+  "go_sig": "func WideDivPair32(x, y, dst []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_pair_div_f32_256",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true,
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_pair_div_f32_256",
+  "neon_variant": "Ordered binary32 pairs with 256-bit source groups",
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-div-pair/vector-fp-div-pair.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Read inputs in groups of 128, then 8, then single values. Preserve forward stores across partial overlap."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Truncating to the smallest slice length"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "以第一输入长度为准。核对每个实际调用的另一输入与输出至少同长，切片按元素自然对齐。部分重叠时核对源指令宽度、起始对齐和每组读写次序。不得直接合并不同分组的变体。"
+}

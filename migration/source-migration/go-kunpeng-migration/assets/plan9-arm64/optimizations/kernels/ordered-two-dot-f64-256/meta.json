@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "ordered-two-dot-f64-256",
+  "operator_id": "ordered-two-dot-f64-256",
+  "go_sig": "func DotTwo256F64(x, y []float64) float64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_two_dot_f64_256",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true
+    }
+  },
+  "entry_neon": "kp_ordered_two_dot_f64_256",
+  "neon_variant": "B+A, high+low, tail+merged, adjacent pair",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-two-acc.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Process 14, 8 and 4 vectors alternating A and B, remaining vectors only update A. Step: fma(x,y,acc).",
+    "NaN replay uses the exact reduction tree and operand order."
+  ],
+  "anti_patterns": [
+    "Using fast math",
+    "Reordering partial sums",
+    "Alternating the residual single-vector loop",
+    "Using min(len(x),len(y))",
+    "Rounding the product separately"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "按第一输入长度检查每个调用。第二输入须至少同长，不能把不同对齐前缀、融合行为或规约次序的入口合并。"
+}

@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["[]float64", 24, 24]],
+  "results": [["float64", 48, 8]],
+  "kernels": {
+    "ordered-two-dot-f64-128": {
+      "entry": [
+        ["MOVQ",{"fp":0},"x"], ["MOVQ",{"fp":24},"y"], ["MOVQ",{"fp":8},"n"], ["XORPD",{"xmm":"v0"},{"xmm":"v0"}],
+        ["XORPD",{"xmm":"v1"},{"xmm":"v1"}], ["CMPQ","n",0], ["JE"], {"taken":"reduce","fallthrough":"align"}
+      ],
+      "align": [
+        ["MOVQ","y","off"], ["ANDQ",15,"off"], ["JZ"], {"taken":"group14","fallthrough":"prefix"}
+      ],
+      "prefix": [
+        ["MOVSD",{"at":"x"},{"xmm":"v2"}], ["MULSD",{"at":"y"},{"xmm":"v2"}], ["ADDSD",{"xmm":"v2"},{"xmm":"v0"}],
+        ["ADDQ",8,"x"], ["ADDQ",8,"y"], ["DECQ","n"], {"next":"group14"}
+      ],
+      "group14": [
+        ["CMPQ","n",28], ["JL"], {"taken":"group8","fallthrough":"group14Body"}
+      ],
+      "group14Body": [
+        ["MOVUPD",{"at":"x"},{"xmm":"v2"}], ["MOVUPD",{"at":"x","offset":16},{"xmm":"v3"}],
+        ["MOVUPD",{"at":"x","offset":32},{"xmm":"v4"}], ["MOVUPD",{"at":"x","offset":48},{"xmm":"v5"}],
+        ["MOVUPD",{"at":"x","offset":64},{"xmm":"v6"}], ["MOVUPD",{"at":"x","offset":80},{"xmm":"v7"}],
+        ["MOVUPD",{"at":"x","offset":96},{"xmm":"v8"}], ["MOVUPD",{"at":"x","offset":112},{"xmm":"v9"}],
+        ["MOVUPD",{"at":"x","offset":128},{"xmm":"v10"}], ["MOVUPD",{"at":"x","offset":144},{"xmm":"v11"}],
+        ["MOVUPD",{"at":"x","offset":160},{"xmm":"v12"}], ["MOVUPD",{"at":"x","offset":176},{"xmm":"v13"}],
+        ["MOVUPD",{"at":"x","offset":192},{"xmm":"v14"}], ["MOVUPD",{"at":"x","offset":208},{"xmm":"v15"}],
+        ["MULPD",{"at":"y"},{"xmm":"v2"}], ["MULPD",{"at":"y","offset":16},{"xmm":"v3"}],
+        ["MULPD",{"at":"y","offset":32},{"xmm":"v4"}], ["MULPD",{"at":"y","offset":48},{"xmm":"v5"}],
+        ["MULPD",{"at":"y","offset":64},{"xmm":"v6"}], ["MULPD",{"at":"y","offset":80},{"xmm":"v7"}],
+        ["MULPD",{"at":"y","offset":96},{"xmm":"v8"}], ["MULPD",{"at":"y","offset":112},{"xmm":"v9"}],
+        ["MULPD",{"at":"y","offset":128},{"xmm":"v10"}], ["MULPD",{"at":"y","offset":144},{"xmm":"v11"}],
+        ["MULPD",{"at":"y","offset":160},{"xmm":"v12"}], ["MULPD",{"at":"y","offset":176},{"xmm":"v13"}],
+        ["MULPD",{"at":"y","offset":192},{"xmm":"v14"}], ["MULPD",{"at":"y","offset":208},{"xmm":"v15"}],
+        ["ADDPD",{"xmm":"v2"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v3"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v4"},{"xmm":"v0"}],
+        ["ADDPD",{"xmm":"v5"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v6"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v7"},{"xmm":"v1"}],
+        ["ADDPD",{"xmm":"v8"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v9"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v10"},{"xmm":"v0"}],
+        ["ADDPD",{"xmm":"v11"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v12"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v13"},{"xmm":"v1"}],
+        ["ADDPD",{"xmm":"v14"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v15"},{"xmm":"v1"}], ["ADDQ",224,"x"], ["ADDQ",224,"y"],
+        ["SUBQ",28,"n"], ["JMP"], {"jump":"group14"}
+      ],
+      "group8": [
+        ["CMPQ","n",16], ["JL"], {"taken":"group4","fallthrough":"group8Body"}
+      ],
+      "group8Body": [
+        ["MOVUPD",{"at":"x"},{"xmm":"v2"}], ["MOVUPD",{"at":"x","offset":16},{"xmm":"v3"}],
+        ["MOVUPD",{"at":"x","offset":32},{"xmm":"v4"}], ["MOVUPD",{"at":"x","offset":48},{"xmm":"v5"}],
+        ["MOVUPD",{"at":"x","offset":64},{"xmm":"v6"}], ["MOVUPD",{"at":"x","offset":80},{"xmm":"v7"}],
+        ["MOVUPD",{"at":"x","offset":96},{"xmm":"v8"}], ["MOVUPD",{"at":"x","offset":112},{"xmm":"v9"}],
+        ["MULPD",{"at":"y"},{"xmm":"v2"}], ["MULPD",{"at":"y","offset":16},{"xmm":"v3"}],
+        ["MULPD",{"at":"y","offset":32},{"xmm":"v4"}], ["MULPD",{"at":"y","offset":48},{"xmm":"v5"}],
+        ["MULPD",{"at":"y","offset":64},{"xmm":"v6"}], ["MULPD",{"at":"y","offset":80},{"xmm":"v7"}],
+        ["MULPD",{"at":"y","offset":96},{"xmm":"v8"}], ["MULPD",{"at":"y","offset":112},{"xmm":"v9"}],
+        ["ADDPD",{"xmm":"v2"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v3"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v4"},{"xmm":"v0"}],
+        ["ADDPD",{"xmm":"v5"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v6"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v7"},{"xmm":"v1"}],
+        ["ADDPD",{"xmm":"v8"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v9"},{"xmm":"v1"}], ["ADDQ",128,"x"], ["ADDQ",128,"y"],
+        ["SUBQ",16,"n"], ["JMP"], {"jump":"group8"}
+      ],
+      "group4": [
+        ["CMPQ","n",8], ["JL"], {"taken":"group1","fallthrough":"group4Body"}
+      ],
+      "group4Body": [
+        ["MOVUPD",{"at":"x"},{"xmm":"v2"}], ["MOVUPD",{"at":"x","offset":16},{"xmm":"v3"}],
+        ["MOVUPD",{"at":"x","offset":32},{"xmm":"v4"}], ["MOVUPD",{"at":"x","offset":48},{"xmm":"v5"}],
+        ["MULPD",{"at":"y"},{"xmm":"v2"}], ["MULPD",{"at":"y","offset":16},{"xmm":"v3"}],
+        ["MULPD",{"at":"y","offset":32},{"xmm":"v4"}], ["MULPD",{"at":"y","offset":48},{"xmm":"v5"}],
+        ["ADDPD",{"xmm":"v2"},{"xmm":"v0"}], ["ADDPD",{"xmm":"v3"},{"xmm":"v1"}], ["ADDPD",{"xmm":"v4"},{"xmm":"v0"}],
+        ["ADDPD",{"xmm":"v5"},{"xmm":"v1"}], ["ADDQ",64,"x"], ["ADDQ",64,"y"], ["SUBQ",8,"n"], ["JMP"], {"jump":"group4"}
+      ],
+      "group1": [
+        ["CMPQ","n",2], ["JL"], {"taken":"tail","fallthrough":"group1Body"}
+      ],
+      "group1Body": [
+        ["MOVUPD",{"at":"x"},{"xmm":"v2"}], ["MULPD",{"at":"y"},{"xmm":"v2"}], ["ADDPD",{"xmm":"v2"},{"xmm":"v0"}],
+        ["ADDQ",16,"x"], ["ADDQ",16,"y"], ["SUBQ",2,"n"], ["JMP"], {"jump":"group1"}
+      ],
+      "tail": [
+        ["CMPQ","n",0], ["JE"], {"taken":"reduce","fallthrough":"one"}
+      ],
+      "one": [
+        ["MOVSD",{"at":"x"},{"xmm":"v2"}], ["MULSD",{"at":"y"},{"xmm":"v2"}], ["ADDSD",{"xmm":"v2"},{"xmm":"v0"}],
+        ["ADDQ",8,"x"], ["ADDQ",8,"y"], ["DECQ","n"], ["JMP"], {"jump":"tail"}
+      ],
+      "reduce": [
+        ["ADDPD",{"xmm":"v1"},{"xmm":"v0"}], ["HADDPD",{"xmm":"v0"},{"xmm":"v0"}], ["MOVSD",{"xmm":"v0"},{"fp":48}], ["RET"],
+        {"return":""}
+      ]
+    }
+  }
+}

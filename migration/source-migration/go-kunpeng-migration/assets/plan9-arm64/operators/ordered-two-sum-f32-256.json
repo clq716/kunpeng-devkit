@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "ordered-two-sum-f32-256",
+  "aliases": [],
+  "title": "Two 256-bit accumulators for binary32 sum",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-two-sum-f32-256",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-two-sum-f32-256",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "first-slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "B+A, high+low, tail+merged, adjacent pairs, then adjacent pairs",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 16,
+    "remainder": "independent-scalar",
+    "step": "acc + x",
+    "vector_groups": [
+      14,
+      8,
+      4,
+      1
+    ]
+  },
+  "go_sig": "func SumTwo256F32(x []float32) float32",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-two-sum-f32-256"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-two-sum-f32-256"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "two-accumulator-sum-f32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-two-acc.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

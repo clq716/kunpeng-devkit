@@ -1,5 +1,6 @@
 /* Ordered binary sub. The caller proves lengths and alignment prefix.
- * For overlapping grouped inputs, provide independent scratch for the largest group.
+ * For overlapping grouped inputs, use independent scratch sized for the largest group.
+ * A group of at least 64 bytes holds its last 64 separately. Smaller groups use full scratch.
  * For sequential writes pass zero count and no scratch. No access extends past n.
  * SPDX-License-Identifier: MulanPSL-2.0
  */

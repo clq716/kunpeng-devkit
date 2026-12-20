@@ -294,6 +294,8 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
     判定取值 amd64/arm64/shared/inactive/unknown。`active` 只保留 go/build 完成判定
     的真实布尔值，不从 verdict 反推。缺字段、判定失败或未返回的文件进入 `reasons`，
     不得用于判定本构建不生效。
+    `.s` 还会复核同目录生产 Go 文件。纯汇编保留文件探针结果，不能把仅有生成器
+    或回退函数当成排除原始汇编的证据。非汇编候选仍只检查自身构建约束。
     `context` 记录本次判定实际使用的 go 启动器、Go 版本、显式请求的版本（空串表示
     沿用工具链默认）、标签、架构等级与 cgo，供调用方在报告里标注判定上下文
     （与实际构建参数的差异须可复核、可重扫）。

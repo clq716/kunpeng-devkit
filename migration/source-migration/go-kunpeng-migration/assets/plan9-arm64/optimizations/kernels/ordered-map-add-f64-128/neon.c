@@ -1,0 +1,8 @@
+#include "vector-fp-add-map/vector-fp-add-map.h"
+
+void kp_ordered_map_add_f64_128(double c, const double *x, int64_t n, double *dst, int64_t nd)
+{
+    (void)nd;
+    const uint16_t groups[] = {28, 16, 8, 2};
+    kp_add_grouped_f64(dst, x, n, c, groups, 4, 0, 0);
+}

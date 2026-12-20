@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "id": "ordered-pair-sub-f32-256",
+  "aliases": [],
+  "title": "Sub binary32 slices with 256-bit source groups",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-pair-sub-f32-256",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-pair-sub-f32-256",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "first-input",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "dst[i] = x[i] - y[i]",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      128,
+      8,
+      1
+    ]
+  },
+  "go_sig": "func WideSubPair32(x, y, dst []float32)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-pair-sub-f32-256"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-pair-sub-f32-256"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "overlap",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "second-and-output-longer",
+      "conflicting-overlap"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-sub-pair/vector-fp-sub-pair.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

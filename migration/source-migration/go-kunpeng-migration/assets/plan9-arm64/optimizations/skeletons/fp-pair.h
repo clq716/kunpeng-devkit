@@ -34,6 +34,17 @@ static inline float32x4_t kp_pair_vec_f32(const float *lhs, const float *rhs, en
     return vdivq_f32(a, b);
 }
 
+/* Apply the scalar lane's NaN choice before retaining a vector across the copy. */
+static inline float32x4_t kp_pair_snapshot_f32(const float *lhs, const float *rhs, enum kp_pair_op op) {
+    float32x4_t a = vld1q_f32(lhs), b = vld1q_f32(rhs);
+    float32x4_t r = kp_pair_vec_f32(lhs, rhs, op);
+    uint32x4_t fallback = vdupq_n_u32(0xffc00000u);
+    uint32x4_t payload = vbslq_u32(vceqq_f32(b, b), fallback, vreinterpretq_u32_f32(b));
+    payload = vbslq_u32(vceqq_f32(a, a), payload, vreinterpretq_u32_f32(a));
+    payload = vorrq_u32(payload, vdupq_n_u32(0x00400000u));
+    return vbslq_f32(vceqq_f32(r, r), r, vreinterpretq_f32_u32(payload));
+}
+
 static inline __attribute__((always_inline)) void kp_pair_f32(float *dst, const float *lhs, const float *rhs,
         int64_t n, int64_t prefix, const uint16_t *groups, unsigned count, float *scratch, enum kp_pair_op op) {
     uintptr_t bytes = (uintptr_t)n * sizeof(*dst);
@@ -80,16 +91,27 @@ static inline __attribute__((always_inline)) void kp_pair_f32(float *dst, const 
     } else {
         /* Mixed directions can make both forward and reverse traversal incorrect. */
         for (; i < prefix && i < n; ++i) dst[i] = kp_pair_lane_f32(lhs[i], rhs[i], op);
-#pragma clang loop unroll(disable)
+#pragma clang loop unroll(full)
         for (unsigned g = 0; g < count; ++g) {
             int64_t size = groups[g];
             if (!size) continue;
             while (n - i >= size) {
+                /* Retain up to 64 bytes outside scratch, leaving room for spills in a leaf frame. */
+                int64_t held = size >= 16 ? 16 : 0;
+                float32x4_t end[4];
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j) {
+                    int64_t k = i + size - held + 4 * j;
+                    if (held) end[j] = kp_pair_snapshot_f32(lhs + k, rhs + k, op);
+                }
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                for (int64_t j = 0; j < size; ++j)
+                for (int64_t j = 0; j < size - held; ++j)
                     scratch[j] = kp_pair_lane_f32(lhs[i + j], rhs[i + j], op);
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                for (int64_t j = 0; j < size; ++j) dst[i + j] = scratch[j];
+                for (int64_t j = 0; j < size - held; ++j) dst[i + j] = scratch[j];
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    if (held) vst1q_f32(dst + i + size - held + 4 * j, end[j]);
                 i += size;
             }
         }
@@ -118,6 +140,17 @@ static inline float64x2_t kp_pair_vec_f64(const double *lhs, const double *rhs, 
     if (op == KP_PAIR_SUB) return vsubq_f64(a, b);
     if (op == KP_PAIR_MUL) return vmulq_f64(a, b);
     return vdivq_f64(a, b);
+}
+
+/* Apply the scalar lane's NaN choice before retaining a vector across the copy. */
+static inline float64x2_t kp_pair_snapshot_f64(const double *lhs, const double *rhs, enum kp_pair_op op) {
+    float64x2_t a = vld1q_f64(lhs), b = vld1q_f64(rhs);
+    float64x2_t r = kp_pair_vec_f64(lhs, rhs, op);
+    uint64x2_t fallback = vdupq_n_u64(0xfff8000000000000ull);
+    uint64x2_t payload = vbslq_u64(vceqq_f64(b, b), fallback, vreinterpretq_u64_f64(b));
+    payload = vbslq_u64(vceqq_f64(a, a), payload, vreinterpretq_u64_f64(a));
+    payload = vorrq_u64(payload, vdupq_n_u64(0x0008000000000000ull));
+    return vbslq_f64(vceqq_f64(r, r), r, vreinterpretq_f64_u64(payload));
 }
 
 static inline __attribute__((always_inline)) void kp_pair_f64(double *dst, const double *lhs, const double *rhs,
@@ -166,16 +199,27 @@ static inline __attribute__((always_inline)) void kp_pair_f64(double *dst, const
     } else {
         /* Mixed directions can make both forward and reverse traversal incorrect. */
         for (; i < prefix && i < n; ++i) dst[i] = kp_pair_lane_f64(lhs[i], rhs[i], op);
-#pragma clang loop unroll(disable)
+#pragma clang loop unroll(full)
         for (unsigned g = 0; g < count; ++g) {
             int64_t size = groups[g];
             if (!size) continue;
             while (n - i >= size) {
+                /* Retain up to 64 bytes outside scratch, leaving room for spills in a leaf frame. */
+                int64_t held = size >= 8 ? 8 : 0;
+                float64x2_t end[4];
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j) {
+                    int64_t k = i + size - held + 2 * j;
+                    if (held) end[j] = kp_pair_snapshot_f64(lhs + k, rhs + k, op);
+                }
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                for (int64_t j = 0; j < size; ++j)
+                for (int64_t j = 0; j < size - held; ++j)
                     scratch[j] = kp_pair_lane_f64(lhs[i + j], rhs[i + j], op);
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                for (int64_t j = 0; j < size; ++j) dst[i + j] = scratch[j];
+                for (int64_t j = 0; j < size - held; ++j) dst[i + j] = scratch[j];
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 4; ++j)
+                    if (held) vst1q_f64(dst + i + size - held + 2 * j, end[j]);
                 i += size;
             }
         }

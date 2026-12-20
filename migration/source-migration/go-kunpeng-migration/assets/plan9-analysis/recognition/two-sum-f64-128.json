@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24]],
+  "results": [["float64", 24, 8]],
+  "kernels": {
+    "ordered-two-sum-f64-128": {
+      "entry": [
+        ["MOVQ",{"fp":0},"x"], ["MOVQ",{"fp":8},"n"], ["XORPD",{"xmm":"v0"},{"xmm":"v0"}], ["XORPD",{"xmm":"v1"},{"xmm":"v1"}],
+        ["CMPQ","n",0], ["JE"], {"taken":"reduce","fallthrough":"align"}
+      ],
+      "align": [
+        ["MOVQ","x","off"], ["ANDQ",15,"off"], ["JZ"], {"taken":"group14","fallthrough":"prefix"}
+      ],
+      "prefix": [
+        ["MOVSD",{"at":"x"},{"xmm":"v2"}], ["ADDSD",{"xmm":"v2"},{"xmm":"v0"}], ["ADDQ",8,"x"], ["DECQ","n"], {"next":"group14"}
+      ],
+      "group14": [
+        ["CMPQ","n",28], ["JL"], {"taken":"group8","fallthrough":"group14Body"}
+      ],
+      "group14Body": [
+        ["ADDPD",{"at":"x"},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":16},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":32},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":48},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":64},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":80},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":96},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":112},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":128},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":144},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":160},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":176},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":192},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":208},{"xmm":"v1"}], ["ADDQ",224,"x"],
+        ["SUBQ",28,"n"], ["JMP"], {"jump":"group14"}
+      ],
+      "group8": [
+        ["CMPQ","n",16], ["JL"], {"taken":"group4","fallthrough":"group8Body"}
+      ],
+      "group8Body": [
+        ["ADDPD",{"at":"x"},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":16},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":32},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":48},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":64},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":80},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":96},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":112},{"xmm":"v1"}], ["ADDQ",128,"x"],
+        ["SUBQ",16,"n"], ["JMP"], {"jump":"group8"}
+      ],
+      "group4": [
+        ["CMPQ","n",8], ["JL"], {"taken":"group1","fallthrough":"group4Body"}
+      ],
+      "group4Body": [
+        ["ADDPD",{"at":"x"},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":16},{"xmm":"v1"}],
+        ["ADDPD",{"at":"x","offset":32},{"xmm":"v0"}], ["ADDPD",{"at":"x","offset":48},{"xmm":"v1"}], ["ADDQ",64,"x"],
+        ["SUBQ",8,"n"], ["JMP"], {"jump":"group4"}
+      ],
+      "group1": [
+        ["CMPQ","n",2], ["JL"], {"taken":"tail","fallthrough":"group1Body"}
+      ],
+      "group1Body": [
+        ["ADDPD",{"at":"x"},{"xmm":"v0"}], ["ADDQ",16,"x"], ["SUBQ",2,"n"], ["JMP"], {"jump":"group1"}
+      ],
+      "tail": [
+        ["CMPQ","n",0], ["JE"], {"taken":"reduce","fallthrough":"one"}
+      ],
+      "one": [
+        ["ADDSD",{"at":"x"},{"xmm":"v0"}], ["ADDQ",8,"x"], ["DECQ","n"], ["JMP"], {"jump":"tail"}
+      ],
+      "reduce": [
+        ["ADDPD",{"xmm":"v1"},{"xmm":"v0"}], ["HADDPD",{"xmm":"v0"},{"xmm":"v0"}], ["MOVSD",{"xmm":"v0"},{"fp":24}], ["RET"],
+        {"return":""}
+      ]
+    }
+  }
+}

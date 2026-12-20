@@ -781,6 +781,7 @@ func readSelected(path string) ([]byte, error) {
 // 逐个文件独立报告读取失败，不因单个候选中断整批；同一文件去重后只判定一次。
 func classifyFiles(root string, opts buildOptions, candidates []string) error {
 	out := make([]classification, 0, len(candidates))
+	hosts := hostCache{}
 	seen := map[string]bool{}
 	for _, input := range candidates {
 		path, err := selectedPathExt(root, input)
@@ -804,7 +805,7 @@ func classifyFiles(root string, opts buildOptions, candidates []string) error {
 			out = append(out, entry)
 			continue
 		}
-		out = append(out, opts.classify(file, data))
+		out = append(out, opts.classify(root, path, file, data, hosts))
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
@@ -814,6 +815,7 @@ func classifyFiles(root string, opts buildOptions, candidates []string) error {
 
 // process 遍历指定架构的选中 `.s` 文件，完成去重、哈希一致性核验与 CFG 提取。
 func (out *result) process(root, goarch string, paths []string, files map[string]bool) {
+	hosts := hostCache{}
 	seen := map[string]bool{}
 	for _, input := range paths {
 		path, err := selectedPath(root, input)
@@ -845,12 +847,22 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 			continue
 		}
 		out.FileDigests[file] = digest
-		active, err := out.Build.matchAssembly(path, goarch, data)
-		if err != nil {
-			out.addDiagnostic(file, 0, "build-constraint", err.Error())
+		entry := out.Build.classify(root, path, file, data, hosts)
+		if reason := entry.Errors[goarch]; reason != "" {
+			out.addDiagnostic(file, 0, "build-constraint", reason)
 			continue
 		}
-		out.extract(root, file, goarch, data, active)
+		out.extract(root, file, goarch, data, entry.Active[goarch])
+	}
+}
+
+func newResult(opts buildOptions) *result {
+	return &result{
+		Build: opts, Parser: parserVersion, OS: "linux", Status: "complete",
+		Includes: map[string]string{}, Builtins: map[string]string{},
+		generated: map[hostScope]*generatedHeader{}, Derived: map[string]string{}, Missing: map[string]bool{},
+		Hosts: hostFacts{Files: map[string]string{}}, DataDeclarationFiles: []string{},
+		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
 	}
 }
 
@@ -917,14 +929,10 @@ func run() error {
 	if *classify {
 		return classifyFiles(*root, opts, *candidates)
 	}
-	out := result{
-		Build: opts, Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",
-		Includes: map[string]string{}, Builtins: map[string]string{},
-		generated: map[hostScope]*generatedHeader{}, Derived: map[string]string{}, Missing: map[string]bool{},
-		Hosts: hostFacts{Files: map[string]string{}}, DataDeclarationFiles: []string{},
-		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
-	}
-	out.headerSources = newHeaderSources(*root, layoutDirs, &out)
+	out := newResult(opts)
+	out.Module, out.Revision = *module, *revision
+	// 生成头的导入路径依赖显式模块，必须在设置模块后解析。
+	out.headerSources = newHeaderSources(*root, layoutDirs, out)
 	files := map[string]bool{}
 	if len(amd64) != 0 {
 		out.Arch = "amd64"
@@ -946,8 +954,8 @@ func run() error {
 		key := hdr.Arch + ":" + filepath.Join(hdr.Owner, "go_asm.h")
 		out.HeaderLayouts[i].HeaderSHA256 = out.Derived[key]
 	}
-	out.Hosts = collectHosts(*root, &out, *paired, layoutDirs)
-	if err := out.headerSources.verify(&out); err != nil {
+	out.Hosts = collectHosts(*root, out, *paired, layoutDirs)
+	if err := out.headerSources.verify(out); err != nil {
 		return err
 	}
 	encoder := json.NewEncoder(os.Stdout)

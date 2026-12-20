@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "id": "ordered-pair-add-f64-256",
+  "aliases": [],
+  "title": "Add binary64 slices with 256-bit source groups",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-pair-add-f64-256",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-pair-add-f64-256",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "first-input",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "dst[i] = x[i] + y[i]",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      64,
+      4,
+      1
+    ]
+  },
+  "go_sig": "func WideAddPair64(x, y, dst []float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-pair-add-f64-256"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-pair-add-f64-256"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "overlap",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "second-and-output-longer",
+      "conflicting-overlap"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-add-pair/vector-fp-add-pair.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

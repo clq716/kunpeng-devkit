@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "ordered-map-mul-f64-256",
+  "aliases": [],
+  "title": "Grouped scalar mul and binary64 slice, 256-bit source vectors",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-map-mul-f64-256",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-map-mul-f64-256",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "input-slice-length",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "dst[i] = x[i] * c",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      56,
+      32,
+      16,
+      4,
+      1
+    ],
+    "packed_first_operand": "scalar",
+    "tail_first_operand": "slice"
+  },
+  "go_sig": "func MulScalar256F64(c float64, x, dst []float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-map-mul-f64-256"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-map-mul-f64-256"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "grouped-scalar-f64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "overlap",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "longer-output",
+      "two-nan-group-and-tail"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-mul-map/vector-fp-mul-map.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

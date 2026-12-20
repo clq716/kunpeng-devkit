@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "whole_profiles": ["word-groups.json", "word-scalar.json", "word-product.json", "word-mul-add.json", "word-shifts.json",
+                     "pair-map-f32-aligned-128.json", "pair-map-f32-256.json",
+                     "pair-map-f64-aligned-128.json", "pair-map-f64-256.json",
+                     "broadcast-map-f32-128.json", "broadcast-map-f32-256.json",
+                     "broadcast-map-f64-128.json", "broadcast-map-f64-256.json",
+                     "two-sum-f32-128.json", "two-sum-f32-256.json", "two-sum-f64-128.json", "two-sum-f64-256.json", "two-dot-f32-128.json", "two-dot-f32-256.json", "two-dot-f64-128.json", "two-dot-f64-256.json",
                      "byte-windows.json", "xxhash64-sum64.json", "ordered-xor-bytes.json", "broadcast-f64.json", "pair-f64.json",
                      "prefix-add-f64.json", "prefix-mul-f64.json", "divide-to-f64.json", "sum-f32.json", "sum-f64.json", "abs-sum-f64.json", "abs-sum-strided-f64.json", "distance-f64.json",
                      "scale-f64.json", "scale-to-f64.json",

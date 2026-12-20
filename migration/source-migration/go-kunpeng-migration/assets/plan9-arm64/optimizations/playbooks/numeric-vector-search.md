@@ -1,18 +1,19 @@
 # Playbook: 数值计算、向量检索与位图 SIMD 优化（`numeric-vector-search`）
 
-> 适用形态：`brief.py` 检出 `wide_mul_acc`、`fp_vec_arith` 或 `bitwise_vec_logic`，且内核属于逐元素浮点变换、浮点点积、L2/Cosine 距离、量化 `u8/i8` 点积或位图集合运算。
+> 当 `brief.py` 检出 `wide_mul_acc`、`fp_vec_arith` 或 `bitwise_vec_logic`，用于浮点变换、点积、距离与位图。
 
 ## 1. x86 → ARM64 优化要点
 
 1. 仅当原归约一致或允许重排与融合时，才可套用 4 路 FMA。
-   - 使用 `numeric_ops.h` 的 `kp_dot_f32_neon` / `kp_dot_f64_neon` / `kp_l2_sq_f32_neon` / `kp_l2_sq_f64_neon` 维持 4 组独立累加器，避免单累加器串行阻塞。
-   - 余弦相似度采用 `kp_cosine_parts_f32_neon` / `kp_cosine_parts_f32_sve` 单遍同时归约 `dot`、`|a|^2` 与 `|b|^2`，减少两次内存遍历。
-2. 量化 `u8`/`i8` 点积与 `asimddp` 分块防溢出：
+   - `numeric_ops.h` 中的 `kp_dot_f32_neon` / `kp_dot_f64_neon` / `kp_l2_sq_f32_neon` / `kp_l2_sq_f64_neon` 维持四组独立累加器。
+   - 余弦相似度采用 `kp_cosine_parts_f32_neon` / `kp_cosine_parts_f32_sve` 单遍同时归约 `dot`、`|a|^2` 与 `|b|^2`。
+2. 量化点积分块
    - 独立探测 `HWCAP` `ASIMDDP` 分派 `armv8-a+simd+dotprod`（`vdotq_u32` / `vdotq_s32`），基础 `armv8-a+simd` 使用 `vmull + vpadalq`。
    - 严禁把两轮 `vmull` 乘积累加进 16 位向量；所有 `u8/i8` 点积按 `<= 16384B` 分块折入 64 位标量防 32 位溢出。
-3. 位图与汉明距离优化：
+3. 位图与汉明距离
+   - 单字计数核对 `math/bits` 的内联指令。比较单次调用与真实集合循环，若单测快而上层慢，改验整批处理。
    - 集合基数优先采用 `kp_bitset_and_popcount_neon`（单遍 `AND + CNT`），避免先写临时交集再扫描；31 轮分块用 `vaddlvq_u8` 汇总。
-4. 浮点 ULP 差分验证：
+4. 浮点 ULP 差分验证
    - 只有接口允许误差时才可重结合或引入新融合。用 `go_verify_gate.py render-float-diff --entry <符号> --ulp-tolerance <上限>` 生成驱动，真实调用前执行 `hitCount`。逐位契约必须用 0 ULP 核对全部输出位，包含零的符号及 NaN 负载。仅当允许数值误差时设置正整数 ULP 上限，保留 `NaN`、`Inf` 和 `±0.0` 用例。
    - 运行驱动后，用 `pkg --stage full --diff-mode float-ulp --diff-manifest <清单> --expect-symbol <符号>` 校验每个入口的命中与实测最大 ULP。
 
@@ -29,7 +30,7 @@
 
 生成前按指令核对 `source_order`（从零起算的 Go 操作数位置）、旧目的、通道数和扩精度时点。在区域证据中写清各累加器的合并顺序、跨半配对与尾值加入位置。地址决定前缀时分别改变两侧对齐，不能只按长度分组。用大数抵消、融合前后异值及相邻通道异载荷检验次序。
 
-1. 改动前记录源汇编及两端未改标量的输出。核对向量入口、实参长度和分派命中。两次均跑标量不能证明向量结果。
+1. 改动前记录源汇编及两端未改标量的输出。核对向量入口、实参长度和分派命中。
 2. 根据调用方的分块宽度选取整块前后和全部余数，让同一输入值分别出现在向量中和尾部。按位比较，记录操作、输入位型、位置和两端结果，单列零的符号、次正规数、无穷与 NaN 的符号及载荷。不得用 ULP 阈值替代逐位要求。
 3. 先核对两端实际指令和编译配置。若只有目标 Go 合并乘加，给 C 入口使用 `strict_fp` 仍无法改变原 Go 尾部。保留未修改的结果，独立试验在原乘法处显式舍入，例如 `float32(a*b) + c`。按原精度保留乘法次序，复核常量、异常输入与零值。
 4. 交换不同符号与载荷的静默、信号 NaN，覆盖溢出后乘零。按原始位串重放，同为 NaN 有位差也不得通过。出现位差或按终值分流时，须按[源端重放](../../../../source-migration-scan/references/plan9/plan9-fp-replay.md)核实每一步的传播、静默化与新生 NaN。严禁统一替换。
@@ -41,5 +42,5 @@
 
 ## 4. 常见正反例
 
-- 正例（Good）：允许重结合时用 4 路独立 FMA，整数点积用 `<= 16KB` 分块防溢出；阶段 4 先按算子先验直出 `dotprod`/`neon` 默认档，仅在阶段 5 ABBA 退化时补测其他档位。
-- 反例（Bad）：单累加器串行 `vfma`、两轮 `vmull` 暂存 16 位导致溢出，或在未测 `ASIMDDP` 时直接发射 `UDOT/SDOT`。
+- 正例：允许重结合时用 4 路独立 FMA，整数点积用 `<= 16KB` 分块防溢出；阶段 4 先按算子先验直出 `dotprod`/`neon` 默认档，仅在阶段 5 ABBA 退化时补测其他档位。
+- 反例：单累加器串行 `vfma`、两轮 `vmull` 暂存 16 位导致溢出，或在未测 `ASIMDDP` 时直接发射 `UDOT/SDOT`。

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]float64", 8, 24], ["[]float64", 32, 24]],
+  "results": [],
+  "kernels": {
+    "ordered-map-add-f64-256": {
+      "$packed": "VADDPD",
+      "$single": "ADDSD"
+    },
+    "ordered-map-mul-f64-256": {
+      "$packed": "VMULPD",
+      "$single": "MULSD"
+    }
+  },
+  "shared_blocks": {
+    "entry": [
+      ["MOVSD", {"fp": 0}, {"xmm": "factor"}], ["MOVQ", {"fp": 8}, "src"],
+      ["MOVQ", {"fp": 32}, "dst"], ["MOVQ", {"fp": 16}, "n"],
+      ["VBROADCASTSD", {"xmm": "factor"}, {"ymm": "broadcast"}], {"next": "bulk"}
+    ],
+    "bulk": [
+      ["CMPQ", "n", 56], ["JL"],
+      {"taken": "eight", "fallthrough": "bulkBody"}
+    ],
+    "bulkBody": [
+      ["$packed", {"at": "src"}, {"ymm": "broadcast"}, {"ymm": "lane0"}], ["$packed", {"at": "src", "offset": 32}, {"ymm": "broadcast"}, {"ymm": "lane1"}],
+      ["$packed", {"at": "src", "offset": 64}, {"ymm": "broadcast"}, {"ymm": "lane2"}], ["$packed", {"at": "src", "offset": 96}, {"ymm": "broadcast"}, {"ymm": "lane3"}],
+      ["$packed", {"at": "src", "offset": 128}, {"ymm": "broadcast"}, {"ymm": "lane4"}], ["$packed", {"at": "src", "offset": 160}, {"ymm": "broadcast"}, {"ymm": "lane5"}],
+      ["$packed", {"at": "src", "offset": 192}, {"ymm": "broadcast"}, {"ymm": "lane6"}], ["$packed", {"at": "src", "offset": 224}, {"ymm": "broadcast"}, {"ymm": "lane7"}],
+      ["$packed", {"at": "src", "offset": 256}, {"ymm": "broadcast"}, {"ymm": "lane8"}], ["$packed", {"at": "src", "offset": 288}, {"ymm": "broadcast"}, {"ymm": "lane9"}],
+      ["$packed", {"at": "src", "offset": 320}, {"ymm": "broadcast"}, {"ymm": "lane10"}], ["$packed", {"at": "src", "offset": 352}, {"ymm": "broadcast"}, {"ymm": "lane11"}],
+      ["$packed", {"at": "src", "offset": 384}, {"ymm": "broadcast"}, {"ymm": "lane12"}], ["$packed", {"at": "src", "offset": 416}, {"ymm": "broadcast"}, {"ymm": "lane13"}],
+      ["VMOVUPD", {"ymm": "lane0"}, {"at": "dst"}], ["VMOVUPD", {"ymm": "lane1"}, {"at": "dst", "offset": 32}],
+      ["VMOVUPD", {"ymm": "lane2"}, {"at": "dst", "offset": 64}], ["VMOVUPD", {"ymm": "lane3"}, {"at": "dst", "offset": 96}],
+      ["VMOVUPD", {"ymm": "lane4"}, {"at": "dst", "offset": 128}], ["VMOVUPD", {"ymm": "lane5"}, {"at": "dst", "offset": 160}],
+      ["VMOVUPD", {"ymm": "lane6"}, {"at": "dst", "offset": 192}], ["VMOVUPD", {"ymm": "lane7"}, {"at": "dst", "offset": 224}],
+      ["VMOVUPD", {"ymm": "lane8"}, {"at": "dst", "offset": 256}], ["VMOVUPD", {"ymm": "lane9"}, {"at": "dst", "offset": 288}],
+      ["VMOVUPD", {"ymm": "lane10"}, {"at": "dst", "offset": 320}], ["VMOVUPD", {"ymm": "lane11"}, {"at": "dst", "offset": 352}],
+      ["VMOVUPD", {"ymm": "lane12"}, {"at": "dst", "offset": 384}], ["VMOVUPD", {"ymm": "lane13"}, {"at": "dst", "offset": 416}],
+      ["ADDQ", 448, "src"], ["ADDQ", 448, "dst"],
+      ["SUBQ", 56, "n"], ["JMP"],
+      {"jump": "bulk"}
+    ],
+    "eight": [
+      ["CMPQ", "n", 32], ["JL"],
+      {"taken": "four", "fallthrough": "eightBody"}
+    ],
+    "eightBody": [
+      ["$packed", {"at": "src"}, {"ymm": "broadcast"}, {"ymm": "lane0"}], ["$packed", {"at": "src", "offset": 32}, {"ymm": "broadcast"}, {"ymm": "lane1"}],
+      ["$packed", {"at": "src", "offset": 64}, {"ymm": "broadcast"}, {"ymm": "lane2"}], ["$packed", {"at": "src", "offset": 96}, {"ymm": "broadcast"}, {"ymm": "lane3"}],
+      ["$packed", {"at": "src", "offset": 128}, {"ymm": "broadcast"}, {"ymm": "lane4"}], ["$packed", {"at": "src", "offset": 160}, {"ymm": "broadcast"}, {"ymm": "lane5"}],
+      ["$packed", {"at": "src", "offset": 192}, {"ymm": "broadcast"}, {"ymm": "lane6"}], ["$packed", {"at": "src", "offset": 224}, {"ymm": "broadcast"}, {"ymm": "lane7"}],
+      ["VMOVUPD", {"ymm": "lane0"}, {"at": "dst"}], ["VMOVUPD", {"ymm": "lane1"}, {"at": "dst", "offset": 32}],
+      ["VMOVUPD", {"ymm": "lane2"}, {"at": "dst", "offset": 64}], ["VMOVUPD", {"ymm": "lane3"}, {"at": "dst", "offset": 96}],
+      ["VMOVUPD", {"ymm": "lane4"}, {"at": "dst", "offset": 128}], ["VMOVUPD", {"ymm": "lane5"}, {"at": "dst", "offset": 160}],
+      ["VMOVUPD", {"ymm": "lane6"}, {"at": "dst", "offset": 192}], ["VMOVUPD", {"ymm": "lane7"}, {"at": "dst", "offset": 224}],
+      ["ADDQ", 256, "src"], ["ADDQ", 256, "dst"],
+      ["SUBQ", 32, "n"], ["JMP"],
+      {"jump": "eight"}
+    ],
+    "four": [
+      ["CMPQ", "n", 16], ["JL"],
+      {"taken": "single", "fallthrough": "fourBody"}
+    ],
+    "fourBody": [
+      ["$packed", {"at": "src"}, {"ymm": "broadcast"}, {"ymm": "lane0"}], ["$packed", {"at": "src", "offset": 32}, {"ymm": "broadcast"}, {"ymm": "lane1"}],
+      ["$packed", {"at": "src", "offset": 64}, {"ymm": "broadcast"}, {"ymm": "lane2"}], ["$packed", {"at": "src", "offset": 96}, {"ymm": "broadcast"}, {"ymm": "lane3"}],
+      ["VMOVUPD", {"ymm": "lane0"}, {"at": "dst"}], ["VMOVUPD", {"ymm": "lane1"}, {"at": "dst", "offset": 32}],
+      ["VMOVUPD", {"ymm": "lane2"}, {"at": "dst", "offset": 64}], ["VMOVUPD", {"ymm": "lane3"}, {"at": "dst", "offset": 96}],
+      ["ADDQ", 128, "src"], ["ADDQ", 128, "dst"],
+      ["SUBQ", 16, "n"], ["JMP"],
+      {"jump": "four"}
+    ],
+    "single": [
+      ["CMPQ", "n", 4], ["JL"],
+      {"taken": "tail", "fallthrough": "singleBody"}
+    ],
+    "singleBody": [
+      ["$packed", {"at": "src"}, {"ymm": "broadcast"}, {"ymm": "lane0"}], ["VMOVUPD", {"ymm": "lane0"}, {"at": "dst"}],
+      ["ADDQ", 32, "src"], ["ADDQ", 32, "dst"],
+      ["SUBQ", 4, "n"], ["JMP"],
+      {"jump": "single"}
+    ],
+    "tail": [
+      ["CMPQ", "n", 0], ["JE"],
+      {"taken": "done", "fallthrough": "one"}
+    ],
+    "one": [
+      ["MOVSD", {"at": "src"}, {"xmm": "broadcast"}], ["$single", {"xmm": "factor"}, {"xmm": "broadcast"}],
+      ["MOVSD", {"xmm": "broadcast"}, {"at": "dst"}], ["ADDQ", 8, "src"],
+      ["ADDQ", 8, "dst"], ["DECQ", "n"],
+      ["JMP"], {"jump": "tail"}
+    ],
+    "done": [
+      ["RET"], {"return": ""}
+    ]
+  }
+}

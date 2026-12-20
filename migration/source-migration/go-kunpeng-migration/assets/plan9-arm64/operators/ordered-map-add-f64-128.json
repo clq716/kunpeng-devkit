@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "ordered-map-add-f64-128",
+  "aliases": [],
+  "title": "Grouped scalar add and binary64 slice, 128-bit source vectors",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-map-add-f64-128",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-map-add-f64-128",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "contiguous",
+    "bounds": "input-slice-length",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "dst[i] = x[i] + c",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      28,
+      16,
+      8,
+      2,
+      1
+    ],
+    "packed_first_operand": "slice",
+    "tail_first_operand": "slice"
+  },
+  "go_sig": "func AddScalar128F64(c float64, x, dst []float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-map-add-f64-128"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-map-add-f64-128"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "grouped-scalar-f64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "overlap",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "longer-output",
+      "two-nan-group-and-tail"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/vector-fp-add-map/vector-fp-add-map.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

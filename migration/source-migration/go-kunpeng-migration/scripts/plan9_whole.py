@@ -67,6 +67,44 @@ def _valid_step(row, params):
             and all(_valid_operand(a, params if i == 1 else ()) for i, a in enumerate(row[1:], 1)))
 
 
+def _variants(spec):
+    """同布局的内核可以共用块。只替换显式的指令名或完整一行，展开后照常逐条校验。"""
+    kernels = spec["kernels"]
+    if "shared_blocks" not in spec:
+        return kernels
+    blocks = spec["shared_blocks"]
+    if not isinstance(blocks, dict) or not blocks:
+        raise ValueError("invalid shared blocks")
+    expanded = {}
+    for key, bindings in kernels.items():
+        if not isinstance(bindings, dict) or not bindings:
+            raise ValueError("missing instruction bindings")
+        used = set()
+        concrete = {}
+        for role, steps in blocks.items():
+            rows = []
+            for step in steps[:-1]:
+                op = step[0]
+                if not op.startswith("$"):
+                    rows.append(step)
+                    continue
+                used.add(op)
+                choice = bindings[op]
+                if isinstance(choice, str):
+                    rows.append([choice, *step[1:]])
+                elif len(step) == 1 and isinstance(choice, list):
+                    rows.append(choice)
+                else:
+                    raise ValueError("invalid instruction binding")
+            concrete[role] = [*rows, steps[-1]]
+        if used != bindings.keys():
+            raise ValueError("unused instruction binding")
+        if concrete in expanded.values():
+            raise ValueError("multiple kernels have identical instructions")
+        expanded[key] = concrete
+    return expanded
+
+
 def _load(path):
     """按 ABI 布局和块数索引。坏资产不能静默退化成空结果。"""
     try:
@@ -91,7 +129,8 @@ def _load(path):
         if (spec["schema_version"] != 1 or not cursor or not spec["kernels"]
                 or not all(isinstance(slots, list) for slots in layout)):
             raise ValueError("missing kernels, invalid frame or schema")
-        for key, blocks in spec["kernels"].items():
+        kernels = _variants(spec)
+        for key, blocks in kernels.items():
             if not key or "entry" not in blocks:
                 raise ValueError("missing name or entry")
             moves = [(steps, i) for steps in blocks.values() for i, row in enumerate(steps[:-1])
@@ -114,7 +153,7 @@ def _load(path):
                 or any(_WORD_SLOT_BYTES.get(t) != size for t, _, size in layout[0])
                 or any(t != "uint64" or size != 8 for t, _, size in layout[1])):
             raise ValueError("invalid unsigned word view")
-        return layout, cursor, fixed, spec["kernels"], words
+        return layout, cursor, fixed, kernels, words
     except (OSError, TypeError, AttributeError, KeyError, IndexError, ValueError) as exc:
         raise ValueError(f"Invalid whole-function rules {path}: {exc}") from exc
 
@@ -311,6 +350,13 @@ def _step(row, ins, registers, fixed, function):
     roles = _checked_roles(opcode, ins, actual, encoded, fixed)
     if roles is None:
         return False
+    # 向量整组清零有隐含写集合。整函数形态不能用未被清零的高位单元替换累加器。
+    if ins["operation"] == "zero-all-vectors":
+        cleared = set(ins["writes"])
+        used = (a.get("register") for block in function["blocks"]
+                for inst in block["instructions"] for a in inst["operands"])
+        if any(unit(reg) not in cleared for reg in used if reg in VECTOR_WIDTHS):
+            return False
     if roles == ("target",):
         return not args and not ins["memory"] and actual[0].get("kind") == "symbol"
     width = ins["width_bits"]
