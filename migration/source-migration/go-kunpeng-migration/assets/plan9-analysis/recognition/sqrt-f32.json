@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "params": [["float32", 0, 4]],
+  "results": [["float32", 8, 4]],
+  "kernels": {
+    "sqrt-f32": {
+      "entry": [
+        ["SQRTSS", {"fp": 0}, {"xmm": "x"}],
+        ["MOVSS", {"xmm": "x"}, {"fp": 8}],
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

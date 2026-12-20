@@ -1,10 +1,12 @@
 """按资产核对无栈叶函数。角色可换名，控制边、数据宽度、地址及操作次序必须逐项相符。"""
 
 import json
+import re
 
 from plan9_calls import frame_bytes, leaf_registers, matches_arg_size, plain_entry
 from plan9_gc_safety import offset, simple_address
-from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, lookup, mask, operation_of, unit,
+from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
+                       lookup, mask, operation_of, unit,
                        track_mxcsr, zeroes_register, zeroes_vector)
 from plan9_operands import apply_operand_effects
 from plan9_provenance import uses_high_byte
@@ -16,13 +18,22 @@ _VECTOR_KINDS = _VECTOR_BITS.keys() | {"mask"}
 _DYNAMIC = VECTOR_LAYOUTS.keys() | MASK_MOVES | UNSIGNED_COMPARE
 
 
+_BYTE_SEQUENCE = re.compile(r"(?:[0-9a-f]{2}){1,64}")
+
+
 def _valid_operand(a, params):
     if type(a) is int or isinstance(a, str) and a.isidentifier():
         return True
     if not isinstance(a, dict):
         return False
+    if set(a) == {"static_bytes"}:
+        value = a["static_bytes"]
+        return isinstance(value, str) and _BYTE_SEQUENCE.fullmatch(value) is not None
     if set(a) == {"positive_zero"}:
         return a["positive_zero"] is True
+    if set(a) == {"constant_symbol"}:
+        name = a["constant_symbol"]
+        return isinstance(name, str) and re.fullmatch(r"\$f(32\.[0-9a-f]{8}|64\.[0-9a-f]{16})", name) is not None
     if set(a) == {"stack_param"}:
         start = a["stack_param"]
         return type(start) is int and any(start == off and size == RETURN_BYTES for _, off, size in params)
@@ -114,7 +125,7 @@ def _bind_unit(registers, role, name):
     return registers.setdefault(role, name) == name
 
 
-def _operand(expected, arg, registers, bits):
+def _operand(expected, arg, registers, bits, lane):
     if type(expected) is int:
         return integer_immediate(arg) == expected
     if isinstance(expected, str) or expected.keys() & _VECTOR_KINDS:
@@ -127,9 +138,12 @@ def _operand(expected, arg, registers, bits):
                 return mask(arg) and _bind_unit(registers, role, name)
             return _bind(registers, role, name, vector_bits=_VECTOR_BITS[kind])
         return _bind(registers, expected, unit(name) if bits == 8 else name)
-    if "positive_zero" in expected:
-        # lookup 已排除需加载常量池的浮点数，包括负零。
-        return arg.get("kind") == "immediate" and "float" in arg
+    if "positive_zero" in expected or "constant_symbol" in expected:
+        if arg.get("kind") != "immediate" or "float" not in arg or not lane:
+            return False
+        if "positive_zero" in expected:
+            return lane.get("zero_xmm") is True
+        return lane.get("constant_symbol") == expected["constant_symbol"]
     if "stack_param" in expected:
         return (bits == RETURN_BYTES * 8 and simple_address(arg) and not arg.get("symbol")
                 and not arg.get("scale") and arg.get("base") == "SP"
@@ -168,6 +182,19 @@ def _consistent_effects(ins, reads=(), writes=()):
             and memory == ins["memory"])
 
 
+def _same_float(ins, operand):
+    """只核对已提取的数值 token、括号和符号奇偶，不在此求值。"""
+    raw = operand.get("raw")
+    if not isinstance(raw, str) or not ins.get("args") or ins["args"][0] != raw or not raw.startswith("$"):
+        return False
+    text = raw[1:].replace(" ", "")
+    rest = text.lstrip("+-(")
+    prefix = text[:len(text) - len(rest)]
+    literal = operand["float"]
+    return (bool(prefix.count("-") % 2) == literal.startswith("-")
+            and rest == literal.removeprefix("-") + ")" * prefix.count("("))
+
+
 def _checked_roles(opcode, ins, actual, encoded, fixed):
     """复算静态表和动态向量布局。返回操作数角色，任一证据矛盾都拒绝。"""
     if opcode in _DYNAMIC and not encoded:
@@ -182,7 +209,7 @@ def _checked_roles(opcode, ins, actual, encoded, fixed):
             return None
         return tuple(roles) if _consistent_effects(ins) else None
     rule = lookup(opcode, actual, encoded)
-    if (not rule or rule.constant_symbol or rule.operation != ins["operation"] or rule.width_bits != ins["width_bits"]
+    if (not rule or rule.operation != ins["operation"] or rule.width_bits != ins["width_bits"]
             or rule.write_width_bits != ins["write_width_bits"]):
         return None
     if zeroes_register(opcode, actual):
@@ -190,6 +217,8 @@ def _checked_roles(opcode, ins, actual, encoded, fixed):
             return None
     else:
         lane = lanes(rule, actual)
+        if actual and "float" in actual[0] and not _same_float(ins, actual[0]):
+            return None
         if list(rule.roles) != ins["roles"] or lane != ins.get("lane_effect"):
             return None
         if rule.write_width_bits and zeroes_vector(rule.operation, actual, lane):
@@ -201,6 +230,28 @@ def _checked_roles(opcode, ins, actual, encoded, fixed):
     if not GPRS.intersection(rule.reads + rule.writes).issubset(fixed.values()):
         return None
     return rule.roles if _consistent_effects(ins, rule.reads, rule.writes) else None
+
+
+def _static_read(arg, bits, value, function, raw):
+    """只比较本文件内有完整初始化证据的静态只读表。不推断表外或变址读取。"""
+    sym = arg.get("symbol") or {}
+    name = sym.get("name")
+    start = sym.get("offset", 0)
+    tables = function.get("static_bytes")
+    if (arg.get("kind") != "memory" or arg.keys() - {"raw", "kind", "symbol", "offset"}
+            or sym.keys() - {"name", "static", "linkage", "pseudo", "offset"}
+            or sym.get("pseudo") != "SB" or sym.get("linkage") != "bare" or sym.get("static") is not True
+            or type(start) is not int or start < 0 or arg.get("offset", 0) != start
+            or not isinstance(name, str) or not name or not isinstance(tables, dict)
+            or not isinstance(raw, str) or arg.get("raw") != raw or bits != len(value) * 4):
+        return False
+    # 仅收简单表名和已核对的非负十进制偏移。拒绝回放记录中被替换的表。
+    suffix = ("+" + str(start)) if start else ""
+    if raw.replace(" ", "") != f"{name}<>{suffix}(SB)":
+        return False
+    data = tables.get(name)
+    return (isinstance(data, str) and _BYTE_SEQUENCE.fullmatch(data) is not None
+            and data[2 * start:2 * start + len(value)] == value)
 
 
 def _step(row, ins, registers, fixed, function):
@@ -225,10 +276,42 @@ def _step(row, ins, registers, fixed, function):
     if roles == ("target",):
         return not args and not ins["memory"] and actual[0].get("kind") == "symbol"
     width = ins["width_bits"]
-    if len(args) != len(actual) or not all(_operand(a, b, registers, width) for a, b in zip(args, actual)):
+    if len(args) != len(actual) or len(args) != len(roles):
         return False
+    for i, (a, b, role) in enumerate(zip(args, actual, roles)):
+        if isinstance(a, dict) and "static_bytes" in a:
+            if (role != "read" or len(ins.get("args", ())) != len(actual)
+                    or not _static_read(b, width, a["static_bytes"], function, ins["args"][i])):
+                return False
+        elif not _operand(a, b, registers, width, ins.get("lane_effect")):
+            return False
     # 整函数资产仅支持定宽访存，不把带掩码的分通道访问当成完整向量访问。
     return all(m["width_bits"] == width and "mask" not in m for m in ins["memory"])
+
+
+def _branch_target(edge, branch, flow):
+    """直接 PC 分支按本 TEXT 内的指令序号复核，标签边仍按名称核验。"""
+    if edge.get("opcode") != branch["op"]:
+        return False
+    operand = branch["operands"][0]
+    text = edge.get("target")
+    if edge.get("target_kind") == "local-label":
+        return operand.get("symbol") == {"name": text}
+    if (edge.get("target_kind") != "pc-relative" or not isinstance(text, str)
+            or branch.get("args") != [text] or edge.get("line") != branch["line"]
+            or operand.get("raw") != text or operand.keys() != {"kind", "raw", "symbol"}):
+        return False
+    target = flow.blocks[edge["to"]]["instructions"]
+    raw = text.replace(" ", "")
+    if not target or edge.get("target_line") != target[0]["line"] or not raw.endswith("(PC)"):
+        return False
+    # 提取器已给出完整指令序。PC 指向分支本身，偏移不是字节数。
+    distance = flow.position[target[0]["id"]] - flow.position[branch["id"]]
+    symbol = operand.get("symbol")
+    return (isinstance(symbol, dict) and not symbol.keys() - {"name", "pseudo", "offset"}
+            and symbol.get("name") == symbol.get("pseudo") == "PC"
+            and type(symbol.get("offset", 0)) is int
+            and literal_immediate("$" + raw[:-4]) == symbol.get("offset", 0) == distance)
 
 
 def _matches(flow, blocks, fixed):
@@ -245,7 +328,8 @@ def _matches(flow, blocks, fixed):
                 or (kind != "return" and target not in outgoing)
                 or (kind == "return" and target)
                 or (kind in ("next", "fallthrough") and following.get(block) != target)
-                or (kind in ("jump", "taken") and edge.get("target") not in flow.blocks[target].get("labels", []))):
+                or (kind in ("jump", "taken") and edge.get("target_kind") == "local-label"
+                    and edge.get("target") not in flow.blocks[target].get("labels", []))):
             return False
         outgoing[block].append(edge)
     mapping, registers = {"entry": entry}, fixed.copy()
@@ -262,9 +346,7 @@ def _matches(flow, blocks, fixed):
             return False
         for edge in edges:
             kind, target = edge["kind"], edge.get("to", "")
-            if kind in ("taken", "jump") and (edge.get("target_kind") != "local-label"
-                    or edge.get("opcode") != code[-1]["op"]
-                    or code[-1]["operands"][0].get("symbol") != {"name": edge.get("target")}):
+            if kind in ("taken", "jump") and not _branch_target(edge, code[-1], flow):
                 return False
             if kind == "return":
                 continue

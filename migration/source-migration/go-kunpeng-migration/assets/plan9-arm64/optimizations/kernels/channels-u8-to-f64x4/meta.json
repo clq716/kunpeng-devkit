@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "channels-u8-to-f64x4",
+  "operator_id": "channels-u8-to-f64x4",
+  "go_sig": "func ExpandPairs(dst *float64, src *byte, n int)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_channels_u8_to_f64x4",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_channels_u8_to_f64x4",
+  "neon_variant": "Widen bytes, replicate into halfwords, convert to binary64 in pairs",
+  "uses_atoms": [
+    "optimizations/skeletons/channels-u8.h"
+  ],
+  "notes": [
+    "Keep both pixels in registers before writing either one. Read only four bytes in the odd tail."
+  ],
+  "anti_patterns": [
+    "Computing the count from slice headers",
+    "Reading future bytes before current stores without a disjointness check",
+    "Scaling by 255 or 256"
+  ],
+  "compiler": "c2plan9"
+}

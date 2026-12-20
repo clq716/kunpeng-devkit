@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "max-infinity-first-f64",
+  "operator_id": "max-infinity-first-f64",
+  "go_sig": "func Higher(x, y float64) float64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_max_infinity_first_f64",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-extrema.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Maximum, +Inf takes precedence over NaNs. Other NaN pairs return 0x7ff8000000000001. Opposite zeros select the positive sign.",
+    "Assume default rounding, gradual underflow and masked FP exceptions."
+  ],
+  "anti_patterns": [
+    "Do not enable fast math or flush subnormals to zero.",
+    "Do not use a native operation alone when its NaN result differs from the source."
+  ]
+}

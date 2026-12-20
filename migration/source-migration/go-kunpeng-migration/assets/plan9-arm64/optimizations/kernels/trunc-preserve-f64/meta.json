@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "trunc-preserve-f64",
+  "operator_id": "trunc-preserve-f64",
+  "go_sig": "func Toward(x float64) float64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_trunc_preserve_f64",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-integral.h"
+  ],
+  "notes": [
+    "Use the directed rounding instruction for finite fractions. Preserve gradual underflow."
+  ],
+  "anti_patterns": [
+    "Unconditional rounding can quiet a signaling NaN.",
+    "Do not collapse negative zero."
+  ],
+  "compiler": "c2plan9"
+}

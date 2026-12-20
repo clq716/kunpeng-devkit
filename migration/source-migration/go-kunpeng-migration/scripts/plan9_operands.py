@@ -20,6 +20,12 @@ def apply_operand_effects(operands, roles, arch, op, width, write_width, lane, r
     `width` 是访存位宽，`write_width` 是目标寄存器整写的位宽，两者对带目标宽度后缀的
     零/符号扩展传送不同（如 MOVBQZX 读 8 位内存却整写 64 位寄存器）。
     """
+    # 由汇编器生成的浮点常量池读取没有显式内存操作数。
+    if lane and lane.get("constant_symbol"):
+        memory.append({
+            "operand": None, "access": "read", "width_bits": width,
+            "address": {"kind": "memory", "symbol": {"pseudo": "SB", "name": lane["constant_symbol"]}},
+        })
     for i, (arg, role) in enumerate(zip(operands, roles)):
         if role == "ignore":
             continue  # 带地址的 NOP 也不读取寻址寄存器。

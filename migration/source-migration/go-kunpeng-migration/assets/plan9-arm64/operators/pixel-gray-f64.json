@@ -52,7 +52,7 @@
       "n=0-writes-nothing",
       "n=1-single-pixel-four-identical-doubles",
       "byte-0-maps-to-zero",
-      "byte-255-maps-to-65275",
+      "byte-255-maps-to-65535",
       "dlen-not-multiple-of-4-truncates-to-min",
       "slen-shorter-than-dlen-quarters",
       "dlen-shorter-than-4-slen",

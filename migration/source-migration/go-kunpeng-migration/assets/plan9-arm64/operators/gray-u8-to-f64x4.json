@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "gray-u8-to-f64x4",
+  "aliases": [],
+  "title": "Counted byte expansion to four equal binary64 channels",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/gray-u8-to-f64x4",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "gray-u8-to-f64x4",
+    "element_bits": 64,
+    "element_type": "float64",
+    "access": "contiguous",
+    "bounds": "n >= 0, n readable bytes, 4*n writable float64 elements",
+    "alias": "read one byte then write its four channels before reading the next byte",
+    "effects": "output-writes",
+    "result": "dst[4*i+j] = float64(uint32(src[i]) * 257) for j = 0..3 in forward order"
+  },
+  "go_sig": "func Expand(dst *float64, src *byte, n int)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "gray-u8-to-f64x4"
+    ],
+    "requires_facts": {
+      "whole_shape": "gray-u8-to-f64x4"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "nil-and-empty",
+      "all-byte-values",
+      "unaligned-source",
+      "overlapping-buffers",
+      "guard-page"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "channels-u8-to-f64x4",
+  "aliases": [],
+  "title": "Scale four byte channels to four binary64 values",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/channels-u8-to-f64x4",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "channels-u8-to-f64x4",
+    "element_bits": 64,
+    "element_type": "float64",
+    "access": "contiguous",
+    "bounds": "n >= 0, 4*n readable bytes, 4*n writable float64 elements",
+    "alias": "read two pixels before either write, then advance in pairs; read a final pixel separately",
+    "effects": "output-writes",
+    "result": "dst[4*i+j] = float64(uint32(src[4*i+j]) * 257) for j = 0..3"
+  },
+  "go_sig": "func ExpandPairs(dst *float64, src *byte, n int)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "channels-u8-to-f64x4"
+    ],
+    "requires_facts": {
+      "whole_shape": "channels-u8-to-f64x4"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "nil-and-empty",
+      "all-byte-values",
+      "unaligned-source",
+      "overlapping-buffers",
+      "guard-page",
+      "odd-pixel-count"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/channels-u8.h"
+  ]
+}

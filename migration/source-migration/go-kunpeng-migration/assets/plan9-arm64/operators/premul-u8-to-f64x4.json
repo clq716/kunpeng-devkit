@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "premul-u8-to-f64x4",
+  "aliases": [],
+  "title": "Premultiply three byte channels by their byte alpha and expand to binary64",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/premul-u8-to-f64x4",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "premul-u8-to-f64x4",
+    "element_bits": 64,
+    "element_type": "float64",
+    "access": "contiguous",
+    "bounds": "n >= 0, 4*n readable bytes, 4*n writable float64 elements",
+    "alias": "read one four-byte pixel before writing that pixel, then advance",
+    "effects": "output-writes",
+    "result": "a = src[4*i+3]. Store floor(src[4*i+j]*a*257/255) for j < 3 and a*257 for j = 3, each as binary64"
+  },
+  "go_sig": "func Premultiply(dst *float64, src *byte, n int)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "premul-u8-to-f64x4"
+    ],
+    "requires_facts": {
+      "whole_shape": "premul-u8-to-f64x4"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "nil-and-empty",
+      "all-byte-values",
+      "unaligned-source",
+      "overlapping-buffers",
+      "guard-page",
+      "odd-pixel-count",
+      "all-channel-alpha-pairs"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/channels-u8.h"
+  ]
+}

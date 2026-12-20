@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "sqrt-f32",
+  "operator_id": "sqrt-f32",
+  "go_sig": "func Root32(x float32) float32",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_sqrt_f32",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "compiler": "c2plan9",
+  "notes": [
+    "Square root at operand precision. Preserve signed zero, quiet NaN payloads in place and return a negative indefinite NaN for other negative inputs.",
+    "Assume default rounding, gradual underflow and masked FP exceptions."
+  ],
+  "anti_patterns": [
+    "Do not enable fast math or flush subnormals to zero.",
+    "Do not use a native operation alone when its NaN result differs from the source."
+  ]
+}

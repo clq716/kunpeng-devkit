@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["float64", 8, 8]],
+  "results": [["float64", 16, 8]],
+  "kernels": {
+    "max-infinity-first-f64": {
+      "entry": [
+        ["MOVQ", 9218868437227405312, "key"],
+        ["MOVQ", {"fp": 0}, "a"],
+        ["CMPQ", "key", "a"],
+        ["JEQ"],
+        {"taken": "special", "fallthrough": "second"}
+      ],
+      "second": [
+        ["MOVQ", {"fp": 8}, "b"],
+        ["CMPQ", "key", "b"],
+        ["JEQ"],
+        {"taken": "special", "fallthrough": "nan_a"}
+      ],
+      "nan_a": [
+        ["MOVQ", 9223372036854775807, "mask"],
+        ["MOVQ", 9218868437227405312, "key"],
+        ["MOVQ", "a", "abs_a"],
+        ["ANDQ", "mask", "abs_a"],
+        ["CMPQ", "key", "abs_a"],
+        ["JLT"],
+        {"taken": "nan", "fallthrough": "nan_b"}
+      ],
+      "nan_b": [
+        ["MOVQ", "b", "abs_b"],
+        ["ANDQ", "mask", "abs_b"],
+        ["CMPQ", "key", "abs_b"],
+        ["JLT"],
+        {"taken": "nan", "fallthrough": "zeros"}
+      ],
+      "zeros": [
+        ["ORQ", "abs_b", "abs_a"],
+        ["JEQ"],
+        {"taken": "sign", "fallthrough": "ordered"}
+      ],
+      "ordered": [
+        ["MOVQ", "a", {"xmm": "x"}],
+        ["MOVQ", "b", {"xmm": "y"}],
+        ["MAXSD", {"xmm": "y"}, {"xmm": "x"}],
+        ["MOVSD", {"xmm": "x"}, {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "nan": [
+        ["MOVQ", 9221120237041090561, "key"],
+        {"next": "special"}
+      ],
+      "special": [
+        ["MOVQ", "key", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "sign": [
+        ["MOVQ", -9223372036854775808, "key"],
+        ["CMPQ", "key", "a"],
+        ["JEQ"],
+        {"taken": "negative", "fallthrough": "positive"}
+      ],
+      "positive": [
+        ["MOVQ", "a", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "negative": [
+        ["MOVQ", "b", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ]
+    },
+    "min-infinity-first-f64": {
+      "entry": [
+        ["MOVQ", -4503599627370496, "key"],
+        ["MOVQ", {"fp": 0}, "a"],
+        ["CMPQ", "key", "a"],
+        ["JEQ"],
+        {"taken": "special", "fallthrough": "second"}
+      ],
+      "second": [
+        ["MOVQ", {"fp": 8}, "b"],
+        ["CMPQ", "key", "b"],
+        ["JEQ"],
+        {"taken": "special", "fallthrough": "nan_a"}
+      ],
+      "nan_a": [
+        ["MOVQ", 9223372036854775807, "mask"],
+        ["MOVQ", 9218868437227405312, "key"],
+        ["MOVQ", "a", "abs_a"],
+        ["ANDQ", "mask", "abs_a"],
+        ["CMPQ", "key", "abs_a"],
+        ["JLT"],
+        {"taken": "nan", "fallthrough": "nan_b"}
+      ],
+      "nan_b": [
+        ["MOVQ", "b", "abs_b"],
+        ["ANDQ", "mask", "abs_b"],
+        ["CMPQ", "key", "abs_b"],
+        ["JLT"],
+        {"taken": "nan", "fallthrough": "zeros"}
+      ],
+      "zeros": [
+        ["ORQ", "abs_b", "abs_a"],
+        ["JEQ"],
+        {"taken": "sign", "fallthrough": "ordered"}
+      ],
+      "ordered": [
+        ["MOVQ", "a", {"xmm": "x"}],
+        ["MOVQ", "b", {"xmm": "y"}],
+        ["MINSD", {"xmm": "y"}, {"xmm": "x"}],
+        ["MOVSD", {"xmm": "x"}, {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "nan": [
+        ["MOVQ", 9221120237041090561, "key"],
+        {"next": "special"}
+      ],
+      "special": [
+        ["MOVQ", "key", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "sign": [
+        ["MOVQ", -9223372036854775808, "key"],
+        ["CMPQ", "key", "a"],
+        ["JEQ"],
+        {"taken": "negative", "fallthrough": "positive"}
+      ],
+      "positive": [
+        ["MOVQ", "b", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ],
+      "negative": [
+        ["MOVQ", "a", {"fp": 16}],
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

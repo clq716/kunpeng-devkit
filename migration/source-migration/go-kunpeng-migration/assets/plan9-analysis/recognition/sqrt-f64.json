@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8]],
+  "results": [["float64", 8, 8]],
+  "kernels": {
+    "sqrt-f64": {
+      "entry": [
+        ["XORPS", {"xmm": "x"}, {"xmm": "x"}],
+        ["SQRTSD", {"fp": 0}, {"xmm": "x"}],
+        ["MOVSD", {"xmm": "x"}, {"fp": 8}],
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

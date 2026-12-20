@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "params": [["*float64", 0, 8], ["*byte", 8, 8], ["int", 16, 8]],
+  "results": [],
+  "kernels": {
+    "channels-u8-to-f64x4": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "src"], ["MOVQ", {"fp": 16}, "n"],
+        {"next": "test"}
+      ],
+      "test": [
+        ["CMPQ", "n", 2], ["JLT"], {"taken": "odd", "fallthrough": "pair"}
+      ],
+      "pair": [
+        ["VPMOVZXBD", {"at": "src"}, {"ymm": "bytes"}],
+        ["VPMULLD", {"static_bytes": "0101000001010000010100000101000001010000010100000101000001010000"}, {"ymm": "bytes"}, {"ymm": "bytes"}],
+        ["VCVTDQ2PD", {"xmm": "bytes"}, {"ymm": "first"}],
+        ["VEXTRACTI128", 1, {"ymm": "bytes"}, {"xmm": "last"}],
+        ["VCVTDQ2PD", {"xmm": "last"}, {"ymm": "last"}],
+        ["VMOVUPD", {"ymm": "first"}, {"at": "dst"}], ["VMOVUPD", {"ymm": "last"}, {"at": "dst", "offset": 32}],
+        ["ADDQ", 8, "src"], ["ADDQ", 64, "dst"], ["SUBQ", 2, "n"], ["JMP"], {"jump": "test"}
+      ],
+      "odd": [
+        ["TESTQ", "n", "n"], ["JZ"], {"taken": "end", "fallthrough": "single"}
+      ],
+      "single": [
+        ["VPMOVZXBD", {"at": "src"}, {"xmm": "bytes"}],
+        ["VPMULLD", {"static_bytes": "01010000010100000101000001010000"}, {"xmm": "bytes"}, {"xmm": "bytes"}],
+        ["VCVTDQ2PD", {"xmm": "bytes"}, {"ymm": "first"}],
+        ["VMOVUPD", {"ymm": "first"}, {"at": "dst"}], {"next": "end"}
+      ],
+      "end": [
+        ["VZEROUPPER"], ["RET"], {"return": ""}
+      ]
+    },
+    "premul-u8-to-f64x4": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "src"], ["MOVQ", {"fp": 16}, "n"],
+        ["VBROADCASTSD", {"static_bytes": "0000000000e06f40"}, {"ymm": "divisor"}],
+        ["TESTQ", "n", "n"], ["JZ"], {"taken": "end", "fallthrough": "loop"}
+      ],
+      "loop": [
+        ["VPMOVZXBD", {"at": "src"}, {"xmm": "bytes"}],
+        ["VPSHUFD", 255, {"xmm": "bytes"}, {"xmm": "a"}],
+        ["VPMULLD", {"static_bytes": "01010000010100000101000001010000"}, {"xmm": "a"}, {"xmm": "a"}],
+        ["VPMULLD", {"xmm": "a"}, {"xmm": "bytes"}, {"xmm": "bytes"}],
+        ["VCVTDQ2PD", {"xmm": "bytes"}, {"ymm": "color"}],
+        ["VDIVPD", {"ymm": "divisor"}, {"ymm": "color"}, {"ymm": "color"}],
+        ["VROUNDPD", 3, {"ymm": "color"}, {"ymm": "color"}],
+        ["VCVTDQ2PD", {"xmm": "a"}, {"ymm": "alpha"}],
+        ["VBLENDPD", 8, {"ymm": "alpha"}, {"ymm": "color"}, {"ymm": "color"}],
+        ["VMOVUPD", {"ymm": "color"}, {"at": "dst"}],
+        ["ADDQ", 4, "src"], ["ADDQ", 32, "dst"], ["DECQ", "n"], ["JNZ"],
+        {"taken": "loop", "fallthrough": "end"}
+      ],
+      "end": [
+        ["VZEROUPPER"], ["RET"], {"return": ""}
+      ]
+    }
+  }
+}

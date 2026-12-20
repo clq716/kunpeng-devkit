@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "params": [["*float64", 0, 8], ["*byte", 8, 8], ["int", 16, 8]],
+  "results": [],
+  "kernels": {
+    "gray-u8-to-f64x4": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "dst"], ["MOVQ", {"fp": 8}, "src"], ["MOVQ", {"fp": 16}, "count"],
+        ["TESTQ", "count", "count"], ["JZ"],
+        {"taken": "end", "fallthrough": "loop"}
+      ],
+      "loop": [
+        ["MOVBLZX", {"at": "src"}, "value"], ["IMULL", 257, "value"],
+        ["VCVTSI2SDL", "value", {"xmm": "lane"}, {"xmm": "lane"}],
+        ["VBROADCASTSD", {"xmm": "lane"}, {"ymm": "lane"}],
+        ["VMOVUPD", {"ymm": "lane"}, {"at": "dst"}],
+        ["INCQ", "src"], ["ADDQ", 32, "dst"], ["DECQ", "count"], ["JNZ"],
+        {"taken": "loop", "fallthrough": "end"}
+      ],
+      "end": [
+        ["VZEROUPPER"], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

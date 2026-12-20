@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "min-infinity-first-f64",
+  "aliases": [],
+  "title": "Minimum of two binary64 numbers with preferred infinity",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/min-infinity-first-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "min-infinity-first-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "scalar",
+    "bounds": "two-values",
+    "alias": "by-value",
+    "effects": "no-memory-writes",
+    "result": "Minimum, -Inf takes precedence over NaNs. Other NaN pairs return 0x7ff8000000000001. Opposite zeros select the negative sign.",
+    "fp_environment": "default-round-nearest-even-no-flush"
+  },
+  "go_sig": "func Lower(x, y float64) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "min-infinity-first-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "min-infinity-first-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "equal-finite",
+      "both-zero-orders",
+      "opposite-infinities",
+      "preferred-infinity-vs-nan",
+      "other-infinity-vs-nan",
+      "signed-nan-payloads",
+      "subnormal"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-extrema.h"
+  ]
+}

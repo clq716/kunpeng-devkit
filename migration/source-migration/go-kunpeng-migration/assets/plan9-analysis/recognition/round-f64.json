@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8]],
+  "results": [["float64", 8, 8]],
+  "kernels": {
+    "floor-preserve-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "bits"], ["MOVQ", 9223372036854775807, "abs"],
+        ["ANDQ", "bits", "abs"], ["SUBQ", 1, "abs"], ["MOVQ", 4841369599423283199, "limit"],
+        ["CMPQ", "abs", "limit"], ["JAE"], {"taken": "copy", "fallthrough": "round"}
+      ],
+      "round": [
+        ["MOVQ", "bits", {"xmm": "x"}], ["CVTTSD2SQ", {"xmm": "x"}, "bits"],
+        ["CVTSQ2SD", "bits", {"xmm": "integer"}], ["CMPSD", {"xmm": "integer"}, {"xmm": "x"}, 1],
+        ["MOVSD", {"constant_symbol": "$f64.bff0000000000000"}, {"xmm": "minus"}],
+        ["ANDPD", {"xmm": "minus"}, {"xmm": "x"}], ["ADDSD", {"xmm": "integer"}, {"xmm": "x"}],
+        ["MOVSD", {"xmm": "x"}, {"fp": 8}], ["RET"], {"return": ""}
+      ],
+      "copy": [["MOVQ", "bits", {"fp": 8}], ["RET"], {"return": ""}]
+    },
+    "ceil-preserve-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "bits"], ["MOVQ", 9223372036854775807, "mask"], ["MOVQ", "bits", "abs"],
+        ["ANDQ", "mask", "abs"], ["MOVQ", 4841369599423283200, "limit"],
+        ["CMPQ", "abs", "limit"], ["JAE"], {"taken": "copy", "fallthrough": "round"}
+      ],
+      "round": [
+        ["MOVQ", "bits", {"xmm": "x"}], ["MOVQ", "mask", {"xmm": "sign"}],
+        ["CVTTSD2SQ", {"xmm": "x"}, "bits"], ["ANDNPD", {"xmm": "x"}, {"xmm": "sign"}],
+        ["CVTSQ2SD", "bits", {"xmm": "integer"}], ["CMPSD", {"xmm": "integer"}, {"xmm": "x"}, 2],
+        ["ORPD", {"xmm": "sign"}, {"xmm": "integer"}],
+        ["MOVSD", {"constant_symbol": "$f64.3ff0000000000000"}, {"xmm": "one"}],
+        ["ANDNPD", {"xmm": "one"}, {"xmm": "x"}], ["ORPD", {"xmm": "sign"}, {"xmm": "x"}],
+        ["ADDSD", {"xmm": "integer"}, {"xmm": "x"}], ["MOVSD", {"xmm": "x"}, {"fp": 8}],
+        ["RET"], {"return": ""}
+      ],
+      "copy": [["MOVQ", "bits", {"fp": 8}], ["RET"], {"return": ""}]
+    },
+    "trunc-preserve-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "bits"], ["MOVQ", 9223372036854775807, "mask"], ["MOVQ", "bits", "abs"],
+        ["ANDQ", "mask", "abs"], ["MOVQ", 4841369599423283200, "limit"],
+        ["CMPQ", "abs", "limit"], ["JAE"], {"taken": "copy", "fallthrough": "round"}
+      ],
+      "round": [
+        ["MOVQ", "bits", {"xmm": "x"}], ["MOVQ", "mask", {"xmm": "sign"}],
+        ["CVTTSD2SQ", {"xmm": "x"}, "bits"], ["ANDNPD", {"xmm": "x"}, {"xmm": "sign"}],
+        ["CVTSQ2SD", "bits", {"xmm": "x"}], ["ORPD", {"xmm": "sign"}, {"xmm": "x"}],
+        ["MOVSD", {"xmm": "x"}, {"fp": 8}], ["RET"], {"return": ""}
+      ],
+      "copy": [["MOVQ", "bits", {"fp": 8}], ["RET"], {"return": ""}]
+    }
+  }
+}

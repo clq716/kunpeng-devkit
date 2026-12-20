@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "sqrt-f32",
+  "aliases": [],
+  "title": "Binary32 square root with source NaN rules",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/sqrt-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "sqrt-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "scalar",
+    "bounds": "single-value",
+    "alias": "by-value",
+    "effects": "no-memory-writes",
+    "result": "Square root at operand precision. Preserve signed zero, quiet NaN payloads in place and return a negative indefinite NaN for other negative inputs.",
+    "fp_environment": "default-round-nearest-even-no-flush"
+  },
+  "go_sig": "func Root32(x float32) float32",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "sqrt-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "sqrt-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "signed-zero",
+      "smallest-subnormal",
+      "neighboring-squares",
+      "negative-finite",
+      "infinities",
+      "signed-nan-payloads"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

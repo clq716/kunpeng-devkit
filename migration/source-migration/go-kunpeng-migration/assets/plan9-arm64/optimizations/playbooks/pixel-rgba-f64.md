@@ -6,7 +6,7 @@
 
 1. 字节解包加宽：amd64 `VPMOVZXBD (SI), X0` 一条指令把 4 字节零扩展成 4 dword；arm64 基础 NEON 无单条对应，用 `VUXTL V1.H8, V0.B8` 加 `VUXTL2 V2.H8, V0.B16` 拆成两半，再逐级 `VUXTL/VUXTL2` 加宽到 dword（父行 V20 的多级扩展）。
 2. ×257 全量程扩展：amd64 `VPMULLD k257<>(SB)` 广播乘；arm64 整数向量 `VMUL` 无 plan9 命名形式，用 `VSHLL $8` 加 `VUXTL` 零扩展再 `VADD .H8` 实现 `(b<<8)+b = b*257`（L01 同族技巧，见 `pixel-gray-f64` L02 行）。
-3. dword 到 f64 转换：amd64 `VCVTDQ2PD X0, Y1` 直接向量转换；arm64 基础 NEON 没有 u32→f64 向量形式，必须 f32 中转两步：`UCVTF V0.S4, V0.S4`（u32→f32）加 `FCVTL/FCVTL2`（f32→f64）。值域 ≤ 65275 < 2^24 时中转无损；超过 2^24 的输入不得走该链，须退标量 `UCVTFWD` 逐 lane 直转（`atoms/isa-mapping.csv` L01）。
+3. dword 到 f64 转换：amd64 `VCVTDQ2PD X0, Y1` 直接向量转换；arm64 基础 NEON 没有 u32→f64 向量形式，必须 f32 中转两步：`UCVTF V0.S4, V0.S4`（u32→f32）加 `FCVTL/FCVTL2`（f32→f64）。值域 ≤ 65535 < 2^24 时中转无损；超过 2^24 的输入不得走该链，须退标量 `UCVTFWD` 逐 lane 直转（`atoms/isa-mapping.csv` L01）。
 4. 命名表缺口：向量 `UCVTF .S4` 与 `FCVTL/FCVTL2` 均无 plan9 命名形式，手写汇编侧须按 ARM ARM 编码 WORD 并在门禁解码核对（sadd 批 T01 同类缺口先例）；C 内联走 `vcvtq_f32_u32 + vcvt_f64_f32/vcvt_high_f64_f32` 不受影响。
 5. 存储布局：每像素产出 4 个连续 f64（32 字节），NEON 每迭代 4 像素 16 字节读入、16 个 f64 分 8 组 `VST1` 写出，读写比 1:8，属典型带宽受限流。
 

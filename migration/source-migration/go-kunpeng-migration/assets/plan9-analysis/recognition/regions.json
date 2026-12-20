@@ -6,7 +6,8 @@
                      "axpy-f64.json", "axpy-to-f64.json",
                      "axpy-strided-f64.json", "axpy-strided-to-f64.json", "fused-f32.json",
                      "dot-f64.json", "dot-strided-f64.json",
-                     "byte-fill.json", "byte-count.json"],
+                     "byte-fill.json", "byte-count.json", "gray-u8.json", "channels-u8.json", "round-f64.json",
+                     "sqrt-f32.json", "sqrt-f64.json", "extrema-f64.json"],
   "limits": {
     "evidence_sites": 8,
     "hash_multiplier_min": 65536,

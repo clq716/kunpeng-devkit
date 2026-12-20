@@ -153,11 +153,6 @@ def effects(ins, arch, flow, pair=None):
             if rule.count_register and rule.reads:
                 # 有效计数可能为零时旧标志只流向同一标志，不参与计算目标寄存器。
                 ins["preserved_flags"] = sorted(set(rule.reads).intersection(isa.FLAGS))
-            if rule.constant_symbol:
-                memory.append({
-                    "operand": None, "access": "read", "width_bits": width,
-                    "address": {"kind": "memory", "symbol": {"pseudo": "SB", "name": rule.constant_symbol}},
-                })
             stack_delta = rule.stack_delta
             if operation == isa.FORMULA_UNKNOWN:
                 # 读写结构和编码已证，计算公式留给缺口；不生成通道、常量或可绑定结果。

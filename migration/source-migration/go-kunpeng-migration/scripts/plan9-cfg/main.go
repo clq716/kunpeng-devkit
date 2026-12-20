@@ -79,6 +79,8 @@ type function struct {
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
 	MacroIncomplete bool            `json:"macro_incomplete,omitempty"`
+	// 同翻译单元只读静态表中该函数内存操作数实际引用的部分：键为裸静态名，值为全表小写小端 hex。
+	StaticBytes map[string]string `json:"static_bytes,omitempty"`
 }
 
 type block struct {
@@ -527,6 +529,7 @@ func incompleteTexts(tree *ast.File, missing []missingOperand) (map[*ast.Text]bo
 
 // extract 在受限根目录内预处理，再由 SDK 展开宏并构建每个 TEXT 的 CFG。
 func (out *result) extract(root, file, goarch string, data []byte, active bool) {
+	beforeDiagnostics := len(out.Diagnostics)
 	report := func(line int, kind, message string) {
 		if active {
 			out.addDiagnostic(file, line, kind, message)
@@ -614,6 +617,7 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	}
 	seen := map[string]bool{}
 	hasData := false
+	first := len(out.Functions)
 	for idx, decl := range tree.Decls {
 		switch decl.(type) {
 		case *ast.Data, *ast.Globl:
@@ -661,6 +665,9 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	if active && hasData {
 		// include 的声明也属于被选中的 .s 构建入口，不能以头文件路径代替。
 		out.DataDeclarationFiles = append(out.DataDeclarationFiles, file)
+	}
+	if active && hasData && goarch == "amd64" && len(out.Diagnostics) == beforeDiagnostics {
+		attachStaticTables(out.Functions[first:], tree)
 	}
 }
 

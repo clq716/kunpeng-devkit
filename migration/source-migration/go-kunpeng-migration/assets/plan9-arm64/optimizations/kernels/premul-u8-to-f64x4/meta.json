@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "premul-u8-to-f64x4",
+  "operator_id": "premul-u8-to-f64x4",
+  "go_sig": "func Premultiply(dst *float64, src *byte, n int)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_premul_u8_to_f64x4",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_premul_u8_to_f64x4",
+  "neon_variant": "Use exact unsigned constant division followed by widening conversions",
+  "uses_atoms": [
+    "optimizations/skeletons/channels-u8.h"
+  ],
+  "notes": [
+    "Read four bytes per iteration. Replacing the alpha channel by its premultiplied value changes non-opaque pixels."
+  ],
+  "anti_patterns": [
+    "Computing the count from slice headers",
+    "Reading future bytes before current stores without a disjointness check",
+    "Scaling by 255 or 256"
+  ],
+  "compiler": "c2plan9"
+}
