@@ -857,7 +857,7 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 // run 解析命令行参数、提取选定架构汇编 CFG 与 Go 宿主信息并向 stdout 输出格式化 JSON。
 func run() error {
 	var amd64, arm64, layoutDirs pathFlags
-	flag.Var(&layoutDirs, "layout-dir", "Go package directory for AMD64 frame and go_asm.h field layouts only (repeatable)")
+	flag.Var(&layoutDirs, "layout-dir", "Go package directory for AMD64 frames and selected architectures’ go_asm.h offsets only (repeatable)")
 	flag.Var(&amd64, "amd64", "selected Linux/amd64 Go Plan 9 .s file (repeatable)")
 	flag.Var(&arm64, "arm64", "selected Linux/arm64 Go Plan 9 .s file (repeatable)")
 	candidates := &pathFlags{}
@@ -942,12 +942,11 @@ func run() error {
 	}
 	slices.Sort(out.Files)
 	out.DataDeclarationFiles = sortedUnique(out.DataDeclarationFiles)
-	// 未提取到活动 TEXT 的生成头也需复核宿主源文件集。
-	for _, hdr := range out.HeaderLayouts {
-		layoutDirs = append(layoutDirs, filepath.Join(*root, hdr.Owner))
+	for i, hdr := range out.HeaderLayouts {
+		key := hdr.Arch + ":" + filepath.Join(hdr.Owner, "go_asm.h")
+		out.HeaderLayouts[i].HeaderSHA256 = out.Derived[key]
 	}
-	slices.Sort(layoutDirs)
-	out.Hosts = collectHosts(*root, &out, *paired, slices.Compact(layoutDirs))
+	out.Hosts = collectHosts(*root, &out, *paired, layoutDirs)
 	if err := out.headerSources.verify(&out); err != nil {
 		return err
 	}

@@ -14,19 +14,21 @@ import (
 	"strconv"
 )
 
-// 依赖目录必须由调用方显式选定。只为 AMD64 的生成头提供直接字段偏移，
+// 依赖目录必须由调用方显式选定。按各自架构为生成头提供直接字段偏移，
 // 常规声明、调用和其他生成宏仍按原有的包内证据判定。
 type headerLayout struct {
 	layoutProof
-	Owner   string   `json:"owner"`
-	Imports []string `json:"imports"`
+	Arch         string   `json:"goarch"`
+	HeaderSHA256 string   `json:"header_sha256"`
+	Owner        string   `json:"owner"`
+	Imports      []string `json:"imports"`
 }
 
 type headerSources struct {
 	index   *layoutIndex
 	dirs    map[string]string
-	checked map[string]*types.Package
-	inputs  map[string]goPackage
+	checked map[hostScope]*types.Package
+	inputs  map[hostScope]goPackage
 }
 
 func newHeaderSources(root string, dirs []string, o *result) *headerSources {
@@ -40,7 +42,7 @@ func newHeaderSources(root string, dirs []string, o *result) *headerSources {
 	if !version.IsValid(idx.goVersion) || version.Compare(idx.goVersion, o.Build.GoVersion) > 0 || version.Compare(idx.goVersion, runtime.Version()) > 0 {
 		return nil
 	}
-	h := &headerSources{idx, map[string]string{}, map[string]*types.Package{}, map[string]goPackage{}}
+	h := &headerSources{idx, map[string]string{}, map[hostScope]*types.Package{}, map[hostScope]goPackage{}}
 	for _, dir := range dirs {
 		rel := displayPath(root, dir)
 		if !idx.validDirectory(rel) {
@@ -62,12 +64,12 @@ func (h *headerSources) importPath(dir string) string {
 }
 
 // 按本次目标构建选出声明。目录无效、类型不完整或还需导入其他包时拒绝。
-func (h *headerSources) load(path string, out *result) *types.Package {
-	if lib, ok := h.checked[path]; ok {
+func (h *headerSources) load(path, arch string, out *result) *types.Package {
+	k := hostScope{filepath.Join(h.index.root, h.dirs[path]), arch}
+	if lib, ok := h.checked[k]; ok {
 		return lib
 	}
-	h.checked[path] = nil
-	k := hostScope{filepath.Join(h.index.root, h.dirs[path]), "amd64"}
+	h.checked[k] = nil
 	var failed bool
 	source := parsePackageFiles(h.index.root, k, out, nil, &hostFacts{Files: map[string]string{}}, func(string, error) { failed = true })
 	if failed || len(source.files) == 0 {
@@ -80,18 +82,18 @@ func (h *headerSources) load(path string, out *result) *types.Package {
 		}
 		files = append(files, f.ast)
 	}
-	cfg := h.config(nil)
+	cfg := h.config(arch, nil)
 	lib, err := cfg.Check(path, source.set, files, nil)
 	if err != nil {
 		return nil
 	}
-	h.inputs[source.pkg.Directory] = source.pkg
-	h.checked[path] = lib
+	h.inputs[hostScope{source.pkg.Directory, arch}] = source.pkg
+	h.checked[k] = lib
 	return lib
 }
 
-func (h *headerSources) config(libs map[string]*types.Package) types.Config {
-	return types.Config{IgnoreFuncBodies: true, Sizes: types.SizesFor("gc", "amd64"),
+func (h *headerSources) config(arch string, libs map[string]*types.Package) types.Config {
+	return types.Config{IgnoreFuncBodies: true, Sizes: types.SizesFor("gc", arch),
 		GoVersion: h.index.goVersion, Importer: localLayoutImporter{libraries: libs, used: map[string]bool{}}}
 }
 
@@ -132,7 +134,8 @@ func directOffset(expr ast.Expr, info *types.Info) bool {
 }
 
 func (h *headerSources) offsets(out *result, source packageSource, files []*ast.File, define func(string, string)) {
-	if h == nil || source.pkg.Arch != "amd64" || !h.index.validDirectory(source.pkg.Directory) {
+	arch := source.pkg.Arch
+	if h == nil || (arch != "amd64" && arch != "arm64") || !h.index.validDirectory(source.pkg.Directory) {
 		return
 	}
 	owner := h.importPath(source.pkg.Directory)
@@ -151,7 +154,7 @@ func (h *headerSources) offsets(out *result, source packageSource, files []*ast.
 			if !ok {
 				return
 			}
-			lib := h.load(path, out)
+			lib := h.load(path, arch, out)
 			if lib == nil {
 				return
 			}
@@ -162,7 +165,7 @@ func (h *headerSources) offsets(out *result, source packageSource, files []*ast.
 	if len(libs) == 0 {
 		return
 	}
-	cfg := h.config(libs)
+	cfg := h.config(arch, libs)
 	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	if _, err := cfg.Check(owner, source.set, files, info); err != nil {
 		return
@@ -189,9 +192,10 @@ func (h *headerSources) offsets(out *result, source packageSource, files []*ast.
 	}
 	if added {
 		slices.Sort(dirs)
-		h.inputs[source.pkg.Directory] = source.pkg
+		h.inputs[hostScope{source.pkg.Directory, arch}] = source.pkg
 		out.HeaderLayouts = append(out.HeaderLayouts, headerLayout{
-			layoutProof{h.index.module, h.index.sha, dirs}, source.pkg.Directory, slices.Sorted(maps.Keys(libs))})
+			layoutProof: layoutProof{h.index.module, h.index.sha, dirs}, Arch: arch,
+			Owner: source.pkg.Directory, Imports: slices.Sorted(maps.Keys(libs))})
 	}
 }
 
@@ -201,8 +205,9 @@ func (h *headerSources) verify(out *result) error {
 		return nil
 	}
 	for _, pkg := range out.Hosts.Packages {
-		before, ok := h.inputs[pkg.Directory]
-		if !ok || pkg.Arch != "amd64" {
+		key := hostScope{pkg.Directory, pkg.Arch}
+		before, ok := h.inputs[key]
+		if !ok {
 			continue
 		}
 		if !maps.EqualFunc(before.Sources, pkg.Sources, func(a, b goPackageSource) bool {
@@ -216,7 +221,7 @@ func (h *headerSources) verify(out *result) error {
 		}) {
 			return fmt.Errorf("layout sources changed during extraction: %s", pkg.Directory)
 		}
-		delete(h.inputs, pkg.Directory)
+		delete(h.inputs, key)
 	}
 	if len(h.inputs) > 0 {
 		return fmt.Errorf("missing Go package for generated header layout")

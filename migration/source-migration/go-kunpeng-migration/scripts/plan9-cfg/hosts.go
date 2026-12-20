@@ -1604,7 +1604,7 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 }
 
 // collectActivePackages 根据构建约束筛选生效的汇编函数所属包，并登记不生效的汇编 ID。
-func collectActivePackages(root string, out *result, h *hostFacts, paired bool) (map[hostScope]map[string][]string, []hostScope, map[string]bool) {
+func collectActivePackages(root string, out *result, h *hostFacts, paired bool, layoutDirs []string) (map[hostScope]map[string][]string, []hostScope, map[string]bool) {
 	packages := map[hostScope]map[string][]string{}
 	packageText := map[string]bool{}
 	for _, f := range out.Functions {
@@ -1632,6 +1632,20 @@ func collectActivePackages(root string, out *result, h *hostFacts, paired bool) 
 			if f.Symbol.Linkage == "package" && f.Symbol.Offset == 0 {
 				packageText[f.ID] = true
 			}
+		}
+	}
+	// nil 表示只取布局证据，不引入依赖包的汇编。即使没有活动 TEXT 也要复核生成头。
+	addLayout := func(k hostScope) {
+		if _, exists := packages[k]; !exists {
+			packages[k] = nil
+		}
+	}
+	for _, dir := range layoutDirs {
+		addLayout(hostScope{dir, "amd64"})
+	}
+	if out.headerSources != nil {
+		for key := range out.headerSources.inputs {
+			addLayout(hostScope{filepath.Join(root, key.dir), key.arch})
 		}
 	}
 	keys := make([]hostScope, 0, len(packages))
@@ -2970,7 +2984,7 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 	addGap := func(file string, err error) {
 		h.Diagnostics = append(h.Diagnostics, diagnostic{File: file, Kind: "go-host", Message: err.Error()})
 	}
-	packages, keys, packageText := collectActivePackages(root, out, &h, paired)
+	packages, keys, packageText := collectActivePackages(root, out, &h, paired, layoutDirs)
 	active := map[hostScope]bool{}
 	if out.Arch == "amd64,arm64" {
 		for k, targets := range packages {
@@ -2980,13 +2994,6 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 					break
 				}
 			}
-		}
-	}
-	// 显式目录只参与布局。已有汇编目标的包按原路径处理，根目录也只读本层 Go 文件。
-	for _, dir := range layoutDirs {
-		k := hostScope{dir, "amd64"}
-		if packages[k] == nil {
-			keys = append(keys, k)
 		}
 	}
 	var layouts *layoutIndex

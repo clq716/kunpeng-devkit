@@ -238,6 +238,7 @@ def _verify_layout_modules(project, graph, *, files_checked):
     headers = graph.get("header_layouts", [])
     if not isinstance(headers, list):
         raise ValueError("invalid header layouts; extract the CPG again")
+    seen_headers = set()
     for proof in headers:
         if not isinstance(proof, dict) or not isinstance(proof.get("owner"), str):
             raise ValueError("invalid header layout; extract the CPG again")
@@ -246,9 +247,17 @@ def _verify_layout_modules(project, graph, *, files_checked):
             raise ValueError("invalid header imports; extract the CPG again")
         owner = proof["owner"]
         header = (Path(owner) / "go_asm.h").as_posix()
-        if f"amd64:{header}" not in graph.get("generated_include_sha256", {}):
-            raise ValueError("missing generated header; extract the CPG again")
-        proofs.append(("amd64", owner, proof, set(paths), True))
+        # 旧图只有 AMD64 偏移，不能用它补 ARM64。新图按架构核对实际生成的头。
+        arch = proof.get("goarch", "amd64")
+        key = f"{arch}:{header}"
+        if arch not in ("amd64", "arm64") or key in seen_headers:
+            raise ValueError("invalid or duplicate header architecture; extract the CPG again")
+        seen_headers.add(key)
+        digest = graph.get("generated_include_sha256", {}).get(key)
+        if not digest or (("goarch" in proof or "header_sha256" in proof)
+                          and ("goarch" not in proof or proof.get("header_sha256") != digest)):
+            raise ValueError("missing generated header or inconsistent digest; extract the CPG again")
+        proofs.append((arch, owner, proof, set(paths), True))
     if not proofs:
         return
     packages = {(p["goarch"], p["directory"]): p for p in graph.get("go_host_packages") or ()}
@@ -582,7 +591,7 @@ def main():
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
     parser.add_argument("--layout-dir", type=Path, action="append", default=[],
-                        help="Project-relative Go directory for AMD64 array frames and go_asm.h field offsets "
+                        help="Project-relative Go directory for AMD64 frames and selected architectures’ go_asm.h offsets "
                              "(repeatable, does not select other assembly)")
     parser.add_argument("--go-version", help="effective project Go version (default: project go env GOVERSION)")
     parser.add_argument("--project-go", default="go", help="project Go executable for version lookup")
