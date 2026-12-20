@@ -23,7 +23,7 @@ sys.dont_write_bytecode = True
 from render import items, render, unresolved  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cpg import build_cpg  # noqa: E402
-from script_common import isolated_go_environment  # noqa: E402
+from script_common import amd64_target_state, isolated_go_environment  # noqa: E402
 
 
 CFG_DIRECTORY = "asm_graph"
@@ -196,19 +196,61 @@ def verify_replay_build(cpg, requested):
                          + "; ".join(differences) + "); extract the CPG again")
 
 
+def _package_assembly(project, parent):
+    """只读当前包的普通 .s 文件。目录读取异常不能降级成没有输入。"""
+    if parent.is_absolute() or ".." in parent.parts:
+        raise ValueError(f"expected a project-relative package directory: {parent}")
+    directory = project / parent
+    reject_symlinks(directory)
+    for path in sorted(directory.iterdir()):
+        if path.suffix != ".s":
+            continue
+        reject_symlinks(path)
+        if path.is_file():
+            yield path.relative_to(project).as_posix()
+
+
+def _package_selection(project, work, args, extractor, version):
+    from prepare import classify_constraints
+
+    package = args.package_dir
+    names = list(_package_assembly(project, package))
+    outcome = classify_constraints(project, work, None, names, tags=args.tags, go_version=version,
+                                   amd64_level=args.amd64_level, cgo=args.cgo, extractor=extractor)
+    inputs = argparse.Namespace(**vars(args))
+    inputs.amd64, inputs.arm64 = [], []
+    before = outcome.get("source_sha256", {})
+    for name in names:
+        flags = outcome["active"].get(name, {})
+        state = amd64_target_state({"amd64_active": flags.get("amd64"), "arm64_active": flags.get("arm64"),
+                                    "constraint_verdict": outcome["verdicts"].get(name, "unknown")})
+        if name in outcome["reasons"] or state == "unverified":
+            detail = outcome["reasons"].get(name, "incomplete build evidence")
+            raise ValueError(f"cannot classify {name}: {detail}")
+        if not isinstance(before.get(name), str) or not re.fullmatch("[0-9a-f]{64}", before[name]):
+            raise ValueError(f"missing classification digest for {name}; prepare the extractor again")
+        if state == "target":
+            inputs.amd64.append(Path(name))
+        elif flags["arm64"]:
+            if flags["amd64"]:
+                raise ValueError(f"shared assembly {name} requires explicit source review")
+            inputs.arm64.append(Path(name))
+    if not inputs.amd64:
+        raise ValueError(f"no active AMD64 migration source in {package}")
+    return inputs, before
+
+
+def _package_digests(project, parent):
+    return digest_inputs({("asm", name): project / name for name in _package_assembly(project, parent)})
+
+
 def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
     """依赖同包目标唯一性时，按提取上下文复核图外 .s。无遗漏时不启动额外进程。"""
     from prepare import classify_constraints
 
     missing = []
     for parent in sorted(directories):
-        reject_symlinks(project / parent)
-        for path in sorted((project / parent).glob("*.s")):
-            rel = path.relative_to(project).as_posix()
-            if rel not in cpg["source_sha256"]:
-                reject_symlinks(path)
-                if path.is_file():
-                    missing.append(rel)
+        missing.extend(rel for rel in _package_assembly(project, parent) if rel not in cpg["source_sha256"])
     if not missing:
         return []
     context = build_context(cpg)
@@ -470,10 +512,12 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         reject_symlinks(path)
 
     for_plan = getattr(args, "for_plan", False)
-    if for_plan and (graph_only or not tag or not args.amd64):
-        raise ValueError("--for-plan requires --tag and at least one --amd64 input")
-    selected = selected_files(project, args)
-    if not selected:
+    package_dir = getattr(args, "package_dir", None)
+    if package_dir is not None and (not for_plan or args.amd64 or args.arm64):
+        raise ValueError("--package-dir requires --for-plan without explicit --amd64 or --arm64 files")
+    if for_plan and (graph_only or not tag or (package_dir is None and not args.amd64)):
+        raise ValueError("--for-plan requires --tag and at least one --amd64 input or --package-dir")
+    if package_dir is None and not args.amd64 and not args.arm64:
         return {"status": "not_applicable", "reason": "no_files_selected", "selected_files": 0}
 
     if ".." in args.extractor.parts:
@@ -482,7 +526,17 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     reject_symlinks(extractor)
     if extractor.is_relative_to(project) or not extractor.is_file() or not os.access(extractor, os.X_OK):
         raise ValueError("extractor must be an existing executable outside the project")
-    checksums = digest_inputs(selected)
+    if args.go_version:
+        goversion = args.go_version
+    else:
+        goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
+                                   check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    if package_dir is not None:
+        args, before = _package_selection(project, work, args, extractor, goversion)
+    selected = selected_files(project, args)
+    # 分类器在判定构建条件时记录实际读取的字节。提取器分别核对入选文件，发布前复查整包。
+    checksums = ({name: before[name] for _, name in selected} if package_dir is not None
+                 else digest_inputs(selected))
     command = [str(extractor), "-root", str(project), "-tags", args.tags,
                "-amd64-level", str(args.amd64_level)]
     # 起草计划时一次提取两端的 Go 声明。只读布局目录仍使用原有单架构路径。
@@ -501,11 +555,6 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         command.extend(("-layout-dir", directory.as_posix()))
     if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
         command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
-    if args.go_version:
-        goversion = args.go_version
-    else:
-        goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
-                                   check=True, capture_output=True, text=True, timeout=60).stdout.strip()
     command.extend(("-go-version", goversion))
     if args.cgo:
         command.append("-cgo")
@@ -548,7 +597,10 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         digests = _recorded_digests(package)
         if digest_inputs({("go", key): project / key for key in digests}) != digests:
             raise ValueError("a Go host source changed during extraction")
-    if digest_inputs(selected) != checksums:
+    if package_dir is not None:
+        if before != _package_digests(project, package_dir):
+            raise ValueError(f"assembly inputs of {package_dir} changed during package selection")
+    elif digest_inputs(selected) != checksums:
         raise ValueError("a selected source changed during extraction; graph artifacts were not published")
     if graph_only:
         return cpg
@@ -588,6 +640,8 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--module")
     parser.add_argument("--revision")
+    parser.add_argument("--package-dir", type=Path,
+                        help="Select active AMD64 sources and ARM64 peers in this project-relative package for --for-plan")
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
     parser.add_argument("--layout-dir", type=Path, action="append", default=[],
@@ -603,7 +657,7 @@ def main():
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
     parser.add_argument("--for-plan", action="store_true",
                         help="Build replayable CPG, briefs and evidence under analysis/<tag> without rendering CFG; "
-                             "requires --tag and at least one --amd64 file")
+                             "requires --tag and either --package-dir or at least one --amd64 file")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
     args = parser.parse_args()
     try:

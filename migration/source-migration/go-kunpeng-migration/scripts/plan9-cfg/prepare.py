@@ -285,7 +285,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
 
 
 def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go_version="",
-                         amd64_level=1, cgo=False, timeout=300, scratch=None):
+                         amd64_level=1, cgo=False, timeout=300, scratch=None, extractor=None):
     """用提取器 `-classify` 模式按真实 `go/build` 上下文批量判定候选 `.s` 文件的架构归属。
 
     复用 `prepare` 的离线构建与缓存，一次进程判定全部候选，不按文件启动进程。
@@ -297,13 +297,20 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
     `context` 记录本次判定实际使用的 go 启动器、Go 版本、显式请求的版本（空串表示
     沿用工具链默认）、标签、架构等级与 cgo，供调用方在报告里标注判定上下文
     （与实际构建参数的差异须可复核、可重扫）。
+    用已准备的 extractor 和指定 go_version 分类时额外返回 source_sha256，供同包提取核对原始字节。
     构建或判定失败抛 `PreparationError`；调用方据此显式降级为待确认，不得把 unknown 静默当作无需迁移。
     """
     empty = {"verdicts": {}, "reasons": {}, "active": {}, "context": {}}
     requested = sorted(set(files))
     if not requested:
         return empty
-    built = prepare(project_root, work_dir, build_go, scratch=scratch)
+    # 已有提取器时，文件选择和正式解析必须使用同一二进制与版本。
+    if extractor is not None:
+        if not go_version:
+            raise PreparationError("prebuilt classification requires the effective Go version")
+        built = {"binary": str(extractor)}
+    else:
+        built = prepare(project_root, work_dir, build_go, scratch=scratch)
     goversion = go_version or built.get("go_version") or ""
     command = [built["binary"], "-root", str(project_root), "-classify",
                "-tags", tags, "-amd64-level", str(amd64_level)]
@@ -328,7 +335,7 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
     if not isinstance(entries, list):
         raise PreparationError("constraint classify output is missing classifications")
     wanted = set(requested)
-    verdicts, reasons, active = {}, {}, {}
+    verdicts, reasons, active, digests = {}, {}, {}, {}
     arches = ("amd64", "arm64", "neutral")
     for entry in entries:
         name = entry.get("file") if isinstance(entry, dict) else None
@@ -353,6 +360,8 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
         elif not isinstance(probe, dict) or any(type(probe.get(arch)) is not bool for arch in arches):
             reasons[name] = "classify returned incomplete or invalid build activity"
         else:
+            if extractor is not None:
+                digests[name] = entry.get("sha256")
             verdicts[name] = verdict
             active[name] = {arch: probe[arch] for arch in arches}
     for name in requested:
@@ -361,6 +370,7 @@ def classify_constraints(project_root, work_dir, build_go, files, *, tags="", go
             reasons[name] = "classify returned no verdict"
     return {
         "verdicts": verdicts, "reasons": reasons, "active": active,
+        **({"source_sha256": digests} if extractor is not None else {}),
         "context": {"go_bin": str(built.get("go_launcher") or build_go or ""), "go_version": goversion,
                     "go_version_requested": go_version,
                     "tags": tags, "amd64_level": amd64_level, "cgo": cgo},

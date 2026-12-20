@@ -160,6 +160,7 @@ func (o buildOptions) neutralContext() build.Context {
 
 // classification 记录一个候选汇编文件在 amd64、arm64 与中性对照下的生效性判定。
 type classification struct {
+	SHA256  string            `json:"sha256,omitempty"`
 	File    string            `json:"file"`
 	Verdict string            `json:"verdict"`
 	Active  map[string]bool   `json:"active"`
@@ -178,7 +179,8 @@ func (o buildOptions) classify(path string, data []byte) classification {
 	arm64, arm64Err := o.matchAssemblyIn(o.context("arm64"), path, data)
 	neutral, neutralErr := o.matchAssemblyIn(o.neutralContext(), path, data)
 	out := classification{
-		File: path, Active: map[string]bool{"amd64": amd64, "arm64": arm64, "neutral": neutral},
+		SHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
+		File:   path, Active: map[string]bool{"amd64": amd64, "arm64": arm64, "neutral": neutral},
 		Errors: map[string]string{},
 	}
 	for _, pair := range []struct {

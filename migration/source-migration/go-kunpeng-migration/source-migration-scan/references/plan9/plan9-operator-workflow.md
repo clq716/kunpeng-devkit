@@ -12,10 +12,10 @@ ARM64 汇编、逐包串行、单档直出和验证次数须遵守 `SKILL.md` �
 S="$SKILL_DIR/scripts"
 python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --package-dir "$PACKAGE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
 ```
 
-按包设标签，逐个传生效的 `--amd64` 文件。配对时同次逐个传 `--arm64`。缺帧或 `go_asm.h` 偏移先查[布局依赖](plan9-layout-inputs.md)。读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。完整 CFG 去掉 `--for-plan` 重跑。
+`PACKAGE` 为项目相对包目录，根包用 `.`。按包设标签，自动选择两端汇编。[显式输入、共享文件与布局](plan9-layout-inputs.md)。读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。完整 CFG 改用显式输入并去掉 `--for-plan`。
 
 多区域回查用 `brief.py --cpg <图> --function <ID>`，重复传 `--region`。
 
@@ -42,7 +42,7 @@ python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-c
 
 - 宿主结构体偏移先跑 `go_layout_probe.py inspect`，布局头放在 `$WORK_DIR/build/layout` 并写入计划的 `include_dirs`，归档时一并导出。
 - `c2plan9.py` 自动传入 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives`，用标准 Clang 把 freestanding C 编成 Go 1.16+ 双标签 Plan 9 `WORD` 汇编并调 `go tool asm` 校验。严禁手改机器码或栈元数据。
-- 按需在 Go 侧补充 `*_arm64.go` 声明与 `//go:build` + `// +build` 互斥标签（`!noasmtest` 等）。入口签名与源函数不同时，计划里写明 `wrapper`。
+- 按需补充 `*_arm64.go` 声明与 `//go:build` + `// +build` 互斥标签（`!noasmtest` 等）。入口签名与源函数不同时，计划里写明 `wrapper`。
 
 ## 3. 单包快速校验与登记
 
