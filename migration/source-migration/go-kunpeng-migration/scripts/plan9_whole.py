@@ -13,6 +13,7 @@ from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, intege
                        track_mxcsr, zeroes_register, zeroes_vector)
 from plan9_operands import apply_operand_effects
 from plan9_provenance import uses_high_byte
+from plan9_vnni import verified_encoding
 from plan9_vector import MASK_MOVES, UNSIGNED_COMPARE, condition_mask, vector_operation
 
 
@@ -294,16 +295,16 @@ def _step(row, ins, registers, fixed, function):
     # 只允许资产显式引用完整参数槽的编码读。机器 SP 不得在其他地址中替代 FP。
     stack = args and isinstance(args[0], dict) and "stack_param" in args[0]
     encoded = ins.get("encoding_evidence")
+    if "encoding_evidence" in ins and not verified_encoding(function, ins):
+        return False
     if stack:
         if (not encoded or "SP" not in ins["reads"] or ins["roles"][:1] != ["read"]
                 or set(function.get("reachable_blocks", ())) != {b["id"] for b in function["blocks"]}
                 or leaf_registers(function) is None):
             return False
     elif "encoding_evidence" in ins:
-        # 单条内联编码的纯向量寄存器运算仍须经 lookup 重解，核实读写及向量布局。
-        if (not isinstance(encoded, list) or len(encoded) != 1 or not isinstance(encoded[0], dict)
-                or not ins.get("id") or encoded[0].get("id") != ins["id"]
-                or not ins.get("line") or encoded[0].get("line") != ins["line"] or not ins.get("lane_effect")
+        # 字节链只能重解为一条有向量布局的纯寄存器操作。
+        if (not ins.get("lane_effect")
                 or ins["memory"] or not actual or any(a.get("kind") != "register" for a in actual)
                 or ins.get("args") != [a.get("register") for a in actual]):
             return False

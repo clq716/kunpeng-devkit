@@ -188,6 +188,9 @@ GO_SCALAR_TYPES = {
     "float64":    (8, 8, "fpr", "FMOVD", "FMOVD"),
 }
 
+# ABI0 中实部在前、虚部在后，分量的大小和对齐复用标量布局。
+GO_COMPLEX_COMPONENTS = {"complex64": "float32", "complex128": "float64"}
+
 
 def align_up(offset: int, align: int) -> int:
     """按 2 的幂次对齐字节数向上取整偏移量。"""
@@ -195,13 +198,19 @@ def align_up(offset: int, align: int) -> int:
 
 
 def go_abi_slot(typ: str) -> Optional[Tuple[int, int]]:
-    """返回当前 Go ABI0 支持的单槽大小与对齐字节数。具名复合类型仍需真实布局。"""
+    """返回当前 Go ABI0 支持的单槽大小与对齐字节数。具名复合类型仍需真实布局。
+
+    复数不是单槽类型：输入参数按 GO_COMPLEX_COMPONENTS 拆成两个浮点分量槽。
+    """
     if typ.startswith("[]") and len(typ) > 2:
         return 24, 8
     if typ == "string":
         return 16, 8
     if (typ.startswith("*") and len(typ) > 1) or typ == "unsafe.Pointer":
         return 8, 8
+    if typ in GO_COMPLEX_COMPONENTS:
+        size, align = GO_SCALAR_TYPES[GO_COMPLEX_COMPONENTS[typ]][:2]
+        return size * 2, align
     if typ in GO_SCALAR_TYPES:
         return GO_SCALAR_TYPES[typ][:2]
     return None

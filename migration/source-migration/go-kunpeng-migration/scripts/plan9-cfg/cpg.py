@@ -11,7 +11,7 @@ from plan9_calls import (
     matches_target, memory_barrier, return_definitions, return_dependencies, unknown_clobber,
 )
 from plan9_isa import FLAGS, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
-from plan9_vnni import DIRECTIVE_BYTES, decode_raw
+from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, verified_encoding
 from effects import effects, repeat_pairs
 
 
@@ -320,15 +320,6 @@ def region(
     }
 
 
-def _consecutive(parts):
-    """提取器仅为连续的伪指令提供前驱。标签和对齐填充都会中断这条链。"""
-    return all(part.get("raw_prev_id") == prev["id"] for prev, part in zip(parts, parts[1:]))
-
-
-def _asm_text(ins):
-    return ins["op"] + (" " + ", ".join(ins["args"]) if ins["args"] else "")
-
-
 def _decode_raw_blocks(function):
     """只在函数内全部不透明边都能还原时提交拼接。未知前缀或跳转可能改变其余指令的边界。"""
     blocks = function["blocks"]
@@ -373,7 +364,7 @@ def _decode_raw_blocks(function):
             parts.append(raw)
             decoded = decode_raw(parts)
             if decoded:
-                if not _consecutive(parts):
+                if not consecutive(parts):
                     return
                 break
         else:
@@ -381,7 +372,7 @@ def _decode_raw_blocks(function):
         original = parts[0]
         instruction = {
             **original, **decoded,
-            "text": _asm_text(decoded),
+            "text": asm_text(decoded),
             "encoding_evidence": parts,
         }
         instruction.pop("raw_prev_id", None)
@@ -808,24 +799,6 @@ def _call_summaries(linked, returns, edges, functions):
                 effect["dependency_budget_exhausted"] = True
 
 
-def _verified_encoding(fn, ins):
-    """已拼接的图不再保留全部原始块。字节链和指令必须能逐项复现。"""
-    parts = ins["encoding_evidence"]
-    decoded = decode_raw(parts)
-    if (not decoded or any(ins.get(key) != value for key, value in decoded.items())
-            or ins.get("text") != _asm_text(decoded) or parts[0].get("id") != ins["id"]
-            or parts[0].get("line") != ins.get("line") or fn.get("macro_incomplete")
-            or any(e.get("unresolved_reason") not in (None, "no-in-function-successor")
-                   or e.get("target_kind") in {"indirect", "pc-relative"} for e in fn["edges"])):
-        return False
-    for p in parts:
-        if (not isinstance(p.get("id"), str) or not p["id"] or not p.get("line")
-                or not p.get("operands") or not p.get("args") or p.get("text") != _asm_text(p)
-                or p["operands"][0].get("raw") != p["args"][0]):
-            return False
-    return _consecutive(parts)
-
-
 def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
@@ -847,7 +820,7 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
                 if not ins.get("id") or not isinstance(ins.get("operands"), list):
                     return None
                 if "encoding_evidence" in ins:
-                    if not _verified_encoding(fn, ins):
+                    if not verified_encoding(fn, ins):
                         return None
                     encoded.add(fn["id"])
                     _emit_encoding(fn, ins, nodes, edges)

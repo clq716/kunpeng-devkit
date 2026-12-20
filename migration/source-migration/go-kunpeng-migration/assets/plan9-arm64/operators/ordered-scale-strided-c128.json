@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "ordered-scale-strided-c128",
+  "aliases": [],
+  "title": "Scale interleaved binary64 pairs by a complex factor with an explicit stride",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-scale-strided-c128",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-scale-strided-c128",
+    "element_bits": 128,
+    "element_type": "complex128",
+    "access": "unsigned-stride",
+    "bounds": "explicit-count",
+    "alias": "in-place",
+    "effects": "output-writes",
+    "result": "(xr*ar - xi*ai, xr*ai + xi*ar)",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      4,
+      1
+    ]
+  },
+  "go_sig": "func StepScaleComplex(alpha complex128, x []complex128, n, dx uintptr)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-scale-strided-c128"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-scale-strided-c128"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-interleaved-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "zero-step",
+      "unit-step",
+      "large-step-singleton",
+      "real-imaginary-order",
+      "independent-rounding"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-complex-scale.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

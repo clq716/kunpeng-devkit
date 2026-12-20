@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "params": [["complex128", 0, 16], ["[]complex128", 16, 24], ["uintptr", 40, 8], ["uintptr", 48, 8]],
+  "results": [],
+  "kernels": {
+    "ordered-scale-strided-c128": {
+      "entry": [
+        ["MOVQ", {"fp": 16}, "values"],
+        ["MOVQ", {"fp": 40}, "count"],
+        ["CMPQ", "count", 0],
+        ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", {"fp": 48}, "step"],
+        ["SHLQ", 4, "step"],
+        ["LEAQ", {"at": "step", "index": "step", "scale": 2}, "triple"],
+        ["MOVUPS", {"fp": 0}, {"xmm": "factor"}],
+        ["MOVAPS", {"xmm": "factor"}, {"xmm": "swap"}],
+        ["SHUFPD", 1, {"xmm": "swap"}, {"xmm": "swap"}],
+        ["MOVAPS", {"xmm": "factor"}, {"xmm": "copy"}],
+        ["MOVAPS", {"xmm": "swap"}, {"xmm": "other"}],
+        ["MOVQ", "count", "rest"],
+        ["SHRQ", 2, "count"],
+        ["JZ"],
+        {"taken": "tail", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "values"}, {"xmm": "value0"}],
+        ["MOVUPS", {"at": "values", "index": "step", "scale": 1}, {"xmm": "value1"}],
+        ["MOVUPS", {"at": "values", "index": "step", "scale": 2}, {"xmm": "value2"}],
+        ["MOVUPS", {"at": "values", "index": "triple", "scale": 1}, {"xmm": "value3"}],
+        ["MOVDDUP", {"xmm": "value0"}, {"xmm": "real0"}],
+        {"next": "duplicate1"}
+      ],
+      "duplicate1": [
+        ["MOVDDUP", {"xmm": "value1"}, {"xmm": "real1"}],
+        {"next": "duplicate2"}
+      ],
+      "duplicate2": [
+        ["MOVDDUP", {"xmm": "value2"}, {"xmm": "real2"}],
+        {"next": "duplicate3"}
+      ],
+      "duplicate3": [
+        ["MOVDDUP", {"xmm": "value3"}, {"xmm": "real3"}],
+        {"next": "products"}
+      ],
+      "products": [
+        ["SHUFPD", 3, {"xmm": "value0"}, {"xmm": "value0"}],
+        ["SHUFPD", 3, {"xmm": "value1"}, {"xmm": "value1"}],
+        ["SHUFPD", 3, {"xmm": "value2"}, {"xmm": "value2"}],
+        ["SHUFPD", 3, {"xmm": "value3"}, {"xmm": "value3"}],
+        ["MULPD", {"xmm": "swap"}, {"xmm": "value0"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "real0"}],
+        ["MULPD", {"xmm": "other"}, {"xmm": "value1"}],
+        ["MULPD", {"xmm": "copy"}, {"xmm": "real1"}],
+        ["MULPD", {"xmm": "swap"}, {"xmm": "value2"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "real2"}],
+        ["MULPD", {"xmm": "other"}, {"xmm": "value3"}],
+        ["MULPD", {"xmm": "copy"}, {"xmm": "real3"}],
+        ["ADDSUBPD", {"xmm": "value0"}, {"xmm": "real0"}],
+        {"next": "combine1"}
+      ],
+      "combine1": [
+        ["ADDSUBPD", {"xmm": "value1"}, {"xmm": "real1"}],
+        {"next": "combine2"}
+      ],
+      "combine2": [
+        ["ADDSUBPD", {"xmm": "value2"}, {"xmm": "real2"}],
+        {"next": "combine3"}
+      ],
+      "combine3": [
+        ["ADDSUBPD", {"xmm": "value3"}, {"xmm": "real3"}],
+        {"next": "stores"}
+      ],
+      "stores": [
+        ["MOVUPS", {"xmm": "real0"}, {"at": "values"}],
+        ["MOVUPS", {"xmm": "real1"}, {"at": "values", "index": "step", "scale": 1}],
+        ["MOVUPS", {"xmm": "real2"}, {"at": "values", "index": "step", "scale": 2}],
+        ["MOVUPS", {"xmm": "real3"}, {"at": "values", "index": "triple", "scale": 1}],
+        ["LEAQ", {"at": "values", "index": "step", "scale": 4}, "values"],
+        ["DECQ", "count"],
+        ["JNZ"],
+        {"taken": "groups", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["ANDQ", 3, "rest"],
+        ["JE"],
+        {"taken": "end", "fallthrough": "singles"}
+      ],
+      "singles": [
+        ["MOVUPS", {"at": "values"}, {"xmm": "value0"}],
+        ["MOVDDUP", {"xmm": "value0"}, {"xmm": "real0"}],
+        {"next": "product"}
+      ],
+      "product": [
+        ["SHUFPD", 3, {"xmm": "value0"}, {"xmm": "value0"}],
+        ["MULPD", {"xmm": "swap"}, {"xmm": "value0"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "real0"}],
+        ["ADDSUBPD", {"xmm": "value0"}, {"xmm": "real0"}],
+        {"next": "store"}
+      ],
+      "store": [
+        ["MOVUPS", {"xmm": "real0"}, {"at": "values"}],
+        ["ADDQ", "step", "values"],
+        ["DECQ", "rest"],
+        ["JNZ"],
+        {"taken": "singles", "fallthrough": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

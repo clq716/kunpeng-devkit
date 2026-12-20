@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ordered-real-scale-c128",
+  "operator_id": "ordered-real-scale-c128",
+  "go_sig": "func RealScaleComplex(alpha float64, x []complex128)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_real_scale_c128",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "align_loops": 16,
+      "strict_fp": true
+    }
+  },
+  "entry_neon": "kp_ordered_real_scale_c128",
+  "neon_variant": "Four interleaved pairs per group with a single-pair tail",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-complex-scale.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Each lane uses the input component as the first operand. Read all four pairs before storing. Process remaining pairs in order."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail"
+  ],
+  "compiler": "c2plan9"
+}

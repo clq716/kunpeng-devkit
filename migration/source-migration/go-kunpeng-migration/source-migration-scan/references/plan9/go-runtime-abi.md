@@ -83,7 +83,8 @@ func main() { println(args(0, 1, ..., 19)) }
 普通 Go 包中由 `.s` 实现的无体声明使用 ABI0，参数和结果在调用方栈上。`//go:registerparams` 不会将它变成第 2 节的寄存器调用。按目标文件核对 `.abi0` 和包装层。
 
 - 跳板或包装必须按 `name+N(FP)` 读写参数与返回值，再自行搬进寄存器；直接读 R0 得到的是无关的值。
-- 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`c2plan9.py` 生成的 ABI0 跳板按 `--go-sig` 解析实际槽位，而 `*_arm64.go` 与手写 `.s` 必须严格对齐参数宽与帧声明，参见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。
+- 栈帧按各参数的对齐要求排布。逐槽核对 Go 声明和汇编帧。
+- `c2plan9.py --go-sig` 只用于单入口。批量时逐项提供签名，禁止与 `--batch` 或 `--export-all` 混用。复数输入见[分量顺序](plan9-float-stride.md)。
 
 双返回先核对 [C 结构体布局](plan9-pair-results.md)。对窄整数结果逐项核对声明、FP 偏移、实际存储宽度和调用方读取。用 `go vet -asmdecl` 检查声明，再用 `go tool objdump` 核对两端。数值正确或 vet 通过均不能证明写宽。
 

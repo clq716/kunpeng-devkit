@@ -57,7 +57,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import clang_ast  # noqa: E402
 from script_common import (  # noqa: E402
-    C_SLICE_MODES, GO_SCALAR_TYPES, align_up, go_abi_slot,
+    C_SLICE_MODES, GO_COMPLEX_COMPONENTS, GO_SCALAR_TYPES, align_up, go_abi_slot,
     load_json_dict, parse_clang_vec_remarks, pick_executable, to_legacy_build_tags, word_abi_types,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
@@ -214,46 +214,21 @@ def parse_param_list(text: str, prefix: str) -> List[Tuple[str, str]]:
     if not text:
         return []
     raw_items = split_top_level(text)
-    pending_names: List[str] = []
-    out: List[Tuple[str, str]] = []
-    unnamed_idx = 0
-
-    def next_unnamed() -> str:
-        """为未命名的参数或返回值生成唯一占位名。"""
-        nonlocal unnamed_idx
-        if prefix == "ret" and unnamed_idx == 0:
-            name = "ret"
-        else:
-            name = f"{prefix}{unnamed_idx}"
-        unnamed_idx += 1
-        return name
-
-    for item in raw_items:
-        tokens = item.split(None, 1)
-        if len(tokens) == 2:
-            name, typ = tokens[0].strip(), tokens[1].strip()
-            for pn in pending_names:
-                out.append((pn, typ))
-            pending_names.clear()
-            out.append((name, typ))
-        else:
-            tok = tokens[0].strip()
-            is_type = (
-                tok.startswith("*")
-                or tok.startswith("[]")
-                or tok == "string"
-                or tok == "unsafe.Pointer"
-                or tok in GO_SCALAR_TYPES
-                or "." in tok
-            )
-            if is_type and not pending_names:
-                out.append((next_unnamed(), tok))
-            else:
-                pending_names.append(tok)
-
-    if pending_names:
-        for pn in pending_names:
-            out.append((next_unnamed(), pn))
+    # 同一参数列表必须全具名或全匿名。int 等预声明标识符也可作分组中的形参名。
+    items = [item.split(None, 1) for item in raw_items]
+    if all(len(pair) == 1 for pair in items):
+        return [("ret" if prefix == "ret" and not i else f"{prefix}{i}", pair[0])
+                for i, pair in enumerate(items)]
+    pending, out = [], []
+    for pair in items:
+        if not pair[0].isidentifier():
+            raise TranspileError(f"Invalid Go parameter name in {text!r}")
+        pending.append(pair[0])
+        if len(pair) == 2:
+            out.extend((name, pair[1]) for name in pending)
+            pending.clear()
+    if pending:
+        raise TranspileError(f"Missing type in Go parameter list {text!r}")
     return out
 
 
@@ -375,6 +350,18 @@ def _alloc_go_params(
             stack_slots.append((stack_load_op, fp_off, sym_lbl, desc_label))
             c_params_desc.append(f"[sp+{slot_idx * 8}]={desc_label}")
 
+    has_complex = any(typ in GO_COMPLEX_COMPONENTS for _, typ in params)
+    if has_complex:
+        labels = {name for name, _ in params}
+        if len(labels) != len(params):
+            raise TranspileError(f"Duplicate Go parameter name in {sig!r}")
+        for name, typ in params:
+            if typ in GO_COMPLEX_COMPONENTS:
+                if {name + "_real", name + "_imag"} & labels:
+                    raise TranspileError(f"Complex component name collides with another parameter in {sig!r}")
+            elif (typ not in GO_SCALAR_TYPES and
+                  not (typ.startswith("[]") and typ[2:] in GO_SCALAR_TYPES.keys() | GO_COMPLEX_COMPONENTS.keys())):
+                raise TranspileError(f"Complex parameters require scalar or numeric slice arguments in {sig!r}")
     for name, typ in params:
         slot = go_abi_slot(typ)
         if slot is None:
@@ -383,7 +370,13 @@ def _alloc_go_params(
             )
         size, align = slot
         offset = align_up(offset, align)
-        if typ.startswith("[]"):
+        if typ in GO_COMPLEX_COMPONENTS:
+            width, _, _, load_op, _ = GO_SCALAR_TYPES[GO_COMPLEX_COMPONENTS[typ]]
+            if fpr_idx + 2 > 8:
+                raise TranspileError("Complex inputs require consecutive FP registers without spill")
+            for i, part in enumerate(("real", "imag")):
+                alloc_fpr_or_stack(load_op, "", offset + width * i, f"{name}_{part}", f"{name}.{part}")
+        elif typ.startswith("[]"):
             for lbl_suffix, desc_suffix, sub_off in C_SLICE_MODES[slice_mode]:
                 alloc_gpr_or_stack(
                     "MOVD", offset + sub_off, f"{name}_{lbl_suffix}", f"{name}.{desc_suffix}"
@@ -398,6 +391,8 @@ def _alloc_go_params(
             if kind == "gpr":
                 alloc_gpr_or_stack(load_op, offset, name, name)
             else:
+                if has_complex and fpr_idx == 8:
+                    raise TranspileError("Complex signatures cannot spill floating-point inputs")
                 stack_raw_op = "MOVWU" if size == 4 else "MOVD"
                 alloc_fpr_or_stack(load_op, stack_raw_op, offset, name, name)
         offset += size
@@ -411,6 +406,11 @@ def _go_result_slots(results: List[Tuple[str, str]]) -> list:
     slots = []
     off = 0
     for name, typ in results:
+        if typ in GO_COMPLEX_COMPONENTS:
+            raise TranspileError(
+                f"Complex return value {typ!r} is not supported; return real/imag components "
+                "separately or write results through an output pointer"
+            )
         if typ.startswith("*") or typ == "unsafe.Pointer":
             size, align, kind, store = 8, 8, "ptr", "MOVD"
         elif typ in GO_SCALAR_TYPES:
@@ -513,6 +513,8 @@ def parse_go_signature(sig: str, slice_mode: str = "ptr-len", *, slice_result=No
     """解析 Go 函数签名，计算精确的 ABI0 FP 偏移并生成寄存器/栈加载序言与回写尾声。"""
     _require_slice_mode(slice_mode)
     go_name, params, results = _go_fields(sig)
+    if results and any(typ in GO_COMPLEX_COMPONENTS for _, typ in params):
+        raise TranspileError("Complex parameters are only supported on void functions")
     offset, reg_prologue, stack_slots, c_params_desc = _alloc_go_params(params, slice_mode, sig)
     # 仅完整整核可声明第一参数的前缀。C 返回有效长度，基址和容量只从原始槽位读取。
     if slice_result is not None:
@@ -630,7 +632,7 @@ def _pair_fields(record: Dict[str, Any]) -> list:
 
 
 # 主文件函数原型的最小留存：(name, is_static, is_inline, return_raw, return_canon, params)。
-_FnSkel = Tuple[str, bool, bool, str, str, List[Tuple[str, str, str]]]
+_FnSkel = Tuple[str, bool, bool, str, str, List[Tuple[str, str, str]], bool]
 
 
 def _inspect_c_source(
@@ -667,9 +669,9 @@ def _inspect_c_source(
                         pt = ch.get("type") or {}
                         p_raw = pt.get("qualType") or ""
                         p_canon = pt.get("desugaredQualType") or p_raw
-                        c_params.append((ch.get("name") or f"arg{len(c_params)}", p_raw, p_canon))
+                        c_params.append((ch.get("name") or "", p_raw, p_canon))
                 return (fname, node.get("storageClass") == "static", bool(node.get("inline")),
-                        tinfo.get("qualType") or fn_qual, fn_qual, c_params)
+                        tinfo.get("qualType") or fn_qual, fn_qual, c_params, bool(node.get("variadic")))
 
             def _iter_decls() -> Iterator[Any]:
                 """消费逐项声明：留存 RecordDecl/TypedefDecl 与主文件函数的必要信息。"""
@@ -704,7 +706,7 @@ def _inspect_c_source(
 
     records = _pair_records({"inner": small_decls})
     protos: Dict[str, Dict[str, Any]] = {}
-    for fname, is_static, is_inline, fn_raw, fn_qual, c_params in fn_skels:
+    for fname, is_static, is_inline, fn_raw, fn_qual, c_params, variadic in fn_skels:
         ret_raw = fn_raw.split("(", 1)[0].strip() if "(" in fn_raw else fn_raw.strip()
         ret_canon = fn_qual.split("(", 1)[0].strip() if "(" in fn_qual else fn_qual.strip()
         protos[fname] = {
@@ -716,6 +718,8 @@ def _inspect_c_source(
             "return_fields": _pair_fields(records.get(ret_raw, {})),
             "params": c_params,
         }
+        if variadic:
+            protos[fname]["variadic"] = True
     return protos, scans
 
 
@@ -863,21 +867,28 @@ def validate_go_c_signature(
 ) -> None:
     """校验 Go ABI0 签名槽位与 C 函数原型在参数数量、ABI 类别和位宽上是否完全匹配。"""
     _require_slice_mode(slice_mode)
-    go_slots: List[Tuple[str, int, str]] = []
+    go_slots: List[Tuple[str, int, str, Optional[str]]] = []
     for pname, typ in sig_info.get("go_params", []):
         if typ.startswith("[]"):
             for _, desc_suffix, _ in C_SLICE_MODES[slice_mode]:
                 slot_cls = "ptr" if desc_suffix == "ptr" else "int"
-                go_slots.append((slot_cls, 64, f"{pname}.{desc_suffix} ({typ})"))
+                go_slots.append((slot_cls, 64, f"{pname}.{desc_suffix} ({typ})", None))
         elif typ == "string":
-            go_slots.append(("ptr", 64, f"{pname}.ptr (string)"))
-            go_slots.append(("int", 64, f"{pname}.len (string)"))
+            go_slots.append(("ptr", 64, f"{pname}.ptr (string)", None))
+            go_slots.append(("int", 64, f"{pname}.len (string)", None))
         elif typ.startswith("*") or typ == "unsafe.Pointer":
-            go_slots.append(("ptr", 64, f"{pname} ({typ})"))
+            go_slots.append(("ptr", 64, f"{pname} ({typ})", None))
+        elif typ in GO_COMPLEX_COMPONENTS:
+            comp_bits = GO_SCALAR_TYPES[GO_COMPLEX_COMPONENTS[typ]][0] * 8
+            go_slots.append(("fp", comp_bits, f"{pname}_real ({typ})", "real"))
+            go_slots.append(("fp", comp_bits, f"{pname}_imag ({typ})", "imag"))
         elif typ in GO_SCALAR_TYPES:
             size, _, kind, _, _ = GO_SCALAR_TYPES[typ]
-            go_slots.append(("int" if kind == "gpr" else "fp", size * 8, f"{pname} ({typ})"))
+            go_slots.append(("int" if kind == "gpr" else "fp", size * 8, f"{pname} ({typ})", None))
 
+    has_complex = any(part is not None for _, _, _, part in go_slots)
+    if has_complex and c_proto.get("variadic"):
+        raise TranspileError("Complex arguments require a non-variadic C prototype")
     c_params = c_proto.get("params", [])
     c_name = c_proto.get("name", "<c_func>")
     go_sig = sig_info.get("signature", "<go_sig>")
@@ -887,9 +898,31 @@ def validate_go_c_signature(
             f"but C prototype takes {len(c_params)} parameter(s)"
         )
 
-    for idx, ((g_cls, g_bits, g_desc), (cp_name, cp_raw, cp_canon)) in enumerate(zip(go_slots, c_params)):
+    for idx, (g_cls, g_bits, g_desc, comp_role) in enumerate(go_slots):
+        cp_name, cp_raw, cp_canon = c_params[idx]
         c_cls, c_bits = classify_c_type(cp_canon, cp_raw)
-        if c_cls == "unknown" and not sig_info.get("slice_result"):
+        if comp_role is not None:
+            if "_Complex" in (cp_raw or "") or "_Complex" in (cp_canon or ""):
+                raise TranspileError(
+                    f"Go/C parameter mismatch at C slot {idx} ({cp_name}: `{cp_raw}`) of `{c_name}`: "
+                    f"Go `{g_desc}` requires two separate named float C parameters; C _Complex is not accepted"
+                )
+            if (c_cls, c_bits) != ("fp", g_bits):
+                raise TranspileError(
+                    f"Go/C parameter mismatch at C slot {idx} ({cp_name}: `{cp_raw}`) of `{c_name}`: "
+                    f"Go `{g_desc}` expects (fp, {g_bits}-bit), C has ({c_cls}, {c_bits}-bit)"
+                )
+            if comp_role == "real" and (
+                    not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cp_name)
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", c_params[idx + 1][0])
+                    or cp_name == c_params[idx + 1][0]
+            ):
+                raise TranspileError(
+                    f"Go `{g_desc}` requires two distinct named float C parameters; "
+                    f"got `{cp_name}`, `{c_params[idx + 1][0]}`"
+                )
+            continue
+        if c_cls == "unknown" and not (sig_info.get("slice_result") or has_complex):
             continue
         if (g_cls, g_bits) != (c_cls, c_bits):
             raise TranspileError(
@@ -900,7 +933,7 @@ def validate_go_c_signature(
     go_results = sig_info.get("go_results", [])
     ret_cls, ret_bits = classify_c_type(c_proto.get("return_canon", ""), c_proto.get("return_raw", ""))
     if not go_results:
-        if c_proto.get("return_fields") or ret_cls not in ("void", "unknown"):
+        if c_proto.get("return_fields") or not (ret_cls == "void" or ret_cls == "unknown" and not has_complex):
             raise TranspileError(
                 f"Go/C return mismatch for `{c_name}`: `{go_sig}` returns void, "
                 f"but C returns `{c_proto.get('return_raw')}`"
@@ -3374,6 +3407,12 @@ def _resolve_c_proto_and_go_sig(
                                      or not _is_real_clang_pipeline() or c_func not in protos):
         raise TranspileError("slice prefix requires the verified C prototype")
     info = parse_go_signature(go_sig, slice_mode=slice_mode, slice_result=slice_result) if go_sig else None
+    has_complex = info is not None and any(
+        typ in GO_COMPLEX_COMPONENTS for _, typ in info["go_params"])
+    if has_complex and not check_c_proto:
+        raise TranspileError(
+            "complex parameters require the Clang C prototype check; --no-check-c-proto cannot skip it"
+        )
     if pointers and not any(typ.startswith("[]") for _, typ in info["go_params"]):
         raise TranspileError("ptr-only requires at least one Go slice parameter")
 
@@ -3383,12 +3422,14 @@ def _resolve_c_proto_and_go_sig(
     if not _is_real_clang_pipeline():
         if not go_sig:
             raise TranspileError("--go-sig is required when Clang AST inspection is mocked")
+        if has_complex:
+            raise TranspileError("complex parameters require the real Clang prototype check")
         return go_sig, c_func
     if not check_c_proto and go_sig:
         return go_sig, c_func
 
     if not protos:
-        if not go_sig or pair or pointers:
+        if not go_sig or pair or pointers or has_complex:
             raise TranspileError(f"No function definitions found in {c_path}")
         return go_sig, c_func
 
@@ -3399,7 +3440,7 @@ def _resolve_c_proto_and_go_sig(
             chosen_c = non_static[0]
         elif len(protos) == 1:
             chosen_c = next(iter(protos))
-        elif not go_sig or pair or pointers:
+        elif not go_sig or pair or pointers or has_complex:
             raise TranspileError(
                 f"Multiple non-static C functions found ({sorted(non_static or protos)}); "
                 "specify --c-func or --export-all"
@@ -3418,6 +3459,10 @@ def _resolve_c_proto_and_go_sig(
         validate_go_c_signature(sig_info, protos[chosen_c], slice_mode=slice_mode)
         if len(sig_info["go_results"]) == 2:
             _check_pair_layout(sig_info, protos[chosen_c], c_path, flags)
+    if has_complex and not (chosen_c and chosen_c in protos):
+        raise TranspileError(
+            "complex parameters require a resolved C definition; specify --c-func"
+        )
 
     return resolved_sig, chosen_c
 
@@ -4533,7 +4578,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-I", "--include-dir", action="append", type=Path, help="Header include directory (repeatable)")
     ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=...)")
     ap.add_argument("--no-vectorize", action="store_true", help="Disable Clang auto-vectorization (true scalar tier)")
-    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check (unavailable for two-result signatures or ptr-only)")
+    ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check (unavailable for two-result signatures, ptr-only or complex parameters)")
     ap.add_argument("--forbid-local-calls", action="store_true", help="Reject same-TU static helper BL calls")
     ap.add_argument("--allow-jump-tables", action="store_true", help="Allow Clang .LJTI jump tables via 4B branch trampolines")
     ap.add_argument("--mtune", default="auto", help="Clang -mtune target (default: auto -> tsv110 when supported, or pass 'none')")
@@ -4586,6 +4631,8 @@ def main() -> int:
     args = _build_parser().parse_args()
 
     try:
+        if args.go_sig and (args.batch or args.export_all):
+            raise TranspileError("--go-sig cannot be combined with --batch or --export-all")
         # 在调用 Clang 之前先拒绝缺 --package 的 --emit-go-decl，避免编译完才发现参数不完整。
         if args.emit_go_decl and not args.package and not args.batch:
             raise TranspileError("--package is required with --emit-go-decl")

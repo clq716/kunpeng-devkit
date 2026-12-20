@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "ordered-real-scale-c128",
+  "aliases": [],
+  "title": "Scale interleaved binary64 pairs by a real factor in order",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-real-scale-c128",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-real-scale-c128",
+    "element_bits": 128,
+    "element_type": "complex128",
+    "access": "contiguous",
+    "bounds": "slice-length",
+    "alias": "in-place",
+    "effects": "output-writes",
+    "result": "(xr*ar, xi*ar)",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "snapshot_groups": [
+      4,
+      1
+    ]
+  },
+  "go_sig": "func RealScaleComplex(alpha float64, x []complex128)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-real-scale-c128"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-real-scale-c128"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-interleaved-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "real-imaginary-order",
+      "independent-rounding"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-complex-scale.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

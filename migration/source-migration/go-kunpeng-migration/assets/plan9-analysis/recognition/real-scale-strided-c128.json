@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]complex128", 8, 24], ["uintptr", 32, 8], ["uintptr", 40, 8]],
+  "results": [],
+  "kernels": {
+    "ordered-real-scale-strided-c128": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "values"],
+        ["MOVQ", {"fp": 32}, "count"],
+        ["CMPQ", "count", 0],
+        ["JE"],
+        {"taken": "end", "fallthrough": "broadcast"}
+      ],
+      "broadcast": [
+        ["MOVDDUP", {"stack_param": 0}, {"xmm": "factor"}],
+        {"next": "split"}
+      ],
+      "split": [
+        ["MOVQ", {"fp": 40}, "step"],
+        ["SHLQ", 4, "step"],
+        ["LEAQ", {"at": "step", "index": "step", "scale": 2}, "triple"],
+        ["MOVUPS", {"xmm": "factor"}, {"xmm": "copy"}],
+        ["MOVQ", "count", "rest"],
+        ["SHRQ", 2, "count"],
+        ["JZ"],
+        {"taken": "tail", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "values"}, {"xmm": "value0"}],
+        ["MOVUPS", {"at": "values", "index": "step", "scale": 1}, {"xmm": "value1"}],
+        ["MOVUPS", {"at": "values", "index": "step", "scale": 2}, {"xmm": "value2"}],
+        ["MOVUPS", {"at": "values", "index": "triple", "scale": 1}, {"xmm": "value3"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "value0"}],
+        ["MULPD", {"xmm": "copy"}, {"xmm": "value1"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "value2"}],
+        ["MULPD", {"xmm": "copy"}, {"xmm": "value3"}],
+        ["MOVUPS", {"xmm": "value0"}, {"at": "values"}],
+        ["MOVUPS", {"xmm": "value1"}, {"at": "values", "index": "step", "scale": 1}],
+        ["MOVUPS", {"xmm": "value2"}, {"at": "values", "index": "step", "scale": 2}],
+        ["MOVUPS", {"xmm": "value3"}, {"at": "values", "index": "triple", "scale": 1}],
+        ["LEAQ", {"at": "values", "index": "step", "scale": 4}, "values"],
+        ["DECQ", "count"],
+        ["JNZ"],
+        {"taken": "groups", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["ANDQ", 3, "rest"],
+        ["JE"],
+        {"taken": "end", "fallthrough": "singles"}
+      ],
+      "singles": [
+        ["MOVUPS", {"at": "values"}, {"xmm": "value0"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "value0"}],
+        ["MOVUPS", {"xmm": "value0"}, {"at": "values"}],
+        ["ADDQ", "step", "values"],
+        ["DECQ", "rest"],
+        ["JNZ"],
+        {"taken": "singles", "fallthrough": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "ordered-scale-c128",
+  "operator_id": "ordered-scale-c128",
+  "go_sig": "func ScaleComplex(alpha complex128, x []complex128)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_scale_c128",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "align_loops": 16,
+      "strict_fp": true
+    }
+  },
+  "entry_neon": "kp_ordered_scale_c128",
+  "neon_variant": "Four interleaved pairs per group with a single-pair tail",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-complex-scale.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Each lane uses the input component as the first operand. Read all four pairs before storing. Process remaining pairs in order.",
+    "Multiply the real and imaginary components separately before subtraction and addition. Do not fuse.",
+    "Treat the strict product as a correctness baseline. Shuffles and NaN checks can cost more than inlined Go. Require same-call benchmarks before selecting a performance variant."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Dropping cross terms when the complex factor has zero imaginary part"
+  ],
+  "compiler": "c2plan9"
+}

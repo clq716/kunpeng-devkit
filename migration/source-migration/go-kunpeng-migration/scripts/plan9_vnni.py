@@ -142,3 +142,30 @@ def raw_vnni(instructions):
     decoded = decode_raw(instructions)
     if decoded and (decoded["op"], "vex-nds") in RAW_ENCODINGS:
         return {"op": decoded["op"], "args": decoded["args"]}
+
+
+def consecutive(parts):
+    """提取器仅为连续的伪指令提供前驱。标签和对齐填充都会中断这条链。"""
+    return all(part.get("raw_prev_id") == prev["id"] for prev, part in zip(parts, parts[1:]))
+
+
+def asm_text(ins):
+    return ins["op"] + (" " + ", ".join(ins["args"]) if ins["args"] else "")
+
+
+def verified_encoding(fn, ins):
+    """已拼接的图不再保留全部原始块。字节链和指令必须能逐项复现。"""
+    parts = ins["encoding_evidence"]
+    decoded = decode_raw(parts)
+    if (not decoded or not isinstance(parts, list) or any(ins.get(key) != value for key, value in decoded.items())
+            or ins.get("text") != asm_text(decoded) or parts[0].get("id") != ins.get("id")
+            or parts[0].get("line") != ins.get("line") or fn.get("macro_incomplete")
+            or any(e.get("unresolved_reason") not in (None, "no-in-function-successor")
+                   or e.get("target_kind") in {"indirect", "pc-relative"} for e in fn["edges"])):
+        return False
+    for p in parts:
+        if (not isinstance(p.get("id"), str) or not p["id"] or not p.get("line")
+                or not p.get("operands") or not p.get("args") or p.get("text") != asm_text(p)
+                or p["operands"][0].get("raw") != p["args"][0]):
+            return False
+    return len({p["id"] for p in parts}) == len(parts) and consecutive(parts)
