@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "block-exp-polynomial-f32x8",
+  "aliases": [],
+  "title": "Single block of 8 binary32 lanes, exp polynomial without contraction",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/block-exp-polynomial-f32x8",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "block-exp-polynomial-f32x8",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "fixed-block",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "Clamp both limits, using the upper bound on NaN. Floor the reduced exponent, then use split ln(2) and a degree-five Horner polynomial.",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "clamp-upper",
+    "snapshot_groups": [
+      8
+    ],
+    "step": "separate-multiply-and-add"
+  },
+  "go_sig": "func ExpPolynomial8(x, dst []float32)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "block-exp-polynomial-f32x8"
+    ],
+    "requires_facts": {
+      "whole_shape": "block-exp-polynomial-f32x8"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "exp-polynomial-block",
+    "edge_cases": [
+      "exact-block",
+      "longer-slices",
+      "in-place",
+      "partial-overlap",
+      "signed-zero",
+      "subnormal",
+      "infinite",
+      "nan",
+      "range-boundaries",
+      "rounding-neighbors"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-block-poly.h"
+  ]
+}

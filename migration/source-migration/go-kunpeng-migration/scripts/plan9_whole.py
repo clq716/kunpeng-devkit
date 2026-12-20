@@ -264,10 +264,16 @@ def _same_float(ins, operand):
 
 def _checked_roles(opcode, ins, actual, encoded, fixed):
     """复算静态表和动态向量布局。返回操作数角色，任一证据矛盾都拒绝。"""
-    if opcode in _DYNAMIC and not encoded:
-        effect = condition_mask(opcode, actual) if opcode in MASK_MOVES else vector_operation(opcode, actual)
-        if not effect:
+    # 广播的源可以是内存、向量低位或整字。和提取器一样，优先核对实际操作数的动态布局。
+    effect = None
+    if not encoded:
+        if opcode in MASK_MOVES:
+            effect = condition_mask(opcode, actual)
+        elif opcode in _DYNAMIC or operation_of(opcode) == "broadcast":
+            effect = vector_operation(opcode, actual)
+        if opcode in _DYNAMIC and not effect:
             return None
+    if effect:
         roles, width, lane = effect
         if (lane != ins.get("lane_effect") or lane.get("output") is None
                 or lane["operation"] != ins["operation"] or roles != ins["roles"]

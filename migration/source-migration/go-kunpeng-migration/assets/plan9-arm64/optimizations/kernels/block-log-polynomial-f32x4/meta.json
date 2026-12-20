@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "block-log-polynomial-f32x4",
+  "operator_id": "block-log-polynomial-f32x4",
+  "go_sig": "func LogPolynomial4(x, dst []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_block_log_polynomial_f32x4",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true,
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_block_log_polynomial_f32x4",
+  "neon_variant": "Single block of 4 binary32 lanes, log polynomial without contraction",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-block-poly.h"
+  ],
+  "notes": [
+    "Read exactly 4 floats before writing the same number. No length check, tail or additional block.",
+    "Set all result bits on nonpositive input. Clamp NaNs and positive subnormal inputs to the smallest normal. Use exponent extraction and an eighth-degree Horner polynomial."
+  ],
+  "anti_patterns": [
+    "Using fast math or fused multiply-add",
+    "Changing exceptional values to math package results",
+    "Processing entire slices",
+    "Assuming disjoint blocks"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "逐个核对调用，输入与输出都必须至少剩 4 个 float32。每次只处理一个块，先读后写。尾部、异常值修正与整片循环由调用方负责。"
+}

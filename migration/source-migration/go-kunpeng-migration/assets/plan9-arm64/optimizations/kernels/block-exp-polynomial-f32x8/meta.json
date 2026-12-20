@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "block-exp-polynomial-f32x8",
+  "operator_id": "block-exp-polynomial-f32x8",
+  "go_sig": "func ExpPolynomial8(x, dst []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_block_exp_polynomial_f32x8",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "strict_fp": true,
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_block_exp_polynomial_f32x8",
+  "neon_variant": "Single block of 8 binary32 lanes, exp polynomial without contraction",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-block-poly.h"
+  ],
+  "notes": [
+    "Read exactly 8 floats before writing the same number. No length check, tail or additional block.",
+    "Clamp both limits, using the upper bound on NaN. Floor the reduced exponent, then use split ln(2) and a degree-five Horner polynomial."
+  ],
+  "anti_patterns": [
+    "Using fast math or fused multiply-add",
+    "Changing exceptional values to math package results",
+    "Processing entire slices",
+    "Assuming disjoint blocks"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "逐个核对调用，输入与输出都必须至少剩 8 个 float32。每次只处理一个块，先读后写。尾部、异常值修正与整片循环由调用方负责。"
+}

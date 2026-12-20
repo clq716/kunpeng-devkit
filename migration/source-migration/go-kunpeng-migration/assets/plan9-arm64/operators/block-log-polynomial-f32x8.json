@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "block-log-polynomial-f32x8",
+  "aliases": [],
+  "title": "Single block of 8 binary32 lanes, log polynomial without contraction",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/block-log-polynomial-f32x8",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "block-log-polynomial-f32x8",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "fixed-block",
+    "alias": "overlap-in-ordered-groups",
+    "effects": "output-writes",
+    "result": "Set all result bits on nonpositive input. Clamp NaNs and positive subnormal inputs to the smallest normal. Use exponent extraction and an eighth-degree Horner polynomial.",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "clamp-min-normal",
+    "snapshot_groups": [
+      8
+    ],
+    "step": "separate-multiply-and-add"
+  },
+  "go_sig": "func LogPolynomial8(x, dst []float32)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "block-log-polynomial-f32x8"
+    ],
+    "requires_facts": {
+      "whole_shape": "block-log-polynomial-f32x8"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "log-polynomial-block",
+    "edge_cases": [
+      "exact-block",
+      "longer-slices",
+      "in-place",
+      "partial-overlap",
+      "signed-zero",
+      "subnormal",
+      "infinite",
+      "nan",
+      "range-boundaries",
+      "rounding-neighbors"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-block-poly.h"
+  ]
+}
