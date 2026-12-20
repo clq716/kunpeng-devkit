@@ -2132,29 +2132,49 @@ def _missing_replace_items(project_root: Path, proj: Dict[str, Any]) -> List[Dic
     return items
 
 
-def _testdata_refs(txt: str) -> List[str]:
-    """提取测试文件引用的 testdata 路径，覆盖字符串字面量、go:embed 与 filepath.Join 拆分形式。
+def _test_inputs(txt: str) -> tuple[str, List[str], bool]:
+    """复用 Go 注释和字面量词法。按偏移关联 Join 的实参，避免在注释或原始字符串中找调用。"""
+    literals = {}
+    refs = []
+    embedded = []
 
-    Join 的最后一段可能是变量，因此引用止于最后一个字面量；不收日志消息与 URL。
-    """
-    refs: List[str] = []
-    for lit in re.findall(r'"([^"\n]*testdata[^"\n]*)"', txt):
-        refs.append(lit)
-    for lit in re.findall(r"(?m)^//go:embed\s+(\S*testdata\S*)", txt):
-        refs.append(lit)
-    for call in re.findall(r"\b(?:filepath|path)\.Join\(([^)\n]*)\)", txt):
-        parts = re.findall(r'"([^"\n]*)"', call)
+    def mask(match):
+        token = match.group()
+        if token.startswith(('"', '`')):
+            value = token[1:-1]
+            literals[match.start()] = value
+            if "testdata" in value:
+                refs.append(value)
+        elif re.match(r"//go:embed[ \t]", token):
+            start = match.start()
+            if not txt[txt.rfind("\n", 0, start) + 1:start].strip():
+                for pattern in re.findall(r'"(?:\\.|[^"\\])*"|[^\x60"\s]+|\x60[^\x60]*\x60', token[10:]):
+                    value = pattern[1:-1] if pattern.startswith(('"', '`')) else pattern
+                    embedded.append(value.removeprefix("all:"))
+        # 一对一保留偏移和行号。用引号标记字符串的起始位置。
+        first = '"' if match.start() in literals else " "
+        return first + re.sub(r"[^\n]", " ", token[1:])
+
+    code = _GO_COMMENT_OR_STR_RE.sub(mask, txt)
+    argument = re.compile(r'\s*(")\s*([,)])')
+    for call in re.finditer(r"\b(?:filepath|path)\s*\.\s*Join\s*\(", code):
+        parts = []
+        pos = call.end()
+        while arg := argument.match(code, pos):
+            if arg.start(1) not in literals:
+                break
+            parts.append(literals[arg.start(1)])
+            if arg[2] == ")":
+                break
+            pos = arg.end()
         if parts and any("testdata" in part for part in parts):
             refs.append("/".join(parts))
-    out: List[str] = []
-    for ref in refs:
-        ref = ref.strip()
-        if not ref or "://" in ref or re.search(r"\s", ref):
-            continue
-        if not re.search(r"(?:^|/)testdata(?:/|$)", ref):
-            continue
-        out.append(ref.lstrip("./"))
-    return out
+    paths = []
+    refs = [r for r in refs if "://" not in r and not re.search(r"\s", r)]
+    for ref in refs + embedded:
+        if re.search(r"(?:^|/)testdata(?:/|$)", ref):
+            paths.append(ref.removeprefix("./"))
+    return code, paths, "net/http" in literals.values()
 
 
 def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -> Dict[str, Any]:
@@ -2188,15 +2208,17 @@ def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -
             continue
         test_files.append(rel)
         pkg_dirs.add(p.parent.relative_to(project_root).as_posix())
-        test_funcs += len(re.findall(r"(?m)^func\s+Test\w*\s*\(", txt))
-        bench_funcs += len(re.findall(r"(?m)^func\s+Benchmark\w*\s*\(", txt))
-        if re.search(r'"net/http"|\bhttp\.(?:Get|Post|Head|NewRequest)\s*\(|\bnet\.Dial\b', txt):
+        code, refs, has_http = _test_inputs(txt)
+        test_funcs += len(re.findall(r"(?m)^[ \t]*func\s+Test\w*\s*\(", code))
+        bench_funcs += len(re.findall(r"(?m)^[ \t]*func\s+Benchmark\w*\s*\(", code))
+        if has_http or re.search(r'\bhttp\.(?:Get|Post|Head|NewRequest)\s*\(|\bnet\.Dial\b', code):
             network_tests.append(rel)
 
-        for ref in _testdata_refs(txt):
-            if ref in seen_refs:
+        for ref in refs:
+            key = os.path.normpath(p.parent / ref)
+            if key in seen_refs:
                 continue
-            seen_refs.add(ref)
+            seen_refs.add(key)
             if ref.rstrip("/").endswith("testdata"):
                 kind = "dir"
             elif "%" in ref or "*" in ref:
@@ -2213,18 +2235,25 @@ def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -
         return ref.rstrip("/")
 
     def _resolve(ref: str, test_file: str, kind: str) -> Optional[str]:
-        """解析引用位置：包目录、项目根与用户指定目录依次尝试；全部缺失返回 None。"""
+        """Go 测试从包目录读取。显式 ../ 才能引用上层，额外目录仅匹配相对路径。"""
         probe = _static_prefix(ref) if kind == "prefix" else ref
         if not probe:
             return None
         pkg_dir = (project_root / test_file).parent
-        for base in (pkg_dir, project_root):
-            cand = base / probe
-            if cand.exists():
-                return str(cand)
-        tail = probe.split("testdata/", 1)[-1] if "testdata/" in probe else probe
+        candidate = Path(os.path.normpath(pkg_dir / probe))
+        if Path(probe).is_absolute() or not candidate.is_relative_to(project_root):
+            return None
+        if candidate.exists():
+            return str(candidate)
+        relative = candidate.relative_to(project_root)
+        suffix = None
+        if "testdata" in relative.parts:
+            suffix = Path(*relative.parts[relative.parts.index("testdata") + 1:])
         for d in provided:
-            for cand in (d / probe, d / tail, d / Path(probe).name):
+            paths = [d / relative]
+            if suffix is not None:
+                paths.extend((d / "testdata" / suffix, d / suffix))
+            for cand in paths:
                 if cand.exists():
                     return str(cand)
         return None

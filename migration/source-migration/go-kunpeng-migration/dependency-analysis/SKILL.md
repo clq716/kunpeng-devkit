@@ -44,7 +44,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - loader 类依赖：以生成器工具链同源仓库（`https://gitcode.com/clq716/sonic.git` 的 `loader/`）为准，核对项目锁定版本、该仓库提供的版本（含预发布版本）与可用 `replace` 目标的架构覆盖；本机模块缓存只作线索；存在目标架构实现时不得据上游已发布版本判定不可行，结论与证据进阶段 3 待确认项；
    - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；`sonic_native_asm_files` 只登记路径与大小，不读内容、不进通用汇编清单；按[平台查询登记条件](../source-migration-scan/references/plan9/plan9-source-disposition.md)逐个核对空探测及真实 ARM64 空实现，无法确认时保留待处理；
    - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
-   - `tests`：`*_test.go` 用例数、引用的 testdata 路径、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
+   - `tests`：`*_test.go` 用例数、按包核对 testdata 路径（含原始字符串和 `//go:embed`，排除普通注释）、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
    ```json
    {
@@ -59,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    `verdict` 为「架构不匹配」的依赖必须继续查更新版本：列出模块代理可见的版本，逐版核对目标架构专属文件、构建标签与非目标架构回退分支，把候选版本、证据与影响面写入 `stage_2_pending_items.md`；本阶段只记录候选，严禁改 `go.mod`、下载依赖或试编译。
 4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++、缺失 testdata、联网测试八类；模型可按同一 YAML 格式追加条目，id 不得与脚本生成项重名（重跑预检时脚本生成项会按当前结论消失，追加项会保留）。
 5. 用户指定了 testdata 位置，或测试明确从 `runtime.GOROOT()` 拼接路径时，核对实际目录。后者必须用本次工具链的 `go env GOROOT` 逐段还原拼接，验证目标存在。
-   用 `--testdata-dir <目录>`（可重复）重跑本阶段命令，只重算 `project.tests` 并写回 `preflight.json`。逐项比对 `resolved_from_provided` 与实际读取路径。同名文件不能替代原件，未解析项保留在 `dep_testdata_missing`。
+   用 `--testdata-dir <目录>`（可重复）重跑本阶段命令，只重算 `project.tests` 并写回 `preflight.json`。逐项比对 `resolved_from_provided` 与实际读取路径。相对路径从测试包解析。仅文件名相同不能替代原件，未解析项保留在 `dep_testdata_missing`。
 
 ## 执行边界
 
