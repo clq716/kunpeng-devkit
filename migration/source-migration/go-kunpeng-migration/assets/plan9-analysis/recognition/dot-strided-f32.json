@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24], ["[]float32", 24, 24], ["uintptr", 48, 8], ["uintptr", 56, 8], ["uintptr", 64, 8], ["uintptr", 72, 8], ["uintptr", 80, 8]],
+  "results": [["float32", 88, 4]],
+  "kernels": {
+    "ordered-dot-strided-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "x"], ["MOVQ", {"fp": 24}, "y"], ["PXOR", {"xmm": "acc"}, {"xmm": "acc"}], ["MOVQ", {"fp": 48}, "n"],
+        ["CMPQ", "n", 0], ["JE"],
+        {"taken": "store", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", {"fp": 72}, "dx"], ["MOVQ", {"fp": 80}, "dy"],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 4}, "x"], ["LEAQ", {"at": "y", "index": "dy", "scale": 4}, "y"],
+        ["MOVQ", {"fp": 56}, "dx"], ["SHLQ", 2, "dx"], ["MOVQ", {"fp": 64}, "dy"], ["SHLQ", 2, "dy"],
+        ["MOVQ", "n", "rest"], ["ANDQ", 3, "rest"], ["SHRQ", 2, "n"], ["JZ"],
+        {"taken": "tail", "fallthrough": "prepare"}
+      ],
+      "prepare": [
+        ["PXOR", {"xmm": "aux"}, {"xmm": "aux"}],
+        ["LEAQ", {"at": "dx", "index": "dx", "scale": 2}, "dx3"],
+        ["LEAQ", {"at": "dy", "index": "dy", "scale": 2}, "dy3"],
+        {"next": "groups"}
+      ],
+      "groups": [
+        ["MOVSS", {"at": "x"}, {"xmm": "u0"}],
+        ["MOVSS", {"at": "x", "index": "dx", "scale": 1}, {"xmm": "u1"}],
+        ["MOVSS", {"at": "x", "index": "dx", "scale": 2}, {"xmm": "u2"}],
+        ["MOVSS", {"at": "x", "index": "dx3", "scale": 1}, {"xmm": "u3"}],
+        ["MULSS", {"at": "y"}, {"xmm": "u0"}],
+        ["MULSS", {"at": "y", "index": "dy", "scale": 1}, {"xmm": "u1"}],
+        ["MULSS", {"at": "y", "index": "dy", "scale": 2}, {"xmm": "u2"}],
+        ["MULSS", {"at": "y", "index": "dy3", "scale": 1}, {"xmm": "u3"}],
+        ["ADDSS", {"xmm": "u0"}, {"xmm": "acc"}], ["ADDSS", {"xmm": "u1"}, {"xmm": "aux"}],
+        ["ADDSS", {"xmm": "u2"}, {"xmm": "acc"}], ["ADDSS", {"xmm": "u3"}, {"xmm": "aux"}],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 4}, "x"], ["LEAQ", {"at": "y", "index": "dy", "scale": 4}, "y"],
+        ["DECQ", "n"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "merge"}
+      ],
+      "merge": [
+        ["ADDSS", {"xmm": "aux"}, {"xmm": "acc"}], ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "store", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVSS", {"at": "x"}, {"xmm": "u0"}], ["MULSS", {"at": "y"}, {"xmm": "u0"}],
+        ["ADDSS", {"xmm": "u0"}, {"xmm": "acc"}], ["ADDQ", "dx", "x"], ["ADDQ", "dy", "y"],
+        ["DECQ", "rest"], ["JNZ"],
+        {"taken": "tail", "fallthrough": "store"}
+      ],
+      "store": [
+        ["MOVSS", {"xmm": "acc"}, {"fp": 88}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

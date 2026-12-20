@@ -4,6 +4,7 @@ import json
 import re
 
 import plan9_lane_graph
+from script_common import align_up, go_abi_slot
 from plan9_calls import frame_bytes, leaf_registers, matches_arg_size, plain_entry
 from plan9_gc_safety import offset, simple_address
 from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
@@ -71,12 +72,13 @@ def _load(path):
         for group in layout:
             # ABI0 的返回区单独从下一个机器字边界开始。无返回值时参数区不补尾部。
             if group:
-                cursor += -cursor % RETURN_BYTES
+                cursor = align_up(cursor, RETURN_BYTES)
             for name, start, size in group:
-                if (not isinstance(name, str) or type(start) is not int or start != cursor
-                        or type(size) is not int or size <= 0):
+                slot = go_abi_slot(name) if isinstance(name, str) else None
+                if (not slot or type(start) is not int or start != align_up(cursor, slot[1])
+                        or type(size) is not int or size != slot[0]):
                     raise ValueError("invalid ABI slot")
-                cursor += size
+                cursor = start + size
         fixed = spec.get("fixed_registers", {})
         if (not isinstance(fixed, dict) or any(not k.isidentifier() or v not in GPRS or v == "SP"
                                                for k, v in fixed.items())

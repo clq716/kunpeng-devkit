@@ -59,6 +59,7 @@
     "float_ulp_tolerance": 0
   },
   "uses_atoms": [
+    "optimizations/skeletons/fp-dot-f32.h",
     "optimizations/skeletons/fp-pair.h",
     "optimizations/skeletons/fp-map-order.h"
   ]

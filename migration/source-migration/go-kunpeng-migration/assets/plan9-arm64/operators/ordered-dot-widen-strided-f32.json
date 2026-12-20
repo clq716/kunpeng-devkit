@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-widen-strided-f32",
+  "aliases": [],
+  "title": "Ordered binary32 strided dot product with binary64 accumulation",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-dot-widen-strided-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-dot-widen-strided-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "signed-stride",
+    "bounds": "explicit-count",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "Accumulate full groups of four into even and odd sums. Add odd to even once, then add the last zero to three products in order.",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 2,
+    "step": "widen both operands to binary64, then sum + round(x * y), no contraction"
+  },
+  "go_sig": "func WideStepDot(x, y []float32, n, dx, dy, ix, iy uintptr) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-dot-widen-strided-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-dot-widen-strided-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-widen-binary32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow",
+      "no-multiply-add-contraction",
+      "overlap",
+      "zero-step",
+      "negative-step",
+      "unequal-starts",
+      "fold-before-tail"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}

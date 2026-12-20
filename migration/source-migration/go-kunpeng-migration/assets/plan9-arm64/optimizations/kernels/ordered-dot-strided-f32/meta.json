@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "ordered-dot-strided-f32",
+  "operator_id": "ordered-dot-strided-f32",
+  "go_sig": "func StepDot(x, y []float32, n, dx, dy, ix, iy uintptr) float32",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_dot_strided_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_dot_strided_f32",
+  "neon_variant": "Accumulate full groups of four into even and odd sums. Add odd to even once, then add the last zero to three products in order.",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-dot-f32.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "binary32 sum + round(x * y), no contraction",
+    "Do not merge a pair before processing a tail-only input. Replay NaN results in source order."
+  ],
+  "anti_patterns": [
+    "Reassociating the reduction",
+    "Using fast math",
+    "Reading past the final element"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "核实无符号 n 等于调用约定的项数。n 非零时将每个步长解释为有符号数，用无溢出整数核对两侧首下标及首下标加 (n-1) 倍步长均在对应切片内。零和负步长有效。"
+}

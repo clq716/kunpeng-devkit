@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24], ["float32", 24, 4], ["[]float32", 32, 24], ["[]float32", 56, 24]],
+  "results": [],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-axpy-to-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "out"], ["MOVQ", {"fp": 32}, "x"], ["MOVQ", {"fp": 56}, "y"], ["MOVQ", {"fp": 40}, "rest"],
+        ["CMPQ", {"fp": 64}, "rest"], ["CMOVQLE", {"fp": 64}, "rest"], ["CMPQ", {"fp": 8}, "rest"],
+        ["CMOVQLE", {"fp": 8}, "rest"], ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "align"}
+      ],
+      "align": [
+        ["MOVSS", {"fp": 24}, {"xmm": "factor"}], ["SHUFPS", 0, {"xmm": "factor"}, {"xmm": "factor"}],
+        ["XORQ", "pos", "pos"], ["MOVQ", "y", "count"], ["ANDQ", 15, "count"], ["JZ"],
+        {"taken": "split", "fallthrough": "prefix_count"}
+      ],
+      "prefix_count": [
+        ["XORQ", 15, "count"], ["INCQ", "count"], ["SHRQ", 2, "count"],
+        {"next": "prefix"}
+      ],
+      "prefix": [
+        ["MOVSS", {"at": "x", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["MULSS", {"xmm": "factor"}, {"xmm": "lane0"}],
+        ["ADDSS", {"at": "y", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["MOVSS", {"xmm": "lane0"}, {"at": "out", "index": "pos", "scale": 4}], ["INCQ", "pos"], ["DECQ", "rest"],
+        ["JZ"],
+        {"taken": "end", "fallthrough": "prefix_next"}
+      ],
+      "prefix_next": [
+        ["LOOP"],
+        {"taken": "prefix", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVUPS", {"xmm": "factor"}, {"xmm": "other"}], ["MOVQ", "rest", "count"], ["ANDQ", 15, "rest"],
+        ["SHRQ", 4, "count"], ["JZ"],
+        {"taken": "tail4", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 4, "offset": 16}, {"xmm": "lane1"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 4, "offset": 32}, {"xmm": "lane2"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 4, "offset": 48}, {"xmm": "lane3"}],
+        ["MULPS", {"xmm": "factor"}, {"xmm": "lane0"}], ["MULPS", {"xmm": "other"}, {"xmm": "lane1"}],
+        ["MULPS", {"xmm": "factor"}, {"xmm": "lane2"}], ["MULPS", {"xmm": "other"}, {"xmm": "lane3"}],
+        ["ADDPS", {"at": "y", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["ADDPS", {"at": "y", "index": "pos", "scale": 4, "offset": 16}, {"xmm": "lane1"}],
+        ["ADDPS", {"at": "y", "index": "pos", "scale": 4, "offset": 32}, {"xmm": "lane2"}],
+        ["ADDPS", {"at": "y", "index": "pos", "scale": 4, "offset": 48}, {"xmm": "lane3"}],
+        ["MOVUPS", {"xmm": "lane0"}, {"at": "out", "index": "pos", "scale": 4}],
+        ["MOVUPS", {"xmm": "lane1"}, {"at": "out", "index": "pos", "scale": 4, "offset": 16}],
+        ["MOVUPS", {"xmm": "lane2"}, {"at": "out", "index": "pos", "scale": 4, "offset": 32}],
+        ["MOVUPS", {"xmm": "lane3"}, {"at": "out", "index": "pos", "scale": 4, "offset": 48}], ["ADDQ", 16, "pos"],
+        ["LOOP"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail4"}
+      ],
+      "tail4": [
+        ["MOVQ", "rest", "count"], ["SHRQ", 2, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "quads"}
+      ],
+      "quads": [
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["MULPS", {"xmm": "factor"}, {"xmm": "lane0"}],
+        ["ADDPS", {"at": "y", "index": "pos", "scale": 4}, {"xmm": "lane0"}],
+        ["MOVUPS", {"xmm": "lane0"}, {"at": "out", "index": "pos", "scale": 4}], ["ADDQ", 4, "pos"], ["LOOP"],
+        {"taken": "quads", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["ANDQ", 3, "count"], ["JZ"],
+        {"taken": "end", "fallthrough": "single"}
+      ],
+      "single": [
+        ["MOVSS", {"at": "x", "index": "pos", "scale": 4}, {"xmm": "other"}],
+        ["MULSS", {"xmm": "factor"}, {"xmm": "other"}],
+        ["ADDSS", {"at": "y", "index": "pos", "scale": 4}, {"xmm": "other"}],
+        ["MOVSS", {"xmm": "other"}, {"at": "out", "index": "pos", "scale": 4}], ["INCQ", "pos"], ["LOOP"],
+        {"taken": "single", "fallthrough": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

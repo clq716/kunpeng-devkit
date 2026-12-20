@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "params": [["float32", 0, 4], ["[]float32", 8, 24], ["[]float32", 32, 24], ["uintptr", 56, 8], ["uintptr", 64, 8], ["uintptr", 72, 8], ["uintptr", 80, 8], ["uintptr", 88, 8]],
+  "results": [],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-axpy-strided-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 56}, "count"], ["CMPQ", "count", 0], ["JLE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", {"fp": 8}, "x"], ["MOVQ", {"fp": 32}, "out"], ["MOVQ", {"fp": 80}, "dx"], ["MOVQ", {"fp": 88}, "dy"],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 4}, "x"],
+        ["LEAQ", {"at": "out", "index": "dy", "scale": 4}, "out"], ["MOVQ", "out", "y"], ["MOVQ", {"fp": 64}, "dx"],
+        ["SHLQ", 2, "dx"], ["MOVQ", {"fp": 72}, "dy"], ["SHLQ", 2, "dy"], ["MOVSS", {"fp": 0}, {"xmm": "factor"}],
+        ["MOVSS", {"xmm": "factor"}, {"xmm": "other"}], ["MOVQ", "count", "rest"], ["ANDQ", 3, "rest"],
+        ["SHRQ", 2, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVSS", {"at": "x"}, {"xmm": "lane0"}], ["MOVSS", {"at": "x", "index": "dx", "scale": 1}, {"xmm": "lane1"}],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 2}, "x"], ["MOVSS", {"at": "x"}, {"xmm": "lane2"}],
+        ["MOVSS", {"at": "x", "index": "dx", "scale": 1}, {"xmm": "lane3"}],
+        ["MULSS", {"xmm": "other"}, {"xmm": "lane0"}], ["MULSS", {"xmm": "factor"}, {"xmm": "lane1"}],
+        ["MULSS", {"xmm": "other"}, {"xmm": "lane2"}], ["MULSS", {"xmm": "factor"}, {"xmm": "lane3"}],
+        ["ADDSS", {"at": "y"}, {"xmm": "lane0"}], ["ADDSS", {"at": "y", "index": "dy", "scale": 1}, {"xmm": "lane1"}],
+        ["LEAQ", {"at": "y", "index": "dy", "scale": 2}, "y"], ["ADDSS", {"at": "y"}, {"xmm": "lane2"}],
+        ["ADDSS", {"at": "y", "index": "dy", "scale": 1}, {"xmm": "lane3"}], ["MOVSS", {"xmm": "lane0"}, {"at": "out"}],
+        ["MOVSS", {"xmm": "lane1"}, {"at": "out", "index": "dy", "scale": 1}],
+        ["LEAQ", {"at": "out", "index": "dy", "scale": 2}, "out"], ["MOVSS", {"xmm": "lane2"}, {"at": "out"}],
+        ["MOVSS", {"xmm": "lane3"}, {"at": "out", "index": "dy", "scale": 1}],
+        ["LEAQ", {"at": "x", "index": "dx", "scale": 2}, "x"], ["LEAQ", {"at": "y", "index": "dy", "scale": 2}, "y"],
+        ["LEAQ", {"at": "out", "index": "dy", "scale": 2}, "out"], ["LOOP"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"],
+        {"next": "single"}
+      ],
+      "single": [
+        ["MOVSS", {"at": "x"}, {"xmm": "lane0"}], ["MULSS", {"xmm": "other"}, {"xmm": "lane0"}],
+        ["ADDSS", {"at": "out"}, {"xmm": "lane0"}], ["MOVSS", {"xmm": "lane0"}, {"at": "out"}], ["ADDQ", "dx", "x"],
+        ["ADDQ", "dy", "out"], ["LOOP"],
+        {"taken": "single", "fallthrough": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

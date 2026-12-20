@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "ordered-axpy-to-f32",
+  "operator_id": "ordered-axpy-to-f32",
+  "go_sig": "func UpdateTo(dst []float32, alpha float32, x, y []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_axpy_to_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_axpy_to_f32",
+  "neon_variant": "Align y to 16 bytes, then process sixteen, four, or one element per group",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-axpy-f32.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Round x * alpha before adding y. Read both inputs for each complete group before any store.",
+    "Measure short inputs separately. The alignment prefix and scalar tail can dominate when no complete vector group runs."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Fusing the multiply and addition",
+    "Aligning by the destination instead of y"
+  ],
+  "compiler": "c2plan9"
+}

@@ -57,6 +57,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 import clang_ast  # noqa: E402
 from script_common import (  # noqa: E402
+    GO_SCALAR_TYPES, align_up, go_abi_slot,
     load_json_dict, parse_clang_vec_remarks, pick_executable, to_legacy_build_tags, word_abi_types,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
@@ -166,27 +167,6 @@ COND_TO_PLAN9 = {
     "al": "B",
 }
 
-# Go ABI0 标量/组合类型规格：(大小, 对齐, 类别, 装载操作码, 回存操作码)
-GO_SCALAR_TYPES = {
-    "bool":       (1, 1, "gpr", "MOVBU", "MOVB"),
-    "int8":       (1, 1, "gpr", "MOVB",  "MOVB"),
-    "uint8":      (1, 1, "gpr", "MOVBU", "MOVB"),
-    "byte":       (1, 1, "gpr", "MOVBU", "MOVB"),
-    "int16":      (2, 2, "gpr", "MOVH",  "MOVH"),
-    "uint16":     (2, 2, "gpr", "MOVHU", "MOVH"),
-    "int32":      (4, 4, "gpr", "MOVW",  "MOVW"),
-    "uint32":     (4, 4, "gpr", "MOVWU", "MOVW"),
-    "rune":       (4, 4, "gpr", "MOVW",  "MOVW"),
-    "int":        (8, 8, "gpr", "MOVD",  "MOVD"),
-    "uint":       (8, 8, "gpr", "MOVD",  "MOVD"),
-    "int64":      (8, 8, "gpr", "MOVD",  "MOVD"),
-    "uint64":     (8, 8, "gpr", "MOVD",  "MOVD"),
-    "uintptr":    (8, 8, "gpr", "MOVD",  "MOVD"),
-    "float32":    (4, 4, "fpr", "FMOVS", "FMOVS"),
-    "float64":    (8, 8, "fpr", "FMOVD", "FMOVD"),
-}
-
-
 class TranspileError(RuntimeError):
     """转译流程中发现非法汇编、ABI 不匹配或工具链失败时抛出的异常。"""
 
@@ -205,11 +185,6 @@ def find_executable(explicit: Optional[str], candidates: Tuple[str, ...], manife
     if found:
         return found
     raise TranspileError(f"Could not locate required tool among {candidates}")
-
-
-def align_up(offset: int, align: int) -> int:
-    """按 2 的幂次对齐字节数向上取整偏移量。"""
-    return (offset + align - 1) & ~(align - 1)
 
 
 def split_top_level(text: str, sep: str = ",") -> List[str]:
@@ -393,35 +368,31 @@ def _alloc_go_params(
             c_params_desc.append(f"[sp+{slot_idx * 8}]={desc_label}")
 
     for name, typ in params:
+        slot = go_abi_slot(typ)
+        if slot is None:
+            raise TranspileError(
+                f"Unsupported Go parameter type {typ!r} in {sig!r}; pass pointer (*{typ}) or scalar/slice"
+            )
+        size, align = slot
+        offset = align_up(offset, align)
         if typ.startswith("[]"):
-            offset = align_up(offset, 8)
             alloc_gpr_or_stack("MOVD", offset, f"{name}_base", f"{name}.ptr")
             alloc_gpr_or_stack("MOVD", offset + 8, f"{name}_len", f"{name}.len")
             if slice_mode == "ptr-len-cap":
                 alloc_gpr_or_stack("MOVD", offset + 16, f"{name}_cap", f"{name}.cap")
-            offset += 24
         elif typ == "string":
-            offset = align_up(offset, 8)
             alloc_gpr_or_stack("MOVD", offset, f"{name}_base", f"{name}.ptr")
             alloc_gpr_or_stack("MOVD", offset + 8, f"{name}_len", f"{name}.len")
-            offset += 16
         elif typ.startswith("*") or typ == "unsafe.Pointer":
-            offset = align_up(offset, 8)
             alloc_gpr_or_stack("MOVD", offset, name, name)
-            offset += 8
-        elif typ in GO_SCALAR_TYPES:
-            size, align, kind, load_op, _ = GO_SCALAR_TYPES[typ]
-            offset = align_up(offset, align)
+        else:
+            _, _, kind, load_op, _ = GO_SCALAR_TYPES[typ]
             if kind == "gpr":
                 alloc_gpr_or_stack(load_op, offset, name, name)
             else:
                 stack_raw_op = "MOVWU" if size == 4 else "MOVD"
                 alloc_fpr_or_stack(load_op, stack_raw_op, offset, name, name)
-            offset += size
-        else:
-            raise TranspileError(
-                f"Unsupported Go parameter type {typ!r} in {sig!r}; pass pointer (*{typ}) or scalar/slice"
-            )
+        offset += size
     return offset, reg_prologue, stack_slots, c_params_desc
 
 

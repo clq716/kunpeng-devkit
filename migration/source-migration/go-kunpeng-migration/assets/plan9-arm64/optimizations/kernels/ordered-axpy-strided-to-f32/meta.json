@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "ordered-axpy-strided-to-f32",
+  "operator_id": "ordered-axpy-strided-to-f32",
+  "go_sig": "func StepUpdateTo(dst []float32, dd, id uintptr, alpha float32, x, y []float32, n, dx, dy, ix, iy uintptr)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "c_func": "kp_ordered_axpy_strided_to_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "align_loops": 16
+    }
+  },
+  "entry_neon": "kp_ordered_axpy_strided_to_f32",
+  "neon_variant": "Four inputs per group, then a sequential scalar tail, including zero and negative strides",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-axpy-f32.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Default FP environment with subnormals enabled. Preserve the first NaN operand and quiet it, otherwise use the SSE indefinite result for invalid operations.",
+    "Round x * alpha before adding y. Read both inputs for each complete group before any store.",
+    "Measure short inputs and non-unit strides independently. Call setup and scattered accesses can cost more than the arithmetic."
+  ],
+  "anti_patterns": [
+    "Assuming disjoint slices",
+    "Reordering NaN operands or using fast math",
+    "Writing a full vector into the tail",
+    "Fusing the multiply and addition",
+    "Pairing the last two elements"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "仅当 n 按有符号机器字解释为正时才访问。把步长按有符号数解释，使用无溢出整数核对 dst、x、y 的首下标和首下标加 (n-1) 倍步长都在各自切片内。允许零步长。"
+}

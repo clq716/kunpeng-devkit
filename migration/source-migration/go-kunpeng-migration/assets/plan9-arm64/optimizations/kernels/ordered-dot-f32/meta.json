@@ -21,6 +21,7 @@
   "entry_neon": "kp_ordered_dot_f32",
   "neon_variant": "Peel into A[0] until y is 16-byte aligned. Repeat A,B,A,B, then A+B once. Vector tail into A, scalar tail into A[0], adjacent horizontal sums.",
   "uses_atoms": [
+    "optimizations/skeletons/fp-dot-f32.h",
     "optimizations/skeletons/fp-pair.h",
     "optimizations/skeletons/fp-map-order.h"
   ],

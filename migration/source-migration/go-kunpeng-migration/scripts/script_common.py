@@ -161,6 +161,45 @@ def atomic_write_json(
     atomic_write_text(path, payload, tmp_name=tmp_name)
 
 
+# Go ABI0 标量/组合类型规格：(大小, 对齐, 类别, 装载操作码, 回存操作码)
+GO_SCALAR_TYPES = {
+    "bool":       (1, 1, "gpr", "MOVBU", "MOVB"),
+    "int8":       (1, 1, "gpr", "MOVB",  "MOVB"),
+    "uint8":      (1, 1, "gpr", "MOVBU", "MOVB"),
+    "byte":       (1, 1, "gpr", "MOVBU", "MOVB"),
+    "int16":      (2, 2, "gpr", "MOVH",  "MOVH"),
+    "uint16":     (2, 2, "gpr", "MOVHU", "MOVH"),
+    "int32":      (4, 4, "gpr", "MOVW",  "MOVW"),
+    "uint32":     (4, 4, "gpr", "MOVWU", "MOVW"),
+    "rune":       (4, 4, "gpr", "MOVW",  "MOVW"),
+    "int":        (8, 8, "gpr", "MOVD",  "MOVD"),
+    "uint":       (8, 8, "gpr", "MOVD",  "MOVD"),
+    "int64":      (8, 8, "gpr", "MOVD",  "MOVD"),
+    "uint64":     (8, 8, "gpr", "MOVD",  "MOVD"),
+    "uintptr":    (8, 8, "gpr", "MOVD",  "MOVD"),
+    "float32":    (4, 4, "fpr", "FMOVS", "FMOVS"),
+    "float64":    (8, 8, "fpr", "FMOVD", "FMOVD"),
+}
+
+
+def align_up(offset: int, align: int) -> int:
+    """按 2 的幂次对齐字节数向上取整偏移量。"""
+    return (offset + align - 1) & ~(align - 1)
+
+
+def go_abi_slot(typ: str) -> Optional[Tuple[int, int]]:
+    """返回当前 Go ABI0 支持的单槽大小与对齐字节数。具名复合类型仍需真实布局。"""
+    if typ.startswith("[]") and len(typ) > 2:
+        return 24, 8
+    if typ == "string":
+        return 16, 8
+    if (typ.startswith("*") and len(typ) > 1) or typ == "unsafe.Pointer":
+        return 8, 8
+    if typ in GO_SCALAR_TYPES:
+        return GO_SCALAR_TYPES[typ][:2]
+    return None
+
+
 def word_abi_types(view, params, results):
     """按已证明的整字布局逐槽核对 Go 声明。返回资产 ABI 类型，证据不足或声明不符时返回 None。"""
     if (not isinstance(view, dict)
