@@ -27,6 +27,15 @@ static inline __attribute__((always_inline)) float64x2_t kp_sum_pair(
     return (float64x2_t){kp_sum_step(a[0], b[0], absolute, 1), kp_sum_step(a[1], b[1], absolute, 1)};
 }
 
+static inline __attribute__((always_inline)) double kp_abs_fold(const float64x2_t r[4], int replay)
+{
+    // The original high lane is the first operand of the horizontal add.
+    float64x2_t left = kp_sum_pair(r[0], r[1], 0, replay);
+    float64x2_t right = kp_sum_pair(r[3], r[2], 0, replay);
+    float64x2_t both = kp_sum_pair(left, right, 0, replay);
+    return kp_sum_step(both[1], both[0], 0, replay);
+}
+
 static inline __attribute__((always_inline)) double kp_sum_order(
         const double *x, int64_t n, int absolute, int replay)
 {
@@ -46,11 +55,7 @@ static inline __attribute__((always_inline)) double kp_sum_order(
             r[j] = kp_sum_pair(r[j], vld1q_f64(x + i + 2*j), absolute, replay);
     }
     if (absolute) {
-        // The original high lane is the first operand of the horizontal add.
-        float64x2_t left = kp_sum_pair(r[0], r[1], 0, replay);
-        float64x2_t right = kp_sum_pair(r[3], r[2], 0, replay);
-        float64x2_t both = kp_sum_pair(left, right, 0, replay);
-        double sum = kp_sum_step(both[1], both[0], 0, replay);
+        double sum = kp_abs_fold(r, replay);
 #pragma clang loop unroll(disable)
         for (; i < n; ++i)
             sum = kp_sum_step(sum, x[i], 1, replay);

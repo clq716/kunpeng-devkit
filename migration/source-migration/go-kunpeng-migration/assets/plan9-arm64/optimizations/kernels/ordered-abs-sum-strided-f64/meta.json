@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "ordered-abs-sum-strided-f64",
+  "operator_id": "ordered-abs-sum-strided-f64",
+  "go_sig": "func L1NormInc(x []float64, n, incX int) (sum float64)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_abs_sum_strided_f64",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "slice_mode": "ptr-only"
+    }
+  },
+  "entry_neon": "kp_ordered_abs_sum_strided_f64",
+  "neon_variant": "strided pairs low x[(i+j)*incX], high x[(i+4+j)*incX], (A+B)+(D+C), high+low, then scalar maximum tail",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-reduce-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Preserve lane order, default rounding and gradual underflow. Re-evaluate non-finite outputs in source operand order.",
+    "For finite values the greater of s+x and s-x equals s+abs(x). An unordered SSE maximum chooses s-x.",
+    "Dereference only k*incX for k below n; walk indices with unsigned arithmetic so no pointer runs past the last element."
+  ],
+  "anti_patterns": [
+    "Reassociating the reduction",
+    "Using fast math",
+    "Reading past the final element",
+    "Ignoring input length constraints",
+    "Substituting the contiguous reduction for the strided walk"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "确认 n 不小于 0、incX 为正且 n*incX 无 64 位整数溢出。n 非零时核对末下标 (n-1)*incX < len(x)。默认浮点环境。"
+}

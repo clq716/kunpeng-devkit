@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "params": [["[]float64", 0, 24], ["int", 24, 8], ["int", 32, 8]],
+  "results": [["float64", 40, 8]],
+  "fixed_registers": {"count": "CX"},
+  "kernels": {
+    "ordered-abs-sum-strided-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "src"], ["MOVQ", {"fp": 24}, "count"], ["MOVQ", {"fp": 32}, "stride"],
+        ["SHLQ", 3, "stride"], ["MOVQ", "stride", "triple"], ["IMULQ", 3, "triple"],
+        ["PXOR", {"xmm": "pair0"}, {"xmm": "pair0"}], ["PXOR", {"xmm": "pair1"}, {"xmm": "pair1"}],
+        ["PXOR", {"xmm": "pair2"}, {"xmm": "pair2"}], ["PXOR", {"xmm": "pair3"}, {"xmm": "pair3"}],
+        ["PXOR", {"xmm": "pair4"}, {"xmm": "pair4"}], ["PXOR", {"xmm": "pair5"}, {"xmm": "pair5"}],
+        ["PXOR", {"xmm": "pair6"}, {"xmm": "pair6"}], ["PXOR", {"xmm": "pair7"}, {"xmm": "pair7"}],
+        ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["ANDQ", 7, "rest"], ["SHRQ", 3, "count"], ["JZ"],
+        {"taken": "tail_count", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVSD", {"at": "src"}, {"xmm": "pair8"}],
+        ["MOVSD", {"at": "src", "index": "stride", "scale": 1}, {"xmm": "pair9"}],
+        ["MOVSD", {"at": "src", "index": "stride", "scale": 2}, {"xmm": "pair10"}],
+        ["MOVSD", {"at": "src", "index": "triple", "scale": 1}, {"xmm": "pair11"}],
+        ["LEAQ", {"at": "src", "index": "stride", "scale": 4}, "src"],
+        ["MOVHPD", {"at": "src"}, {"xmm": "pair8"}],
+        ["MOVHPD", {"at": "src", "index": "stride", "scale": 1}, {"xmm": "pair9"}],
+        ["MOVHPD", {"at": "src", "index": "stride", "scale": 2}, {"xmm": "pair10"}],
+        ["MOVHPD", {"at": "src", "index": "triple", "scale": 1}, {"xmm": "pair11"}],
+        ["ADDPD", {"xmm": "pair8"}, {"xmm": "pair0"}], ["ADDPD", {"xmm": "pair9"}, {"xmm": "pair2"}],
+        ["ADDPD", {"xmm": "pair10"}, {"xmm": "pair4"}], ["ADDPD", {"xmm": "pair11"}, {"xmm": "pair6"}],
+        ["SUBPD", {"xmm": "pair8"}, {"xmm": "pair1"}], ["SUBPD", {"xmm": "pair9"}, {"xmm": "pair3"}],
+        ["SUBPD", {"xmm": "pair10"}, {"xmm": "pair5"}], ["SUBPD", {"xmm": "pair11"}, {"xmm": "pair7"}],
+        ["MAXPD", {"xmm": "pair1"}, {"xmm": "pair0"}], ["MAXPD", {"xmm": "pair3"}, {"xmm": "pair2"}],
+        ["MAXPD", {"xmm": "pair5"}, {"xmm": "pair4"}], ["MAXPD", {"xmm": "pair7"}, {"xmm": "pair6"}],
+        ["MOVAPS", {"xmm": "pair0"}, {"xmm": "pair1"}], ["MOVAPS", {"xmm": "pair2"}, {"xmm": "pair3"}],
+        ["MOVAPS", {"xmm": "pair4"}, {"xmm": "pair5"}], ["MOVAPS", {"xmm": "pair6"}, {"xmm": "pair7"}],
+        ["LEAQ", {"at": "src", "index": "stride", "scale": 4}, "src"], ["LOOP"],
+        {"taken": "groups", "fallthrough": "reduce"}
+      ],
+      "reduce": [
+        ["ADDPD", {"xmm": "pair3"}, {"xmm": "pair0"}], ["ADDPD", {"xmm": "pair5"}, {"xmm": "pair7"}],
+        ["ADDPD", {"xmm": "pair7"}, {"xmm": "pair0"}], ["MOVAPS", {"xmm": "pair0"}, {"xmm": "pair1"}],
+        ["SHUFPD", 3, {"xmm": "pair0"}, {"xmm": "pair0"}], ["ADDSD", {"xmm": "pair1"}, {"xmm": "pair0"}],
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail_count"}
+      ],
+      "tail_count": [
+        ["MOVQ", "rest", "count"], ["XORPS", {"xmm": "pair8"}, {"xmm": "pair8"}],
+        {"next": "tail"}
+      ],
+      "tail": [
+        ["MOVSD", {"at": "src"}, {"xmm": "pair8"}], ["MOVSD", {"xmm": "pair0"}, {"xmm": "pair1"}],
+        ["ADDSD", {"xmm": "pair8"}, {"xmm": "pair0"}], ["SUBSD", {"xmm": "pair8"}, {"xmm": "pair1"}],
+        ["MAXSD", {"xmm": "pair1"}, {"xmm": "pair0"}], ["ADDQ", "stride", "src"], ["LOOP"],
+        {"taken": "tail", "fallthrough": "end"}
+      ],
+      "end": [
+        ["MOVSD", {"xmm": "pair0"}, {"fp": 40}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

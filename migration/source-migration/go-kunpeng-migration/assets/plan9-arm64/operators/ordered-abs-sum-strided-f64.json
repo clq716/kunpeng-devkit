@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "ordered-abs-sum-strided-f64",
+  "aliases": [],
+  "title": "Strided sum using ordered add/subtract and SSE maximum",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-abs-sum-strided-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-abs-sum-strided-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "positive-stride",
+    "bounds": "explicit-count",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "group j pairs low x[(i+j)*incX] with high x[(i+4+j)*incX], (A+B)+(D+C), high+low, then scalar maximum tail",
+    "alignment_peel": "none",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 8,
+    "step": "max(acc+x, acc-x), choose second for unordered and equal"
+  },
+  "go_sig": "func L1NormInc(x []float64, n, incX int) (sum float64)",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-abs-sum-strided-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-abs-sum-strided-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary64",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "stride-one",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-reduce-order.h",
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}
