@@ -30,6 +30,48 @@ def lane_effect(operation, lane_bits, lanes, inputs, output, **extra):
     return dict(operation=operation, lane_bits=lane_bits, lanes=lanes, inputs=inputs, output=output, **extra)
 
 
+BITWISE = {"AND": "and", "ANDN": "and-not", "OR": "or", "XOR": "xor", "ADD": "add", "SUB": "sub"}
+
+
+UNSIGNED_COMPARE = frozenset(("VPCMPUB", "VPCMPUW", "VPCMPUD", "VPCMPUQ"))
+MASK_MOVES = frozenset("KMOV" + suffix for suffix in SUFFIX)
+
+
+def condition_mask(op, args):
+    """建模 AVX-512 `K*` 掩码寄存器的传送、测试、位运算与移位语义。"""
+    if not op.startswith("K") or op[-1:] not in SUFFIX:
+        return
+    width = SUFFIX[op[-1]]
+    base = op[:-1]
+    if op in MASK_MOVES and len(args) == 2 and any(mask(a) for a in args):
+        if all(mask(a) or a.get("register_class") == "general-purpose" for a in args):
+            return ["read", "write"], width, lane_effect("mask-move", 1, width, [0], 1)
+    if base in {"KTEST", "KORTEST", "KNOT"} and len(args) == 2 and all(mask(a) for a in args):
+        if base == "KNOT":
+            return ["read", "write"], width, lane_effect("mask-not", 1, width, [0], 1)
+        return ["read", "read"], width, lane_effect(base.lower(), 1, width, [0, 1], None)
+    if base == "KADD" and len(args) == 3 and all(mask(a) for a in args):
+        return ["read", "read", "write"], width, lane_effect("mask-add", width, 1, [0, 1], 2)
+    if base in {"KAND", "KOR", "KXOR", "KXNOR"} and len(args) == 3 and all(mask(a) for a in args):
+        operation = "xnor" if base == "KXNOR" else BITWISE[base[1:]]
+        return ["read", "read", "write"], width, lane_effect("mask-" + operation, 1, width, [0, 1], 2)
+    if base in {"KSHIFTL", "KSHIFTR"} and len(args) == 3 and all(mask(a) for a in args[1:]):
+        count = immediate(args[0])
+        if type(count) is int and 0 <= count < 256:
+            return (
+                ["read", "read", "write"],
+                width,
+                lane_effect(
+                    "mask-shift-left" if base == "KSHIFTL" else "mask-shift-right",
+                    1,
+                    width,
+                    [1],
+                    2,
+                    immediate=count,
+                ),
+            )
+
+
 def masked_registers(op, inputs, dest, zero):
     """只给已核实的寄存器形态添加 EVEX 写掩码，沿用无掩码指令的输入与通道。"""
     operands = [*inputs, dest]
@@ -91,7 +133,7 @@ def vector_operation(op, args):
         return ["read", "read", "write"], width, lane_effect(
             "mask-test-nonzero", 1, width // bits, sources, output, source_lane_bits=bits, zero_upper=True,
         )
-    if base in ("VPCMPUB", "VPCMPUW", "VPCMPUD", "VPCMPUQ") and mask(dest):
+    if base in UNSIGNED_COMPARE and mask(dest):
         if mask_index is not None or len(inputs) != 3 or any(vector(a) != width for a in inputs[1:]):
             return
         predicate = immediate(inputs[0])

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["[]float64", 8, 24], ["[]float64", 32, 24]],
+  "results": [],
+  "kernels": {
+    "ordered-axpy-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 8}, "x"], ["MOVQ", {"fp": 32}, "y"], ["MOVQ", {"fp": 16}, "count"], ["CMPQ", {"fp": 40}, "count"],
+        ["CMOVQLE", {"fp": 40}, "count"], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "align"}
+      ],
+      "align": [
+        ["XORQ", "pos", "pos"], ["MOVSD", {"fp": 0}, {"xmm": "factor"}],
+        ["SHUFPD", 0, {"xmm": "factor"}, {"xmm": "factor"}], ["MOVUPS", {"xmm": "factor"}, {"xmm": "other"}],
+        ["MOVQ", "y", "rest"], ["ANDQ", 15, "rest"], ["JZ"],
+        {"taken": "split", "fallthrough": "first"}
+      ],
+      "first": [
+        ["MOVSD", {"at": "x"}, {"xmm": "pair0"}], ["MULSD", {"xmm": "factor"}, {"xmm": "pair0"}],
+        ["ADDSD", {"at": "y"}, {"xmm": "pair0"}], ["MOVSD", {"xmm": "pair0"}, {"at": "y"}], ["INCQ", "pos"],
+        ["DECQ", "count"], ["JZ"],
+        {"taken": "end", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["ANDQ", 7, "rest"], ["SHRQ", 3, "count"], ["JZ"],
+        {"taken": "tail", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair0"}], ["MULPD", {"xmm": "other"}, {"xmm": "pair1"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair2"}], ["MULPD", {"xmm": "other"}, {"xmm": "pair3"}],
+        ["ADDPD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "y", "index": "pos", "scale": 8, "offset": 16}, {"xmm": "pair1"}],
+        ["ADDPD", {"at": "y", "index": "pos", "scale": 8, "offset": 32}, {"xmm": "pair2"}],
+        ["ADDPD", {"at": "y", "index": "pos", "scale": 8, "offset": 48}, {"xmm": "pair3"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "y", "index": "pos", "scale": 8}],
+        ["MOVUPS", {"xmm": "pair1"}, {"at": "y", "index": "pos", "scale": 8, "offset": 16}],
+        ["MOVUPS", {"xmm": "pair2"}, {"at": "y", "index": "pos", "scale": 8, "offset": 32}],
+        ["MOVUPS", {"xmm": "pair3"}, {"at": "y", "index": "pos", "scale": 8, "offset": 48}], ["ADDQ", 8, "pos"],
+        ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "remaining"}
+      ],
+      "remaining": [
+        ["CMPQ", "rest", 0], ["JE"],
+        {"taken": "end", "fallthrough": "tail"}
+      ],
+      "tail": [
+        ["MOVQ", "rest", "count"], ["SHRQ", 1, "count"], ["JZ"],
+        {"taken": "one", "fallthrough": "pairs"}
+      ],
+      "pairs": [
+        ["MOVUPS", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MULPD", {"xmm": "factor"}, {"xmm": "pair0"}],
+        ["ADDPD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVUPS", {"xmm": "pair0"}, {"at": "y", "index": "pos", "scale": 8}], ["ADDQ", 2, "pos"], ["DECQ", "count"],
+        ["JNZ"],
+        {"taken": "pairs", "fallthrough": "odd"}
+      ],
+      "odd": [
+        ["ANDQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["MOVSD", {"at": "x", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MULSD", {"xmm": "factor"}, {"xmm": "pair0"}],
+        ["ADDSD", {"at": "y", "index": "pos", "scale": 8}, {"xmm": "pair0"}],
+        ["MOVSD", {"xmm": "pair0"}, {"at": "y", "index": "pos", "scale": 8}],
+        {"next": "end"}
+      ],
+      "end": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

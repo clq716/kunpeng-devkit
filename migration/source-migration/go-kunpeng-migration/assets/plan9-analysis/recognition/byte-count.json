@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "params": [["[]byte", 0, 24], ["byte", 24, 1]],
+  "results": [["int", 32, 8]],
+  "kernels": {
+    "dispatch-byte-count": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "p"], ["MOVQ", {"fp": 8}, "end"], ["MOVB", {"fp": 24}, "value"], ["MOVQ", "end", "limit"],
+        ["ADDQ", "p", "end"], ["XORQ", "total", "total"], ["CMPQ", "limit", 256], ["JB"],
+        {"taken": "check", "fallthrough": "enabled"}
+      ],
+      "enabled": [
+        ["CMPB", {"package_flag": "narrow"}, 0], ["JE"],
+        {"taken": "check", "fallthrough": "prepare"}
+      ],
+      "prepare": [
+        ["XORQ", "sum1", "sum1"], ["XORQ", "sum2", "sum2"], ["XORQ", "sum3", "sum3"], ["XORQ", "sum4", "sum4"],
+        ["CMPB", {"package_flag": "wide"}, 0], ["JE"],
+        {"taken": "init256", "fallthrough": "init512"}
+      ],
+      "init512": [
+        ["SHRQ", 8, "limit"], ["SHLQ", 8, "limit"], ["ADDQ", "p", "limit"], ["VPBROADCASTB", "value", {"zmm": "v0"}],
+        {"next": "chunk512"}
+      ],
+      "chunk512": [
+        ["VMOVDQU64", {"at": "p"}, {"zmm": "v1"}], ["VMOVDQU64", {"at": "p", "offset": 64}, {"zmm": "v2"}],
+        ["VMOVDQU64", {"at": "p", "offset": 128}, {"zmm": "v3"}],
+        ["VMOVDQU64", {"at": "p", "offset": 192}, {"zmm": "v4"}],
+        ["VPCMPUB", 0, {"zmm": "v0"}, {"zmm": "v1"}, {"mask": "match1"}],
+        ["VPCMPUB", 0, {"zmm": "v0"}, {"zmm": "v2"}, {"mask": "match2"}],
+        ["VPCMPUB", 0, {"zmm": "v0"}, {"zmm": "v3"}, {"mask": "match3"}],
+        ["VPCMPUB", 0, {"zmm": "v0"}, {"zmm": "v4"}, {"mask": "match4"}], ["KMOVQ", {"mask": "match1"}, "bits1"],
+        ["KMOVQ", {"mask": "match2"}, "bits2"], ["KMOVQ", {"mask": "match3"}, "bits3"],
+        ["KMOVQ", {"mask": "match4"}, "bits4"], ["POPCNTQ", "bits1", "bits1"], ["POPCNTQ", "bits2", "bits2"],
+        ["POPCNTQ", "bits3", "bits3"], ["POPCNTQ", "bits4", "bits4"], ["ADDQ", "bits1", "sum1"],
+        ["ADDQ", "bits2", "sum2"], ["ADDQ", "bits3", "sum3"], ["ADDQ", "bits4", "sum4"], ["ADDQ", 256, "p"],
+        ["CMPQ", "p", "limit"], ["JNE"],
+        {"taken": "chunk512", "fallthrough": "sum512"}
+      ],
+      "sum512": [
+        ["ADDQ", "sum1", "sum2"], ["ADDQ", "sum3", "sum4"], ["ADDQ", "sum2", "total"], ["ADDQ", "sum4", "total"],
+        ["JMP"],
+        {"jump": "reset"}
+      ],
+      "init256": [
+        ["SHRQ", 6, "limit"], ["SHLQ", 6, "limit"], ["ADDQ", "p", "limit"], ["VPBROADCASTB", {"fp": 24}, {"ymm": "v0"}],
+        {"next": "chunk256"}
+      ],
+      "chunk256": [
+        ["VMOVDQU", {"at": "p"}, {"ymm": "v1"}], ["VMOVDQU", {"at": "p", "offset": 32}, {"ymm": "v2"}],
+        ["VPCMPEQB", {"ymm": "v0"}, {"ymm": "v1"}, {"ymm": "v1"}],
+        ["VPCMPEQB", {"ymm": "v0"}, {"ymm": "v2"}, {"ymm": "v2"}], ["VPMOVMSKB", {"ymm": "v1"}, "sum1"],
+        ["VPMOVMSKB", {"ymm": "v2"}, "sum2"], ["POPCNTL", "sum1", "sum1"], ["POPCNTL", "sum2", "sum2"],
+        ["ADDQ", "sum1", "sum3"], ["ADDQ", "sum2", "sum4"], ["ADDQ", 64, "p"], ["CMPQ", "p", "limit"], ["JNE"],
+        {"taken": "chunk256", "fallthrough": "sum256"}
+      ],
+      "sum256": [
+        ["ADDQ", "sum3", "total"], ["ADDQ", "sum4", "total"],
+        {"next": "reset"}
+      ],
+      "reset": [
+        ["VZEROUPPER"], ["JMP"],
+        {"jump": "check"}
+      ],
+      "byte": [
+        ["MOVQ", "total", "sum4"], ["INCQ", "sum4"], ["MOVB", {"at": "p"}, "bits1"], ["CMPB", "value", "bits1"],
+        ["CMOVQEQ", "sum4", "total"], ["INCQ", "p"],
+        {"next": "check"}
+      ],
+      "check": [
+        ["CMPQ", "p", "end"], ["JNE"],
+        {"taken": "byte", "fallthrough": "done"}
+      ],
+      "done": [
+        ["MOVQ", "total", {"fp": 32}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

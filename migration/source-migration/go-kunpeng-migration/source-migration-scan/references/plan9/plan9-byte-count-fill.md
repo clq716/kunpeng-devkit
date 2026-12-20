@@ -2,11 +2,17 @@
 
 当[字节扫描手册](../../../assets/plan9-arm64/optimizations/playbooks/simd-parser-scanner.md)召回了比较、掩码、归约或重复写入，先用可达指令和调用方确认输入、长度单位、观察结果和读写边界。解码不完整时先对照源端反汇编，禁止凭名称或单条指令认定整核。
 
+## 整函数匹配
+
+- [填充](../../../assets/plan9-arm64/optimizations/kernels/bounded-byte-fill/meta.json)要求签名为 `func([]byte, byte)`，连续写入整个切片。允许尾部重复写相同值，必须证明所有写入都在切片内。
+- [分支计数](../../../assets/plan9-arm64/optimizations/kernels/dispatch-byte-count/meta.json)要求 `func([]byte, byte) int`，逐项核对标量、向量掩码与归约路径。各路径计数必须相同。包内选择变量必须独立，`entry_review` 须从声明与所有写入点确认它们在调用期间只读。存在可变开关或额外副作用时禁止消去分支。
+- 正例。两个独立的包内只读开关选择等价的计数实现。反例。掩码搬运读取了另一个比较结果、分支省略了尾部，或寄存器读写记录与操作数角色不符，均拒绝整函数匹配。
+
 ## 计数
 
 - 正例。逐个字节与固定值相等时贡献 1，其余贡献 0。把比较掩码转成位图并统计命中位，或把全一掩码从字节累加器中减去。每个位置恰好参与一次，返回总数，输入不变。
 - 反例。`VPCMPUB` 的谓词可能并非相等。找首个命中、找末尾、返回位置位图和统计原数据的置位总数都不能绑定计数内核。若尾部重叠加载，必须证明重复位置已屏蔽。
-- 对照[整核声明](../../../assets/plan9-arm64/optimizations/kernels/byte-search-count/meta.json)。实参、返回类型及语义都相符才可按整核处理。`int` 与 `int64` 在目标机同宽仍是不同的 Go 类型。签名不合时保留原声明，按输入长度和结果范围审核[原语](../../../assets/plan9-arm64/atoms/primitives/simd_scan_ops.h) `kp_count_byte_neon` 能否用于局部计算。仅有累计行为不能证明相等计数。
+- 返回 `int64` 时对照[整核声明](../../../assets/plan9-arm64/optimizations/kernels/byte-search-count/meta.json)。实参、返回类型及语义都相符才可按整核处理。`int` 与 `int64` 在目标机同宽仍是不同的 Go 类型。签名不合时保留原声明，按输入长度和结果范围审核[原语](../../../assets/plan9-arm64/atoms/primitives/simd_scan_ops.h) `kp_count_byte_neon` 能否用于局部计算。仅有累计行为不能证明相等计数。
 - 每条 8 位通道在扩宽前至多接收 255 次命中，余下向量若继续使用同一通道，必须预留次数。多路相加前先扩宽，证明中间和、水平归约及最终返回类型均不会溢出。用剩余长度判断整块，禁止越界读和有符号下标回绕。
 
 ## 填充

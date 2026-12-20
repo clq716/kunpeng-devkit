@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "dispatch-byte-count",
+  "operator_id": "dispatch-byte-count",
+  "go_sig": "func CountByte(data []byte, value byte) int",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_dispatch_byte_count",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_dispatch_byte_count",
+  "neon_variant": "widened match counts",
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ],
+  "notes": [
+    "Scalar, 256-bit and 512-bit loops must all count one match per equal byte."
+  ],
+  "anti_patterns": [
+    "Access outside the slice",
+    "Changing the predicate or return width"
+  ],
+  "compiler": "c2plan9",
+  "entry_review": "确认两处包级字节仅读取初始化完成后不再变化的 CPU 分派开关，无其他可观察的读副作用。核实三条路径计算相同结果。"
+}

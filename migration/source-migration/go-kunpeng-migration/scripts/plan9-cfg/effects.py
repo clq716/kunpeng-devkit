@@ -4,6 +4,7 @@ import re
 
 from avx_effects import avx_effect
 import plan9_isa as isa
+from plan9_operands import apply_operand_effects
 
 ARM_BRANCH = {
     "EQ": "Z",
@@ -37,15 +38,6 @@ _ARM64_MEM_WIDTH = {
 PREFETCH_OPS = frozenset({"PRFM", "PRFUM"})
 # 只约束访存顺序的指令：没有寄存器和数据访存效果，但阻断跨指令的内存稳定性证明。
 ORDERING_BARRIERS = frozenset({"store-fence", "load-fence", "memory-fence"})
-
-
-def unit(name, arch):
-    """将别名和子寄存器名归并到同一逻辑寄存器单元。"""
-    if arch == "amd64":
-        return isa.unit(name)
-    if re.fullmatch(r"[VFZ]\d+", name):
-        return "Z" + name[1:]
-    return name
 
 
 def memory_width(op, operands):
@@ -87,63 +79,6 @@ def _classify_arm64_roles(op, operands, read, write):
             write.update("NZCV")
         return ["read"] * (count - 1) + ["read-write" if count == 2 else "write"]
     return None
-
-
-def _apply_operand_effects(operands, roles, arch, op, width, write_width, lane, read, write, memory, gaps):
-    """按角色展开各操作数的寄存器读写、访存条目与未解析操作数缺口。
-
-    `width` 是访存位宽，`write_width` 是目标寄存器整写的位宽，两者对带目标宽度后缀的
-    零/符号扩展传送不同（如 MOVBQZX 读 8 位内存却整写 64 位寄存器）。
-    """
-    for i, (arg, role) in enumerate(zip(operands, roles)):
-        if role == "ignore":
-            continue  # 带地址的 NOP 也不读取寻址寄存器。
-        kind = arg["kind"]
-        if arch == "amd64" and (arg.get("symbol") or {}).get("pseudo") == "SP":
-            read.add("SP")
-        for reg in ("base", "index"):
-            if arg.get(reg):
-                read.add(unit(arg[reg], arch))
-        if kind == "register":
-            key = unit(arg["register"], arch)
-            if role in ("read", "read-write", "target", "unknown"):
-                read.add(key)
-            if role in ("write", "read-write", "unknown"):
-                if key not in {"ZR", "RZR"}:
-                    write.add(key)
-                # 8/16 位写与非 VEX 向量写保留旧高位，因此同时记为读入原寄存器。
-                if arch == "amd64" and (
-                    (lane is None and write_width in {8, 16}) or (key.startswith("Z") and not op.startswith("V"))
-                ):
-                    read.add(key)
-        elif kind == "memory" and role != "address":
-            if role == "target" and arg.get("symbol", {}).get("pseudo") == "SB" and not arg.get("base"):
-                continue
-            access = {
-                "operand": i,
-                "address": arg,
-                "access": "read" if role == "target" else role,
-                "width_bits": width,
-            }
-            if lane and lane.get("memory_operand") == i:
-                if "mask" in lane:
-                    access.update(
-                        mask=lane["mask"],
-                        lanes=lane["lanes"],
-                        width_bits=lane.get("memory_lane_bits", lane["lane_bits"]),
-                    )
-                for key in (
-                    "index_bits",
-                    "signed_index",
-                    "partial_completion_on_fault",
-                    "ordering",
-                    "aligned_to_bytes",
-                ):
-                    if key in lane:
-                        access[key] = lane[key]
-            memory.append(access)
-        elif kind in {"opaque", "register_range"}:
-            gaps.append("unresolved-operand:" + arg["raw"])
 
 
 def repeat_pairs(code):
@@ -245,7 +180,7 @@ def effects(ins, arch, flow, pair=None):
         gaps.append("unmodelled-instruction-effects:" + op)
     if flow == "call":
         gaps.append("call-effects-require-summary")
-    _apply_operand_effects(operands, roles, arch, op, width, write_width, lane, read, write, memory, gaps)
+    apply_operand_effects(operands, roles, arch, op, width, write_width, lane, read, write, memory, gaps)
     if stack_delta:
         # PUSHQ 先读取显式源，再写栈。两个地址均以更新前的 SP 为基准。
         memory.append({

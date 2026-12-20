@@ -100,7 +100,8 @@ class FunctionFlow:
 
     def short(self, ident):
         """把完整指令 ID 缩写成 `块/序号`，供摘要引用。"""
-        return ident.rsplit("/", 2)[-2] + "/" + ident.rsplit("/", 1)[-1]
+        parts = ident.rsplit("/", 2)
+        return parts[-2] + "/" + parts[-1]
 
     def long(self, short_id):
         """把 `块/序号` 还原为完整指令 ID。"""
@@ -2110,9 +2111,11 @@ def analyze(function, flow, frame=None, *, include_slices=True):
              "all_exits_return": None, "oversized": [], "result_values": {}}
     if function.get("goarch") != "amd64" or not function.get("reachable_blocks") or function.get("build_active") is False:
         return {"facts": [], "regions": [], "sinks": _empty_sinks(), "exits": empty}
+    reachable = set(function["reachable_blocks"])
+    required = {"id", "reads", "writes", "memory"}
     complete = all(
-        {"id", "reads", "writes", "memory"} <= set(ins)
-        for block in function["blocks"] if block["id"] in function["reachable_blocks"]
+        required <= ins.keys()
+        for block in function["blocks"] if block["id"] in reachable
         for ins in block["instructions"]
     )
     if not complete:
@@ -2125,18 +2128,19 @@ def analyze(function, flow, frame=None, *, include_slices=True):
     regions, sinks, loops = build_regions(function, ff, facts, frame)
     facts += _search_facts(ff, frame, loops) + _accumulate_facts(ff, frame, loops) + _lookup_facts(ff)
     seen = defaultdict(int)
+    by_block = defaultdict(set)
     for fact in facts:
         anchor = ff.short(fact["anchor"])
+        if regions:
+            by_block[ff.block_of.get(ff.long(anchor))].add(fact["operation"])
         seen[anchor] += 1
         fact["anchor"] = anchor
         fact["site_id"] = f"{fact['operation']}@{anchor}" + (f"#{seen[anchor]}" if seen[anchor] > 1 else "")
         if include_slices:
             fact["slice"] = slice_of(ff, fact)
-    # 每个站点归锚点所在的最内层循环区域；嵌套循环的操作不重复计入外层。
+    # 只合并直接成员。共享同一块的非嵌套区域都保留该块的操作。
     for region in regions:
-        region["operations"] = sorted({
-            fact["operation"] for fact in facts if ff.block_of.get(ff.long(fact["anchor"])) in set(region["blocks"])
-        })
+        region["operations"] = sorted({op for block in region["blocks"] for op in by_block.get(block, ())})
     exits = _exit_returns(ff, frame)
     # 写回越过结果槽末端：按槽内起点算，宽度等于槽宽但从槽中间开始的写同样越界。
     exits["oversized"] = [

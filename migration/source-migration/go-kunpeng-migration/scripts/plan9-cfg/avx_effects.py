@@ -1,11 +1,8 @@
 """面向编码/向量循环的 AVX 与 EVEX 通道级（lane）数据流副作用建模。"""
 
 import plan9_isa as isa
-from plan9_isa import integer_immediate as immediate, mask
-from plan9_vector import SUFFIX, lane_effect, ordinary_memory, register, vector, vector_operation
-
-BITWISE = {"AND": "and", "ANDN": "and-not", "OR": "or", "XOR": "xor", "ADD": "add", "SUB": "sub"}
-
+from plan9_isa import mask
+from plan9_vector import condition_mask, lane_effect, ordinary_memory, register, vector, vector_operation
 
 def indexed(op, args):
     """按 VSIB 索引位宽和数据位宽分别推算实际访问的通道，检查物理寄存器重叠。"""
@@ -62,41 +59,6 @@ def indexed(op, args):
             ordering="no-lane-order" if gather else "ascending-overlap-otherwise-unordered",
         ),
     )
-
-
-def condition_mask(op, args):
-    """建模 AVX-512 `K*` 掩码寄存器的传送、测试、位运算与移位语义。"""
-    if not op.startswith("K") or op[-1:] not in SUFFIX:
-        return
-    width = SUFFIX[op[-1]]
-    base = op[:-1]
-    if base == "KMOV" and len(args) == 2 and any(mask(a) for a in args):
-        if all(mask(a) or a.get("register_class") == "general-purpose" for a in args):
-            return ["read", "write"], width, lane_effect("mask-move", 1, width, [0], 1)
-    if base in {"KTEST", "KORTEST", "KNOT"} and len(args) == 2 and all(mask(a) for a in args):
-        if base == "KNOT":
-            return ["read", "write"], width, lane_effect("mask-not", 1, width, [0], 1)
-        return ["read", "read"], width, lane_effect(base.lower(), 1, width, [0, 1], None)
-    if base == "KADD" and len(args) == 3 and all(mask(a) for a in args):
-        return ["read", "read", "write"], width, lane_effect("mask-add", width, 1, [0, 1], 2)
-    if base in {"KAND", "KOR", "KXOR", "KXNOR"} and len(args) == 3 and all(mask(a) for a in args):
-        operation = "xnor" if base == "KXNOR" else BITWISE[base[1:]]
-        return ["read", "read", "write"], width, lane_effect("mask-" + operation, 1, width, [0, 1], 2)
-    if base in {"KSHIFTL", "KSHIFTR"} and len(args) == 3 and all(mask(a) for a in args[1:]):
-        count = immediate(args[0])
-        if type(count) is int and 0 <= count < 256:
-            return (
-                ["read", "read", "write"],
-                width,
-                lane_effect(
-                    "mask-shift-left" if base == "KSHIFTL" else "mask-shift-right",
-                    1,
-                    width,
-                    [1],
-                    2,
-                    immediate=count,
-                ),
-            )
 
 
 def avx_effect(op, args):

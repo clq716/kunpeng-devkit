@@ -996,6 +996,30 @@ def _required_reviews(entries, registry):
     return required
 
 
+def _require_package_evidence(cpg, package):
+    """活动诊断可能遮住整个入口或同名声明。只有可定位到包外的诊断才可排除。"""
+    for field, sources in (("diagnostics", "source_sha256"), ("host_diagnostics", "go_source_sha256")):
+        issues = cpg.get(field, [])
+        if not isinstance(issues, list):
+            raise PlanError(f"invalid {field} in CPG")
+        if not issues:
+            continue
+        files = cpg.get(sources) or {}
+        dirs = {item.get("directory") for item in cpg.get("go_host_packages") or []}
+        for issue in issues:
+            name = issue.get("file") if isinstance(issue, dict) else None
+            if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+                raise PlanError(f"unlocated active {field} in CPG")
+            owner = None
+            if field == "host_diagnostics" and name in dirs:
+                owner = Path(name)
+            elif name in files:
+                owner = Path(name).parent
+            if owner is None or owner == package:
+                raise PlanError(f"incomplete source evidence for {package}: {field} at "
+                                f"{name}:{issue.get('line', 0)} ({issue.get('kind', 'unknown')})")
+
+
 class _Validator:
     """逐入口、逐区域核对计划，收集失败项与待补信息。"""
 
@@ -1086,6 +1110,7 @@ class _Validator:
         cpg_path = self.work_dir / self.plan["cpg"]
         briefs = _read_json(briefs_path, self.digests)
         cpg = _read_json(cpg_path, self.digests)
+        _require_package_evidence(cpg, Path(self.plan["package"]))
         source_rows, source_functions = briefs.get("briefs") or [], cpg.get("functions") or []
         rows = {row["function_id"]: row for row in source_rows}
         functions = {fn["id"]: fn for fn in source_functions}
@@ -1104,6 +1129,9 @@ class _Validator:
                     raise PlanError(f"unconfirmed redundant source: {row['function_id']}")
         self.amd64_inputs = {Path(fn["file"]) for fn in functions.values()
                              if fn.get("file") and fn.get("goarch") == "amd64"}
+        # 只有 DATA、空文件、条件展开后没有 TEXT 等输入不能由函数清单反推。
+        represented = {fn.get("file") for fn in functions.values()}
+        self.amd64_inputs.update(Path(name) for name in cpg.get("source_sha256") or () if name not in represented)
         registry_sha256 = registry_digest()
         self.registry = load_registry()
         # 带 C 入口契约的整核和原语、骨架一起复算。即便站点被删除，也不能沿用旧候选。

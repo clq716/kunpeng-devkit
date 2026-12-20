@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "bounded-byte-fill",
+  "operator_id": "bounded-byte-fill",
+  "go_sig": "func Fill(dst []byte, value byte)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_bounded_byte_fill",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_bounded_byte_fill",
+  "neon_variant": "bounded vector stores",
+  "uses_atoms": [],
+  "notes": [
+    "The tail may overwrite earlier stores of the same byte."
+  ],
+  "anti_patterns": [
+    "Access outside the slice",
+    "Changing the predicate or return width"
+  ],
+  "compiler": "c2plan9"
+}

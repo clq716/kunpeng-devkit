@@ -32,6 +32,12 @@ type sourceLine struct {
 	line int
 }
 
+type missingOperand struct {
+	line  int // 展开后的行，须在语法树中对应唯一一条指令。
+	at    sourceLine
+	issue string
+}
+
 type preprocessor struct {
 	root, entry, arch           string
 	header                      *generatedHeader
@@ -46,6 +52,8 @@ type preprocessor struct {
 	repeated                    map[string][]string
 	headerBytes, headers, steps int
 	userMacros, includeError    bool
+	externalSource              bool
+	missing                     []missingOperand
 	macro                       macroIndex // 宏定义与调用实例的来源索引
 	line                        int
 }
@@ -133,6 +141,7 @@ func (p *preprocessor) include(name string) error {
 		return fmt.Errorf("header %q changed during extraction", rel)
 	}
 	digests[rel] = hash
+	p.externalSource = p.externalSource || !builtin
 	if err := p.file(rel, string(data), builtin); err != nil {
 		return err
 	}
@@ -154,6 +163,29 @@ func (p *preprocessor) checkGenerated(tokens []token.Token) error {
 		}
 	}
 	return nil
+}
+
+// 只有入口文件的一行直接指令可隔离。指令名、标签、指令分隔符、宏和声明
+// 都可能改变 TEXT 划分。禁止把未证明的操作数当成地址或立即数。
+func (p *preprocessor) isolateOperand(line []token.Token, raw string, at sourceLine, err error) bool {
+	if at.file != p.entry || p.userMacros || p.externalSource || len(line) < 2 ||
+		line[0].Kind != token.Ident || p.defined["NOP"] || strings.ContainsAny(raw, "\r\n\\") {
+		return false
+	}
+	switch line[0].Text {
+	case "TEXT", "DATA", "GLOBL":
+		return false
+	}
+	for i, x := range line {
+		if x.Kind == token.Colon || x.Kind == token.Semicolon ||
+			x.Kind == token.Ident && (p.defined[x.Text] || i == 0 && p.header.unresolved(x.Text)) {
+			return false
+		}
+	}
+	p.missing = append(p.missing, missingOperand{len(p.lines) + 1, at, err.Error()})
+	// 只用于确定所属 TEXT。发布 CFG 前必须剔除整段函数，不能产生占位指令。
+	p.emit("NOP", at)
+	return true
 }
 
 func (p *preprocessor) emit(text string, at sourceLine) {
@@ -284,6 +316,9 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 		}
 		if active && p.header != nil && !builtin {
 			if err := p.checkGenerated(line); err != nil {
+				if p.isolateOperand(line, raw, at, err) {
+					continue
+				}
 				p.includeError = true
 				return fmt.Errorf("%s:%d: %w", file, at.line, err)
 			}

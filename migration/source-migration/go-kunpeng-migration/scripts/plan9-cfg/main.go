@@ -488,6 +488,41 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	return f, nil
 }
 
+// incompleteTexts 要求每个未证明行只属于一个有明确名称的 TEXT。
+func incompleteTexts(tree *ast.File, missing []missingOperand) (map[*ast.Text]bool, bool) {
+	if tree == nil || len(tree.Orphans) != 0 {
+		return nil, false
+	}
+	lines := make(map[int]bool, len(missing))
+	for _, m := range missing {
+		lines[m.line] = true
+	}
+	reject := map[*ast.Text]bool{}
+	seen := map[string]bool{}
+	for _, decl := range tree.Decls {
+		text, ok := decl.(*ast.Text)
+		if !ok {
+			continue
+		}
+		if text.Name == nil || text.Name.Name == "" || seen[text.Name.Name] {
+			return nil, false
+		}
+		seen[text.Name.Name] = true
+		for _, stmt := range text.Body {
+			if !lines[stmt.Pos().Line] {
+				continue
+			}
+			ins, ok := stmt.(*ast.Instr)
+			if !ok || ins.Mnemonic.Text != "NOP" || len(ins.Operands) != 0 {
+				return nil, false
+			}
+			delete(lines, stmt.Pos().Line)
+			reject[text] = true
+		}
+	}
+	return reject, len(lines) == 0
+}
+
 // extract 在受限根目录内预处理，再由 SDK 展开宏并构建每个 TEXT 的 CFG。
 func (out *result) extract(root, file, goarch string, data []byte, active bool) {
 	report := func(line int, kind, message string) {
@@ -522,6 +557,12 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 		report(pp.line, kind, err.Error())
 		return
 	}
+	for _, m := range pp.missing {
+		report(m.at.line, "unsupported-include", fmt.Sprintf("%s:%d: %s", file, m.at.line, m.issue))
+	}
+	if len(pp.missing) > 0 && (pp.userMacros || pp.externalSource) {
+		return
+	}
 	source := pp.source.String()
 	tree, errors := parser.ParseWithOptions(file, source, parser.Options{
 		Expand: true,
@@ -539,6 +580,17 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 		}
 		report(at.line, "parse-error", msg)
 		badLines = append(badLines, line)
+	}
+	var omitted map[*ast.Text]bool
+	if len(pp.missing) > 0 {
+		if len(errors) != 0 {
+			return
+		}
+		var ok bool
+		omitted, ok = incompleteTexts(tree, pp.missing)
+		if !ok {
+			return
+		}
 	}
 	// 无宏定义且仅含内置头文件时，单个 TEXT 内指令报错不影响其他 TEXT 独立提取。
 	if len(errors) != 0 {
@@ -572,7 +624,7 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 			}
 		}
 		text, ok := decl.(*ast.Text)
-		if !ok {
+		if !ok || omitted[text] {
 			continue
 		}
 		if len(badLines) > 0 {

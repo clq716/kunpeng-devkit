@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "params": [["[]byte", 0, 24], ["byte", 24, 1]],
+  "results": [],
+  "kernels": {
+    "bounded-byte-fill": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "p"], ["MOVQ", {"fp": 8}, "n"], ["MOVBQZX", {"fp": 24}, "value"], ["CMPQ", "n", 8], ["JBE"],
+        {"taken": "check", "fallthrough": "medium"}
+      ],
+      "medium": [
+        ["CMPQ", "n", 64], ["JB"],
+        {"taken": "initword", "fallthrough": "initvec"}
+      ],
+      "initvec": [
+        ["XORQ", "i", "i"], ["MOVQ", "n", "limit"], ["SHRQ", 6, "limit"], ["SHLQ", 6, "limit"],
+        ["MOVQ", "value", {"xmm": "v0"}], ["VPBROADCASTB", {"xmm": "v0"}, {"ymm": "v0"}],
+        {"next": "vector"}
+      ],
+      "vector": [
+        ["VMOVDQU", {"ymm": "v0"}, {"at": "p", "index": "i", "scale": 1}],
+        ["VMOVDQU", {"ymm": "v0"}, {"at": "p", "index": "i", "scale": 1, "offset": 32}], ["ADDQ", 64, "i"],
+        ["CMPQ", "i", "limit"], ["JNE"],
+        {"taken": "vector", "fallthrough": "lastvec"}
+      ],
+      "lastvec": [
+        ["VMOVDQU", {"ymm": "v0"}, {"at": "p", "index": "n", "scale": 1, "offset": -64}],
+        ["VMOVDQU", {"ymm": "v0"}, {"at": "p", "index": "n", "scale": 1, "offset": -32}], ["VZEROUPPER"], ["RET"],
+        {"return": ""}
+      ],
+      "initword": [
+        ["MOVQ", 72340172838076673, "ones"], ["IMULQ", "ones", "value"],
+        {"next": "word"}
+      ],
+      "word": [
+        ["MOVQ", "value", {"at": "p", "index": "n", "scale": 1, "offset": -8}], ["SUBQ", 8, "n"], ["CMPQ", "n", 8],
+        ["JAE"],
+        {"taken": "word", "fallthrough": "first"}
+      ],
+      "first": [
+        ["MOVQ", "value", {"at": "p"}], ["RET"],
+        {"return": ""}
+      ],
+      "one": [
+        ["MOVB", "value", {"at": "p", "index": "n", "scale": 1, "offset": -1}], ["DECQ", "n"],
+        {"next": "check"}
+      ],
+      "check": [
+        ["CMPQ", "n", 0], ["JNE"],
+        {"taken": "one", "fallthrough": "done"}
+      ],
+      "done": [
+        ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

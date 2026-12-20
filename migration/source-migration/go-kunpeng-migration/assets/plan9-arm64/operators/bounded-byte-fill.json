@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "bounded-byte-fill",
+  "aliases": [],
+  "title": "Fill one byte slice",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bounded-byte-fill",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "output-writes",
+    "operation": "fill",
+    "result": "one copy of the same byte per destination position"
+  },
+  "go_sig": "func Fill(dst []byte, value byte)",
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "nil-and-empty",
+      "exact-tail",
+      "offset-address",
+      "misaligned",
+      "all-byte-values"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [],
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "bounded-byte-fill"
+    ],
+    "requires_facts": {
+      "whole_shape": "bounded-byte-fill"
+    }
+  }
+}
