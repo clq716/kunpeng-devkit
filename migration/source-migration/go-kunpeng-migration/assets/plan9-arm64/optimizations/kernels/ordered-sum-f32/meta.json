@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "ordered-sum-f32",
+  "operator_id": "ordered-sum-f32",
+  "go_sig": "func Sum(x []float32) float32",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "align_loops": 16,
+      "c_func": "kp_ordered_sum_f32",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ]
+    }
+  },
+  "entry_neon": "kp_ordered_sum_f32",
+  "neon_variant": "(A+D)+(B+C) with 8 and 4 inserted between folds, horizontal adjacent pairs, tail 2, horizontal add, tail 1",
+  "uses_atoms": [
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ],
+  "notes": [
+    "Preserve lane order, default rounding and gradual underflow. Re-evaluate non-finite outputs in source operand order.",
+    "Peel one scalar at a time while the address is not aligned to 16 bytes. Return the low lane immediately on exhaustion."
+  ],
+  "anti_patterns": [
+    "Reassociating the reduction",
+    "Using fast math",
+    "Reading past the final element"
+  ],
+  "compiler": "c2plan9"
+}

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -1342,24 +1341,30 @@ def _slice_members(ff: plan9_regions.FunctionFlow, site: Dict[str, Any], region:
     return ordered, [ff.short(ident) for ident in extent["consumers"]], truncation, extent["source"]
 
 
-def region_reader(cpg: Dict[str, Any], *, consume=False):
-    """与摘要按同一套指令语义重建旧图。一批查询共用这次重建的边和索引。"""
+def _rebuild_for_query(cpg: Dict[str, Any], *, consume=False) -> Tuple[Dict[str, Any], ValueFlow]:
+    """整批查询共用同一次图重建和依赖索引。保留对编码和调用关系的全图核对。"""
     current = graph_for_analysis(cpg, consume=consume, syntax_nodes=False)
     if current is not None:
         cpg = current
-    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
-    return partial(_query_region, cpg, flow)
+    return cpg, ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+
+
+def region_reader(cpg: Dict[str, Any], *, consume=False):
+    """多次查询不同函数时只重建一次图。"""
+    current, flow = _rebuild_for_query(cpg, consume=consume)
+
+    def read(name, region):
+        return _query_regions(current, flow, name, [] if region is None else [region])[0]
+
+    return read
 
 
 def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str]) -> Dict[str, Any]:
     return region_reader(cpg)(name, region)
 
 
-def _query_region(cpg: Dict[str, Any], flow: ValueFlow, name: str, region: Optional[str]) -> Dict[str, Any]:
-    """按函数与区域查询指令、每条指令的前驱定义与后继使用，以及区域外的定义和区域出口。
-
-    不带区域时列出全部可查询项。未知或重名的对象抛出带可选项的 `QueryError`。
-    """
+def _query_regions(cpg: Dict[str, Any], flow: ValueFlow, name: str, regions: List[str]) -> List[Dict[str, Any]]:
+    """同一函数只解析和分析一次。未指定区域时返回查询目录。"""
     fn = _resolve_function(cpg, name)
     host = next((item for item in cpg.get("go_hosts", []) if fn["id"] in (item.get("assembly") or [])), {})
     analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
@@ -1374,9 +1379,16 @@ def _query_region(cpg: Dict[str, Any], flow: ValueFlow, name: str, region: Optio
         "loops": [region["region_id"] for region in _key_regions(analysis["regions"], fn["id"])[0]],
         "sites": [fact["site_id"] for fact in analysis["facts"]],
     }
-    if region is None:
+    if not regions:
         document["next"] = "pass --region with one loop id or `slice-<site id>`"
-        return document
+        return [document]
+    ff = plan9_regions.FunctionFlow(fn, flow)
+    macro = _macro_lookup(fn)
+    return [_region_document(document.copy(), analysis, ff, macro, region) for region in regions]
+
+
+def _region_document(document, analysis, ff, macro, region: str) -> Dict[str, Any]:
+    """列出区域指令、到达定义、消费者和出口。未知或重名的区域须报错。"""
     if region.startswith("slice-"):
         wanted = region[len("slice-"):]
         site = plan9_regions.select_site(analysis["facts"], wanted)
@@ -1396,12 +1408,10 @@ def _query_region(cpg: Dict[str, Any], flow: ValueFlow, name: str, region: Optio
         record = next((item for item in analysis["regions"] if item["id"].rsplit("/", 1)[-1] == region), None)
         if record is None:
             raise QueryError("region-not-found", f"region not found: {region}", region=region, available=document["loops"] + ["body"])
-    ff = plan9_regions.FunctionFlow(fn, flow)
     if not ff.code:
         raise QueryError("empty-region", f"region has no reachable instructions: {region}", region=region)
     document["region"] = region
     sections = []
-    macro = _macro_lookup(fn)
     for site in sites if region.startswith("slice-") else [None]:
         if site:
             inside, consumers, truncation, slice_source = _slice_members(ff, site, region)
@@ -1509,9 +1519,10 @@ def main() -> int:
     ap.add_argument("--output-md", type=Path, help="Write concise Markdown briefs here")
     ap.add_argument("--analysis-dir", type=Path, help="输出逐函数计算语义、匹配证据、剩余区域和缺口")
     ap.add_argument("--function", help="Query one function by name or ID instead of building briefs")
-    ap.add_argument("--region", help="A loop id, `body` or `slice-<site id>` to list instructions, complete consumers and "
-                        "source look-back (an operation name with several sites is refused with the candidate ids; requires --function)")
-    ap.add_argument("--json", action="store_true", help="Print the query result or diagnostic as JSON")
+    ap.add_argument("--region", action="append", help="A loop id, `body` or `slice-<site id>` to list instructions, complete consumers and "
+                        "source look-back (an operation name with several sites is refused with the candidate ids; requires --function; "
+                        "repeat the flag to query several regions of the same function, returned in input order)")
+    ap.add_argument("--json", action="store_true", help="Print a query result or diagnostic as JSON. Multiple regions return an ordered array on success.")
     args = ap.parse_args()
 
     cpg = json.loads(args.cpg.read_text(encoding="utf-8"))
@@ -1519,7 +1530,8 @@ def main() -> int:
         ap.error("--analysis-dir requires a package summary; use analyze.py for single-function export")
     if args.function:
         try:
-            document = region_reader(cpg, consume=True)(args.function, args.region)
+            current, flow = _rebuild_for_query(cpg, consume=True)
+            documents = _query_regions(current, flow, args.function, args.region or [])
         except QueryError as exc:
             if args.json:
                 sys.stdout.write(json.dumps(exc.document(), ensure_ascii=False, indent=2) + "\n")
@@ -1528,7 +1540,14 @@ def main() -> int:
                     f"  {key}: {value}\n" for key, value in exc.detail.items()
                 ))
             return 1
-        sys.stdout.write((json.dumps(document, ensure_ascii=False, indent=2) if args.json else render_query(document)) + "\n")
+        if args.json:
+            if len(documents) == 1:
+                output = json.dumps(documents[0], ensure_ascii=False, indent=2)
+            else:
+                output = json.dumps(documents, ensure_ascii=False, separators=(",", ":"))
+            sys.stdout.write(output + "\n")
+        else:
+            sys.stdout.write("\n\n".join(render_query(document) for document in documents) + "\n")
         return 0
     if args.region:
         ap.error("--region requires --function")

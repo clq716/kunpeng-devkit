@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "params": [["[]float32", 0, 24]],
+  "results": [["float32", 24, 4]],
+  "kernels": {
+    "ordered-sum-f32": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "src"], ["MOVQ", {"fp": 8}, "count"], ["XORQ", "pos", "pos"],
+        ["PXOR", {"xmm": "a"}, {"xmm": "a"}], ["CMPQ", "count", 0], ["JE"],
+        {"taken": "end", "fallthrough": "align"}
+      ],
+      "align": [
+        ["PXOR", {"xmm": "b"}, {"xmm": "b"}], ["PXOR", {"xmm": "c"}, {"xmm": "c"}],
+        ["PXOR", {"xmm": "d"}, {"xmm": "d"}], ["MOVQ", "src", "rest"], ["ANDQ", 15, "rest"], ["JZ"],
+        {"taken": "split", "fallthrough": "adjust"}
+      ],
+      "adjust": [
+        ["SUBQ", 16, "rest"], {"next": "prefix"}
+      ],
+      "prefix": [
+        ["ADDSS", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "a"}], ["INCQ", "pos"],
+        ["DECQ", "count"], ["JZ"], {"taken": "end", "fallthrough": "advance"}
+      ],
+      "advance": [
+        ["ADDQ", 4, "rest"], ["JNZ"], {"taken": "prefix", "fallthrough": "split"}
+      ],
+      "split": [
+        ["MOVQ", "count", "rest"], ["SHRQ", 4, "count"], ["JZ"],
+        {"taken": "test8", "fallthrough": "groups"}
+      ],
+      "groups": [
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "a"}],
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4, "offset": 16}, {"xmm": "b"}],
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4, "offset": 32}, {"xmm": "c"}],
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4, "offset": 48}, {"xmm": "d"}],
+        ["ADDQ", 16, "pos"], ["DECQ", "count"], ["JNZ"],
+        {"taken": "groups", "fallthrough": "test8"}
+      ],
+      "test8": [
+        ["ADDPS", {"xmm": "d"}, {"xmm": "a"}], ["ADDPS", {"xmm": "c"}, {"xmm": "b"}],
+        ["TESTQ", 8, "rest"], ["JZ"], {"taken": "test4", "fallthrough": "eight"}
+      ],
+      "eight": [
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "a"}],
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4, "offset": 16}, {"xmm": "b"}],
+        ["ADDQ", 8, "pos"], {"next": "test4"}
+      ],
+      "test4": [
+        ["ADDPS", {"xmm": "b"}, {"xmm": "a"}], ["TESTQ", 4, "rest"], ["JZ"],
+        {"taken": "test2", "fallthrough": "four"}
+      ],
+      "four": [
+        ["ADDPS", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "a"}],
+        ["ADDQ", 4, "pos"], {"next": "test2"}
+      ],
+      "test2": [
+        ["HADDPS", {"xmm": "a"}, {"xmm": "a"}], ["TESTQ", 2, "rest"], ["JZ"],
+        {"taken": "test1", "fallthrough": "two"}
+      ],
+      "two": [
+        ["MOVSD", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "b"}],
+        ["ADDPS", {"xmm": "b"}, {"xmm": "a"}], ["ADDQ", 2, "pos"], {"next": "test1"}
+      ],
+      "test1": [
+        ["HADDPS", {"xmm": "a"}, {"xmm": "a"}], ["TESTQ", 1, "rest"], ["JZ"],
+        {"taken": "end", "fallthrough": "one"}
+      ],
+      "one": [
+        ["ADDSS", {"at": "src", "index": "pos", "scale": 4}, {"xmm": "a"}], {"next": "end"}
+      ],
+      "end": [
+        ["MOVSS", {"xmm": "a"}, {"fp": 24}], ["RET"], {"return": ""}
+      ]
+    }
+  }
+}

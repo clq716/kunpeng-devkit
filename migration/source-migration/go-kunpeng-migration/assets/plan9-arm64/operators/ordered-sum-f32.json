@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "ordered-sum-f32",
+  "aliases": [],
+  "title": "Alignment-sensitive binary32 sum",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/ordered-sum-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "ordered-sum-f32",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "access": "contiguous",
+    "bounds": "slice-length",
+    "alias": "read-only",
+    "effects": "read-only",
+    "result": "(A+D)+(B+C) with 8 and 4 inserted between folds, horizontal adjacent pairs, tail 2, horizontal add, tail 1",
+    "alignment_peel": "x",
+    "fp_environment": "default-round-nearest-even-no-flush",
+    "nan": "first-operand-quiet-or-indefinite",
+    "initial": "positive-zero",
+    "reduction_lanes": 16
+  },
+  "go_sig": "func Sum(x []float32) float32",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "ordered-sum-f32"
+    ],
+    "requires_facts": {
+      "whole_shape": "ordered-sum-f32"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "ordered-binary32",
+    "edge_cases": [
+      "nil-and-empty",
+      "misaligned",
+      "group-tail",
+      "subnormal",
+      "two-nan-payloads",
+      "invalid",
+      "signed-zero",
+      "cancellation",
+      "opposite-infinities",
+      "overflow"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "optimizations/skeletons/fp-pair.h",
+    "optimizations/skeletons/fp-map-order.h"
+  ]
+}
