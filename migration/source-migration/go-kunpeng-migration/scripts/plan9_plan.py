@@ -2476,6 +2476,11 @@ def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
     return candidates
 
 
+def _signature_relation(left, right):
+    verdict = compare_go_signatures(left.get("signature"), right.get("signature"))["verdict"]
+    return {"compatible": "same", "incompatible": "different"}.get(verdict, "unknown")
+
+
 def _text_pairs(directory, fresh, hosts):
     """比较同包生效的唯一同名 TEXT。签名与 ABI0 槽位均不能证明计算等价。"""
     by_name = {}
@@ -2504,8 +2509,7 @@ def _text_pairs(directory, fresh, hosts):
                or h.get("goarch") != fn["goarch"] or h.get("assembly") != [fn["id"]]
                or Path(h["file"]).parent != directory for fn, h in zip(fns, (left, right))):
             continue
-        verdict = compare_go_signatures(left.get("signature"), right.get("signature"))["verdict"]
-        pair["signature"] = {"compatible": "same", "incompatible": "different"}.get(verdict, "unknown")
+        pair["signature"] = _signature_relation(left, right)
         a, b = (_slot_layout(fn, plan9_regions.applicable_frame(fn, h.get("frame")))
                 for fn, h in zip(fns, (left, right)))
         if a is not None and b is not None:
@@ -2518,8 +2522,8 @@ def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, 
     from run import build_context
 
     # 转发也会生成独立入口。处置为源端查询的函数不在这里认领。
-    names = {fresh[fid]["name"] for spec, _ in proposals.values()
-             for key in ("sources", "forward_sources", "address_sources") for fid in spec.get(key, ())}
+    sources = {fresh[fid]["name"]: fid for spec, _ in proposals.values()
+               for key in ("sources", "forward_sources", "address_sources") for fid in spec.get(key, ())}
     directory = Path(package)
     peers = set(arm64_peers)
     peers.update(fn["file"] for fn in fresh.values()
@@ -2532,7 +2536,8 @@ def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, 
                if item["goarch"] == "arm64" and Path(item["directory"]) == directory]
     if len(matches) != 1 or "target_definitions" not in matches[0]:
         return {**report, "status": "unavailable"}
-    by_name = {name: [] for name in sorted(names)}
+    by_name = {name: [] for name in sorted(sources)}
+    files = {}
     for row in matches[0]["target_definitions"]:
         path = Path(row["file"])
         if (path.parent != directory or path.name not in matches[0]["sources"]
@@ -2540,8 +2545,27 @@ def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, 
                 or type(row["main"]) is not bool or type(row["baseline"]) not in (bool, type(None))
                 or type(row["line"]) is not int or row["line"] < 1):
             raise PlanError("invalid ARM64 package definition in CPG")
-        if row["name"] in by_name:
-            by_name[row["name"]].append(row)
+        name = row["name"]
+        if name not in by_name:
+            continue
+        if row["kind"] != "other":
+            fid = sources[name]
+            host = hosts.get(fid) or {}
+            relation = "unknown"
+            if host.get("role") == "declaration" and host.get("assembly") == [fid] and not host.get("receiver"):
+                relation = _signature_relation(host, row)
+            row = {**row, "source_signature": relation}
+            count = matches[0]["sources"][path.name].get("declarations")
+            group = files.setdefault(row["file"], {"names": set(), "other_declarations": count})
+            group["names"].add(name)
+            remaining = group["other_declarations"]
+            if remaining is not None:
+                if type(remaining) is not int or remaining <= 0:
+                    raise PlanError("invalid ARM64 declaration count in CPG")
+                group["other_declarations"] -= 1
+        by_name[name].append(row)
+    for group in files.values():
+        group["names"] = sorted(group["names"])
     entries = {}
     for name, rows in by_name.items():
         main = [row["kind"] for row in rows if row["main"]]
@@ -2554,7 +2578,7 @@ def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, 
         elif baseline != ["body"]:
             issues.append("check-baseline" if baseline else "no-go-baseline")
         entries[name] = {"definitions": rows, "review": issues}
-    return {**report, "status": "review", "symbols": entries}
+    return {**report, "status": "review", "symbols": entries, "go_files": files}
 
 
 def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):

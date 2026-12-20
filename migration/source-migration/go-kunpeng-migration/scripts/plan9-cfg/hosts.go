@@ -528,8 +528,9 @@ type goReferenceGap struct {
 // goPackageSource 是包目录内一个非测试 Go 文件在主构建与基线构建下的归属。
 type goPackageSource struct {
 	// Role 为 main、baseline 或 excluded：主构建生效、仅基线构建生效、两种构建都不生效。
-	Role   string `json:"role"`
-	SHA256 string `json:"sha256,omitempty"`
+	Role         string `json:"role"`
+	SHA256       string `json:"sha256,omitempty"`
+	Declarations int    `json:"declarations,omitempty"` // 仅配对命中文件，按非 import 的顶层声明组计数。
 }
 
 // goPackage 记录一个含生效汇编的包目录内的 Go 文件集，供带源码重放核对构建配置与候选文件集。
@@ -542,12 +543,13 @@ type goPackage struct {
 }
 
 type targetDefinition struct {
-	Name     string `json:"name"`
-	File     string `json:"file"`
-	Line     int    `json:"line"`
-	Kind     string `json:"kind"`
-	Main     bool   `json:"main"`
-	Baseline *bool  `json:"baseline"` // 未配置基线或无法判定时为 null。
+	Name      string `json:"name"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Kind      string `json:"kind"`
+	Main      bool   `json:"main"`
+	Signature string `json:"signature,omitempty"`
+	Baseline  *bool  `json:"baseline"` // 未配置基线或无法判定时为 null。
 }
 
 // 汇编声明的 baseline_state 取值。
@@ -2141,7 +2143,10 @@ func pairedDefinitions(source packageSource, pkg string, packageText map[string]
 		if file.ast.Name.Name != pkg {
 			continue
 		}
-		main := source.pkg.Sources[filepath.Base(file.file)].Role == roleMain
+		key := filepath.Base(file.file)
+		record := source.pkg.Sources[key]
+		main := record.Role == roleMain
+		before := len(defs)
 		var baseline *bool
 		if source.options.BaselineTag != "" {
 			active, known := source.activeInBaseline[file.file]
@@ -2157,8 +2162,11 @@ func pairedDefinitions(source packageSource, pkg string, packageText map[string]
 			if len(ids) != 1 || !packageText[ids[0]] {
 				return
 			}
-			kind := "other"
+			kind, signature := "other", ""
 			if fn != nil {
+				if fn.Type.TypeParams == nil {
+					signature = goText(source.set, fn.Type)
+				}
 				kind = "declaration"
 				if fn.Body != nil {
 					kind = "body"
@@ -2166,9 +2174,18 @@ func pairedDefinitions(source packageSource, pkg string, packageText map[string]
 			}
 			defs = append(defs, targetDefinition{
 				Name: id.Name, File: file.file, Line: source.set.PositionFor(id.Pos(), false).Line,
-				Kind: kind, Main: main, Baseline: baseline,
+				Kind: kind, Main: main, Baseline: baseline, Signature: signature,
 			})
 		})
+		if len(defs) != before {
+			// 不能只数命中名称。方法、init、其他函数和类型或变量组也会被整文件标签排除。
+			for _, decl := range file.ast.Decls {
+				if d, ok := decl.(*ast.GenDecl); !ok || d.Tok != token.IMPORT {
+					record.Declarations++
+				}
+			}
+			source.pkg.Sources[key] = record
+		}
 	}
 	return &defs
 }

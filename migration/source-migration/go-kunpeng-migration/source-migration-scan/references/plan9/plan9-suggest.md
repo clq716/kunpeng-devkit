@@ -1,6 +1,6 @@
 # 从当前分析生成入口建议
 
-同包多个入口含可直调的整核或单站点骨架时，可先让工具列出短条目。先完成[当前包提取](plan9-operator-workflow.md)，确认输出位置和全包允许的指令集。下例用基础档，`PACKAGE` 为项目相对包目录，根包用 `.`。已有 ARM64 实现时先核对构建条件和符号冲突。
+完成[当前包提取](plan9-operator-workflow.md)后，确认输出位置和全包允许的指令集。下例为基础档，`PACKAGE` 是项目相对包目录，根包用 `.`。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
@@ -28,11 +28,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 
 `--for-plan` 同时读取同包 ARM64 Go 文件。`symbols` 列出每个建议入口的同名定义、行号、默认和基线选用情况。`unavailable` 表示缺少 Go 定义清单（如旧图或显式 `--layout-dir`），必须补查。
 
-先查 `asm_files` 中的活动目标汇编。若 `uninspected_asm_files` 非空，在原提取命令的 `--amd64` 输入之外，为每个待查文件追加一次 `--arm64 路径`，再运行建议。未入图的文件不能据此排除同名 TEXT。
+同名函数的 `source_signature` 比较参数和返回类型序列。`go_files` 按文件列出命中的函数和其余非导入顶层声明组数。非零或未知时严禁整文件排除。即使为零也须查导入、初始化和其他构建条件。
+
+核查 `asm_files`。若 `uninspected_asm_files` 非空，显式提取时为各待查文件追加 `--arm64 路径`，再运行建议。图外文件仍可能有同名 TEXT。
 
 `text_pairs` 按同包唯一同名的活动 TEXT 给出两端 ID，包含尚未生成建议的函数。`signature` 比较 Go 签名类型序列，`layout` 对照 ABI0 槽类型、偏移和宽度。`different` 要先解释差异，`unknown` 要补证据。两者均为 `same` 时仍须逐项核对实际计算、访存范围和调用条件。空列表不能排除异名实现。
 
-正例是同时核对两端返回槽和实际存储宽度。反例是只凭同名与布局一致就复用写入返回槽外字节的实现。配对不能抵扣 `unresolved`，也不能替代构建、真机差分或性能验收。
+须核对实际写入宽度，不得复用写出返回槽的实现。配对不能抵扣 `unresolved`，也不能替代构建、真机差分或性能验收。
 
 - `existing-declaration` 先核对原签名、ABI 和别名。保留可用声明时不得重复输出。核对 `existing_outputs` 提示的同名路径，不能覆盖无关代码。`name-conflict` 要先查有体 Go 函数或其他包级同名定义。
 - `check-baseline`、`no-go-baseline` 或 `baseline-unknown` 要查实际负向入口、标签与调用路径。同名 Go 体也可能转发到汇编。逐个核对所有支持的负向标签，再做真实构建、链接、差分与分尺寸计时。
