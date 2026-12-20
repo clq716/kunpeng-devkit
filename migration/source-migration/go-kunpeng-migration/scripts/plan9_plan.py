@@ -902,6 +902,16 @@ def _proven_address(functions, hosts, rows, fid, body, target):
             and _entry_layout(source, hosts[fid], rows[fid], signature) == [[], [("uintptr", 0, 8)]])
 
 
+def _slot_layout(fn, frame, *, width=None):
+    """保留参数与返回槽的顺序，核对 Go 布局、TEXT 参数区和可选的目标宽度。"""
+    if not frame or not frame.get("complete"):
+        return None
+    end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
+    if (width is not None and end != width) or not plan9_calls.matches_arg_size(fn, end):
+        return None
+    return [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
+
+
 def _entry_layout(fn, host, row, target, *, typed=False):
     """转发与单站点直调都要求当前图、摘要、唯一宿主、帧布局和目标签名一致。"""
     import c2plan9
@@ -925,13 +935,12 @@ def _entry_layout(fn, host, row, target, *, typed=False):
             or not host.get("package")
             or row.get("file") != fn["file"] or row.get("symbol") != fn["name"]
             or any(saved.get(k) != host.get(k) for k in ("file", "name", "signature", "package", "file_directives"))
-            or not frame or not frame.get("complete") or host.get("name") != fn["name"]
+            or host.get("name") != fn["name"]
             or compare_go_signatures(host.get("signature"), target["go_sig"])["verdict"] != "compatible"):
         return None
-    end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
-    if end != width or not plan9_calls.matches_arg_size(fn, width):
+    layout = _slot_layout(fn, frame, width=width)
+    if layout is None:
         return None
-    layout = [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
     if typed:
         # 按 go/types 逐槽比较，复用签名解析器归一 byte/rune，排除包内同名类型遮蔽。
         params, results = (", ".join(slot[0] for slot in group) for group in layout)
@@ -2467,7 +2476,44 @@ def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
     return candidates
 
 
-def _target_review(cpg, package, proposals, fresh, arm64_peers, project, asm_file):
+def _text_pairs(directory, fresh, hosts):
+    """比较同包生效的唯一同名 TEXT。签名与 ABI0 槽位均不能证明计算等价。"""
+    by_name = {}
+    for fn in fresh.values():
+        arch, symbol, name = fn["goarch"], fn["symbol"], fn["name"]
+        if (arch not in ("amd64", "arm64") or Path(fn["file"]).parent != directory
+                or symbol.get("linkage") != "package" or symbol.get("pseudo") != "SB"
+                or symbol.get("static") or symbol.get("package") or symbol.get("offset")
+                or not name or symbol.get("name") != name):
+            continue
+        by_name.setdefault(name, {}).setdefault(arch, []).append(fn)
+
+    pairs = []
+    for name, group in sorted(by_name.items()):
+        if any(len(group.get(arch, ())) != 1 for arch in ("amd64", "arm64")):
+            continue
+        fns = (group["amd64"][0], group["arm64"][0])
+        left, right = (hosts.get(fn["id"]) or {} for fn in fns)
+        if left.get("package") and right.get("package") and left["package"] != right["package"]:
+            continue
+        pair = {"name": name, "amd64": fns[0]["id"], "arm64": fns[1]["id"],
+                "signature": "unknown", "layout": "unknown"}
+        pairs.append(pair)
+        if any(fn.get("macro_incomplete") or not h.get("package") or h.get("receiver")
+               or h.get("role") != "declaration" or h.get("name") != name
+               or h.get("goarch") != fn["goarch"] or h.get("assembly") != [fn["id"]]
+               or Path(h["file"]).parent != directory for fn, h in zip(fns, (left, right))):
+            continue
+        verdict = compare_go_signatures(left.get("signature"), right.get("signature"))["verdict"]
+        pair["signature"] = {"compatible": "same", "incompatible": "different"}.get(verdict, "unknown")
+        a, b = (_slot_layout(fn, plan9_regions.applicable_frame(fn, h.get("frame")))
+                for fn, h in zip(fns, (left, right)))
+        if a is not None and b is not None:
+            pair["layout"] = "same" if a == b else "different"
+    return pairs
+
+
+def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, asm_file):
     """列出放回原包前需核对的同名定义，不把名字相同当作 ABI 或实现等价。"""
     from run import build_context
 
@@ -2480,6 +2526,7 @@ def _target_review(cpg, package, proposals, fresh, arm64_peers, project, asm_fil
                  if fn["goarch"] == "arm64" and Path(fn["file"]).parent == directory)
     existing = [str(p) for p in (Path(asm_file), Path(asm_file).with_suffix(".go")) if (project / p).exists()]
     report = {"baseline_tag": build_context(cpg)["baseline_tag"], "asm_files": sorted(peers),
+              "uninspected_asm_files": sorted(arm64_peers), "text_pairs": _text_pairs(directory, fresh, hosts),
               "existing_outputs": existing}
     matches = [item for item in cpg.get("go_host_packages", ())
                if item["goarch"] == "arm64" and Path(item["directory"]) == directory]
@@ -2589,7 +2636,7 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
                                                proposals, reasons, names, Path(scratch))
     reviews = _required_reviews(({**entry, **spec} for spec, entry in proposals.values()), check.registry)
     return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
-            "target_review": _target_review(cpg, package, proposals, fresh, peers, project_root, asm_file),
+            "target_review": _target_review(cpg, package, proposals, fresh, hosts, peers, project_root, asm_file),
             **({"required_reviews": reviews} if reviews else {}),
             **({"query_sources": query_sources} if query_sources else {}),
             "entries": [spec for spec, _ in proposals.values()],
