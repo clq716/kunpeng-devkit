@@ -20,7 +20,8 @@
   "compiler": "c2plan9",
   "notes": [
     "Square root at operand precision. Preserve signed zero, quiet NaN payloads in place and return a negative indefinite NaN for other negative inputs.",
-    "Assume default rounding, gradual underflow and masked FP exceptions."
+    "Assume default rounding, gradual underflow and masked FP exceptions.",
+    "Compare raw binary32 bits with AMD64, including NaN sign and payload. Input 0x80000001 must return 0xffc00000. A Go or ARM64 result of 0x7fc00000 fails."
   ],
   "anti_patterns": [
     "Do not enable fast math or flush subnormals to zero.",

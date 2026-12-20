@@ -33,12 +33,13 @@
     "priority": 110
   },
   "test_contract": {
-    "differential_oracle": "pure-go-or-reference",
+    "differential_oracle": "amd64-result-bits-or-source-validated-model",
     "edge_cases": [
       "signed-zero",
       "smallest-subnormal",
       "neighboring-squares",
       "negative-finite",
+      "negative-subnormal",
       "infinities",
       "signed-nan-payloads"
     ],

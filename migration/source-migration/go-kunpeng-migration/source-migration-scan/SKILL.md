@@ -85,7 +85,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 3. 负向标签互斥（强制）：
    - 按 `preflight.json` 的 `build_tags` 逐包核对。沿用确认的构建环境与基础标签，对默认及每个相关负向标签分别运行 `go list -json <包>`，比较 `GoFiles`、`SFiles` 和声明。一个包用 `noasm`，另一个可能只响应 `purego`。
    - 按实际选择给静态分析指定 `--baseline-tag`。不得据此改写已确认的构建上下文、查询资格或交付验证标签。选中同一实现时不能声称已有独立基线。
-   - 新增 `*_arm64.go` / `*_arm64.s` 必须写等价的双兼容头，保留包内原有回退条件并支持 `noasmtest`。仅有这一项时使用 `//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest`，对应旧式裸 `!amd64` 回退升级为 `(!amd64 && !arm64) || noasmtest`。
+   - 新增 `*_arm64.go` / `*_arm64.s` 必须写等价的双兼容头，保留包内原有回退条件并支持 `noasmtest`。仅有这一项时使用 `//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest`。回退条件须排除所有仍选用原实现的构建。无体声明与对应汇编必须同时生效或同时排除。
    - 若还支持 `noasm`，实现条件应再加 `&& !noasm`，旧式行同步加 `,!noasm`，回退也要保留 `noasm` 分支。不得误排除同文件内其他入口。
    - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
 4. 快速互斥核查。以下以无额外约束为例。按包补测原有负向标签，确认每个入口恰有一个实现。
@@ -93,9 +93,10 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
    GOOS=linux GOARCH=arm64 go build ./...
    GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
    GOOS=linux GOARCH=amd64 go build ./...
+   GOOS=linux GOARCH=amd64 go build -tags noasmtest ./...
    ```
-   - 正例（Good）：`//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest` 成对书写；旧 `!amd64` 回退改为 `(!amd64 && !arm64) || noasmtest`。
-   - 反例（Bad）：只写单行 `//go:build arm64`（Go 1.16 忽略且与 `noasmtest` 冲突），或顺手把无关 Go 循环改写为 `for range N`。
+   - 正例。AMD64 始终选用原实现，ARM64 只在未设 `noasmtest` 时启用，则原 `!amd64` 回退改为 `!amd64 && (!arm64 || noasmtest)`。仅在这两端都受 `!noasmtest` 控制时使用 `(!amd64 && !arm64) || noasmtest`。
+   - 反例。AMD64 不受标签控制时使用后一条件，加标签会重复定义。只写单行 `//go:build arm64` 会被 Go 1.16 忽略，且与 `noasmtest` 冲突。不得顺手把无关 Go 循环改写为 `for range N`。
 
 ## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
 

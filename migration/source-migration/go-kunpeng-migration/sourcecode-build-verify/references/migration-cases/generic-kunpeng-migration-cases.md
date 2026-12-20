@@ -156,7 +156,7 @@ package arch
 func CacheLineSize() int { return 64 } // 取值必须与 amd64 实现一致
 ```
 
-3. 包内存在 `noasmtest`/`purego`/`noasm` 兜底文件时，实现文件写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；旧的裸 `!amd64` 回退升级为 `(!amd64 && !arm64) || noasmtest`。
+3. 有兜底文件时，按[扫描阶段的互斥核查](../../../source-migration-scan/SKILL.md)保留 `purego`、`noasm` 等原条件并支持 `noasmtest`。对两个架构分别核对默认和负向构建的有效文件。新增 ARM64 实现不得改变 AMD64 原选择。
 4. 只对平台无关代码才考虑放宽标签，且必须确认文件名不含架构后缀。
 
 ## GENERIC-05：CGO 交叉编译缺少 C 交叉编译器
