@@ -47,7 +47,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -646,18 +646,10 @@ def _inspect_c_source(
     try:
         with clang_ast.captured_ast_dump(cmd, _ORIG_SUBPROCESS_RUN, timeout=600) as stream:
             target_resolved = c_path.resolve()
-            cur_file: Optional[str] = None
             small_decls: List[Dict[str, Any]] = []
             fn_skels: List[_FnSkel] = []
 
             def _fn_skeleton(node: Dict[str, Any]) -> Optional[_FnSkel]:
-                if not cur_file:
-                    return None
-                try:
-                    if Path(cur_file).resolve() != target_resolved:
-                        return None
-                except OSError:
-                    return None
                 fname = node.get("name")
                 if not fname:
                     return None
@@ -673,29 +665,21 @@ def _inspect_c_source(
                 return (fname, node.get("storageClass") == "static", bool(node.get("inline")),
                         tinfo.get("qualType") or fn_qual, fn_qual, c_params, bool(node.get("variadic")))
 
-            def _iter_decls() -> Iterator[Any]:
-                """消费逐项声明：留存 RecordDecl/TypedefDecl 与主文件函数的必要信息。"""
-                nonlocal cur_file
-                for node in stream:
-                    loc = node.get("loc") or {}
-                    if "file" in loc:
-                        cur_file = loc["file"]
-                    elif isinstance(loc.get("expansionLoc"), dict) and "file" in loc["expansionLoc"]:
-                        cur_file = loc["expansionLoc"]["file"]
-                    kind = node.get("kind")
-                    if kind in ("RecordDecl", "TypedefDecl"):
-                        small_decls.append(node)
-                    elif kind == "FunctionDecl" and any(
-                        ch.get("kind") == "CompoundStmt" for ch in node.get("inner", [])
-                    ):
-                        skel = _fn_skeleton(node)
-                        if skel is not None:
-                            fn_skels.append(skel)
-                    yield node
+            def _collect(node, main):
+                # 跨文件类型仍用于还原返回结构。只导出能定位到主文件的定义。
+                kind = node.get("kind")
+                if kind in ("RecordDecl", "TypedefDecl"):
+                    small_decls.append(node)
+                elif main and kind == "FunctionDecl" and any(
+                    ch.get("kind") == "CompoundStmt" for ch in node.get("inner") or []
+                ):
+                    skel = _fn_skeleton(node)
+                    if skel is not None:
+                        fn_skels.append(skel)
 
             try:
                 scans = _scan_narrow_cast_ast(
-                    {"inner": _iter_decls()}, source, target_resolved, max_sites=60
+                    {"inner": stream}, source, target_resolved, max_sites=60, on_decl=_collect,
                 )
             except (OSError, ValueError) as exc:
                 raise TranspileError(f"Failed to parse Clang JSON AST: {exc}") from exc
@@ -747,28 +731,12 @@ def _scan_narrow_cast_ast(
     src_text: str,
     main_file: Path,
     max_sites: int,
+    *,
+    on_decl: Optional[Callable[[Dict[str, Any], Optional[bool]], None]] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    """遍历 Clang JSON AST，按外层函数分组收集主文件内的窄化整型转换位置（空键表示文件级）。"""
+    """按声明顺序识别文件来源，同时收集主文件中的整数窄化。达到上限仍消费并通知所有声明。"""
     results: Dict[str, List[Dict[str, Any]]] = {"": []}
     state = {"count": 0}
-
-    def _node_file(node: Dict[str, Any]) -> Optional[str]:
-        """取 AST 节点所属源文件；普通位置缺失时回退到宏展开位置。"""
-        loc = node.get("loc") or {}
-        f = loc.get("file")
-        if not f and isinstance(loc.get("expansionLoc"), dict):
-            f = loc["expansionLoc"].get("file")
-        return f
-
-    def _is_main_file(node: Dict[str, Any]) -> bool:
-        """判断节点是否属于主文件；无法判定时按主文件处理，避免漏报。"""
-        nf = _node_file(node)
-        if not nf:
-            return True
-        try:
-            return Path(nf).resolve() == main_file
-        except OSError:
-            return True
 
     def _node_line(node: Dict[str, Any]) -> Optional[int]:
         """取节点行号；无直接行号时用 range.begin 的文件内偏移折算。"""
@@ -783,10 +751,7 @@ def _scan_narrow_cast_ast(
             return src_text.count("\n", 0, rb["offset"]) + 1
         return None
 
-    def _record(func: Optional[str], node: Dict[str, Any], inner: Dict[str, Any]) -> None:
-        """登记一处窄化转换（源类型 -> 目标类型）；函数归属未知时忽略。"""
-        if func is None:
-            return
+    def _record(func: str, node: Dict[str, Any], inner: Dict[str, Any]) -> None:
         src_qual = ((inner or {}).get("type") or {}).get("qualType", "?")
         dst_qual = (node.get("type") or {}).get("qualType", "?")
         results.setdefault(func, []).append({
@@ -805,19 +770,10 @@ def _scan_narrow_cast_ast(
             return _is_const_expr(node["inner"][0])
         return False
 
-    def _visit(node: Any, func: Optional[str], depth: int) -> None:
-        """深度优先遍历 AST 记录窄化转换；达到配额即停止，隐式转换只保留剧烈且非常量的下探。"""
+    def _visit(node: Any, func: str) -> None:
         if state["count"] >= max_sites or not isinstance(node, dict):
             return
         kind = node.get("kind")
-        if depth == 1 and kind in ("FunctionDecl", "VarDecl"):
-            own = _is_main_file(node)
-            if kind == "FunctionDecl" and any(
-                ch.get("kind") == "CompoundStmt" for ch in node.get("inner", []) or []
-            ):
-                func = (node.get("name") or "") if own else None
-            else:
-                func = "" if own else None
         if kind in ("CStyleCastExpr", "FunctionalCastExpr", "ImplicitCastExpr"):
             inner_list = node.get("inner") or []
             dst_w = _qual_type_width((node.get("type") or {}).get("qualType", ""))
@@ -831,9 +787,34 @@ def _scan_narrow_cast_ast(
                     if drastic and inner_list and not _is_const_expr(inner_list[0]):
                         _record(func, node, inner_list[0])
         for ch in node.get("inner") or []:
-            _visit(ch, func, depth + 1)
+            _visit(ch, func)
 
-    _visit(ast_doc, "", 0)
+    # Clang 省略连续声明的相同文件名。每次变化只解析一次，不能让头文件占用主文件的告警名额。
+    current = None
+    main = None
+    for node in ast_doc.get("inner") or ():
+        if not isinstance(node, dict):
+            continue
+        loc = node.get("loc") or {}
+        expansion = loc.get("expansionLoc") or {}
+        file = loc.get("file") or expansion.get("file")
+        if file and file != current:
+            current = file
+            try:
+                main = Path(file).resolve() == main_file
+            except OSError:
+                main = None
+        if on_decl:
+            on_decl(node, main)
+        if main is False or state["count"] >= max_sites:
+            continue
+        # 来源未知时保守扫描，不将它作为主文件原型。
+        func = ""
+        if node.get("kind") == "FunctionDecl" and any(
+            ch.get("kind") == "CompoundStmt" for ch in node.get("inner") or []
+        ):
+            func = node.get("name") or ""
+        _visit(node, func)
     if not results.get(""):
         results.pop("")
     return results
