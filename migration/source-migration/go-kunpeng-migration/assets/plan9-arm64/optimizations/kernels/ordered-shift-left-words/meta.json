@@ -22,12 +22,13 @@
   ],
   "compiler": "c2plan9",
   "notes": [
-    "Use descending traversal. Read the next word before storing. Empty returns zero."
+    "Keep the original descending order and one-word lookahead on shifted overlaps. Empty returns zero.",
+    "For identical starts or disjoint ranges, propagate shifted bits in the opposite direction in groups of eight."
   ],
   "anti_patterns": [
     "Reading one past the input",
     "Shifting by the full word width",
-    "Reversing traversal for overlapping operands"
+    "Reversing traversal for partial overlaps with different starts"
   ],
   "entry_review": "确认输入长度不小于输出长度。按移位量的低六位计算，保留逐项预读与覆盖顺序。"
 }

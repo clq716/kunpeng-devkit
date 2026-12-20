@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "byte-equality-mask-16",
+  "operator_id": "byte-equality-mask-16",
+  "go_sig": "func Mask16(p *[16]int8, key int8) uint16",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "neon"
+  ],
+  "tiers": {
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": [
+        "simd"
+      ],
+      "c_func": "kp_byte_equality_mask_16"
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ],
+  "compiler": "c2plan9",
+  "notes": [
+    "Bit i is set exactly when byte i equals the key. Bit zero represents the first byte.",
+    "Read exactly 16 bytes at byte alignment."
+  ],
+  "anti_patterns": [
+    "Nibble masks have four bits per lane.",
+    "Do not assume trailing padding."
+  ]
+}

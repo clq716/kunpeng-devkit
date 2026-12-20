@@ -10,12 +10,99 @@ static inline uint64_t kp_word_shift_pair(uint64_t a, uint64_t b, unsigned count
                 : (a >> count) | (b << reverse);
 }
 
-/* Read the adjacent input before each store, even for zero displacement.
- * In particular a shifted overlap need not behave like memmove. */
+/* For disjoint slices and exact in-place shifts, the opposite traversal
+ * carries bits from the preceding word. Both pointers then address the
+ * same logical pair, without the extra word of lookahead. */
+#define KP_FWD_LOAD                                                        \
+    "ldp %[c], %[d], [%[x], #16]\n\t"                                      \
+    "ldp %[a], %[b], [%[x]], #32\n\t"
+#define KP_FWD_STORE                                                       \
+    "stp %[c], %[d], [%[z], #16]\n\t"                                      \
+    "stp %[a], %[b], [%[z]], #32\n\t"
+#define KP_REV_LOAD                                                        \
+    "ldp %[b], %[a], [%[x], #-16]\n\t"                                     \
+    "ldp %[d], %[c], [%[x], #-32]!\n\t"
+#define KP_REV_STORE                                                       \
+    "stp %[b], %[a], [%[z], #-16]\n\t"                                     \
+    "stp %[d], %[c], [%[z], #-32]!\n\t"
+
+#define KP_SHIFT_FOUR(LOAD, MAIN, SIDE, STORE)                              \
+    LOAD                                                                    \
+    SIDE " %[p], %[a], %[rev]\n\t"                                         \
+    MAIN " %[a], %[a], %[cnt]\n\t"                                         \
+    SIDE " %[q], %[b], %[rev]\n\t"                                         \
+    MAIN " %[b], %[b], %[cnt]\n\t"                                         \
+    "orr %[a], %[a], %[spill]\n\t"                                         \
+    "orr %[b], %[b], %[p]\n\t"                                             \
+    SIDE " %[p], %[c], %[rev]\n\t"                                         \
+    MAIN " %[c], %[c], %[cnt]\n\t"                                         \
+    SIDE " %[spill], %[d], %[rev]\n\t"                                     \
+    MAIN " %[d], %[d], %[cnt]\n\t"                                         \
+    "orr %[c], %[c], %[q]\n\t"                                             \
+    "orr %[d], %[d], %[p]\n\t"                                             \
+    STORE
+
+#define KP_SHIFT_EIGHT(LOAD, MAIN, SIDE, STORE)                             \
+    __asm__ volatile(                                                       \
+        "1:\n\t"                                                            \
+        KP_SHIFT_FOUR(LOAD, MAIN, SIDE, STORE)                              \
+        KP_SHIFT_FOUR(LOAD, MAIN, SIDE, STORE)                              \
+        "subs %[blocks], %[blocks], #1\n\t"                                 \
+        "b.ne 1b"                                                          \
+        : [x] "+&r"(x), [z] "+&r"(z), [blocks] "+&r"(blocks),               \
+          [spill] "+&r"(spill), [a] "=&r"(a), [b] "=&r"(b),                 \
+          [c] "=&r"(c), [d] "=&r"(d), [p] "=&r"(p), [q] "=&r"(q)            \
+        : [cnt] "r"(count), [rev] "r"(reverse) : "cc", "memory")
+
+static inline uint64_t kp_shift_spill(uint64_t *z, int64_t n, const uint64_t *x,
+                                       uint64_t count, int left) {
+    uint64_t a, b, c, d, p, q, spill = 0;
+    const uint64_t reverse = 64 - count;
+    int64_t blocks = n / 8;
+    if (left) {
+        if (blocks) KP_SHIFT_EIGHT(KP_FWD_LOAD, "lsl", "lsr", KP_FWD_STORE);
+    } else {
+        x += n;
+        z += n;
+        if (blocks) KP_SHIFT_EIGHT(KP_REV_LOAD, "lsr", "lsl", KP_REV_STORE);
+    }
+#pragma clang loop unroll(full)
+    for (int width = 4; width; width >>= 1) {
+        if (!(n & width)) continue;
+#pragma clang loop unroll(full)
+        for (int i = 0; i < width; ++i) {
+            if (left) {
+                uint64_t value = *x++;
+                *z++ = (value << count) | spill;
+                spill = value >> reverse;
+            } else {
+                uint64_t value = *--x;
+                *--z = (value >> count) | spill;
+                spill = value << reverse;
+            }
+        }
+    }
+    return spill;
+}
+#undef KP_SHIFT_EIGHT
+#undef KP_SHIFT_FOUR
+#undef KP_REV_STORE
+#undef KP_REV_LOAD
+#undef KP_FWD_STORE
+#undef KP_FWD_LOAD
+
+/* For shifted overlap keep the original order, including the adjacent
+ * read before each store on a zero shift. */
 static inline uint64_t kp_word_shift(uint64_t *z, int64_t n, const uint64_t *x,
                                      uint64_t s, int left) {
     if (!n) return 0;
     const unsigned count = s & 63;
+    if (count) {
+        uintptr_t a = (uintptr_t)x, b = (uintptr_t)z;
+        uintptr_t distance = a < b ? b - a : a - b;
+        if (distance == 0 || distance >= (uint64_t)n * sizeof(*x))
+            return kp_shift_spill(z, n, x, count, left);
+    }
     const unsigned reverse = -count & 63;
     const int step = left ? -1 : 1;
     if (left) {

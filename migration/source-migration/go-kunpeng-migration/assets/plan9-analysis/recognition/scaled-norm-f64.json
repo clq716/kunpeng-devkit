@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "params": [["float64", 0, 8], ["float64", 8, 8]],
+  "results": [["float64", 16, 8]],
+  "kernels": {
+    "scaled-norm-f64": {
+      "entry": [
+        ["MOVQ", {"fp": 0}, "a"], ["MOVQ", 9223372036854775807, "key"],
+        ["ANDQ", "key", "a"], ["MOVQ", {"fp": 8}, "b"], ["ANDQ", "key", "b"],
+        ["MOVQ", 9218868437227405312, "key"], ["CMPQ", "key", "a"], ["JLE"],
+        {"taken": "special", "fallthrough": "check_b"}
+      ],
+      "check_b": [
+        ["CMPQ", "key", "b"], ["JLE"],
+        {"taken": "special", "fallthrough": "finite"}
+      ],
+      "finite": [
+        ["MOVQ", "a", {"xmm": "hi"}], ["MOVQ", "b", {"xmm": "lo"}],
+        ["ORQ", "b", "a"], ["JEQ"],
+        {"taken": "zero", "fallthrough": "norm"}
+      ],
+      "norm": [
+        ["MOVAPD", {"xmm": "hi"}, {"xmm": "save"}],
+        ["MAXSD", {"xmm": "lo"}, {"xmm": "hi"}],
+        ["MINSD", {"xmm": "save"}, {"xmm": "lo"}],
+        ["DIVSD", {"xmm": "hi"}, {"xmm": "lo"}],
+        ["MULSD", {"xmm": "lo"}, {"xmm": "lo"}],
+        ["ADDSD", {"constant_symbol": "$f64.3ff0000000000000"}, {"xmm": "lo"}],
+        ["SQRTSD", {"xmm": "lo"}, {"xmm": "lo"}],
+        ["MULSD", {"xmm": "lo"}, {"xmm": "hi"}],
+        ["MOVSD", {"xmm": "hi"}, {"fp": 16}], ["RET"],
+        {"return": ""}
+      ],
+      "special": [
+        ["CMPQ", "key", "a"], ["JEQ"],
+        {"taken": "infinity", "fallthrough": "check_inf"}
+      ],
+      "check_inf": [
+        ["CMPQ", "key", "b"], ["JEQ"],
+        {"taken": "infinity", "fallthrough": "nan"}
+      ],
+      "nan": [
+        ["MOVQ", 9221120237041090561, "key"], ["MOVQ", "key", {"fp": 16}], ["RET"],
+        {"return": ""}
+      ],
+      "infinity": [
+        ["MOVQ", "key", {"fp": 16}], ["RET"],
+        {"return": ""}
+      ],
+      "zero": [
+        ["MOVQ", 0, "key"], ["MOVQ", "key", {"fp": 16}], ["RET"],
+        {"return": ""}
+      ]
+    }
+  }
+}

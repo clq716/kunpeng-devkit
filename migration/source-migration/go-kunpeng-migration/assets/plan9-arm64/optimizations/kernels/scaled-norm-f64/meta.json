@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "scaled-norm-f64",
+  "operator_id": "scaled-norm-f64",
+  "go_sig": "func ScaledNorm(x, y float64) float64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "c_func": "kp_scaled_norm_f64",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "compiler": "c2plan9",
+  "notes": [
+    "Absolute values, infinity before canonical NaN (0x7ff8000000000001), positive zero for two zeros. Otherwise hi * sqrt(1 + (lo / hi)^2), rounding each step to binary64.",
+    "Assume default rounding, gradual underflow and masked FP exceptions."
+  ],
+  "anti_patterns": [
+    "Do not enable fast math or flush subnormals to zero.",
+    "Do not fuse the multiply and add, or replace the scaled formula with sqrt(x*x+y*y)."
+  ]
+}

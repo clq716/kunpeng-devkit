@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "byte-equality-mask-16",
+  "aliases": [],
+  "title": "Byte equality to a 16-bit mask",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/byte-equality-mask-16",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "byte-equality-mask-16",
+    "access": "contiguous",
+    "element_bits": 8,
+    "element_type": "int8",
+    "bounds": "exactly-16-bytes",
+    "effects": "read-only",
+    "result": "Bit i is set exactly when byte i equals the key. Bit zero represents the first byte."
+  },
+  "go_sig": "func Mask16(p *[16]int8, key int8) uint16",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "byte-equality-mask-16"
+    ],
+    "requires_facts": {
+      "whole_shape": "byte-equality-mask-16"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "all-masks",
+      "lane-order",
+      "high-bit-set",
+      "unaligned",
+      "no-padding"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

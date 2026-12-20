@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "scaled-norm-f64",
+  "aliases": [],
+  "title": "Two-component Euclidean norm with scaled operands",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/scaled-norm-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "scaled-norm-f64",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "access": "scalar",
+    "bounds": "two-values",
+    "alias": "by-value",
+    "effects": "no-memory-writes",
+    "result": "Absolute values, infinity before canonical NaN (0x7ff8000000000001), positive zero for two zeros. Otherwise hi * sqrt(1 + (lo / hi)^2), rounding each step to binary64.",
+    "fp_environment": "default-round-nearest-even-no-flush"
+  },
+  "go_sig": "func ScaledNorm(x, y float64) float64",
+  "applicability": {
+    "coverage": "full",
+    "requires_operations": [
+      "scaled-norm-f64"
+    ],
+    "requires_facts": {
+      "whole_shape": "scaled-norm-f64"
+    }
+  },
+  "match_rules": {
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "inf-vs-nan-either-sign",
+      "nan-payloads",
+      "signed-zeros",
+      "subnormal",
+      "extreme-ratios",
+      "round-product-before-add",
+      "overflow"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}
