@@ -15,7 +15,8 @@ import static_ir
 import plan9_patterns
 from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_assets_dir
 from plan9_flow import ValueFlow
-from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
+from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS
+from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
 from plan9_regions import applicable_frame, has_write_origin, symbol_returns
 
 
@@ -119,60 +120,14 @@ def _segment_bits(index):
     return (SEGMENT_BITS[index - 1] if index else 0), SEGMENT_BITS[index]
 
 
-# 名字到物理单元、实际读取段数的映射只取决于架构表。
-_VECTOR_READS = {name: (unit(name), SEGMENT_BITS.index(bits) + 1) for name, bits in VECTOR_WIDTHS.items()}
-
-
 def _vector_reads(op, returned, transfers):
-    """返回操作数与隐式读取可能读到的位段 {单元: 位段数}，以及在调用、返回、转移处观察的单元。
-
-    只按操作数角色、真实位宽和隐式读写计算。传统 SSE 写入目的寄存器时对旧值的依赖是保留，
-    不是读取，不计入。没有对应操作数的隐式读取没有逐位使用范围，按整个物理寄存器读取。
-    """
-    reads = {}
-    for operand, role in zip(op["operands"], op["roles"]):
-        for key in ("register", "index"):
-            name = operand.get(key)
-            if name in _VECTOR_READS and (key == "index" and role != "ignore" or key == "register"
-                                          and role in ("read", "read-write", "target", "unknown")):
-                reg, count = _VECTOR_READS[name]
-                reads[reg] = max(reads.get(reg, 0), count)
-    for name in op["reads"]:
-        if name in VECTOR_UNITS and name not in reads and name not in op["writes"]:
-            reads[name] = WHOLE_REGISTER
+    reads = vector_read_segments(op)
     boundary = set(transfers.get(op["id"], ()))
     if op["kind"] == "call":
         boundary |= VECTOR_UNITS.intersection(op["reads"])
     elif op["kind"] == "return":
         boundary |= returned
     return reads, boundary
-
-
-def _vector_write(op):
-    """op 写入的每个向量单元的三个位段状态。written 的整段都是本操作的数据结果，preserve 保留旧值，
-    zero 由 VEX/EVEX 编码或不足 128 位的写入清零，unknown 无法精确表示（掩码合并、部分写、结构或编码不明）。
-    """
-    units = VECTOR_UNITS.intersection(op["writes"])
-    if not units:
-        return {}
-    lane = op.get("lane_effect") or {}
-    if op["gaps"] or (lane.get("mask") or {}).get("inactive") == "merge":
-        return dict.fromkeys(units, ("unknown",) * len(SEGMENT_BITS))
-    # Plan 9 的 V 前缀助记符只有 VEX/EVEX 编码；通道效果里的编码字段是同一结论的另一种证据。
-    encoded = op["opcode"].startswith("V") or bool(
-        lane.get("encoding") or lane.get("zero_upper") or lane.get("above_xmm") == "zero")
-    above = "zero" if encoded else "preserve"
-    if op["write_width"] >= SEGMENT_BITS[0]:
-        # 128 的整数倍写入覆盖整段，只有没写到的位段才谈清零或保留。
-        full = sum(upper <= op["write_width"] for upper in SEGMENT_BITS)
-        return dict.fromkeys(units, ("written",) * full + (above,) * (len(SEGMENT_BITS) - full))
-    if lane.get("xmm_upper") == "preserve":
-        low = "preserve"
-    elif lane.get("xmm_upper") in ("zero", "copy") or lane.get("zero_upper"):
-        low = "zero"
-    else:
-        low = "preserve" if not encoded else "unknown"
-    return dict.fromkeys(units, (low, above, above))
 
 
 def _vector_liveness(fn, by_id):

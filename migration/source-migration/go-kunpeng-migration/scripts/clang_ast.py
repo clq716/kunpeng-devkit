@@ -1,28 +1,26 @@
-"""Clang JSON AST 探测的内部共享库（纯标准库，无命令行入口，Python 3.9+）。
-
-供同目录的 C/汇编构建脚本复用同一份低内存实现：`-ast-dump=json` 输出写入
-受控 TMPDIR 临时文件（captured_ast_dump），clang 失败且 stderr 为空时读临时
-文件头部作诊断（failure_hint），再由 ClangAstItemStream 按顶层声明逐项
-raw_decode 消费并校验到 EOF。各调用方保留自己的命令参数、超时、子进程入口
-与错误处理。
-"""
+"""共享 Clang JSON AST 读取与校验。通过管道边运行边按顶层声明解析，不落盘整份 AST。"""
 
 from __future__ import annotations
 
 import codecs
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 from contextlib import contextmanager
 import json
+import os
+import signal
 import subprocess
-import tempfile
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from threading import Event
+from time import monotonic
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 _AST_CHUNK_MIN = 1 << 17
 _AST_CHUNK_MAX = 1 << 26
 _AST_DIAG_HEAD_BYTES = 8192
+_SYSTEM_RUN = subprocess.run
 
 
 class AstCaptureError(OSError):
-    """AST 受控临时文件创建失败；与子进程自身的 OSError 区分，供调用方分别定性。"""
+    """AST 管道创建失败；与子进程自身的 OSError 区分，供调用方分别定性。"""
 
 
 class ClangAstItemStream:
@@ -150,40 +148,72 @@ class ClangAstItemStream:
             raise ValueError("unexpected trailing data")
 
 
-@contextmanager
-def captured_ast_dump(
-    cmd: List[str], run_fn: Callable[..., Any], timeout: int,
-) -> Iterator[Tuple[Any, Any]]:
-    """在受控 TMPDIR 临时文件里运行 clang `-ast-dump=json` 探测命令。
+class AstCommandError(ValueError):
+    """Clang 返回非零状态，保留编译器的诊断。"""
 
-    stdout 一律写进临时文件，不落源码目录，也不让整份 JSON 与解析结果同时
-    驻留；临时文件创建失败抛 AstCaptureError，run_fn 自身的 OSError 原样
-    上抛，由调用方分别定性。产出 `(proc, payload)`：子进程被替换（测试
-    mock）时按 PIPE 习惯退回返回的 stdout 负载，解析路径不变；否则 payload
-    即临时文件本体（已回卷到 0）。clang 失败且 stderr 为空时用 failure_hint
-    读临时文件头部作诊断。
+
+def _run_posix(cmd, writer, timeout, drained, pool):
+    """编译包装器可能先于子进程退出。两路管道读完前不回收组长，避免复用组号。"""
+    with subprocess.Popen(cmd, stdout=writer, stderr=subprocess.PIPE, text=True, start_new_session=True) as proc:
+        writer.close()
+        deadline = monotonic() + timeout
+        try:
+            errors = pool.submit(proc.stderr.read)
+            if not drained.wait(timeout):
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            stderr = errors.result(timeout=max(0, deadline - monotonic()))
+            code = proc.wait(timeout=max(0, deadline - monotonic()))
+        except (subprocess.TimeoutExpired, WorkerTimeout) as exc:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise subprocess.TimeoutExpired(cmd, timeout) from exc
+        return subprocess.CompletedProcess(cmd, code, None, stderr)
+
+
+@contextmanager
+def captured_ast_dump(cmd: List[str], run_fn: Callable[..., Any], timeout: int) -> Iterator[ClangAstItemStream]:
+    """生产者与读取方并行。POSIX 下自建编译进程组，其他平台和外部运行器沿用原超时。
+
+    读者解析失败时仍排空剩余字节，避免生产者卡在写端。退出前必须核对返回码，
+    即使收到完整 JSON 也不能接受失败的编译。编译失败时优先返回原始诊断。
     """
     try:
-        ast_fp = tempfile.TemporaryFile()
+        read_fd, write_fd = os.pipe()
     except OSError as exc:
         raise AstCaptureError(*exc.args) from exc
-    with ast_fp:
-        proc = run_fn(cmd, stdout=ast_fp, stderr=subprocess.PIPE, text=True, timeout=timeout)
-        payload = proc.stdout
-        if payload is None:
-            ast_fp.seek(0)
-            payload = ast_fp
-        yield proc, payload
+    with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "wb") as writer:
+        drained = Event()
 
+        def produce():
+            with writer:
+                if os.name == "posix" and run_fn is _SYSTEM_RUN:
+                    return _run_posix(cmd, writer, timeout, drained, pool)
+                return run_fn(cmd, stdout=writer, stderr=subprocess.PIPE, text=True, timeout=timeout)
 
-def failure_hint(ast_fp: Any) -> str:
-    """clang 失败且 stderr 为空时，读 AST 临时文件头部几 KB 作为诊断文本。"""
-    try:
-        ast_fp.seek(0)
-        raw_head = ast_fp.read(_AST_DIAG_HEAD_BYTES)
-    except OSError:
-        return ""
-    hint = raw_head.decode("utf-8", "replace")
-    if len(raw_head) >= _AST_DIAG_HEAD_BYTES:
-        hint += "\n...[truncated]"
-    return hint
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            job = pool.submit(produce)
+            head = b""
+            try:
+                # peek 不移动读指针。支持直接返回 stdout 的等价运行器。
+                head = reader.peek(1)[:_AST_DIAG_HEAD_BYTES]
+                if not head:
+                    drained.set()
+                payload = reader if head else (job.result().stdout or b"")
+                declarations = iter(ClangAstItemStream(payload))
+                yield declarations
+                for _ in declarations:
+                    pass
+            finally:
+                try:
+                    while reader.read(_AST_CHUNK_MIN):
+                        pass
+                finally:
+                    drained.set()
+                proc = job.result()
+                if proc.returncode:
+                    hint = proc.stderr or proc.stdout or head
+                    if isinstance(hint, bytes):
+                        hint = hint.decode("utf-8", "replace")
+                    raise AstCommandError(hint or f"Clang exited with status {proc.returncode}")

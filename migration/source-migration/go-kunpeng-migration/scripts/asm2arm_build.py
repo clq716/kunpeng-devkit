@@ -709,22 +709,18 @@ def _inspect_c_entry_ast(
     """用 clang -ast-dump 提取 C 入口函数的签名（参数与返回类型的原始/去糖形式）。
 
     只认源文件里定义的非 static 函数；指定 c_func 时按名匹配，找不到或 clang 失败返回 None。
-    AST 输出经 clang_ast 写入受控 TMPDIR 的临时文件后按顶层声明流式消费到 EOF，
-    不再让整份 JSON 与整棵 AST 同时驻留；子进程被替换（测试 mock）时退回返回的
-    stdout 负载，解析路径不变。
+    AST 由 clang_ast 通过管道按顶层声明消费到 EOF，编译失败时丢弃解析结果。
     """
     cmd = [
         clang_path, "--target=aarch64-linux-gnu", "-ffreestanding", "-fsyntax-only",
         "-Xclang", "-ast-dump=json", *extra_cflags, str(c_path),
     ]
     try:
-        with clang_ast.captured_ast_dump(cmd, subprocess.run, timeout=60) as (proc, payload):
-            if proc.returncode != 0:
-                return None
+        with clang_ast.captured_ast_dump(cmd, subprocess.run, timeout=60) as stream:
             target_res = c_path.resolve()
             cur_file: Optional[str] = None
             defs: List[Dict[str, Any]] = []
-            for node in clang_ast.ClangAstItemStream(payload):
+            for node in stream:
                 loc = node.get("loc") or {}
                 if "file" in loc:
                     cur_file = loc["file"]

@@ -52,6 +52,7 @@ from asset_registry import (  # noqa: E402
     skeleton_functions,
     strip_c_comments,
 )
+import clang_ast  # noqa: E402
 import plan9_calls  # noqa: E402
 import plan9_regions  # noqa: E402
 import plan9_whole  # noqa: E402
@@ -383,25 +384,30 @@ def _walk(root: Dict[str, Any], where: Optional[Dict[Any, Dict[str, Any]]] = Non
             stack.append((child, chain + [node]))
 
 
-def _where_nodes(tree: Dict[str, Any], main_file: str, text: str):
-    """遍历 AST，产出 `(节点, 祖先链, 位置)`。
-
-    Clang 只在文件变化时输出 `file`，函数体内的节点只有 `range.begin` 里的 `offset` 而没有行号；
-    这里跟踪当前文件，并按主文件的偏移换算行号。
-    """
+def _ast_bodies(stream, main_file, text, decl_links):
+    """逐项保留函数体的位置表。Clang 省略重复的文件名，位置状态必须跨声明延续。"""
     starts = [0] + [match.end() for match in re.finditer(r"\n", text)]
-    current_file, stack = "", [(tree, [])]
-    while stack:
-        node, chain = stack.pop()
-        begin = node.get("loc") or (node.get("range") or {}).get("begin") or {}
-        current_file = begin.get("file") or current_file
-        offset = begin.get("offset")
-        line = begin.get("line")
-        if line is None and isinstance(offset, int) and current_file == main_file and offset <= len(text):
-            line = bisect.bisect_right(starts, offset)
-        yield node, chain, {"file": current_file, "offset": offset if isinstance(offset, int) else -1, "line": line}
-        for child in reversed(node.get("inner") or []):
-            stack.append((child, chain + [node]))
+    current_file = ""
+    for root in stream:
+        bodies, where = [], {}
+        for node, _, _ in _walk(root):
+            begin = node.get("loc") or (node.get("range") or {}).get("begin") or {}
+            current_file = begin.get("file") or current_file
+            ident = node.get("id")
+            if ident is None:
+                continue
+            offset, line = begin.get("offset"), begin.get("line")
+            if line is None and isinstance(offset, int) and current_file == main_file and offset <= len(text):
+                line = bisect.bisect_right(starts, offset)
+            where[ident] = {"file": current_file, "offset": offset if isinstance(offset, int) else -1, "line": line}
+            if node.get("kind") == "FunctionDecl":
+                if node.get("previousDecl") is not None:
+                    decl_links.append((ident, node["previousDecl"]))
+                body = next((ch for ch in node.get("inner") or [] if ch.get("kind") == "CompoundStmt"), None)
+                if body is not None:
+                    bodies.append((node, body))
+        for node, body in bodies:
+            yield node, body, where
 
 
 # 调用目标上不改变所指实体的包装；`*` 解引用同样按透明处理。
@@ -462,6 +468,52 @@ def _forwards_parameters(call: Dict[str, Any], caller: Dict[str, Any]) -> bool:
     return True
 
 
+def _collect_ast_references(stream, main_file, text, symbols):
+    """收集每个定义的调用边，只为主文件中待核对的调用保留结果去向证据。"""
+    definitions, decl_links, calls, variable_uses = {}, [], [], {}
+    graph, unconditional_edges = {}, {}
+    for caller, body, where in _ast_bodies(stream, main_file, text, decl_links):
+        name = caller.get("name")
+        if name in definitions:
+            continue
+        definition = where[caller["id"]]
+        definitions[name] = {**definition, "id": caller["id"]}
+        for node, chain, place in _walk(body, where):
+            if node.get("kind") == "DeclRefExpr":
+                referenced = (node.get("referencedDecl") or {}).get("id")
+                parent = chain[-1] if chain else None
+                if referenced is None or parent is None:
+                    continue
+                first = (parent.get("inner") or [{}])[0].get("id")
+                writes = (
+                    parent.get("kind") == "CompoundAssignOperator"
+                    or (parent.get("kind") == "UnaryOperator" and parent.get("opcode") in ("++", "--"))
+                    or (parent.get("kind") == "BinaryOperator" and parent.get("opcode") == "=" and first == node.get("id"))
+                )
+                variable_uses.setdefault(referenced, []).append((place["offset"], "write" if writes else "read"))
+            elif node.get("kind") == "CallExpr":
+                # 只认直接调用；同名函数指针、成员指针与显式转型的间接调用不留作调用目标的证据。
+                target_decl = _call_target(node)
+                if target_decl is None:
+                    continue
+                callee = target_decl.get("name") or ""
+                conditional = next((item["kind"] for item in chain if item.get("kind") in _CONDITIONAL
+                                    or (item.get("kind") == "BinaryOperator" and item.get("opcode") in ("&&", "||"))), "")
+                graph.setdefault(name, set()).add(callee)
+                if not conditional:
+                    unconditional_edges.setdefault(name, set()).add(callee)
+                if definition["file"] != main_file or callee not in symbols:
+                    continue
+                call = {
+                    "name": callee, "decl": target_decl.get("id"), "node": node, "chain": chain + [node],
+                    "callee_type": target_decl.get("type", {}).get("qualType"),
+                    "function": name, "line": place["line"], "conditional": conditional,
+                }
+                call["forwards_parameters"] = _forwards_parameters(call, caller)
+                calls.append(call)
+    return definitions, decl_links, calls, variable_uses, graph, unconditional_edges
+
+
 def asset_references(
     c_file: Path, symbols: List[str], clang: str, march: str, include_dirs: List[Path] = (), defines: List[str] = (),
     entries: Optional[List[str]] = None,
@@ -492,35 +544,18 @@ def asset_references(
             if re.search(rf"(?<![\w.]){re.escape(symbol)}\s*\(", line):
                 state["text_sites"].append(number)
         state["macros"] = [number for number, line in enumerate(lines, start=1) if re.match(rf"\s*#\s*define\s+{re.escape(symbol)}\b", line)]
-    proc = subprocess.run(_clang_ast_command(clang, march, list(include_dirs), list(defines), path),
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        # 解析失败时无法判断引用情况，只报告诊断；文本调用点只有在确实处于预处理条件之内时才记为被禁用。
-        report["diagnostics"] = (proc.stderr or proc.stdout).strip()[-800:]
+    main_file = str(path.resolve())
+    command = _clang_ast_command(clang, march, list(include_dirs), list(defines), path)
+    try:
+        with clang_ast.captured_ast_dump(command, subprocess.run, timeout=600) as stream:
+            evidence = _collect_ast_references(stream, main_file, text, report["symbols"])
+    except clang_ast.AstCommandError as exc:
+        report["diagnostics"] = str(exc).strip()[-800:]
         for state in report["symbols"].values():
             state["disabled_sites"] = [{"line": site, "condition": conditions[site]} for site in state["text_sites"] if conditions.get(site)]
         return report
 
-    tree = json.loads(proc.stdout)
-    main_file = str(path.resolve())
-    nodes: Dict[Any, Dict[str, Any]] = {}
-    parents: Dict[Any, Any] = {}
-    where: Dict[Any, Dict[str, Any]] = {}
-    definitions: Dict[str, Dict[str, Any]] = {}
-    decl_links: List[Tuple[Any, Any]] = []
-    for node, chain, place in _where_nodes(tree, main_file, text):
-        ident = node.get("id")
-        if ident is None:
-            continue
-        nodes[ident] = node
-        where[ident] = place
-        if chain:
-            parents[ident] = chain[-1].get("id")
-        if node.get("kind") == "FunctionDecl":
-            if node.get("previousDecl") is not None:
-                decl_links.append((ident, node["previousDecl"]))
-            if any(child.get("kind") == "CompoundStmt" for child in node.get("inner") or []):
-                definitions.setdefault(node.get("name"), {"node": node, "file": place["file"], "line": place["line"]})
+    definitions, decl_links, calls, variable_uses, graph, unconditional_edges = evidence
     # 同一函数的多份声明经 previousDecl 连成一条链；调用目标与定义是否同一函数用链根核对，不靠名字。
     chain_root: Dict[Any, Any] = {}
 
@@ -535,48 +570,9 @@ def asset_references(
         left, right = _decl_chain_root(child), _decl_chain_root(previous)
         if left != right:
             chain_root[left] = right
-    calls: List[Dict[str, Any]] = []
-    variable_uses: Dict[Any, List[Tuple[int, str]]] = {}
-    for name, definition in definitions.items():
-        body = next(child for child in definition["node"]["inner"] if child.get("kind") == "CompoundStmt")
-        for node, chain, place in _walk(body, where):
-            if node.get("kind") == "DeclRefExpr":
-                referenced = (node.get("referencedDecl") or {}).get("id")
-                parent = nodes.get(parents.get(node.get("id")))
-                if referenced is None or parent is None:
-                    continue
-                first = (parent.get("inner") or [{}])[0].get("id")
-                writes = (
-                    parent.get("kind") == "CompoundAssignOperator"
-                    or (parent.get("kind") == "UnaryOperator" and parent.get("opcode") in ("++", "--"))
-                    or (parent.get("kind") == "BinaryOperator" and parent.get("opcode") == "=" and first == node.get("id"))
-                )
-                variable_uses.setdefault(referenced, []).append((place["offset"], "write" if writes else "read"))
-            elif node.get("kind") == "CallExpr":
-                # 只认直接调用；同名函数指针、成员指针与显式转型的间接调用不留作调用目标的证据。
-                target_decl = _call_target(node)
-                if target_decl is None:
-                    continue
-                callee_definition = definitions.get(target_decl.get("name"))
-                calls.append({
-                    "name": target_decl.get("name") or "", "decl": target_decl.get("id"),
-                    "definition_matched": bool(callee_definition)
-                    and _decl_chain_root(target_decl.get("id")) == _decl_chain_root(callee_definition["node"].get("id")),
-                    "node": node, "chain": chain + [node], "callee_type": target_decl.get("type", {}).get("qualType"),
-                    "function": name, "file": definition["file"], "line": place["line"],
-                    "conditional": next((node["kind"] for node in chain if node.get("kind") in _CONDITIONAL
-                                         or (node.get("kind") == "BinaryOperator" and node.get("opcode") in ("&&", "||"))), ""),
-                })
     # 从入口函数出发，沿适配 C 自己定义的函数做可达遍历；库里的函数视为叶子。
     # 同样的入口与边界再沿「无条件调用边」传播一遍，区分全程无条件与仅有条件路径：
     # if、三目、开关、短路（含 if(0)）之下的调用点不算无条件，环路靠已判定集合终止。
-    graph: Dict[str, Set[str]] = {}
-    unconditional_edges: Dict[str, Set[str]] = {}
-    for call in calls:
-        graph.setdefault(call["function"], set()).add(call["name"])
-        if not call["conditional"]:
-            unconditional_edges.setdefault(call["function"], set()).add(call["name"])
-
     def _walk_from(edges: Dict[str, Set[str]]) -> Set[str]:
         reached: Set[str] = set()
         # 没有给入口函数时，主文件里的每个函数都算入口；给了就只从这些入口出发。
@@ -600,8 +596,7 @@ def asset_references(
         return "overwritten-before-read" if uses[0][1] == "write" else "consumed"
 
     for call in calls:
-        if call["file"] != main_file or call["name"] not in report["symbols"]:
-            continue
+        callee_definition = definitions.get(call["name"])
         state = report["symbols"][call["name"]]
         chain, index = call["chain"], len(call["chain"]) - 2
         result = "unknown"
@@ -618,7 +613,7 @@ def asset_references(
             elif kind == "VarDecl":
                 result = variable_result(parent.get("id"))
             elif kind == "BinaryOperator" and parent.get("opcode") == "=" and (parent.get("inner") or [{}])[0].get("id") == call["node"].get("id"):
-                lhs = next((node for node, _, _ in _walk(parent["inner"][0], where) if node.get("kind") == "DeclRefExpr"), {})
+                lhs = next((node for node, _, _ in _walk(parent["inner"][0]) if node.get("kind") == "DeclRefExpr"), {})
                 result = variable_result((lhs.get("referencedDecl") or {}).get("id"))
             else:
                 result = "consumed"
@@ -628,8 +623,9 @@ def asset_references(
             "result": result,
             "conditional": call["conditional"],
             "unconditional": not call["conditional"] and call["function"] in uncond_functions,
-            "definition_matched": call["definition_matched"],
-            "forwards_parameters": _forwards_parameters(call, definitions[call["function"]]["node"]),
+            "definition_matched": bool(callee_definition)
+            and _decl_chain_root(call["decl"]) == _decl_chain_root(callee_definition["id"]),
+            "forwards_parameters": call["forwards_parameters"],
         })
     for symbol in symbols:
         state = report["symbols"][symbol]

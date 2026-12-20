@@ -638,24 +638,15 @@ def _inspect_c_source(
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
     """用当前编译选项产生一份 AST，同时提取主文件的原型和窄化转换。
 
-    AST 输出经 clang_ast 写入受控 TMPDIR 的临时文件后按顶层声明逐项
-    raw_decode 消费，不向源码目录写入，也不再让整份 JSON 与整棵 AST 同时
-    驻留；子进程被替换（测试 mock）时退回返回的 stdout 负载，解析路径不变。
+    Clang 输出通过管道按顶层声明消费到 EOF。只在编译器正常退出后使用结果。
     """
     cmd = [*flags, "-fsyntax-only", "-Xclang", "-ast-dump=json", str(c_path)]
     try:
-        with clang_ast.captured_ast_dump(cmd, _ORIG_SUBPROCESS_RUN, timeout=600) as (proc, payload):
-            if proc.returncode != 0:
-                hint = proc.stdout
-                if hint is None:
-                    hint = clang_ast.failure_hint(payload)
-                raise TranspileError(f"Clang AST prototype parse failed:\n{proc.stderr or hint}")
-
+        with clang_ast.captured_ast_dump(cmd, _ORIG_SUBPROCESS_RUN, timeout=600) as stream:
             target_resolved = c_path.resolve()
             cur_file: Optional[str] = None
             small_decls: List[Dict[str, Any]] = []
             fn_skels: List[_FnSkel] = []
-            stream = clang_ast.ClangAstItemStream(payload)
 
             def _fn_skeleton(node: Dict[str, Any]) -> Optional[_FnSkel]:
                 if not cur_file:
@@ -706,8 +697,10 @@ def _inspect_c_source(
                 )
             except (OSError, ValueError) as exc:
                 raise TranspileError(f"Failed to parse Clang JSON AST: {exc}") from exc
+    except clang_ast.AstCommandError as exc:
+        raise TranspileError(f"Clang AST prototype parse failed:\n{exc}") from exc
     except clang_ast.AstCaptureError as exc:
-        raise TranspileError(f"Failed to create Clang AST temp file: {exc}") from exc
+        raise TranspileError(f"Failed to create Clang AST pipe: {exc}") from exc
 
     records = _pair_records({"inner": small_decls})
     protos: Dict[str, Dict[str, Any]] = {}

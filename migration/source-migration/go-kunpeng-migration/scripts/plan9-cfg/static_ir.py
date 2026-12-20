@@ -4,12 +4,12 @@ from collections import defaultdict, deque
 
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, unknown_memory
 from plan9_isa import (
-    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
+    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
 )
 from plan9_gc_safety import offset, simple_address
 from plan9_provenance import uses_high_byte
-from plan9_relations import access_width, memory_events, vector_transfer
+from plan9_relations import access_width, memory_events, vector_read_segments, vector_transfer, vector_write_segments
 
 
 def short(node):
@@ -384,6 +384,18 @@ def _unproven_outputs(op):
     return outputs
 
 
+def _preserved_upper_inputs(by_id):
+    """完整重写低段且保留高段时，把旧高段与本次计算所读的值分开。"""
+    upper = {}
+    for oid, op in by_id.items():
+        if op.get("call_effect") or VECTOR_UNITS.isdisjoint(op.get("writes", ())):
+            continue
+        for reg, effect in vector_write_segments(op).items():
+            if effect == ("written", "preserve", "preserve"):
+                upper[oid, reg] = (oid, reg, "upper")
+    return upper
+
+
 def uncertainty_graph(by_id, edges):
     """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。
 
@@ -404,6 +416,8 @@ def uncertainty_graph(by_id, edges):
         if calls.get(oid, {}).get("write_dependencies", {}).get("unresolved"):
             missing.add((oid, "writes"))
     conditional = set()
+    upper = _preserved_upper_inputs(by_id)
+    reads = {}
     for oid, op in by_id.items():
         for flag in op.get("preserved_flags", ()):
             dependents[oid].add((oid, flag))
@@ -431,6 +445,30 @@ def uncertainty_graph(by_id, edges):
                 continue
             if register in calls[src].get("return_definitions", {}):
                 src = (src, register)
+        if upper and register in VECTOR_UNITS:
+            high_in = upper.get((origin, register))
+            high_out = upper.get((dest, register))
+            target = by_id[dest]
+            if high_in or high_out:
+                if dest not in reads:
+                    reads[dest] = vector_read_segments(target)
+                size = reads[dest].get(register, 0)
+                if high_out:
+                    dependents[high_in or src].add(high_out)
+                    if register in unproven.get(origin, ()):
+                        dependents[origin, register].add(high_out)
+                    if not size:
+                        # 仅保留旧高段的定义边不参与低段的数据计算。
+                        continue
+                # 部分写仍可能保留同一物理寄存器的高段，无法拆分时按整个输入传播。
+                partial = not high_out and register in target["writes"]
+                if high_in and (size != 1 or partial or target["gaps"] or dest in calls):
+                    # 调用没有逐段形参契约，仍按整个输入传播。
+                    if dest in calls and register in calls[dest].get("inputs", ()):
+                        for output in _input_outputs(calls[dest], register):
+                            dependents[high_in].add((dest, output))
+                    else:
+                        dependents[high_in].add(dest)
         if register in by_id[dest].get("preserved_flags", ()):
             dest = (dest, register)
         elif dest in calls and register in calls[dest].get("inputs", ()):
