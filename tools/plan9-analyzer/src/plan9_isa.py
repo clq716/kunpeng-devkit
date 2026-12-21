@@ -49,6 +49,9 @@ _BARE_TAIL = frozenset(_ARCH["bare_tail_immediate"])
 COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
 RETURN_BYTES = _ARCH["widths"]["Q"] // 8
+STACK_ALIGNMENT = _ARCH.get("stack_alignment_bytes")
+if type(STACK_ALIGNMENT) is not int or STACK_ALIGNMENT != RETURN_BYTES:
+    raise ValueError("AMD64 Go stack_alignment_bytes must equal the machine word size")
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])

@@ -65,6 +65,8 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 指令表的 `raw_forms` 描述原始编码的操作数形态、适用操作和规范 VEX 前缀。`raw_encodings` 绑定实际编码。工具按首字节和长度筛选，逐项校验编码及控制流边界。使用 `audit graph` 可从 `raw-form` 追溯到指令。
 
+正常 AMD64 Go ABI0 入口的 SP 按机器字对齐。对重设 SP 后的访问，只有已证入口、帧大小和单一地址来源才可按掩码收窄偏移区间。区间内任一可能的访问越过局部帧，继续保留写入来源缺口。
+
 ## 批量分析及规则审查
 
 ```bash

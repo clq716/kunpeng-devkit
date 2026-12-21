@@ -463,6 +463,7 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             if function["goarch"] == "amd64" and b["reachable"] and (
                     ins.get("result_requires_nonzero") or ins.get("traps") and ins["width_bits"] in (32, 64)
                     or ins.get("operation") == "not" and ins["width_bits"] == 64
+                    or "SP" in ins["writes"] and ins.get("operation") == "copy"
                     or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
                 entry_sensitive[base] = function
             if "encoding_evidence" in ins:

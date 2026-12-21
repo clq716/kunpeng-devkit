@@ -12,11 +12,11 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory
+from plan9_calls import eligible_frame, frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, RETURN_BYTES, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -2030,9 +2030,13 @@ def _stack_source(flow, ident, base, low, high, stable_sp):
     return None
 
 
-def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, stable_sp):
+def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, stable_sp, entry_alignment):
     """所有可达定义都要追溯到已知栈根。交换回边可重复，位移变化的回边不能收敛。"""
     low = high = offset
+    # 仅对裸 SP 重定位后的访存应用入口对齐。原始栈地址别名和多来源合流仍保留一般区间。
+    aligned_sp = base == "SP" and offset >= 0 and entry_alignment > 1
+    modulus = 1
+    residue = 0
     # 单定义地址链不需要建图。分支合流时才检查每一条来源及可达环。
     for depth in range(_LIMITS["address_hops"]):
         definitions = flow.flow.defs(ident, base)
@@ -2044,6 +2048,12 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
             break
         ident = next(iter(definitions))
         if ident == flow.function["id"] or ident in restored_calls:
+            if modulus > 1 and ident == flow.function["id"]:
+                # 入口和掩码结果均对齐，二者之差只可能是共同对齐量的倍数。
+                low += (residue - low) % modulus
+                high -= (high - residue) % modulus
+                if low > high:
+                    return None
             if base != "SP" or low < 0 or high * 8 + bits > local_bytes * 8:
                 return None
             slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
@@ -2053,6 +2063,10 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
         source = _stack_source(flow, ident, base, low, high, stable_sp)
         if source is None:
             return None
+        if aligned_sp and low == high and source[1] < source[2] and _operation(flow.code[ident]) == "and":
+            # 向下取整的窗口宽度就是掩码对齐量。保留掩码之后各常量位移的和。
+            modulus = min(entry_alignment, source[2] - source[1] + 1)
+            residue = low
         base, low, high = source
     else:
         return None
@@ -2102,7 +2116,7 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
     return slot
 
 
-def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp):
+def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, entry_alignment):
     """反向累计相对入口 SP 的位移区间。只有整个区间的全部访问都在帧内才归为局部。"""
     address = access["address"]
     if not simple_address(address):
@@ -2141,9 +2155,12 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp):
             slot = _restored_slot(flow, ident, low, restored_calls)
             if slot is not None:
                 return slot
+        # 从函数内部进入时，可能绕过保存与对齐 SP 的操作，不能沿普通入口反推来源。
+        if flow.function.get("possible_interior_entry"):
+            return None
     if not local_bytes:
         return None
-    return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp)
+    return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp, entry_alignment)
 
 
 def _ascending_index(flow, loop, previous, back):
@@ -2285,6 +2302,15 @@ def _sinks(flow, frame, loops=()):
     stable_sp = local_bytes and all("SP" not in ins["writes"] or ident in restored_calls
                                     for ident, ins in flow.code.items())
     indexed = _indexed_frame_slots(flow, loops, local_bytes) if stable_sp else {}
+    fn = flow.function
+    entry_alignment = 1
+    if (local_bytes and not stable_sp and local_bytes % STACK_ALIGNMENT == 0
+            and frame and frame.get("complete") and eligible_frame(fn) == local_bytes
+            and fn["symbol"].get("linkage") == "package" and not fn["symbol"].get("static")
+            and not fn.get("macro_incomplete")
+            and not any(e.get("unresolved_reason") or e.get("target_kind") in ("indirect", "pc-relative")
+                        for e in fn.get("edges", ()))):
+        entry_alignment = STACK_ALIGNMENT
     for ident in flow.order:
         ins = flow.code[ident]
         for access in ins["memory"]:
@@ -2320,7 +2346,7 @@ def _sinks(flow, frame, loops=()):
             if address.get("index"):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
-            stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp)
+            stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, entry_alignment)
             if stack is None and address.get("index"):
                 stack = indexed.get(ident)
             variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag") if key in access}

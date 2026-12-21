@@ -682,6 +682,22 @@ def _retry_edges(function, operations):
                    success_first=store["id"], success_return=ret["id"])
 
 
+def _paired_bswap(prefix, xor, pair, width):
+    """两个值经过相同宽度的字节翻转仍不相等。扫描不能截断异或的高位。"""
+    if len(prefix) != 2 or xor["width"] != width or width != 64:
+        return False
+    results = {}
+    for op in prefix:
+        if (op["kind"] != "bswap" or op["width"] != width or op["write_width"] != width
+                or op["gaps"] or len(op["operands"]) != 1 or not op.get("result")):
+            return False
+        reg = op["operands"][0].get("register")
+        if reg not in pair or op["writes"].get(reg) != op["result"]:
+            return False
+        results[reg] = [op["result"]]
+    return results.keys() == pair and xor["reads"] == results
+
+
 def _proving_branches(op, blocks, incoming, entry):
     """回溯所有可达路径。只穿过保留源值的完整块，遇到环或未受保护的入口即放弃。"""
     reg = op["operands"][0].get("register")
@@ -689,23 +705,24 @@ def _proving_branches(op, blocks, incoming, entry):
         return []
     block = op["block"]
     block_ops = blocks[block]
-    first = block_ops[0]
     width, difference = op["width"], None
-    if first is not op:
-        # 块首紧邻的异或差值保持原规则；其余情况仅允许前缀不改写源寄存器且无缺口/陷阱/调用。
-        if (len(block_ops) > 1 and block_ops[1] is op and first["kind"] == "xor" and first["width"] in (32, 64)
-                and not first["gaps"] and first.get("result") == op["src"] and first["writes"].get(reg) == op["src"]
-                and len(first["operands"]) == 2):
-            difference = {a.get("register") for a in first["operands"]}
+    if block_ops[0] is not op:
+        pos = next((i for i, item in enumerate(block_ops) if item is op), -1)
+        if pos < 1:
+            return []
+        prefix, last = block_ops[:pos - 1], block_ops[pos - 1]
+        if (last["kind"] == "xor" and last["width"] in (32, 64) and not last["gaps"]
+                and last.get("result") == op["src"] and last["writes"].get(reg) == op["src"]
+                and len(last["operands"]) == 2):
+            difference = {a.get("register") for a in last["operands"]}
             if len(difference) != 2 or not difference <= GPRS - {"SP"}:
                 return []
-            width = min(width, first["width"])
-        else:
-            op_idx = next((i for i, item in enumerate(block_ops) if item is op), -1)
-            if (op_idx < 0 or any(reg in item["writes"] or item["gaps"] or item.get("traps")
-                                  or item["kind"] == "call" or item.get("call_effect")
-                                  for item in block_ops[:op_idx])):
+            if prefix and not _paired_bswap(prefix, last, difference, width):
                 return []
+            width = min(width, last["width"])
+        elif any(reg in item["writes"] or item["gaps"] or item.get("traps")
+                 or item["kind"] == "call" or item.get("call_effect") for item in block_ops[:pos]):
+            return []
 
     # 显式后序遍历，合流后的共同前驱只核验一次。
     guards, done, active = {}, set(), set()
