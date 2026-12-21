@@ -14,7 +14,7 @@ from pathlib import Path
 
 from plan9_calls import (
     eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
-    plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory,
+    plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
@@ -2000,6 +2000,110 @@ def _restored_slot(flow, ident, offset, restored_calls):
     return {"offset": offset}
 
 
+def _saved_stack(flow, frame):
+    """核验零帧叶函数在入口保存 SP，对齐后分配暂存区，并在每个 RET 前原样恢复。"""
+    fn = flow.function
+    if (not flow.order or eligible_frame(fn) != 0 or not plain_entry(fn) or fn.get("possible_interior_entry")
+            or not any("SP" in ins["writes"] and _operation(ins) == "and" for ins in flow.code.values())):
+        return {}
+    if (not frame or not frame.get("complete") or fn["symbol"].get("linkage") != "package"
+            or fn["symbol"].get("static") or fn["symbol"].get("package")):
+        return {}
+    end = max((s["offset"] + s["size"] for group in ("params", "results") for s in frame.get(group) or ()), default=0)
+    if not matches_arg_size(fn, end):
+        return {}
+    edges = defaultdict(list)
+    for edge in fn["edges"]:
+        if edge["from"] in flow.reachable:
+            if (edge.get("unresolved_reason") or edge.get("to") == fn["entry"]
+                    or edge["kind"] not in ("return", "jump", "next", "taken", "fallthrough")
+                    or edge["kind"] != "return" and edge.get("to") not in flow.reachable):
+                return {}
+            edges[edge["from"]].append(edge)
+    if edges.keys() != flow.reachable:
+        return {}
+    restores = set()
+    saved = None
+    for block, outgoing in edges.items():
+        if not any(e["kind"] == "return" for e in outgoing):
+            continue
+        code = flow.blocks[block]["instructions"]
+        if len(code) < 2 or not resolved_exit(outgoing, flow.blocks[block], "return"):
+            return {}
+        restore = code[-2]
+        if not (source := _stack_source(flow, restore["id"], "SP", 0, 0, False)):
+            return {}
+        reg = source[0]
+        defs = flow.flow.defs(restore["id"], reg)
+        if reg not in GPRS or reg == "SP" or len(defs) != 1:
+            return {}
+        save = next(iter(defs))
+        if (saved and save != saved or flow.block_of.get(save) != fn["entry"]
+                or _stack_source(flow, save, reg, 0, 0, False) != ("SP", 0, 0)
+                or flow.flow.defs(save, "SP") != {fn["id"]}):
+            return {}
+        saved = save
+        restores.add(restore["id"])
+    if not saved:
+        return {}
+
+    # 只让入口块中唯一一次掩码之后的减栈量提供可写字节。向下取整产生的空隙不可用。
+    slots = {}
+    depth = slack = 0
+    previous = fn["id"]
+    for ident, ins in flow.code.items():
+        if _operation(ins) == "call" or ins.get("call_effect") or ins.get("gaps"):
+            return {}
+        # 显式变更 SP 后，伪 FP 和具名 SP 的编码偏移不再等同于入口偏移。
+        if slack and any((operand.get("symbol") or {}).get("pseudo") in ("SP", "FP") for operand in ins["operands"]):
+            return {}
+        if "SP" not in ins["writes"] or ident in restores:
+            continue
+        if (flow.block_of[ident] != fn["entry"] or flow.position[ident] <= flow.position[saved]
+                or ins.get("width_bits") != 64 or ins.get("write_width_bits") != 64 or not _reads_destination(ins)
+                or flow.flow.defs(ident, "SP") != {previous}):
+            return {}
+        previous = ident
+        if _operation(ins) == "and" and not slack:
+            mask = _alignment_mask(flow, ident, ins["operands"][0])
+            if mask is None or not -(1 << 31) <= mask < -1:
+                return {}
+            slack = -mask - 1
+            continue
+        delta = _stack_addend(ins)
+        if not slack or delta is None or delta >= 0:
+            return {}
+        depth -= delta
+        if not stack_depth_in_range(fn, depth + slack):
+            return {}
+        slots[ident] = (depth, slack)
+    return slots
+
+
+def _saved_stack_slot(flow, ident, access, slots):
+    address = access["address"]
+    if (not slots or address.get("base") != "SP" or address.get("symbol") or not simple_address(address)
+            or access.keys() & {"stack_delta", "lanes", "count_register", "mask"} or unknown_memory(flow.code[ident])):
+        return None
+    definitions = flow.flow.defs(ident, "SP")
+    if len(definitions) != 1 or not (bounds := slots.get(next(iter(definitions)))):
+        return None
+    depth, slack = bounds
+    offset, bits = address.get("offset", 0), access["width_bits"]
+    if type(offset) is int and offset >= 0 and type(bits) is int and 0 < bits <= (depth - offset) * 8:
+        return {"offset_min": offset - depth - slack, "offset_max": offset - depth}
+
+
+def _stack_addend(ins):
+    """按目标运算位宽还原显式地址加减的立即数。"""
+    op = _operation(ins)
+    if op in ("add", "sub") and ins["operands"][0]["kind"] == "immediate" and _reads_destination(ins):
+        delta = _immediate(ins, 0)
+        if delta is not None:
+            return delta if op == "add" else -delta
+    return None
+
+
 def _stack_source(flow, ident, base, low, high, stable_sp):
     """反查一次完整的地址写入。区间表示当前访存相对来源寄存器的位移。"""
     ins = flow.code.get(ident)
@@ -2022,11 +2126,8 @@ def _stack_source(flow, ident, base, low, high, stable_sp):
     if op == "address" and simple_address(source, allow_immediate=True) and not source.get("symbol"):
         delta = source.get("offset", 0)
         return source.get("base"), low + delta, high + delta
-    if op in ("add", "sub") and source["kind"] == "immediate" and _reads_destination(ins):
-        delta = _immediate(ins, 0)
-        if delta is not None:
-            delta *= 1 if op == "add" else -1
-            return base, low + delta, high + delta
+    if (delta := _stack_addend(ins)) is not None:
+        return base, low + delta, high + delta
     if op == "and" and _reads_destination(ins):
         mask = _alignment_mask(flow, ident, source)
         if mask is not None:
@@ -2303,7 +2404,8 @@ def _sinks(flow, frame, loops=()):
     local_bytes = frame_bytes(flow.function) or 0
     restored_calls = {ident for ident, ins in flow.code.items()
                       if ins.get("call_effect", {}).get("restores_frame_base")} if local_bytes else set()
-    # 新的多来源证明要求帧基固定，防止写点落在已释放的区间。
+    saved = None
+    # 多来源证明要求帧基固定，防止写点落在已释放的区间。
     stable_sp = local_bytes and all("SP" not in ins["writes"] or ident in restored_calls
                                     for ident, ins in flow.code.items())
     indexed = _indexed_frame_slots(flow, loops, local_bytes) if stable_sp else {}
@@ -2354,6 +2456,10 @@ def _sinks(flow, frame, loops=()):
             stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, entry_alignment)
             if stack is None and address.get("index"):
                 stack = indexed.get(ident)
+            if stack is None and not local_bytes and address.get("base") == "SP":
+                if saved is None:
+                    saved = _saved_stack(flow, frame)
+                stack = _saved_stack_slot(flow, ident, access, saved)
             variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag", "lanes", "mask")
                         if key in access}
             if stack is None:
