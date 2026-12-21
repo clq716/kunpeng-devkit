@@ -116,7 +116,7 @@ def refine_tls_load(function, goos):
                        for v in (scratch, dst))
                 or addr.get("base") != reg or addr.get("index") != tls
                 or type(addr.get("scale")) is not int or addr["scale"] != asset["scale"]
-                or type(addr.get("offset", 0)) is not int or not -(1 << 31) <= addr.get("offset", 0) < 1 << 31
+                or not isa.valid_displacement(addr)
                 or reg != out and any(reg in ins["reads"] or ins["gaps"] for ins in code[pos + 2:])):
             continue
         # 保留两种链接方式下的可能读写，不把临时寄存器当作确定常量或把 TLS 当作整数索引。

@@ -1321,6 +1321,15 @@ def effective_address(arg, *, lea=False):
     return arg
 
 
+def valid_displacement(arg):
+    """核对提取器已归一的位移。旧图可能只在符号中保留偏移。"""
+    symbol = arg.get("symbol") or {}
+    offset = arg.get("offset", symbol.get("offset", 0))
+    if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
+        return False
+    return "offset" not in symbol or type(symbol["offset"]) is int and symbol["offset"] == offset
+
+
 def ordinary_memory(arg):
     """普通向量和标量访存共用地址检查。TLS 变址仍由成对的加载规则处理。"""
     symbol = arg.get("symbol")
@@ -1329,7 +1338,7 @@ def ordinary_memory(arg):
         return False
     # 具名 FP、SP、SB 由 symbol 保存。段寄存器和 TLS 单独作基址时不能再附加变址。
     base = arg.get("base", "")
-    if arg.get("kind") != "memory" or not isinstance(base, str):
+    if arg.get("kind") != "memory" or not isinstance(base, str) or not valid_displacement(arg):
         return False
     if base in SEGMENT_REGISTERS or (isinstance(arg.get("index"), str) and arg["index"] in SEGMENT_REGISTERS):
         return simple_load_address(arg, segment=True)
@@ -1349,7 +1358,7 @@ def _operand_class(arg):
         return "float" if kind == "immediate" and arg.keys() <= {"kind", "raw", "float"} else None
     if kind == "immediate" and (arg.get("base") or arg.get("index") or arg.get("symbol") or arg.get("scale")):
         if (arg.get("shift") or arg.get("literal") or arg.get("base") and arg["base"] not in GPRS
-                or not _scalar_index(arg)):
+                or not _scalar_index(arg) or not valid_displacement(arg)):
             return None
         return "address-immediate"
     if kind == "register" and arg.get("shift"):
@@ -1419,19 +1428,18 @@ def scalar_operand(arg):
     if arg["kind"] == "register":
         name = arg["register"]
         return not (base or index or symbol) and (name in GPRS or name in BYTE_ALIASES)
-    if base and base not in GPRS or not _scalar_index(arg):
+    if base and base not in GPRS or not _scalar_index(arg) or not valid_displacement(arg):
         return False
     if symbol:
         return not base and bool(symbol.get("name")) and (
             symbol.get("pseudo") in ("SP", "FP") or symbol.get("pseudo") == "SB" and not index)
-    offset = arg.get("offset", 0)
-    return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
+    return True
 
 
 def simple_load_address(arg, *, sb=False, sp=False, segment=False):
     """核对十进制位移和非变址地址的完整原文。段前缀仅在显式请求时准入。"""
     offset = arg.get("offset", 0)
-    if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
+    if not valid_displacement(arg):
         return False
     suffix = []
     if "symbol" in arg:
