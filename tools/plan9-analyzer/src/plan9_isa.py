@@ -718,8 +718,8 @@ def _read_guards(fields, contracts):
 
 
 def raw_address_bytes(form):
-    """模式固定字节之外的最长寻址尾部。XMM 和通用寄存器载入可有 SIB 与 disp8，VEX 访存只允许 disp8。"""
-    if form.startswith("xmm-load") or form == "gpr-rex-load":
+    """模式固定字节之外的最长寻址尾部。可选 SIB 与 disp8 各占一字节。"""
+    if form.startswith("xmm-load") or form == "gpr-rex-load" or form in VEX_NO_INDEX_SIB:
         return 2
     return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword",
                         "vex-vector-load", "vex-vector-store", "vex-update-memory"})
@@ -755,6 +755,8 @@ _RAW_LAYOUTS = {
     ("gpr-sib-word-load",): (2, "f8 ff ff c7 00 00"),
     ("gpr-sib-word-store",): (2, "ff f8 ff c7 00 00"),
     ("gpr-rex-load",): (2, "fa ff 80"),
+    ("gpr-copy-reg",): (2, "ff c0"),
+    ("gpr-copy-reg-w", "gpr-extend-reg-w"): (2, "fa ff c0"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
     ("gpr-imm32-multiply-reg",): (3, "ff c0 00 00 00 00"),
@@ -783,7 +785,7 @@ def _raw_forms(entries):
     dynamic = {layout[0] for layout in VECTOR_LAYOUTS.values()}
     for name, row in entries.items():
         arity, mask = layouts[name]
-        if (not isinstance(row, dict) or "shape" not in row or set(row) - {"shape", "prefix", "operations", "opcodes"}
+        if (not isinstance(row, dict) or "shape" not in row or set(row) - {"shape", "prefix", "operations", "opcodes", "sib"}
                 or not isinstance(row.get("prefix", ""), str)
                 or name.startswith("vex-") != ("prefix" in row)):
             raise ValueError(f"非法原始指令形态 {name}")
@@ -806,6 +808,10 @@ def _raw_forms(entries):
                 or any(op not in _OPERATIONS or type(n) is not int or not 0 <= n <= 255
                        for op, n in opcodes.items())):
             raise ValueError(f"非法 VEX 操作码表 {name}")
+        # 固定访存形态必须将反码 X 固定为 1，否则无变址字段会扩展成 R12 变址。
+        if "sib" in row and (row["sib"] != "no-index" or not opcodes or "memory" not in (shape or ())
+                             or not prefix[1] & bits[1] & 0x40):
+            raise ValueError(f"非法 VEX 无变址 SIB 声明 {name}")
         result[name] = (None if shape is None else tuple(shape), bits, prefix, tuple(ops), opcodes)
     return result
 
@@ -939,6 +945,16 @@ def _raw_encodings(entries, rules):
                     or rule.roles != ("read", "write") or rule.width_bits != 64
                     or rule.write_width_bits != 64):
                 raise ValueError(f"不支持的通用寄存器内存载入编码 {op}")
+        elif form in ("gpr-copy-reg", "gpr-copy-reg-w", "gpr-extend-reg-w"):
+            # 89 把 reg 写入 r/m，REX.W + 63 反向读取 32 位源并符号扩展到 64 位。
+            wide = form.endswith("-w")
+            extend = form == "gpr-extend-reg-w"
+            if (pattern != (b"\x48" if wide else b"") + (b"\x63\xc0" if extend else b"\x89\xc0")
+                    or shape != ("gpr", "gpr") or rule.roles != ("read", "write")
+                    or rule.width_bits != (64 if wide and not extend else 32)
+                    or rule.write_width_bits != (64 if wide else 32)
+                    or rule.extension != ("sign" if extend else "") or rule.reads or rule.writes):
+                raise ValueError(f"非法通用寄存器传送编码 {op}")
         elif form == "gpr-imm32-multiply-reg":
             # 三操作数整数乘法。目的在 ModR/M reg 字段，源在 rm 字段，立即数恒为低四字节。
             if (pattern[:1] != b"\x69" or shape != ("immediate", "gpr", "gpr")
@@ -950,11 +966,12 @@ def _raw_encodings(entries, rules):
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:
-            if (form not in ("xmm", "xmm-imm8-3a", "double-shift-reg", "gpr-f3-reg", "gpr-imm32-multiply-reg")
+            if (form not in ("xmm", "xmm-imm8-3a", "double-shift-reg", "gpr-f3-reg",
+                            "gpr-copy-reg", "gpr-imm32-multiply-reg")
                     or spec["rex"] != "RB"):
                 raise ValueError(f"不支持的寄存器扩展 {op}")
             # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
-            if form in ("double-shift-reg", "gpr-imm32-multiply-reg"):
+            if form in ("double-shift-reg", "gpr-copy-reg", "gpr-imm32-multiply-reg"):
                 # 没有传统前缀时，REX 直接位于操作码之前。
                 add(op, form + "-rex", b"\x40" + pattern, b"\xfa" + mask)
             else:
@@ -1002,6 +1019,7 @@ try:
                    for src in ("memory", "gpr"))):
         raise ValueError("Invalid thread_local_load")
     RAW_FORMS = _raw_forms(_TABLE["raw_forms"])
+    VEX_NO_INDEX_SIB = frozenset(form for form, row in _TABLE["raw_forms"].items() if "sib" in row)
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
     RAW_PADDING = frozenset(op for op, form in RAW_ENCODINGS if form == "padding")
     RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)

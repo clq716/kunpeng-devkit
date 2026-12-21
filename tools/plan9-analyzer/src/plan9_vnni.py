@@ -1,7 +1,7 @@
 """解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
 from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_PADDING, RAW_STACK_LOADS, VECTOR_LAYOUTS,
-                       integer_immediate, literal_immediate, lookup, raw_address_bytes)
+                       VEX_NO_INDEX_SIB, integer_immediate, literal_immediate, lookup, raw_address_bytes)
 
 
 DIRECTIVE_BYTES = {"BYTE": 1, "WORD": 2, "LONG": 4}
@@ -46,6 +46,13 @@ def _raw_bytes(instructions):
 
 def _reg(name):
     return {"raw": name, "kind": "register", "register": name}
+
+
+def _gpr_pair(modrm, rex):
+    """依次返回寄存器模式的 reg 和 r/m，方向由编码形态决定。"""
+    reg = (modrm >> 3 & 7) | (rex & 4) << 1
+    rm = (modrm & 7) | (rex & 1) << 3
+    return _reg(MODRM_REGISTERS[reg]), _reg(MODRM_REGISTERS[rm])
 
 
 def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_sib=True, gpr=False):
@@ -127,8 +134,9 @@ def _vex_operands(data, form):
         first = dict(_reg(MODRM_REGISTERS[rm]), register_class="general-purpose")
     else:
         rex = (~p >> 5 & 1) | (~p >> 7 & 1) << 2
-        address = _load_address(data[:-1] if insert else data, 4, rex, False, allow_sib=False, dst_prefix=width)
-        if not address:
+        address = _load_address(data[:-1] if insert else data, 4, rex, False,
+                                allow_sib=form in VEX_NO_INDEX_SIB, dst_prefix=width)
+        if not address or "index" in address[0]:
             return
         first, output = address
     if insert:
@@ -230,6 +238,14 @@ def decode_raw(instructions):
             operands = _load_address(data, 2, data[0], allow_sib, allow_sib=allow_sib, gpr=True)
             if not operands or "index" in operands[0] or sib and operands[1]["register"] == "SP":
                 return
+        elif form.startswith(("gpr-copy-reg", "gpr-extend-reg")):
+            rex = data[0] if form.endswith(("-rex", "-w")) else 0
+            if rex == 0x40:
+                return
+            reg, rm = _gpr_pair(data[-1], rex)
+            operands = [reg, rm] if form.startswith("gpr-copy-reg") else [rm, reg]
+            if operands[1]["register"] == "SP":
+                return
         elif form.startswith(("double-shift", "gpr-imm32-multiply")):
             # 双移位和三操作数乘法的 ModR/M 寄存器方向相反。字节计数保留符号，乘数按原始低 32 位记录。
             rex = data[0] if form.endswith(("-rex", "-w")) else 0
@@ -239,8 +255,7 @@ def decode_raw(instructions):
             size = 1 if shift else 4
             modrm = data[-size - 1]
             value = int.from_bytes(data[-size:], "little", signed=shift)
-            reg = _reg(MODRM_REGISTERS[(modrm >> 3 & 7) | (rex & 4) << 1])
-            rm = _reg(MODRM_REGISTERS[(modrm & 7) | (rex & 1) << 3])
+            reg, rm = _gpr_pair(modrm, rex)
             src, dst = (reg, rm) if shift else (rm, reg)
             operands = [{"raw": f"${value}", "kind": "immediate", "value": value}, src, dst]
         elif form.startswith("vex-"):
