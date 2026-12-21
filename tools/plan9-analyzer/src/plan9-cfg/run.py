@@ -475,6 +475,10 @@ def _call_assembly(fn):
 def _verify_call_assembly(graph, hosts, fresh):
     """单函数 CPG 仅核对仍在图中的调用者。索引只有摘要，宿主和完整输入清单另行核验。"""
     targets = {h["assembly"][0] for h in hosts.values() if "call_body" in h}
+    # 图中保留的模块内 TEXT 也要逐项核对声明和调用点，不能仅凭相同 ID 复用旧绑定。
+    owners = set(graph.get("module_proof", {}).get("packages", ()))
+    targets.update(fn["id"] for fn in graph.get("functions", ()) if owners and fn["goarch"] == "amd64"
+                   and fn.get("build_active") and str(Path(fn["file"]).parent) in owners)
     callers = [fn for fn in graph.get("functions", ()) if fn.get("id") in targets]
     if not callers:
         return
@@ -527,15 +531,14 @@ def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work
             or "amd64" not in graph.get("goarch", "").split(",")):
         raise ValueError("inconsistent SDK or CALL layout build; extract the CPG again")
     owners = {Path(h["file"]).parent for h in hosts.values()}
-    if "module_proof" in graph:
-        owners.update(_module_candidates(graph))
+    inputs = owners | _module_candidates(graph) if "module_proof" in graph else owners
     with ExitStack() as stack:
         if extractor is None:
             if work_dir is None:
                 work_dir = Path(stack.enter_context(TemporaryDirectory(prefix="plan9-layout-")))
             extractor = Path(prepare.prepare(project, work_dir, build_go, scratch=scratch)["binary"])
         extractor = checked_extractor(project, extractor)
-        checksums = _proof_inputs(project, graph, context, owners, extractor, scope["package"])
+        checksums = _proof_inputs(project, graph, context, inputs, extractor, scope["package"])
         fresh = _extract_proof_graph(project, checksums, context, extractor)
     if "module_proof" in graph:
         _verify_module_assembly(graph, fresh)
@@ -552,7 +555,11 @@ def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work
     # JSON 比较区分整数与布尔值，防止把错误的槽偏移 false 当成 0。
     if json.dumps(current, sort_keys=True) != json.dumps(hosts, sort_keys=True):
         raise ValueError("SDK layout evidence changed or CALL target changed; extract the CPG again")
-    if "host_selection" in graph:
+    if "module_proof" in graph:
+        # 仅作布局输入的目录可能没有生效 TEXT，复提取时不作为必需的汇编宿主。
+        owners.update(Path(name) for name in graph["module_proof"]["packages"])
+        owners.update(Path(pkg["directory"]) for pkg in facts["packages"])
+    if "host_selection" in graph or "module_proof" in graph:
         _verify_call_assembly(graph, hosts, fresh)
     packages = [p for p in graph.get("go_host_packages") or ()
                 if p["goarch"] == "amd64" and Path(p["directory"]) in owners]

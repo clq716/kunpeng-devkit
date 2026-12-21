@@ -668,17 +668,20 @@ def module_packages(proof):
     return {module if p == "." else f"{module}/{p}": p for p in dirs}
 
 
-def _check_qualified_target(ins, edge, symbol):
-    """显式包路径丢失后，不能用同名本地函数代替。"""
+def _check_symbol_spelling(symbol, spellings, line, *, module):
+    """包路径的增删都会改变绑定。声明对应 TEXT 原文，调用对应各份目标原文。"""
     if symbol.get("pseudo") != "SB":
         return
-    expected = f"{symbol.get('package', '')}·{symbol.get('name', '')}"
-    for raw in (ins["operands"][-1].get("raw"), edge.get("target"), *(ins.get("args") or ())):
-        if not isinstance(raw, str) or "·" not in raw or raw.startswith("·"):
+    package = symbol.get("package", "")
+    expected = f"{package}·{symbol.get('name', '')}"
+    for raw in spellings:
+        if not isinstance(raw, str) or "·" not in raw and not (module and package):
+            continue
+        if raw.startswith("·") and not module:
             continue
         # 符号后的 ABI 选择器、静态标记和偏移是独立的词法单元。
         if not raw.startswith(expected) or raw[len(expected):].lstrip()[:1] not in ("(", "<", "+", "-"):
-            raise ValueError(f"line {ins['line']}: inconsistent qualified target; extract the CPG again")
+            raise ValueError(f"line {line}: inconsistent qualified symbol; extract the CPG again")
 
 
 def _resolved_transfers(graph):
@@ -692,7 +695,13 @@ def _resolved_transfers(graph):
     index = defaultdict(list)
     for f in functions:
         if f.get("reachable_blocks"):
-            key = (f["goarch"], str(PurePosixPath(f["file"]).parent), f["name"], f["symbol"].get("abi", ""))
+            dirname = str(PurePosixPath(f["file"]).parent)
+            if f["goarch"] == "amd64" and dirname in owners:
+                prefix = f"{f['goarch']}:{f['file']}:"
+                if not f["id"].startswith(prefix) or f["symbol"].get("name") != f["name"]:
+                    raise ValueError("inconsistent module definition; extract the CPG again")
+                _check_symbol_spelling(f["symbol"], (f["id"][len(prefix):],), f["line"], module=True)
+            key = (f["goarch"], dirname, f["name"], f["symbol"].get("abi", ""))
             index[key].append(f)
     for f in functions:
         blocks = {b["id"]: b for b in f["blocks"]}
@@ -707,7 +716,8 @@ def _resolved_transfers(graph):
             target = ins["operands"][-1].get("symbol", {})
             dirname = str(PurePosixPath(f["file"]).parent)
             if f["goarch"] == "amd64":
-                _check_qualified_target(ins, e, target)
+                spelling = (ins["operands"][-1].get("raw"), e.get("target"), *(ins.get("args") or ()))
+                _check_symbol_spelling(target, spelling, ins["line"], module=dirname in owners)
             if target.get("package"):
                 package = target["package"].replace("∕", "/")
                 if f["goarch"] == "amd64":
