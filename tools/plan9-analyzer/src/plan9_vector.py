@@ -44,8 +44,10 @@ def condition_mask(op, args):
     width = SUFFIX[op[-1]]
     base = op[:-1]
     if op in MASK_MOVES and len(args) == 2 and any(mask(a) for a in args):
-        if all(mask(a) or a.get("register_class") == "general-purpose" for a in args):
-            return ["read", "write"], width, lane_effect("mask-move", 1, width, [0], 1)
+        if all(mask(a) or a.get("register_class") == "general-purpose" or ordinary_memory(a) for a in args):
+            mem = [i for i, a in enumerate(args) if ordinary_memory(a)]
+            extra = {"memory_operand": mem[0]} if mem else {}
+            return ["read", "write"], width, lane_effect("mask-move", 1, width, [0], 1, **extra)
     if base in {"KTEST", "KORTEST", "KNOT"} and len(args) == 2 and all(mask(a) for a in args):
         if base == "KNOT":
             return ["read", "write"], width, lane_effect("mask-not", 1, width, [0], 1)
@@ -257,14 +259,6 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
     elif family in isa.VECTOR_OPERATIONS and len(inputs) == 2 and size and widths[1] == size:
         if widths[0] == size or ordinary_memory(src):
             return family, layout, size // layout, {}
-    if len(inputs) == 2 and op == "VPCMPGTD":
-        vector_width = widths[1]
-        if (
-            vector_width
-            and (widths[0] == vector_width or ordinary_memory(src))
-            and (size == vector_width or mask(dest))
-        ):
-            return "compare", 32, vector_width // 32, {"predicate": "signed-greater"}
     if len(inputs) == 3 and op in {"VPCMPB", "VPCMPD", "VPCMPQ"} and mask(dest):
         predicate = immediate(src)
         if type(predicate) is int and 0 <= predicate < 8 and widths[1] and widths[1] == widths[2]:

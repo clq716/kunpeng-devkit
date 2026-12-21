@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "aes-dec-pair-sse",
+  "emits": "aes-dec-pair",
+  "match": {"first": "aes-dec", "second": "aes-dec"},
+  "where": [
+    ["in", "$first.width", [128, 256, 512]],
+    ["eq", "$first.write_width", "$first.width"],
+    ["eq", "$second.old", "$first.result"],
+    ["eq", "$second.width", "$first.width"],
+    ["eq", "$second.write_width", "$first.width"],
+    ["precedes", "$first.event", "$second.event", "block"]
+  ],
+  "emit": {
+    "state": "$first.old",
+    "key1": "$first.src",
+    "key2": "$second.src",
+    "width": "$first.width",
+    "result": "$second.result",
+    "start": "$first.event",
+    "event": "$second.event"
+  }
+}

@@ -292,7 +292,7 @@ def _compile(data):
                     if lane and (lane not in (8, 16, 32, 64, 128) or lane_width < lane or lane_width % lane):
                         raise ValueError(f"非法通道宽度 {op}")
                     if "K" in shape:
-                        if (not mask_output or not lane or operation != "packed-float-compare"
+                        if (not mask_output or not lane or operation not in ("packed-float-compare", "packed-compare")
                                 or shape.count("K") != 1 or roles[-1] != "write"):
                             raise ValueError(f"非法掩码目的 {op}")
                         out = width // lane
@@ -362,12 +362,12 @@ def _vector_layouts(layouts, forms, existing):
 
 def _repeat(spec, existing):
     """只接受计数、方向、读源和写目的固定的字符串传送。"""
-    if (not isinstance(spec, dict) or set(spec) != {"prefix", "count", "destination", "direction", "copy", "fill"}
+    if (not isinstance(spec, dict) or set(spec) != {"prefix", "count", "destination", "direction", "copy", "fill", "scan"}
             or spec["direction"] != "DF" or not isinstance(spec["prefix"], str) or not spec["prefix"]
             or spec["prefix"] in existing):
         raise ValueError("非法重复前缀")
     table = {}
-    for mode in ("copy", "fill"):
+    for mode in ("copy", "fill", "scan"):
         group = spec[mode]
         if not isinstance(group, dict) or set(group) != {"source", "widths"} or not isinstance(group["widths"], dict):
             raise ValueError("非法重复传送形态")
@@ -584,7 +584,7 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "repeat-prefix", "repeat-copy", "repeat-fill", "expand", "compress", "truncate", "extract"}
+    "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])
@@ -833,6 +833,22 @@ def lookup(op, operands, encoding_evidence=None):
         immediate = integer_immediate(operands[0] if operands[0]["kind"] == "immediate" else operands[-1])
         if type(immediate) is not int or not rule.imm_min <= immediate <= rule.imm_max:
             return None
+    if rule.operation == "bts" and operands[1]["kind"] == "memory":
+        value = integer_immediate(operands[0])
+        raw = operands[0].get("raw", "")
+        # 内存位偏移必须落在当前操作数宽度内，避免跨字节/跨字越界。
+        if (value is None or not 0 <= value < rule.width_bits
+                or not isinstance(raw, str) or not raw.lstrip().startswith("$")):
+            return None
+    if rule.operation == "adjust-stack":
+        value = integer_immediate(operands[0])
+        raw = operands[0].get("raw", "")
+        # Go amd64 将 ADJSP 降级为 NOP（$0）或带立即数的 SUBQ/ADDQ SP（[-2^31+1, 2^31-1]）。
+        if (value is None or not -(1 << 31) < value < (1 << 31)
+                or not isinstance(raw, str) or not raw.lstrip().startswith("$")):
+            return None
+        if value == 0:
+            return rule._replace(operation="nop", width_bits=0, write_width_bits=0, reads=(), writes=(), undefined=())
     if rule.count_register:
         return _shift_effect(rule, operands[0])
     if operands and "float" in operands[0]:
@@ -930,9 +946,12 @@ def lanes(rule, operands):
             [1, i if bits == 16 and bool(i & 4) != high else
              i // 4 * 4 + ((detail["immediate"] >> (2 * (i % 4))) & 3)] for i in range(count)
         ])
-    elif operation in ("packed-float-compare", "extract-mask"):
+    elif operation in ("packed-float-compare", "packed-compare", "extract-mask"):
         if operation == "packed-float-compare":
             detail.update(predicate=detail["immediate"], source_order=inputs[::-1])
+        elif operation == "packed-compare":
+            if rule.predicate:
+                detail["predicate"] = rule.predicate
         else:
             detail["select_bit"] = bits - 1
         if operation == "extract-mask" or mask(operands[output]):

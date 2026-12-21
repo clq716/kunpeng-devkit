@@ -257,8 +257,9 @@ func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, reg
 }
 
 // pcBranches 的键和值都是当前 TEXT 内的指令序号。Go 汇编器以分支本身为 PC，
-// 不计标签和行号。指令表经过过滤或含有不透明控制流时，保留未解析边。
-func pcBranches(ins []*ast.Instr) map[int]int {
+// 不计标签和行号；函数含不透明控制流，或跳转区间 (min(i, target), max(i, target)]
+// 内含被跳过的 FUNCDATA/PCDATA/PCALIGN/PCALIGNMAX 时，保留未解析边。
+func pcBranches(ins []*ast.Instr, skippedAt map[int]bool) map[int]int {
 	var result map[int]int
 	for i, node := range ins {
 		kind := control("amd64", strings.ToUpper(node.Mnemonic.Text))
@@ -279,10 +280,23 @@ func pcBranches(ins []*ast.Instr) map[int]int {
 		if !found || err != nil || d != a.Offset || d < -int64(i) || d >= int64(len(ins)-i) {
 			continue
 		}
+		target := i + int(d)
+		// cmd/asm 会把跳 Span 内的 FUNCDATA/PCDATA/PCALIGN/PCALIGNMAX 计入 n(PC)，仅在区间内无此类伪指令时解析。
+		lo, hi := min(i, target), max(i, target)
+		blocked := false
+		for pos := lo + 1; pos <= hi; pos++ {
+			if skippedAt[pos] {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
 		if result == nil {
 			result = make(map[int]int)
 		}
-		result[i] = i + int(d)
+		result[i] = target
 	}
 	return result
 }
@@ -452,6 +466,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	prevRaw := false
 	hasPC := false
 	var alignments map[int]int64
+	skippedAt := map[int]bool{}
 	alignOnly := goarch == "amd64"
 	f.CompleteOrder = true
 	for _, stmt := range text.Body {
@@ -476,9 +491,11 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			case "FUNCDATA", "PCDATA":
 				f.HasStackMetadata = true
 				f.CompleteOrder = false
+				skippedAt[len(ins)] = true
 				continue
 			case "PCALIGN", "PCALIGNMAX":
 				f.CompleteOrder = false
+				skippedAt[len(ins)] = true
 				if op != "PCALIGN" || len(labels[len(ins)]) != 0 || len(s.Operands) != 1 || !validTextSize(s.Operands[0], "$") {
 					alignOnly = false
 					continue
@@ -501,8 +518,8 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		return f, fmt.Errorf("%s has no executable instructions", f.Name)
 	}
 	var relative map[int]int
-	if hasPC && goarch == "amd64" && f.CompleteOrder {
-		relative = pcBranches(ins)
+	if hasPC && goarch == "amd64" {
+		relative = pcBranches(ins, skippedAt)
 	}
 	starts, targets, err := partitionBlocks(&f, goarch, ins, labels, relative)
 	if err != nil {

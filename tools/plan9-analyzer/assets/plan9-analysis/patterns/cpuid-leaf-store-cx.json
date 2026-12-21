@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "cpuid-leaf-store-cx",
+  "emits": "cpuid-leaf-store",
+  "match": {"query": "cpuid-query", "store": "copy"},
+  "where": [
+    ["eq", "$store.memory", "write"],
+    ["eq", "$store.src", "$query.out_cx"],
+    ["eq", "$store.width", 32],
+    ["precedes", "$query.event", "$store.event", "block"]
+  ],
+  "emit": {
+    "leaf": "$query.leaf",
+    "subleaf": "$query.subleaf",
+    "value": "$store.src",
+    "width": "$store.width",
+    "start": "$query.start",
+    "event": "$store.event"
+  }
+}

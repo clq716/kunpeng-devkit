@@ -38,16 +38,19 @@ def _discover(project):
             yield path.relative_to(project)
 
 
-def _list_asm_candidates(project):
-    """收集待判定的普通汇编文件，忽略软链接和特殊文件。"""
-    candidates = []
+def _iter_asm_candidates(project):
+    """按构建发现边界迭代普通汇编文件，忽略软链接和特殊文件。"""
     for path in _walk_asm_candidates(project):
         try:
             if stat.S_ISREG(path.lstat().st_mode):
-                candidates.append(path.relative_to(project))
+                yield path.relative_to(project)
         except OSError:
             continue
-    return candidates
+
+
+def _list_asm_candidates(project):
+    """收集待判定的普通汇编文件，忽略软链接和特殊文件。"""
+    return list(_iter_asm_candidates(project))
 
 
 def _finish_discover(project, args, candidates):

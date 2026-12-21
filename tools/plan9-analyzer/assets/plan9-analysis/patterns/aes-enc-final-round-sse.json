@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "aes-enc-final-round-sse",
+  "emits": "aes-enc-final-round",
+  "match": {"rounds": "aes-enc-pair", "final": "aes-enc-last"},
+  "where": [
+    ["eq", "$final.old", "$rounds.result"],
+    ["eq", "$final.width", "$rounds.width"],
+    ["eq", "$final.write_width", "$rounds.width"],
+    ["precedes", "$rounds.event", "$final.event", "block"]
+  ],
+  "emit": {
+    "state": "$rounds.state",
+    "key1": "$rounds.key1",
+    "key2": "$rounds.key2",
+    "final_key": "$final.src",
+    "width": "$rounds.width",
+    "result": "$final.result",
+    "start": "$rounds.start",
+    "event": "$final.event"
+  }
+}

@@ -12,6 +12,7 @@ from plan9_relations import ORDER_SCOPES
 FIELDS = {
     **dict.fromkeys("src old result base index loaded store lhs rhs src2 src3 cf_in cf_out of_in of_out df_out".split(), "value"),
     **dict.fromkeys("source destination count direction multiplicand product_lo product_hi".split(), "value"),
+    **dict.fromkeys("leaf_in subleaf_in out_ax out_bx out_cx out_dx".split(), "value"),
     **dict.fromkeys("zero_branch zero_write merged_store merged_return".split(), "event"),
     **dict.fromkeys("retry_input retry_start retry_branch success_first success_return".split(), "event"),
     "prefix_event": "event", "previous_event": "event", "fp_offset": "number", "fp_end": "number",

@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "masked-byte-shuffle",
+  "emits": "masked-byte-shuffle",
+  "match": {"mask": "packed-and", "shuf": "byte-shuffle"},
+  "where": [
+    ["in", "$mask.width", [128, 256, 512]],
+    ["eq", "$mask.write_width", "$mask.width"],
+    ["eq", "$shuf.rhs", "$mask.result"],
+    ["eq", "$shuf.width", "$mask.width"],
+    ["eq", "$shuf.write_width", "$mask.width"],
+    ["eq", "$shuf.lane_bits", 8],
+    ["precedes", "$mask.event", "$shuf.event", "block"]
+  ],
+  "emit": {
+    "table": "$shuf.lhs",
+    "raw_index": "$mask.lhs",
+    "mask": "$mask.rhs",
+    "width": "$shuf.width",
+    "lane_bits": "$shuf.lane_bits",
+    "result": "$shuf.result",
+    "start": "$mask.event",
+    "event": "$shuf.event"
+  }
+}

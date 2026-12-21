@@ -101,12 +101,20 @@ def _repeat(ins, prefix, read, write, memory):
     write.update((dst, count))
     detail = dict(prefix=prefix, count=count, direction=direction, source=src, destination=dst,
                   element_bits=bits, zero_count_skips_access=True, partial_completion_on_fault=True)
-    ins["repeat"] = detail
     # 总范围与方向取决于入口 CX、DF，不能当作固定宽度读写。计数仅在正常完成时清零。
-    bases = [("write", dst)]
-    if mode == "copy":
-        write.add(src)
-        bases.insert(0, ("read", src))
+    if mode == "scan":
+        # Plan 9 REP; SCAS* 编码为 REPE SCAS*：在 CX==0 或 ZF==0 时停止，CX==0 保留旧标志。
+        read.update(isa.FLAGS)
+        write.update(isa.FLAGS)
+        ins["preserved_flags"] = sorted(isa.FLAGS)
+        detail["stops_on_zf_zero"] = True
+        bases = [("read", dst)]
+    else:
+        bases = [("write", dst)]
+        if mode == "copy":
+            write.add(src)
+            bases.insert(0, ("read", src))
+    ins["repeat"] = detail
     for access, base in bases:
         memory.append({"operand": None, "access": access, "address": {"kind": "memory", "base": base},
                        "width_bits": 0, "element_bits": bits, "count_register": count, "direction_flag": direction})

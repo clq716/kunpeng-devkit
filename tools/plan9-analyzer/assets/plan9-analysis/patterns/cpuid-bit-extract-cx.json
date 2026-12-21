@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "cpuid-bit-extract-cx",
+  "emits": "cpuid-bit-extract",
+  "match": {"query": "cpuid-query", "shift": "shr", "mask": "and"},
+  "where": [
+    ["eq", "$shift.old", "$query.out_cx"],
+    ["in", "$shift.width", [32, 64]],
+    ["eq", "$shift.write_width", "$shift.width"],
+    ["ge", "$shift.constant", 0],
+    ["lt", "$shift.constant", 32],
+    ["eq", "$mask.old", "$shift.result"],
+    ["eq", "$mask.width", "$shift.width"],
+    ["eq", "$mask.write_width", "$mask.width"],
+    ["eq", "$mask.constant", 1],
+    ["precedes", "$query.event", "$shift.event", "block"],
+    ["precedes", "$shift.event", "$mask.event", "block"]
+  ],
+  "emit": {
+    "leaf": "$query.leaf",
+    "subleaf": "$query.subleaf",
+    "value": "$query.out_cx",
+    "bit": "$shift.constant",
+    "mask": "$mask.constant",
+    "width": "$mask.width",
+    "result": "$mask.result",
+    "start": "$query.start",
+    "event": "$mask.event"
+  }
+}

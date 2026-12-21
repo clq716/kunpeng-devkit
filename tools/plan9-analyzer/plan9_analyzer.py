@@ -9,16 +9,18 @@ import argparse
 import concurrent.futures
 import csv
 import gc
+import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 _TOOL_ROOT = Path(__file__).resolve().parent
 _SRC_DIR = _TOOL_ROOT / "src"
@@ -299,33 +301,184 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     return code
 
 
+class _BatchTarget(NamedTuple):
+    project_id: str
+    label: str
+    path: Path
+
+
 def _has_asm_sources(repo_dir: Path) -> bool:
-    for root, dirs, files in os.walk(repo_dir):
-        dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
-        if any(name.endswith(".s") for name in files):
-            return True
+    return next(cfg_analyze._iter_asm_candidates(repo_dir), None) is not None
+
+
+def _has_repo_marker(directory: Path) -> bool:
+    with os.scandir(directory) as it:
+        for entry in it:
+            name = entry.name
+            if name == ".git":
+                return True
+            if name == "go.mod" and entry.is_file():
+                return True
+            if name.endswith((".go", ".s")) and entry.is_file():
+                return True
     return False
 
 
-def _discover_corpus_repos(corpus_root: Path, requested: List[str]) -> List[Path]:
-    if requested:
-        selected: List[Path] = []
-        seen = set()
-        for raw in requested:
-            for item in raw.split(","):
-                name = item.strip()
-                if not name or name in seen:
-                    continue
-                seen.add(name)
-                candidate = (corpus_root / name).resolve()
-                if not candidate.is_dir():
-                    raise FileNotFoundError(f"requested corpus project not found: {candidate}")
-                selected.append(candidate)
-        return selected
-    return sorted(
+def _sanitize_project_id(label: str) -> str:
+    parts = [p for p in re.split(r"[/\\]+", label.strip()) if p and p not in (".", "..")]
+    cleaned: List[str] = []
+    for part in parts:
+        seg = re.sub(r"[^A-Za-z0-9._-]+", "_", part).strip("._")
+        cleaned.append(seg or "repo")
+    return "__".join(cleaned) or "repo"
+
+
+def _disambiguate_project_id(base_id: str, path: Path, used: set) -> str:
+    digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()
+    width = 8
+    pid = f"{base_id}__{digest[:width]}"
+    while pid in used:
+        width += 2
+        if width > len(digest):
+            pid = f"{base_id}__{digest}__{len(used)}"
+            break
+        pid = f"{base_id}__{digest[:width]}"
+    return pid
+
+
+def _assign_project_ids(entries: List[Tuple[str, Path]]) -> List[_BatchTarget]:
+    raw_ids = [_sanitize_project_id(label) for label, _ in entries]
+    counts = Counter(raw_ids)
+    used: set = set()
+    targets: List[_BatchTarget] = []
+    for (label, path), base_id in zip(entries, raw_ids):
+        pid = base_id
+        if counts[base_id] > 1 or pid in used:
+            pid = _disambiguate_project_id(base_id, path, used)
+        used.add(pid)
+        targets.append(_BatchTarget(project_id=pid, label=label, path=path))
+    return targets
+
+
+def _scan_corpus_entries(corpus_root: Path) -> List[Tuple[str, Path]]:
+    entries: List[Tuple[str, Path]] = []
+    top_dirs = sorted(
         entry for entry in corpus_root.iterdir()
         if entry.is_dir() and not entry.name.startswith(".") and not entry.is_symlink()
     )
+    for entry in top_dirs:
+        if _has_repo_marker(entry):
+            entries.append((entry.name, entry.resolve()))
+            continue
+        children = sorted(
+            child for child in entry.iterdir()
+            if (
+                child.is_dir()
+                and not child.name.startswith(".")
+                and not child.is_symlink()
+                and child.name not in _SKIP_SCAN_DIRS
+            )
+        )
+        if any(_has_repo_marker(child) for child in children):
+            for child in children:
+                if _has_repo_marker(child) or _has_asm_sources(child):
+                    entries.append((f"{entry.name}/{child.name}", child.resolve()))
+        else:
+            entries.append((entry.name, entry.resolve()))
+    return entries
+
+
+def _load_project_list(project_list: Path, corpus_root: Optional[Path]) -> List[Tuple[str, Path]]:
+    entries: List[Tuple[str, Path]] = []
+    seen_paths: set = set()
+    for line in project_list.read_text(encoding="utf-8").splitlines():
+        item = line.strip()
+        if not item or item.startswith("#"):
+            continue
+        raw_path = Path(item)
+        if raw_path.is_absolute():
+            repo = raw_path.resolve()
+        elif corpus_root is not None:
+            repo = (corpus_root / raw_path).resolve()
+        else:
+            raise ValueError(f"relative entry in --project-list requires --corpus-root: {item}")
+        if not repo.is_dir():
+            raise FileNotFoundError(f"project directory from --project-list not found: {repo}")
+        if repo in seen_paths:
+            continue
+        seen_paths.add(repo)
+        if corpus_root is not None and repo.is_relative_to(corpus_root):
+            label = repo.relative_to(corpus_root).as_posix()
+        elif repo.parent != repo and repo.parent.name:
+            label = f"{repo.parent.name}/{repo.name}"
+        else:
+            label = repo.name
+        entries.append((label, repo))
+    return entries
+
+
+def _discover_batch_targets(
+    corpus_root: Optional[Path],
+    project_list: Optional[Path],
+    requested: List[str],
+) -> List[_BatchTarget]:
+    if project_list is not None:
+        raw_entries = _load_project_list(project_list, corpus_root)
+        allow_fallback = False
+    elif corpus_root is not None:
+        raw_entries = _scan_corpus_entries(corpus_root)
+        allow_fallback = True
+    else:
+        raise ValueError("provide --corpus-root or --project-list")
+
+    deduped: List[Tuple[str, Path]] = []
+    seen_paths: set = set()
+    for label, path in raw_entries:
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        deduped.append((label, path))
+
+    candidates = _assign_project_ids(deduped)
+    if not requested:
+        return candidates
+
+    selected: List[_BatchTarget] = []
+    selected_paths: set = set()
+    used_ids = {t.project_id for t in candidates}
+    for raw in requested:
+        for item in raw.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            clean = token.rstrip("/\\") or token
+            exact = [t for t in candidates if clean == t.label or clean == t.project_id]
+            matches = exact if exact else [t for t in candidates if t.path.name == clean]
+            if len(matches) > 1:
+                names = ", ".join(m.label for m in matches[:5])
+                raise ValueError(f"ambiguous project selector '{token}': matches {names}")
+            if len(matches) == 1:
+                target = matches[0]
+            elif allow_fallback and corpus_root is not None:
+                candidate = (corpus_root / clean).resolve()
+                if not candidate.is_dir():
+                    raise FileNotFoundError(f"requested corpus project not found: {candidate}")
+                label = (
+                    candidate.relative_to(corpus_root).as_posix()
+                    if candidate.is_relative_to(corpus_root)
+                    else clean
+                )
+                target = _assign_project_ids([(label, candidate)])[0]
+                if target.project_id in used_ids:
+                    pid = _disambiguate_project_id(target.project_id, candidate, used_ids)
+                    target = _BatchTarget(project_id=pid, label=label, path=candidate)
+                used_ids.add(target.project_id)
+            else:
+                raise FileNotFoundError(f"requested corpus project not found: {token}")
+            if target.path not in selected_paths:
+                selected_paths.add(target.path)
+                selected.append(target)
+    return selected
 
 
 def _read_json(path: Path) -> Any:
@@ -358,17 +511,20 @@ def _classify_residual_cluster(item: Dict[str, Any]) -> str:
 
 
 def _analyze_corpus_repo(
-    repo: Path,
+    target: _BatchTarget,
     *,
+    has_asm: bool,
     analysis_root: Path,
     work_dir: Path,
     args: argparse.Namespace,
     target_assets: Optional[Path],
 ) -> Dict[str, Any]:
-    name = repo.name
-    if not _has_asm_sources(repo):
+    name = target.project_id
+    repo = target.path
+    if not has_asm:
         return {
             "project": name,
+            "path": str(repo),
             "status": "skipped",
             "function_count": 0,
             "reachable_ops": 0,
@@ -418,6 +574,7 @@ def _analyze_corpus_repo(
     except subprocess.TimeoutExpired:
         return {
             "project": name,
+            "path": str(repo),
             "status": "error",
             "function_count": 0,
             "reachable_ops": 0,
@@ -447,6 +604,7 @@ def _analyze_corpus_repo(
         message = err_obj.get("message") or proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
         return {
             "project": name,
+            "path": str(repo),
             "status": status,
             "function_count": 0,
             "reachable_ops": 0,
@@ -464,6 +622,7 @@ def _analyze_corpus_repo(
     index = _read_json(index_path)
     return {
         "project": name,
+        "path": str(repo),
         "status": index.get("status", "complete"),
         "function_count": int(index.get("function_count", 0)),
         "reachable_ops": 0,
@@ -556,23 +715,27 @@ def _aggregate_project_metrics(
 
 
 def _cmd_batch(args: argparse.Namespace) -> int:
-    corpus_root = args.corpus_root.resolve()
-    out_dir = args.out_dir.resolve()
-    if not corpus_root.is_dir():
-        _emit_json({"error": {"type": "NotFound", "message": f"corpus root does not exist: {corpus_root}"}})
-        return 1
-    if out_dir.is_relative_to(corpus_root):
-        _emit_json({"error": {"type": "ValueError", "message": "--out-dir must be outside --corpus-root"}})
+    corpus_root = args.corpus_root.resolve() if args.corpus_root is not None else None
+    project_list = args.project_list.resolve() if args.project_list is not None else None
+    if corpus_root is None and project_list is None:
+        _emit_json({"error": {"type": "ValueError", "message": "provide --corpus-root or --project-list"}})
         return 1
 
+    out_dir = args.out_dir.resolve()
     work_dir = args.work_dir.resolve() if args.work_dir else (out_dir / "_work")
-    if work_dir.is_relative_to(corpus_root):
-        _emit_json({"error": {"type": "ValueError", "message": "--work-dir must be outside --corpus-root"}})
+    if corpus_root is not None:
+        if not corpus_root.is_dir():
+            _emit_json({"error": {"type": "NotFound", "message": f"corpus root does not exist: {corpus_root}"}})
+            return 1
+        if out_dir.is_relative_to(corpus_root):
+            _emit_json({"error": {"type": "ValueError", "message": "--out-dir must be outside --corpus-root"}})
+            return 1
+        if work_dir.is_relative_to(corpus_root):
+            _emit_json({"error": {"type": "ValueError", "message": "--work-dir must be outside --corpus-root"}})
+            return 1
+    if project_list is not None and not project_list.is_file():
+        _emit_json({"error": {"type": "NotFound", "message": f"project list does not exist: {project_list}"}})
         return 1
-    out_dir.mkdir(parents=True, exist_ok=True)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    analysis_root = out_dir / "analysis"
-    analysis_root.mkdir(parents=True, exist_ok=True)
 
     target_assets = asset_registry.resolve_target_assets(args.target_assets)
     requested = list(args.project or [])
@@ -580,20 +743,41 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         requested.append(args.projects)
 
     try:
-        repos = _discover_corpus_repos(corpus_root, requested)
-    except FileNotFoundError as exc:
-        _emit_json({"error": {"type": "NotFound", "message": str(exc)}})
+        targets = _discover_batch_targets(corpus_root, project_list, requested)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        err_type = "NotFound" if isinstance(exc, FileNotFoundError) else type(exc).__name__
+        _emit_json({"error": {"type": err_type, "message": str(exc)}})
         return 1
 
+    for target in targets:
+        if cfg_prepare.overlaps(target.path, out_dir):
+            _emit_json({"error": {"type": "ValueError", "message": f"--out-dir must not overlap selected repository: {target.path}"}})
+            return 1
+        if cfg_prepare.overlaps(target.path, work_dir):
+            _emit_json({"error": {"type": "ValueError", "message": f"--work-dir must not overlap selected repository: {target.path}"}})
+            return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    analysis_root = out_dir / "analysis"
+    analysis_root.mkdir(parents=True, exist_ok=True)
+
+    asm_flags = {target.project_id: _has_asm_sources(target.path) for target in targets}
     # 预构建一次 plan9-cfg 提取器，避免并发与重复编译开销。
-    if any(_has_asm_sources(repo) for repo in repos):
-        cfg_prepare.prepare(corpus_root, work_dir, args.build_go, args.goproxy, args.gosumdb)
+    prepare_root = next((target.path for target in targets if asm_flags[target.project_id]), None)
+    if prepare_root is not None:
+        try:
+            cfg_prepare.prepare(prepare_root, work_dir, args.build_go, args.goproxy, args.gosumdb)
+        except (OSError, ValueError, RuntimeError) as exc:
+            _emit_json({"error": {"type": type(exc).__name__, "message": str(exc)}})
+            return 1
 
     results: List[Dict[str, Any]] = []
     if args.jobs <= 1:
-        for repo in repos:
+        for target in targets:
             results.append(_analyze_corpus_repo(
-                repo,
+                target,
+                has_asm=asm_flags[target.project_id],
                 analysis_root=analysis_root,
                 work_dir=work_dir,
                 args=args,
@@ -604,19 +788,20 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             futures = {
                 pool.submit(
                     _analyze_corpus_repo,
-                    repo,
+                    target,
+                    has_asm=asm_flags[target.project_id],
                     analysis_root=analysis_root,
                     work_dir=work_dir,
                     args=args,
                     target_assets=target_assets,
-                ): repo.name
-                for repo in repos
+                ): target.project_id
+                for target in targets
             }
-            by_name: Dict[str, Dict[str, Any]] = {}
+            by_id: Dict[str, Dict[str, Any]] = {}
             for fut in concurrent.futures.as_completed(futures):
                 rec = fut.result()
-                by_name[rec["project"]] = rec
-            results = [by_name[repo.name] for repo in repos]
+                by_id[rec["project"]] = rec
+            results = [by_id[target.project_id] for target in targets]
 
     opcode_gaps: Counter = Counter()
     opcode_functions: Dict[str, set] = {}
@@ -657,7 +842,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     fieldnames = [
         "project", "status", "function_count", "reachable_ops", "gap_count",
         "bound_ops", "direct_gaps", "propagated_gaps", "unknown_relations",
-        "duration_sec", "error",
+        "duration_sec", "error", "path",
     ]
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
@@ -671,7 +856,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     total_gaps = sum(r["gap_count"] for r in results)
     summary: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "corpus_root": str(corpus_root),
+        "corpus_root": str(corpus_root) if corpus_root is not None else None,
+        "project_list": str(project_list) if project_list is not None else None,
         "out_dir": str(out_dir),
         "mode": "L0-L4" if target_assets else "L0-L3",
         "target_assets": str(target_assets) if target_assets else None,
@@ -864,12 +1050,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("--target-assets", type=Path, default=None, help="Optional external target-mapping assets directory for L4 matching")
     p_ana.set_defaults(func=_cmd_analyze)
 
-    p_bat = sub.add_parser("batch", help="Batch-analyze a directory of Go repositories read-only and aggregate gaps/residuals")
-    p_bat.add_argument("--corpus-root", type=Path, required=True, help="Directory containing Go repositories")
-    p_bat.add_argument("--out-dir", type=Path, required=True, help="Output directory (outside --corpus-root)")
+    p_bat = sub.add_parser("batch", help="Batch-analyze a directory or list of Go repositories read-only and aggregate gaps/residuals")
+    p_bat.add_argument("--corpus-root", type=Path, default=None, help="Directory containing Go repositories (flat or <owner>/<repo> layout)")
+    p_bat.add_argument("--project-list", type=Path, default=None, help="File listing repository paths (absolute, or relative to --corpus-root); ignores blank lines and # comments")
+    p_bat.add_argument("--out-dir", type=Path, required=True, help="Output directory (outside --corpus-root and selected repos)")
     p_bat.add_argument("--work-dir", type=Path, help="Shared Go build cache directory (defaults to <out-dir>/_work)")
-    p_bat.add_argument("--project", action="append", default=[], help="Specific repo directory name under --corpus-root (repeatable)")
-    p_bat.add_argument("--projects", help="Comma-separated repo directory names under --corpus-root")
+    p_bat.add_argument("--project", action="append", default=[], help="Filter to specific repo (owner/repo, owner__repo, or unique basename; repeatable)")
+    p_bat.add_argument("--projects", help="Comma-separated repo selectors (owner/repo, owner__repo, or unique basename)")
     p_bat.add_argument("--timeout", type=int, default=300, help="Per-project timeout in seconds (default: 300)")
     p_bat.add_argument("--jobs", "-j", type=int, default=1, help="Parallel project worker count (default: 1)")
     p_bat.add_argument("--build-go", help="Explicit Go >= 1.23 launcher path")

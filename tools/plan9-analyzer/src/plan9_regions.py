@@ -16,7 +16,7 @@ from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -397,14 +397,188 @@ def _frame_slot(frame, group, address):
     return None
 
 
+def _slot_bounds(slot, fp_offset, width_bits):
+    """计算 FP 偏移处 width_bits 写入在结果槽内的 (起始字节, 槽内字节数, 越界字节数)。"""
+    start = fp_offset - slot["offset"]
+    width = width_bits // 8
+    return start, max(0, min(width, slot["size"] - start)), max(0, start + width - slot["size"])
+
+
 def _slot_range(slot, address, width_bits):
     """一次访存落在槽内的字节区间：返回 (槽内起始字节, 槽内字节数, 越过槽末端的字节数)。
 
     起点在槽内时宽度可能越过末端，越过的字节不计入本槽；宽度未知时槽内字节数为 0。
     """
-    start = address_offset(address) - slot["offset"]
-    width = width_bits // 8
-    return start, max(0, min(width, slot["size"] - start)), max(0, start + width - slot["size"])
+    return _slot_bounds(slot, address_offset(address), width_bits)
+
+
+def _resolved_result_slot(flow, frame, ident, address):
+    """识别直接或经无索引 GPR 地址链（如 LEAQ ret+off(FP), reg）到达的结果槽。
+
+    多路径合流时仅当全部可达定义收敛到完全相同的 (槽位, FP 偏移) 才返回；
+    越界、带动态变址、部分写或混入非返回槽时一律返回 None。
+    """
+    slot = _frame_slot(frame, "results", address)
+    if slot is not None:
+        return slot, address_offset(address)
+    if (flow.arch != "amd64" or not frame or not frame.get("complete", True)
+            or not simple_address(address) or address.get("symbol") or address.get("index")):
+        return None
+    base = address.get("base")
+    if base not in GPRS or base == "SP":
+        return None
+    results = frame.get("results") or []
+    if not results:
+        return None
+    limit = _LIMITS["address_hops"]
+    entry = flow.function["id"]
+    work = [(ident, base, address.get("offset", 0))]
+    visited = set()
+    origins = set()
+    slots_by_name = {}
+    while work:
+        site, reg, rel = work.pop()
+        if len(visited) >= limit:
+            return None
+        key = (site, reg)
+        if key in visited:
+            return None
+        visited.add(key)
+        defs = flow.flow.defs(site, reg)
+        if not defs or len(defs) > limit:
+            return None
+        for defn in defs:
+            if defn == entry or defn not in flow.code:
+                return None
+            ins = flow.code[defn]
+            if (ins["gaps"] or ins.get("write_width_bits") != 64
+                    or not ins["operands"] or reg not in ins["writes"]):
+                return None
+            op, src = _operation(ins), ins["operands"][0]
+            if op == "address" and simple_address(src, allow_immediate=True):
+                sym = src.get("symbol") or {}
+                if sym.get("pseudo") == "FP" and not src.get("base"):
+                    fp_off = address_offset(src) + rel
+                    matched = next(
+                        (item for item in results if item["offset"] <= fp_off < item["offset"] + item["size"]),
+                        None,
+                    )
+                    if matched is None:
+                        return None
+                    origins.add((matched["name"], fp_off))
+                    slots_by_name[matched["name"]] = matched
+                elif not sym and src.get("base") in GPRS and src.get("base") != "SP":
+                    work.append((defn, src["base"], rel + src.get("offset", 0)))
+                else:
+                    return None
+            elif (op == "copy" and ins["width_bits"] == 64 and src.get("kind") == "register"
+                  and src.get("register") in GPRS and src["register"] != "SP" and not _reads_destination(ins)):
+                work.append((defn, src["register"], rel))
+            elif op in ("add", "sub") and src.get("kind") == "immediate" and _reads_destination(ins):
+                delta = _immediate(ins, 0)
+                if delta is None:
+                    return None
+                work.append((defn, reg, rel + (delta if op == "add" else -delta)))
+            else:
+                return None
+    if len(origins) != 1:
+        return None
+    name, fp_off = next(iter(origins))
+    return slots_by_name[name], fp_off
+
+
+def proven_nonzero_source(fn, ops, op):
+    """核验 BSF/BSR 是否在后置 ZF 保护下执行：目的寄存器仅在 ZF==0 分支后被读取，ZF==1 路径不可见。"""
+    if (op.get("gaps") or op.get("kind") not in ("bsf", "bsr")
+            or op.get("width") not in (16, 32, 64) or not op.get("operands")
+            or fn.get("possible_interior_entry")):
+        return False
+    blocks = defaultdict(list)
+    for item in ops:
+        blocks[item["block"]].append(item)
+    outgoing = defaultdict(list)
+    for edge in fn.get("edges") or ():
+        src = edge["from"]
+        if src in blocks:
+            if edge.get("unresolved_reason") or edge["kind"] == "unresolved":
+                return False
+            outgoing[src].append(edge)
+    block = op["block"]
+    block_ops = blocks[block]
+    op_idx = next((i for i, item in enumerate(block_ops) if item["id"] == op["id"]), -1)
+    if op_idx < 0:
+        return False
+
+    # 后置保护：ZF 未改写且紧跟仅读本指令 ZF 的分支，目的值在 ZF==1 路径及分支前均不可见。
+    zf_val = op["writes"].get("ZF")
+    dest_regs = [name for name in op["writes"] if name not in FLAGS and name != "SP"]
+    if not zf_val or len(dest_regs) != 1 or dest_regs[0] not in GPRS or len(op["operands"]) < 2:
+        return False
+    dest_reg = dest_regs[0]
+    dest_val = op["writes"][dest_reg]
+    if dest_val in op.get("used_by_caller", ()):
+        return False
+    if any(dest_val in vals for item in block_ops[:op_idx] for vals in item["reads"].values()):
+        return False
+    if len(block_ops) < op_idx + 2:
+        return False
+    branch = block_ops[-1]
+    for item in block_ops[op_idx + 1:-1]:
+        if (item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
+                or "ZF" in item["writes"] or dest_reg in item["writes"]
+                or dest_val in item.get("used_by_caller", ())
+                or any(dest_val in vals for vals in item["reads"].values())):
+            return False
+    if branch["kind"] != "branch" or branch.get("gaps") or branch.get("undefined_flag_inputs"):
+        return False
+    code = branch["opcode"][1:]
+    _, flags = CONDITIONS.get(code, (None, ()))
+    if flags != ("ZF",) or branch["reads"].get("ZF") != [zf_val]:
+        return False
+    hold_zero = condition_holds(code, {"ZF": 1})
+    hold_nonzero = condition_holds(code, {"ZF": 0})
+    if hold_zero is None or hold_nonzero is None or hold_zero == hold_nonzero:
+        return False
+    edges = outgoing[block]
+    taken = [e.get("to") for e in edges if e["kind"] == "taken"]
+    fall = [e.get("to") for e in edges if e["kind"] == "fallthrough"]
+    if len(edges) != 2 or len(taken) != 1 or len(fall) != 1:
+        return False
+    zero_target = taken[0] if hold_zero else fall[0]
+    nonzero_target = fall[0] if hold_zero else taken[0]
+    if zero_target not in blocks or nonzero_target not in blocks or zero_target == nonzero_target:
+        return False
+    pending, visited = [zero_target], {zero_target}
+    while pending:
+        cur = pending.pop()
+        killed = False
+        for item in blocks[cur]:
+            if (item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
+                    or dest_val in item.get("used_by_caller", ())
+                    or any(dest_val in vals for vals in item["reads"].values())):
+                return False
+            if dest_reg in item["writes"]:
+                # x86-64 32/64 位通用寄存器写覆盖全部 64 位；8/16 位写保留高位，不视为杀死旧值。
+                if item.get("write_width", 0) >= 32:
+                    killed = True
+                    break
+        if killed:
+            continue
+        for edge in outgoing[cur]:
+            if edge["kind"] == "return":
+                continue
+            nxt = edge.get("to")
+            if not nxt or nxt not in blocks:
+                return False
+            if nxt == block:
+                if any(item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
+                       for item in block_ops[:op_idx]):
+                    return False
+                continue
+            if nxt not in visited:
+                visited.add(nxt)
+                pending.append(nxt)
+    return True
 
 
 def _result_stores(flow, frame):
@@ -1829,10 +2003,11 @@ def _sinks(flow, frame):
             if access["access"] == "prefetch":
                 continue
             address = access["address"]
-            slot = _frame_slot(frame, "results", address)
-            if slot:
+            resolved = _resolved_result_slot(flow, frame, ident, address)
+            if resolved:
+                slot, fp_offset = resolved
                 if "write" in access["access"]:
-                    start, inside, beyond = _slot_range(slot, address, access["width_bits"])
+                    start, inside, beyond = _slot_bounds(slot, fp_offset, access["width_bits"])
                     store = {"instruction": flow.short(ident), "result": slot["name"],
                              "offset": start, "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8}
                     if start == 0 and store["slot_bits"] == store["width_bits"] == 64:
@@ -1923,9 +2098,10 @@ def _exit_returns(flow, frame):
     written = {
         block: [(name, ((1 << inside) - 1) << start)
                 for ins in instructions[block] for access in ins["memory"] if "write" in access["access"]
-                for slot in [_frame_slot(frame, "results", access["address"])] if slot
+                for resolved in [_resolved_result_slot(flow, frame, ins["id"], access["address"])] if resolved
+                for slot, fp_offset in [resolved]
                 for name in [slot["name"]]
-                for start, inside, _ in [_slot_range(slot, access["address"], access["width_bits"])] if inside]
+                for start, inside, _ in [_slot_bounds(slot, fp_offset, access["width_bits"])] if inside]
         for block in reachable
     }
     # 乐观初值：先假设每块出口都已写全，迭代中收缩到真实的一定已写字节。
@@ -1972,8 +2148,9 @@ def _exit_returns(flow, frame):
         {"instruction": flow.short(ident), "result": slot["name"], "offset": start, "width_bits": inside * 8,
          "slot_bits": slot["size"] * 8}
         for ident in flow.order for access in flow.code[ident]["memory"] if "write" in access["access"]
-        for slot in [_frame_slot(frame, "results", access["address"])] if slot and slot["name"] in incomplete
-        for start, inside, _ in [_slot_range(slot, access["address"], access["width_bits"])]
+        for resolved in [_resolved_result_slot(flow, frame, ident, access["address"])] if resolved
+        for slot, fp_offset in [resolved] if slot["name"] in incomplete
+        for start, inside, _ in [_slot_bounds(slot, fp_offset, access["width_bits"])]
     ]
     return summary
 

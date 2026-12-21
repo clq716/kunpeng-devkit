@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "cpuid-query",
+  "emits": "cpuid-query",
+  "match": {"leaf": "copy", "query": "cpuid"},
+  "where": [
+    ["eq", "$query.leaf_in", "$leaf.result"],
+    ["eq", "$query.width", 32],
+    ["in", "$leaf.write_width", [32, 64]],
+    ["precedes", "$leaf.event", "$query.event", "block"]
+  ],
+  "emit": {
+    "leaf": "$leaf.result",
+    "subleaf": "$query.subleaf_in",
+    "out_ax": "$query.out_ax",
+    "out_bx": "$query.out_bx",
+    "out_cx": "$query.out_cx",
+    "out_dx": "$query.out_dx",
+    "start": "$leaf.event",
+    "event": "$query.event"
+  }
+}

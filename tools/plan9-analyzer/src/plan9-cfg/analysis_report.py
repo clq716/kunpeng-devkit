@@ -18,7 +18,7 @@ from asset_registry import OBSERVED_BY_CALLER, _covered_operations, resolve_targ
 from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
-from plan9_regions import applicable_frame, has_write_origin, symbol_returns
+from plan9_regions import applicable_frame, has_write_origin, proven_nonzero_source, symbol_returns
 
 
 ROOT = ANALYSIS_ASSETS_DIR
@@ -386,7 +386,8 @@ def _gaps(fn, host, row, ops):
     gaps.extend({"operation": op["id"], "reason": "possible-arithmetic-trap", "traps": op["traps"]}
                 for op in ops if op.get("traps"))
     gaps.extend({"operation": op["id"], "reason": "result-requires-nonzero-source"}
-                for op in ops if op.get("result_requires_nonzero") and not op.get("zero_write"))
+                for op in ops if op.get("result_requires_nonzero") and not op.get("zero_write")
+                and not proven_nonzero_source(fn, ops, op))
     gaps.extend({"operation": op["id"], "reason": "dynamic-string-access-range"} for op in ops if op.get("repeat"))
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
     if not (applicable_frame(fn, host.get("frame")) or {}).get("complete"):

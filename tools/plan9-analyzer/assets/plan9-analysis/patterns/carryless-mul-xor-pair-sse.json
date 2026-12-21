@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "carryless-mul-xor-pair-sse",
+  "emits": "carryless-mul-xor-pair",
+  "match": {"mul": "carryless-mul", "comb": "carryless-mul-xor"},
+  "where": [
+    ["eq", "$mul.result", "$comb.other"],
+    ["eq", "$mul.width", "$comb.width"],
+    ["eq", "$mul.write_width", "$comb.width"],
+    ["precedes", "$mul.event", "$comb.start", "block"],
+    ["precedes", "$mul.event", "$comb.event", "block"]
+  ],
+  "emit": {
+    "a": "$comb.a",
+    "b": "$comb.b",
+    "selector_a": "$comb.selector",
+    "c": "$mul.old",
+    "d": "$mul.src2",
+    "selector_b": "$mul.constant",
+    "width": "$comb.width",
+    "result": "$comb.result",
+    "event": "$comb.event"
+  }
+}

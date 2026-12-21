@@ -619,8 +619,14 @@ class _Projector:
 
     def _repeat(self, op, notes):
         repeat = op.get("repeat") or {}
-        text = (f"{op['kind']} {repeat.get('element_bits')}-bit: dst[{self.v(op.get('destination'))}] := "
-                f"src[{self.v(op.get('source'))}], count {self.v(op.get('count'))}, direction DF={self.v(op.get('direction'))}")
+        if op["kind"] == "repeat-scan":
+            text = (f"{op['kind']} {repeat.get('element_bits')}-bit: compare dst[{self.v(op.get('destination'))}] with "
+                    f"src={self.v(op.get('source'))}, count {self.v(op.get('count'))}, direction DF={self.v(op.get('direction'))}")
+            if repeat.get("stops_on_zf_zero"):
+                notes.append("stops when ZF==0")
+        else:
+            text = (f"{op['kind']} {repeat.get('element_bits')}-bit: dst[{self.v(op.get('destination'))}] := "
+                    f"src[{self.v(op.get('source'))}], count {self.v(op.get('count'))}, direction DF={self.v(op.get('direction'))}")
         notes.append("zero count skips access" if repeat.get("zero_count_skips_access") else "zero count still accesses")
         if repeat.get("partial_completion_on_fault"):
             notes.append("may stop partway on a fault")

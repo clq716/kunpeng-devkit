@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "byte-shuffle-xor-pair",
+  "emits": "byte-shuffle-xor-pair",
+  "match": {"other": "byte-shuffle", "comb": "byte-shuffle-xor"},
+  "where": [
+    ["eq", "$other.result", "$comb.other"],
+    ["eq", "$other.width", "$comb.width"],
+    ["eq", "$other.write_width", "$comb.width"],
+    ["eq", "$other.lane_bits", 8],
+    ["precedes", "$other.event", "$comb.start", "block"],
+    ["precedes", "$other.event", "$comb.event", "block"]
+  ],
+  "emit": {
+    "data_a": "$comb.data",
+    "index_a": "$comb.index",
+    "data_b": "$other.lhs",
+    "index_b": "$other.rhs",
+    "width": "$comb.width",
+    "lane_bits": "$comb.lane_bits",
+    "result": "$comb.result",
+    "event": "$comb.event"
+  }
+}

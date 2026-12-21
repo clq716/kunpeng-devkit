@@ -84,12 +84,23 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py analyze \
 
 ### 5. `batch`：对本地开源项目语料只读批量扫描与缺口聚合
 
-只读扫描 `--corpus-root` 下的各 Go 仓库，输出 `projects.csv`、`summary.json`（含 `top_direct_gap_opcodes`、`top_propagated_roots`、`top_gap_reasons`、`top_residual_clusters`），加 `--audit` 时额外输出 `audit.json`。
+只读扫描 `--corpus-root` 下的各 Go 仓库（兼容平铺单层目录与 `<owner>/<repo>` 双层目录，自动按 `owner__repo` 命名输出子目录避免同名仓库覆盖），或通过 `--project-list` 读取项目清单文件（忽略空行与 `#` 注释，支持绝对路径或相对 `--corpus-root` 的路径，按顺序去重）。可用 `--project` / `--projects` 按 `owner/repo`、`owner__repo` 或唯一目录名筛选（重名时报错）。
+
+输出 `projects.csv`（末尾附 `path` 列记录仓库绝对路径）、`summary.json`（含 `top_direct_gap_opcodes`、`top_propagated_roots`、`top_gap_reasons`、`top_residual_clusters`），加 `--audit` 时额外输出 `audit.json`。
 
 ```bash
+# 扫描目录（平铺或 <owner>/<repo> 布局）
 python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
   --corpus-root /path/to/go-corpus \
   --out-dir /tmp/plan9-corpus-report \
+  --work-dir /tmp/plan9-work \
+  --jobs 4 \
+  --audit
+
+# 按绝对路径清单跨多个根目录扫描（可省略 --corpus-root）
+python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
+  --project-list /path/to/projects.txt \
+  --out-dir /tmp/plan9-list-report \
   --work-dir /tmp/plan9-work \
   --jobs 4 \
   --audit

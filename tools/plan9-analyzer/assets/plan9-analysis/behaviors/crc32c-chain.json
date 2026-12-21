@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "crc32c-chain",
+  "emits": "crc32c-chain",
+  "match": {"first": "crc32c", "second": "crc32c"},
+  "where": [
+    ["in", "$first.width", [8, 16, 32, 64]],
+    ["in", "$second.width", [8, 16, 32, 64]],
+    ["eq", "$second.old", "$first.result"],
+    ["precedes", "$first.event", "$second.event", "block"]
+  ],
+  "emit": {
+    "state": "$first.old",
+    "first_data": "$first.src",
+    "second_data": "$second.src",
+    "width": "$second.width",
+    "result": "$second.result",
+    "start": "$first.event",
+    "event": "$second.event"
+  }
+}

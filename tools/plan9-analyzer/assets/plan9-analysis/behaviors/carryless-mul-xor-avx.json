@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "carryless-mul-xor-avx",
+  "emits": "carryless-mul-xor",
+  "match": {"mul": "carryless-mul", "mix": "packed-xor"},
+  "where": [
+    ["in", "$mul.width", [128, 256, 512]],
+    ["eq", "$mul.write_width", "$mul.width"],
+    ["eq", "$mix.lhs", "$mul.result"],
+    ["eq", "$mix.width", "$mul.width"],
+    ["eq", "$mix.write_width", "$mul.width"],
+    ["ne", "$mix.lhs", "$mix.rhs"],
+    ["precedes", "$mul.event", "$mix.event", "block"]
+  ],
+  "emit": {
+    "a": "$mul.src3",
+    "b": "$mul.src2",
+    "selector": "$mul.constant",
+    "other": "$mix.rhs",
+    "width": "$mul.width",
+    "result": "$mix.result",
+    "start": "$mul.event",
+    "event": "$mix.event"
+  }
+}

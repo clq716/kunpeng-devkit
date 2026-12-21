@@ -196,7 +196,7 @@ def _operation(ins, block, entry, flow):
                 op[key] = _input(op, operand)
     if op["kind"] in ("atomic-exchange", "exchange-add") and not op["gaps"] and not uses_high_byte(op):
         # 两者都把读出的同宽旧值交给寄存器。只有交换把原寄存器值直接存回内存。
-        register = op["operands"][0]
+        register = next(a for a in op["operands"] if a["kind"] == "register")
         op["src"] = _input(op, register)
         op["result"] = writes.get(unit(register["register"]))
         if op["kind"] == "atomic-exchange":
@@ -205,6 +205,11 @@ def _operation(ins, block, entry, flow):
         op["old"] = _input(op, {"register": "AX"})
         op["result"] = writes.get("AX")
         op["zf_out"] = writes.get("ZF")
+    elif op["kind"] == "cpuid" and not op["gaps"]:
+        op["leaf_in"] = _input(op, {"register": "AX"})
+        op["subleaf_in"] = _input(op, {"register": "CX"})
+        for reg, field in (("AX", "out_ax"), ("BX", "out_bx"), ("CX", "out_cx"), ("DX", "out_dx")):
+            op[field] = writes.get(reg)
     _vector_inputs(op)
     _mask_extract(op)
     if op["kind"] in WIDE_PRODUCTS and not op["gaps"]:
@@ -270,15 +275,16 @@ def _scalar_operands(function, operations, *, addresses):
               and not offset(src) and op.get("base")
               and dst.get("register") in GPRS and dst["register"] != "SP"):
             op["direct_base"] = op["base"]
-        elif (op["memory"] == "read-write" and pos == 1
-              and (op["roles"] == ["read", "read-write"] or op["kind"] in ("atomic-exchange", "exchange-add"))
-              and src.get("register") in GPRS and simple_address(dst) and dst.get("base") in GPRS
-              and src["register"] != "SP" and dst["base"] != "SP" and not dst.get("symbol")
-              and not offset(dst) and op.get("base")):
-            op["direct_base"] = op["base"]
-            if (function.get("complete_instruction_order") is True and prev and prev["block"] == op["block"]
-                    and prev["kind"] == "lock-prefix" and not prev["gaps"]):
-                op["prefix_event"] = prev["id"]
+        elif (op["memory"] == "read-write" and (pos == 1 or op["kind"] == "atomic-exchange" and pos == 0)
+              and (op["roles"] == ["read", "read-write"] or op["kind"] in ("atomic-exchange", "exchange-add"))):
+            reg_arg, mem_arg = (dst, src) if pos == 0 else (src, dst)
+            if (reg_arg.get("register") in GPRS and simple_address(mem_arg) and mem_arg.get("base") in GPRS
+                    and reg_arg["register"] != "SP" and mem_arg["base"] != "SP" and not mem_arg.get("symbol")
+                    and not offset(mem_arg) and op.get("base")):
+                op["direct_base"] = op["base"]
+                if (function.get("complete_instruction_order") is True and prev and prev["block"] == op["block"]
+                        and prev["kind"] == "lock-prefix" and not prev["gaps"]):
+                    op["prefix_event"] = prev["id"]
 
 
 def _constants(ops):
@@ -645,18 +651,24 @@ def _proving_branches(op, blocks, incoming, entry):
     if reg not in GPRS or reg == "SP":
         return []
     block = op["block"]
-    first = blocks[block][0]
+    block_ops = blocks[block]
+    first = block_ops[0]
     width, difference = op["width"], None
     if first is not op:
-        # 只允许在块首当场构造待扫描的差值，比较与异或间不得插入改写。
-        if (blocks[block][1] is not op or first["kind"] != "xor" or first["width"] not in (32, 64)
-                or first["gaps"] or first.get("result") != op["src"] or first["writes"].get(reg) != op["src"]
-                or len(first["operands"]) != 2):
-            return []
-        difference = {a.get("register") for a in first["operands"]}
-        if len(difference) != 2 or not difference <= GPRS - {"SP"}:
-            return []
-        width = min(width, first["width"])
+        # 块首紧邻的异或差值保持原规则；其余情况仅允许前缀不改写源寄存器且无缺口/陷阱/调用。
+        if (len(block_ops) > 1 and block_ops[1] is op and first["kind"] == "xor" and first["width"] in (32, 64)
+                and not first["gaps"] and first.get("result") == op["src"] and first["writes"].get(reg) == op["src"]
+                and len(first["operands"]) == 2):
+            difference = {a.get("register") for a in first["operands"]}
+            if len(difference) != 2 or not difference <= GPRS - {"SP"}:
+                return []
+            width = min(width, first["width"])
+        else:
+            op_idx = next((i for i, item in enumerate(block_ops) if item is op), -1)
+            if (op_idx < 0 or any(reg in item["writes"] or item["gaps"] or item.get("traps")
+                                  or item["kind"] == "call" or item.get("call_effect")
+                                  for item in block_ops[:op_idx])):
+                return []
 
     # 显式后序遍历，合流后的共同前驱只核验一次。
     guards, done, active = {}, set(), set()

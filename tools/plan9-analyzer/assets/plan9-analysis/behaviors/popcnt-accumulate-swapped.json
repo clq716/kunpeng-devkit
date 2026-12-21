@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "popcnt-accumulate-swapped",
+  "emits": "popcnt-accumulate",
+  "match": {"pop": "popcnt", "add": "add"},
+  "where": [
+    ["in", "$add.width", [32, 64]],
+    ["eq", "$add.write_width", "$add.width"],
+    ["le", "$pop.write_width", "$add.width"],
+    ["eq", "$add.old", "$pop.result"],
+    ["ne", "$add.src", "$add.old"],
+    ["precedes", "$pop.event", "$add.event", "block"]
+  ],
+  "emit": {
+    "source": "$pop.src",
+    "other": "$add.src",
+    "width": "$add.width",
+    "popcnt_width": "$pop.write_width",
+    "result": "$add.result",
+    "start": "$pop.event",
+    "event": "$add.event"
+  }
+}

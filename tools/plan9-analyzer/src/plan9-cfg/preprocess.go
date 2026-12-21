@@ -282,6 +282,46 @@ func (p *preprocessor) condition(op string, args []token.Token) (bool, error) {
 	return p.defined[args[0].Text] != (op == "ifndef"), nil
 }
 
+// stripInlineBlockComments 用等宽空白替换已闭合的 /*...*/ 块注释（保留换行与列号），
+// 避免 gasm-sdk 把行内块注释当作语句分隔符而截断后续操作数；未闭合 /* 与 // 行注释保持原样。
+func stripInlineBlockComments(raw string, baseOffset int, orig []token.Token) string {
+	hasBlock := false
+	for _, tok := range orig {
+		if tok.Kind == token.Comment && len(tok.Text) >= 4 &&
+			strings.HasPrefix(tok.Text, "/*") && strings.HasSuffix(tok.Text, "*/") {
+			hasBlock = true
+			break
+		}
+	}
+	if !hasBlock {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	pos := 0
+	for _, tok := range orig {
+		if tok.Kind != token.Comment || len(tok.Text) < 4 ||
+			!strings.HasPrefix(tok.Text, "/*") || !strings.HasSuffix(tok.Text, "*/") {
+			continue
+		}
+		s, e := tok.Pos.Offset-baseOffset, tok.End.Offset-baseOffset
+		if s < pos || e > len(raw) {
+			continue
+		}
+		b.WriteString(raw[pos:s])
+		for _, r := range raw[s:e] {
+			if r == '\r' || r == '\n' {
+				b.WriteRune(r)
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		pos = e
+	}
+	b.WriteString(raw[pos:])
+	return b.String()
+}
+
 // 条件分支在访问头文件前求值。保留有效宏定义的原始拼写，避免改变参数列表和续行的含义。
 func (p *preprocessor) file(file, src string, builtin bool) error {
 	p.stack = append(p.stack, file)
@@ -296,12 +336,16 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 			continue
 		}
 		raw, at := src[offset:t.Pos.Offset], sourceLine{file, ln}
+		orig := tokens[start:i]
+		emittedRaw := raw
 		var directive []token.Token
-		if tokens[start].Kind == token.Hash {
+		if len(orig) > 0 && orig[0].Kind == token.Hash {
 			// 宏定义正文按 SDK 规则处理注释，须在 DeleteFunc 原地改写切片之前保留原始记号。
-			directive = slices.Clone(tokens[start:i])
+			directive = slices.Clone(orig)
+		} else if len(orig) > 0 {
+			emittedRaw = stripInlineBlockComments(raw, offset, orig)
 		}
-		line := slices.DeleteFunc(tokens[start:i], func(x token.Token) bool { return x.Kind == token.Comment })
+		line := slices.DeleteFunc(orig, func(x token.Token) bool { return x.Kind == token.Comment })
 		start, offset, ln = i+1, t.End.Offset, t.End.Line
 		if len(line) == 0 {
 			continue
@@ -334,7 +378,7 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 				}
 			} else {
 				first := len(p.lines) + 1
-				p.emit(raw, at)
+				p.emit(emittedRaw, at)
 				p.macro.scan(file, src, line, at, first)
 			}
 			continue
