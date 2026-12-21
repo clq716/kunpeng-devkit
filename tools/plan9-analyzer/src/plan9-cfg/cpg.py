@@ -655,9 +655,40 @@ def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, r
         )
 
 
+def module_packages(proof):
+    """仅用已证实的模块和目录建立精确索引，避免把空路径段拼成已有包。"""
+    if not isinstance(proof, dict) or not isinstance(proof.get("path"), str) or not proof["path"]:
+        return {}
+    module, dirs, digest = proof["path"], proof.get("packages"), proof.get("sha256")
+    if (not isinstance(digest, str) or len(digest) != 64 or not set(digest) <= set("0123456789abcdef")
+            or not isinstance(dirs, list) or len(dirs) < 2 or not all(isinstance(p, str) and p for p in dirs)
+            or sorted(set(dirs)) != dirs
+            or any(seg in ("", "vendor") or seg.startswith(".") for p in dirs if p != "." for seg in p.split("/"))):
+        return {}
+    return {module if p == "." else f"{module}/{p}": p for p in dirs}
+
+
+def _check_qualified_target(ins, edge, symbol):
+    """显式包路径丢失后，不能用同名本地函数代替。"""
+    if symbol.get("pseudo") != "SB":
+        return
+    expected = f"{symbol.get('package', '')}·{symbol.get('name', '')}"
+    for raw in (ins["operands"][-1].get("raw"), edge.get("target"), *(ins.get("args") or ())):
+        if not isinstance(raw, str) or "·" not in raw or raw.startswith("·"):
+            continue
+        # 符号后的 ABI 选择器、静态标记和偏移是独立的词法单元。
+        if not raw.startswith(expected) or raw[len(expected):].lstrip()[:1] not in ("(", "<", "+", "-"):
+            raise ValueError(f"line {ins['line']}: inconsistent qualified target; extract the CPG again")
+
+
 def _resolved_transfers(graph):
     """按符号、作用域、ABI 和构建条件解析直接调用及跳转。"""
     functions = graph["functions"]
+    proof = graph.get("module_proof")
+    packages = module_packages(proof)
+    if packages and graph.get("module") != proof["path"]:
+        packages = {}
+    owners = set(packages.values())
     index = defaultdict(list)
     for f in functions:
         if f.get("reachable_blocks"):
@@ -675,13 +706,21 @@ def _resolved_transfers(graph):
             ins = blocks[e["from"]]["instructions"][-1]
             target = ins["operands"][-1].get("symbol", {})
             dirname = str(PurePosixPath(f["file"]).parent)
+            if f["goarch"] == "amd64":
+                _check_qualified_target(ins, e, target)
             if target.get("package"):
-                # 仅在模块路径已知时解析带包前缀的跨包符号引用。
-                module = graph.get("module", "")
                 package = target["package"].replace("∕", "/")
-                if not module or (package != module and not package.startswith(module + "/")):
-                    continue
-                dirname = package[len(module) :].strip("/") or "."
+                if f["goarch"] == "amd64":
+                    package = package.replace("·", ".")
+                    if (target.get("static") or dirname not in owners or package not in packages
+                            or e["kind"] not in ("call", "jump") or target.get("linkage") != "package"):
+                        continue
+                    dirname = packages[package]
+                else:
+                    module = graph.get("module", "")
+                    if not module or (package != module and not package.startswith(module + "/")):
+                        continue
+                    dirname = package[len(module) :].strip("/") or "."
             key = (f["goarch"], dirname, target.get("name", ""), target.get("abi", ""))
             candidates = [
                 c

@@ -134,7 +134,8 @@ def requested_build(args):
     """规范化调用方请求的构建配置；未指定 Go 版本时留空，表示不比较版本。"""
     return {"tags": _tags(getattr(args, "tags", "")), "go_version": _go_version(getattr(args, "go_version", "")),
             "cgo": bool(getattr(args, "cgo", False)), "amd64_level": int(getattr(args, "amd64_level", 1)),
-            "baseline_tag": getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG) or ""}
+            "baseline_tag": getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG) or "",
+            "module": getattr(args, "module", None) or ""}
 
 
 def build_differences(actual, requested):
@@ -193,6 +194,10 @@ def _verify_package_digests(project, package):
 def verify_replay_build(cpg, requested):
     """带源码重放前核对构建配置：图提取时的标签、Go 版本、架构等级、cgo 与基线标签须与本次请求一致。"""
     differences = build_differences(build_context(cpg), requested)
+    if "module_proof" in cpg and requested.get("module"):
+        proof = cpg["module_proof"]
+        if not isinstance(proof, dict) or requested["module"] != proof.get("path"):
+            differences.append("module differs from go.mod")
     if differences:
         raise ValueError("CPG build context differs from the requested options ("
                          + "; ".join(differences) + "); extract the CPG again")
@@ -360,7 +365,10 @@ def _proof_inputs(project, graph, context, owners, extractor, package):
                                       cgo=context["cgo"], extractor=extractor)
         if choice["reasons"]:
             raise ValueError("cannot classify SDK or CALL assembly inputs; extract the CPG again")
+        module_dirs = set(graph.get("module_proof", {}).get("packages", ()))
         for name, active in choice["active"].items():
+            if name not in names and active["amd64"] and str(Path(name).parent) in module_dirs:
+                raise ValueError(f"module assembly selection changed: {name}; extract the package again")
             if name not in names and package and (active["amd64"] or active["arm64"]):
                 raise ValueError(f"assembly selection changed: {name}; extract the package again")
             if active["amd64"]:
@@ -481,8 +489,35 @@ def _verify_call_assembly(graph, hosts, fresh):
             raise ValueError(f"CALL assembly changed: {fn['id']}; extract the CPG again")
 
 
+def _module_candidates(graph):
+    """原选择范围内有 Go 主构建输入的汇编目录。最终资格由 Go 提取器核验。"""
+    selected = {Path(name).parent for name in graph.get("files", ())}
+    return {Path(pkg["directory"]) for pkg in graph.get("go_host_packages") or ()
+            if pkg["goarch"] == "amd64" and Path(pkg["directory"]) in selected
+            and any(src.get("role") == "main" for src in pkg["sources"].values())}
+
+
+def _verify_module_assembly(graph, fresh):
+    """以同一 Go 提取器重新确定模块归属。单函数导出仍保留原选择范围，只比对未裁掉的入口。"""
+    proof = graph["module_proof"]
+    if proof != fresh.get("module_proof"):
+        raise ValueError("module proof changed; extract the CPG again")
+    excluded = set(fresh["go_host_facts"].get("inactive_assembly", ()))
+    active = {fn["id"]: (fn["file"], fn["name"]) for fn in fresh["functions"] if fn["id"] not in excluded}
+    owners = set(proof["packages"])
+    for fn in graph["functions"]:
+        if fn.get("goarch") != "amd64":
+            continue
+        current = active.get(fn["id"])
+        if current is None and str(Path(fn["file"]).parent) not in owners:
+            continue
+        if ((current is not None) is not fn.get("build_active")
+                or current and current != (fn["file"], fn["name"])):
+            raise ValueError("module assembly binding changed; extract the CPG again")
+
+
 def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work_dir, scratch):
-    """一次重提取所有需要核验 SDK 帧或直接转调的包。按完整输入文件列表校验，兼容只保留一个函数的 CPG。"""
+    """一次重提取 SDK 帧、直接转调或模块归属涉及的包。单函数 CPG 仍按完整输入文件列表校验。"""
     import prepare
     from tempfile import TemporaryDirectory
 
@@ -492,6 +527,8 @@ def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work
             or "amd64" not in graph.get("goarch", "").split(",")):
         raise ValueError("inconsistent SDK or CALL layout build; extract the CPG again")
     owners = {Path(h["file"]).parent for h in hosts.values()}
+    if "module_proof" in graph:
+        owners.update(_module_candidates(graph))
     with ExitStack() as stack:
         if extractor is None:
             if work_dir is None:
@@ -500,6 +537,8 @@ def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work
         extractor = checked_extractor(project, extractor)
         checksums = _proof_inputs(project, graph, context, owners, extractor, scope["package"])
         fresh = _extract_proof_graph(project, checksums, context, extractor)
+    if "module_proof" in graph:
+        _verify_module_assembly(graph, fresh)
     facts = fresh["go_host_facts"]
     calls = {ident: host for ident, host in hosts.items() if "call_body" in host}
     if calls and (issues := _unverified_calls(fresh, calls)):
@@ -517,17 +556,31 @@ def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work
         _verify_call_assembly(graph, hosts, fresh)
     packages = [p for p in graph.get("go_host_packages") or ()
                 if p["goarch"] == "amd64" and Path(p["directory"]) in owners]
-    if (len(packages) != len(owners) or len(facts["packages"]) != len(owners)
-            or any(p not in packages for p in facts["packages"])
+    recorded = {p["directory"]: p for p in packages}
+    if (len(packages) != len(owners) or len(recorded) != len(owners) or len(facts["packages"]) != len(owners)
+            or any(recorded.get(p["directory"]) != p for p in facts["packages"])
             or any(not digest or graph["go_source_sha256"].get(name) != digest
                    for name, digest in facts["source_sha256"].items())):
-        raise ValueError("SDK or CALL layout source set changed; extract the CPG again")
+        raise ValueError("SDK or CALL layout source set changed or module inputs changed; extract the CPG again")
 
 
 def _verify_layout_modules(project, graph, *, files_checked, proof_hosts):
     """跨包帧与生成头只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
     from plan9_calls import frame_imports
 
+    digests = {}
+    if "module_proof" in graph:
+        proof = graph["module_proof"]
+        from cpg import module_packages
+        deps = module_packages(proof)
+        if not deps or graph.get("module", "") not in ("", proof["path"]):
+            raise ValueError("inconsistent module proof; extract the CPG again")
+        owners = _module_candidates(graph)
+        if any(_layout_path(dep) not in owners for dep in deps.values()):
+            raise ValueError("unknown module package; extract the CPG again")
+        digests[Path(".")] = _layout_digest(project, Path("."))
+        if proof.get("sha256") != digests[Path(".")]:
+            raise ValueError("go.mod changed; extract the CPG again")
     proofs = []
     for host in graph.get("go_hosts", ()):
         frame = host.get("frame") or {}
@@ -564,7 +617,7 @@ def _verify_layout_modules(project, graph, *, files_checked, proof_hosts):
     if not proofs:
         return
     packages = {(p["goarch"], p["directory"]): p for p in graph.get("go_host_packages") or ()}
-    checked, digests = set(), {}
+    checked = set()
     for arch, owner, proof, paths, header in proofs:
         if not isinstance(proof, dict):
             raise ValueError("missing go.mod layout proof; extract the CPG again")
@@ -632,6 +685,7 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
             verify_package_files(project, package)
     proof_hosts = _proof_hosts(cpg)
     # 单函数输出也保留整图绑定，避免丢失宿主后静默跳过独立复算。
+    scope = {"package": False}
     keys = {"sdk_selection", "host_selection"}.intersection(cpg)
     if proof_hosts or keys:
         key = _selection_key(proof_hosts)
@@ -654,7 +708,7 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
     verified = packages is not None
     for package in packages or []:
         verified = _verify_package_digests(project, package) and verified
-    if proof_hosts:
+    if proof_hosts or "module_proof" in cpg:
         _verify_host_layouts(project, cpg, proof_hosts, scope, extractor, build_go, work_dir, scratch)
     return verified
 
@@ -862,6 +916,16 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     expected = requested_build(args)
     expected["go_version"] = _go_version(goversion)
     unresolved_count = validate_result(graph, selected, checksums, expected)
+    # 显式选择可能遗漏同目录的同名定义。与源码重放复用同一构建条件，
+    # 未证实目录完整时仍分析所选文件，但撤销跨包直连依据。
+    if "module_proof" in graph:
+        try:
+            owners = {Path(name) for name in graph["module_proof"]["packages"]}
+            _proof_inputs(project, graph, expected, owners, extractor, False)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            del graph["module_proof"]
+            graph["go_host_facts"]["diagnostics"].append({
+                "kind": "unverified-module", "message": str(error), "file": "go.mod"})
     _check_initial_calls(project, graph, selected, expected, extractor, package_dir is not None)
     if not graph_only:
         markdown = render(graph)

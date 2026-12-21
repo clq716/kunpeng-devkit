@@ -32,6 +32,7 @@ type layoutIndex struct {
 	root, module, sha, goVersion string
 	packages, values             map[string]map[string]*types.Package
 	pending                      []pendingLayout
+	assemblyDirs                 []string
 }
 
 func layoutCandidates(root string) *layoutIndex {
@@ -103,7 +104,7 @@ func (idx *layoutIndex) validDirectory(dir string) bool {
 	return true
 }
 
-func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.Info, start int, hosts []goHost) {
+func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.Info, start int, hosts []goHost, layoutOnly bool) {
 	for _, file := range source.pkg.Sources {
 		if file.SHA256 == "" {
 			return
@@ -116,6 +117,9 @@ func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.In
 	// 导入名和包名允许不同，身份取自模块路径和实际目录。
 	path := filepath.ToSlash(filepath.Join(idx.module, dir))
 	arch := source.pkg.Arch
+	if arch == "amd64" && !layoutOnly && pkg != "main" {
+		idx.assemblyDirs = append(idx.assemblyDirs, dir)
+	}
 	sizes := types.SizesFor("gc", arch)
 	names := uniquePackageNames(source.files)
 	register := func(index map[string]map[string]*types.Package, lib *types.Package) {
@@ -305,4 +309,45 @@ func (idx *layoutIndex) proof(host *goHost, paths map[string]bool) *layoutProof 
 		return nil
 	}
 	return &layoutProof{idx.module, idx.sha, slices.Sorted(maps.Keys(used))}
+}
+
+// transferProof 只证明同一模块下的包目录。符号拆分、ABI 与目标唯一性由 CPG 解析。
+// 使用原文前缀寻找需要证明的调用者，不从未验证的符号拼接文件系统路径。
+func (idx *layoutIndex) transferProof(out *result) *layoutProof {
+	if idx == nil || len(idx.assemblyDirs) < 2 || idx.module == "std" || idx.goVersion == "invalid" ||
+		(out.Module != "" && out.Module != idx.module) {
+		return nil
+	}
+	prefix := strings.NewReplacer(".", "·", "/", "∕").Replace(idx.module)
+	callers := map[string]bool{}
+	for i := range out.Functions {
+		f := &out.Functions[i]
+		if f.inactive || f.Arch != "amd64" {
+			continue
+		}
+		for _, e := range f.Edges {
+			if e.TargetKind == "symbol" && (e.Kind == "call" || e.Kind == "jump") &&
+				(strings.HasPrefix(e.Target, prefix+"∕") || strings.HasPrefix(e.Target, prefix+"·")) {
+				callers[filepath.ToSlash(filepath.Dir(f.File))] = true
+				break
+			}
+		}
+	}
+	if len(callers) == 0 {
+		return nil
+	}
+	var dirs []string
+	hasCaller := false
+	for _, dir := range idx.assemblyDirs {
+		// collect 已按当前架构、有效 Go 源、唯一包名与最近 go.mod 核验。
+		if dir == "." || nestedHeaderDir(idx.root, dir) {
+			dirs = append(dirs, dir)
+			hasCaller = hasCaller || callers[dir]
+		}
+	}
+	if !hasCaller || len(dirs) < 2 {
+		return nil
+	}
+	slices.Sort(dirs)
+	return &layoutProof{idx.module, idx.sha, dirs}
 }

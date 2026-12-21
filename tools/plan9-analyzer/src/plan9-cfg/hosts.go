@@ -2186,7 +2186,7 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts, layouts *
 			analyzePackage(pkg, k.arch, k.dir, set, sizes, pkgFiles[pkg], info, source, h)
 		}
 		if layouts != nil && source.packageText != nil && len(pkgFiles) == 1 {
-			layouts.collect(pkg, source, info, start, h.Functions[start:])
+			layouts.collect(pkg, source, info, start, h.Functions[start:], layoutOnly)
 		}
 		// 标准库具名标量的结果区补帧与模块内补帧相互独立：候选资格来自架构资产，
 		// 结论必须经实际 SDK 核验；生成头精简模式与 ARM64 作用域不参与。
@@ -3720,6 +3720,10 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 			// extractFileHosts 已排除多个生效包名、源码解析失败及声明冲突。
 			pairedPackages[k.dir] = source.files[0].ast.Name.Name
 		}
+	}
+	out.ModuleProof = layouts.transferProof(out)
+	if out.ModuleProof != nil && out.Module == "" {
+		out.Module = out.ModuleProof.Path
 	}
 	if layouts != nil && len(layouts.pending) > 0 {
 		// 以当前构建已选中的包内 ABI0 TEXT 为准，省略参数区与显式零值必须区分。

@@ -25,6 +25,14 @@ type asmSymbol struct {
 func symbolFacts(s *ast.Symbol) asmSymbol {
 	symbol := asmSymbol{Name: s.Name, Package: s.Pkg, ABI: s.ABI, Pseudo: s.Pseudo, Static: s.Static, Offset: s.Offset}
 	if s.Pseudo == "SB" {
+		// SDK 按首个中点拆分。显式包路径内可含中点，最后一个路径分隔符后的
+		// 首个中点才分隔成员，后面的接收者与方法名须作为整体保留。
+		if sep := strings.LastIndex(s.Name, "∕"); sep >= 0 && s.Pkg != "" && !s.Static {
+			if tail, member, ok := strings.Cut(s.Name[sep:], "·"); ok && member != "" {
+				symbol.Package = s.Pkg + "·" + s.Name[:sep] + tail
+				symbol.Name = member
+			}
+		}
 		// SDK 对裸名和当前包的 ·name 都给出空 Pkg，二者的链接作用域不同。
 		symbol.Linkage = "bare"
 		if s.Pkg != "" || strings.HasPrefix(s.Raw, "·") {

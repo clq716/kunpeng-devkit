@@ -31,6 +31,7 @@ type result struct {
 	Derived       map[string]string `json:"generated_include_sha256,omitempty"`
 	Missing       map[string]bool   `json:"missing_include_paths,omitempty"`
 	Module        string            `json:"module"`
+	ModuleProof   *layoutProof      `json:"module_proof,omitempty"`
 	Revision      string            `json:"source_revision"`
 	Parser        string            `json:"parser"`
 	OS            string            `json:"goos"`
@@ -458,8 +459,8 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		return f, fmt.Errorf("TEXT has no symbol")
 	}
 	f.ID = goarch + ":" + file + ":" + text.Name.Raw
-	f.Name = text.Name.Name
 	f.Symbol = symbolFacts(text.Name)
+	f.Name = f.Symbol.Name
 	f.Flags = text.Flags
 	if !validTextSize(text.Frame, "$") {
 		return f, fmt.Errorf("TEXT %s: invalid or unknown frame size", f.Name)
