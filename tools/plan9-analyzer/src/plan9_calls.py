@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
-from go_signature import compare_go_signatures, parse_go_signature
+from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
@@ -389,7 +389,17 @@ def _forward_slots(fn, host, facts, call):
     if (not signature or frame["complete"] is not True
             or [f["group"] for f in copies] != [g for g in groups if frame[g]]):
         return None
-    result = {"call": call["id"], "target": host["call_body"]}
+    body = host["call_body"]
+    blank = body.get("blank_param_offset")
+    # 旧提取器也会把 _ 写成 argN，只有当前两份签名和独立的槽位证明同时匹配才可采用。
+    if "blank_param_offset" in body:
+        if (type(blank) is not int or blank < 0 or blank in body["pointer_params"]
+                or not any(s["offset"] == blank for s in frame["params"])
+                or blank_identifier_count(host["signature"]) != 1 or blank_identifier_count(body["signature"]) != 1):
+            return None
+    elif blank_identifier_count(host["signature"]):
+        return None
+    result = {"call": call["id"], "target": body}
     prefix = fn["id"] + "/"
     for group, block in zip(groups, fn["blocks"]):
         result[group] = []
@@ -413,9 +423,11 @@ def _forward_slots(fn, host, facts, call):
         for slot, copy, load, store in zip(slots, fact["slots"], code[::2], code[1::2]):
             fp = store["operands"][1] if returning else load["operands"][0]
             reg = load["operands"][1]["register"]
+            # 空白仅改变 FP 符号的拼写，不改变该槽的搬运和宽度要求。
+            expected = "_" if not returning and slot["offset"] == blank else slot["name"]
             if (any(type(x) is not int for x in (slot["offset"], slot["size"], copy["offset"], copy["bytes"]))
                     or (copy["offset"], copy["bytes"]) != (slot["offset"], slot["size"])
-                    or fp["symbol"]["name"] != slot["name"] or reg in ("SP", "BP")
+                    or fp["symbol"]["name"] != expected or reg in ("SP", "BP")
                     or load["writes"] != [reg] or store["writes"] or load["flow"] or store["flow"]
                     or load["operation"] != "copy" or store["operation"] != "copy"):
                 return None

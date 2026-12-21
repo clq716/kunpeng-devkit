@@ -719,6 +719,8 @@ type goCallBody struct {
 	goJumpBody
 	PointerParams  []int64 `json:"pointer_params"`
 	PointerResults []int64 `json:"pointer_results"`
+	// 只为双方都忽略的唯一空白整数参数记录 FP 偏移。零偏移也有效。
+	BlankParamOffset *int64 `json:"blank_param_offset,omitempty"`
 }
 
 type goLocation struct {
@@ -2766,7 +2768,25 @@ func (b callBindings) matchingCallBody(caller, body *goHost, location goJumpBody
 	}
 	mark(decl.Params(), caller.Frame.Params)
 	mark(decl.Results(), caller.Frame.Results)
-	return &goCallBody{goJumpBody: location, PointerParams: params, PointerResults: results}
+	proof := &goCallBody{goJumpBody: location, PointerParams: params, PointerResults: results}
+	// 布局中的 argN 是占位名。汇编必须按声明中的 _ 和实际槽位搬运，不得省略写入。
+	for i := range caller.Frame.Params {
+		v := decl.Params().At(i)
+		if v.Name() != "_" {
+			continue
+		}
+		t, ok := v.Type().Underlying().(*types.Basic)
+		if proof.BlankParamOffset != nil || sig.Params().At(i).Name() != "_" || !ok || t.Info()&types.IsInteger == 0 {
+			return nil
+		}
+		for j := range caller.Frame.Results {
+			if decl.Results().At(j).Name() == "_" {
+				return nil
+			}
+		}
+		proof.BlankParamOffset = &caller.Frame.Params[i].Offset
+	}
+	return proof
 }
 
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。

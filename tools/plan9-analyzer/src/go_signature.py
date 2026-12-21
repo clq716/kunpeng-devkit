@@ -211,6 +211,11 @@ def parse_go_signature(text: Any) -> Optional[Dict[str, Any]]:
         return None
 
 
+def blank_identifier_count(signature: str) -> int:
+    """在已解析的 Go 签名中，只统计独立的空白标识符，排除带下划线的普通名称。"""
+    return _TypeReader(signature).tokens.count("_")
+
+
 def compare_go_signatures(actual: Any, declared: Any) -> Dict[str, Any]:
     """比较两个 Go 签名的参数与返回值类型序列，给出 compatible / incompatible / unknown 及差异说明。"""
     mine, theirs = parse_go_signature(actual), parse_go_signature(declared)
