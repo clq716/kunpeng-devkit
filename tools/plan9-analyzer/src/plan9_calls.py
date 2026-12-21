@@ -618,6 +618,84 @@ def fp_slot_names(slots, stem, *, declared=None, blank_offset=None):
         return names
 
 
+def branch_target(edge, branch, blocks, positions):
+    """直接 PC 分支按本 TEXT 内的指令序号复核，标签边仍按名称核验。"""
+    if edge.get("opcode") != branch["op"]:
+        return False
+    operand = branch["operands"][0]
+    text = edge.get("target")
+    if edge.get("target_kind") == "local-label":
+        return operand.get("symbol") == {"name": text}
+    if (edge.get("target_kind") != "pc-relative" or not isinstance(text, str)
+            or branch.get("args") != [text] or edge.get("line") != branch["line"]
+            or operand.get("raw") != text or operand.keys() != {"kind", "raw", "symbol"}):
+        return False
+    target = blocks[edge["to"]]["instructions"]
+    raw = text.replace(" ", "")
+    if not target or edge.get("target_line") != target[0]["line"] or not raw.endswith("(PC)"):
+        return False
+    # 提取器已给出完整指令序。PC 指向分支本身，偏移不是字节数。
+    distance = positions[target[0]["id"]] - positions[branch["id"]]
+    symbol = operand.get("symbol")
+    return (isinstance(symbol, dict) and not symbol.keys() - {"name", "pseudo", "offset"}
+            and symbol.get("name") == symbol.get("pseudo") == "PC"
+            and type(symbol.get("offset", 0)) is int
+            and literal_immediate("$" + raw[:-4]) == symbol.get("offset", 0) == distance)
+
+
+def _tail_jump(block, edge, private):
+    """同一个跳转必须在指令、符号和控制边上指向相同的零偏移目标。"""
+    ins = block["instructions"][-1]
+    sym = direct_symbol(ins)
+    if not sym or not simple_load_address(ins["operands"][0], sb=True):
+        return False
+    text = sym["name"] + "<>(SB)" if private else "·" + sym["name"] + "(SB)"
+    raw = ins["operands"][0]["raw"]
+    return (ins["operation"] == "jump" and ins.get("flow") == "jump" and ins["args"] == [raw]
+            and ins.get("text") == ins["op"] + " " + raw
+            and sym.get("static", False) is private and "".join(raw.split()) == text
+            and edge == {"from": block["id"], "to": "", "kind": "jump", "line": ins["line"],
+                         "opcode": ins["op"], "target": raw, "target_kind": "symbol"})
+
+
+def _tail_block(fn):
+    """允许条件分支跳过一条备用尾跳。只取已核实直接到达的末块，不推断备用路径。"""
+    blocks = fn["blocks"]
+    if (len(blocks) not in (1, 3) or fn["entry"] != blocks[0]["id"]
+            or any(not b["reachable"] or not b["instructions"] for b in blocks)):
+        return
+    edges = {(e["from"], e["kind"]): e for e in fn["edges"]}
+    tail = blocks[-1]
+    if not _tail_jump(tail, edges.get((tail["id"], "jump")), True):
+        return
+    if len(blocks) == 1:
+        return tail if len(fn["edges"]) == 1 else None
+    head, other, _ = blocks
+    guard, alt = head["instructions"], other["instructions"]
+    if (len(fn["edges"]) != 4 or len(edges) != 4 or len(guard) != 2 or len(alt) != 1
+            or any(b["labels"] for b in blocks) or not _tail_jump(other, edges.get((other["id"], "jump")), False)
+            or alt[0].get("callee") or direct_symbol(alt[0])["name"] == fn["name"]):
+        return
+    test, branch = guard
+    target = edges.get((head["id"], "taken"), {})
+    fall = edges.get((head["id"], "fallthrough"))
+    distance = (branch["operands"][0].get("symbol") or {}).get("offset") if branch["operands"] else None
+    if (test["operation"] not in ("compare", "test") or test.get("flow") or branch["operation"] != "branch"
+            or branch.get("flow") != "taken" or len(branch["operands"]) != 1 or not branch["reads"]
+            or not set(branch["reads"]) <= set(test["writes"]) or target.get("to") != tail["id"]
+            or target.get("target_kind") != "pc-relative" or target.get("unresolved_reason") or target.get("unresolved")
+            or branch["operands"][0].get("kind") != "symbol"
+            or target.get("target") not in (f"{distance}(PC)", f"{distance} ( PC )")
+            or branch.get("text") != branch["op"] + " " + target["target"]
+            or fall != {"from": head["id"], "to": other["id"], "kind": "fallthrough", "line": branch["line"],
+                        "opcode": branch["op"], "target_line": alt[0]["line"]}):
+        return
+    ids = [i["id"] for b in blocks for i in b["instructions"]]
+    positions = {iid: pos for pos, iid in enumerate(ids)}
+    if len(positions) == len(ids) and branch_target(target, branch, {b["id"]: b for b in blocks}, positions):
+        return tail
+
+
 def _tail_result_slot(fn, host):
     """尾跳不建立新 ABI 帧。按本入口的声明核对唯一结果的槽名和字节布局。"""
     frame = host.get("frame") or {}
@@ -647,19 +725,17 @@ def _tail_result_slot(fn, host):
 
 def tail_result_source(fn, host, jump):
     """只取同块紧邻直接私有尾跳的整字 FP 取址。调用者独立核对所有入边。"""
-    blocks, edges = fn["blocks"], fn["edges"]
-    if (eligible_frame(fn) != 0 or not plain_entry(fn) or len(blocks) != 1 or len(edges) != 1
-            or fn["entry"] != blocks[0]["id"] or fn["symbol"].get("static")
-            or fn["symbol"].get("linkage") != "package" or not local_transfer(fn, jump)):
+    if (eligible_frame(fn) != 0 or not plain_entry(fn) or fn["symbol"].get("static")
+            or fn["symbol"].get("linkage") != "package" or not local_transfer(fn, jump)
+            or any(i["gaps"] or i.get("encoding_evidence") or i.get("macro_id")
+                   or "SP" in i["writes"] or i["operation"] == "call"
+                   for b in fn["blocks"] for i in b["instructions"])):
         return
-    code, edge = blocks[0]["instructions"], edges[0]
-    if (len(code) < 2 or code[-1] is not jump or jump["operation"] != "jump"
-            or edge["kind"] != "jump" or edge.get("to") or edge.get("unresolved_reason")
-            or edge.get("target_kind") != "symbol" or edge.get("target") != jump["operands"][0]["raw"]
-            or edge.get("line") != jump["line"] or edge.get("opcode") != jump["op"]
-            or edge.get("from") != blocks[0]["id"] or not simple_load_address(jump["operands"][0], sb=True)
-            or any(i["gaps"] or i.get("encoding_evidence") or i.get("macro_id") or "SP" in i["writes"]
-                   or i["operation"] == "call" or i is not jump and i.get("flow") for i in code)):
+    block = _tail_block(fn)
+    if not block:
+        return
+    code = block["instructions"]
+    if len(code) < 2 or code[-1] is not jump or any(i.get("flow") for i in code[:-1]):
         return
     lea = code[-2]
     if lea["operation"] != "address" or lea["write_width_bits"] != 64 or len(lea["operands"]) != 2:

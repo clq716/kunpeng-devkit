@@ -5,10 +5,10 @@ import re
 
 import plan9_lane_graph
 from analyzer_common import align_up, go_abi_slot
-from plan9_calls import (abi0_move_effect, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
+from plan9_calls import (abi0_move_effect, branch_target, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
                          matches_arg_size, plain_entry)
 from plan9_gc_safety import offset, simple_address
-from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
+from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes,
                        address_scale, lookup, mask, operation_of, unit,
                        track_mxcsr, zeroes_register, zeroes_vector)
 from plan9_operands import apply_operand_effects
@@ -412,31 +412,6 @@ def _match_rows(rows, code, registers, fixed, function):
     return cursor == len(code)
 
 
-def _branch_target(edge, branch, flow):
-    """直接 PC 分支按本 TEXT 内的指令序号复核，标签边仍按名称核验。"""
-    if edge.get("opcode") != branch["op"]:
-        return False
-    operand = branch["operands"][0]
-    text = edge.get("target")
-    if edge.get("target_kind") == "local-label":
-        return operand.get("symbol") == {"name": text}
-    if (edge.get("target_kind") != "pc-relative" or not isinstance(text, str)
-            or branch.get("args") != [text] or edge.get("line") != branch["line"]
-            or operand.get("raw") != text or operand.keys() != {"kind", "raw", "symbol"}):
-        return False
-    target = flow.blocks[edge["to"]]["instructions"]
-    raw = text.replace(" ", "")
-    if not target or edge.get("target_line") != target[0]["line"] or not raw.endswith("(PC)"):
-        return False
-    # 提取器已给出完整指令序。PC 指向分支本身，偏移不是字节数。
-    distance = flow.position[target[0]["id"]] - flow.position[branch["id"]]
-    symbol = operand.get("symbol")
-    return (isinstance(symbol, dict) and not symbol.keys() - {"name", "pseudo", "offset"}
-            and symbol.get("name") == symbol.get("pseudo") == "PC"
-            and type(symbol.get("offset", 0)) is int
-            and literal_immediate("$" + raw[:-4]) == symbol.get("offset", 0) == distance)
-
-
 def _terminal_move(flow):
     """只核对末尾 ABI0 搬移的调用边，不改变图中其他调用或寄存器的保守效果。"""
     fn = flow.function
@@ -533,7 +508,7 @@ def _matches(flow, blocks, fixed, move=None):
             return False
         for edge in edges:
             kind, target = edge["kind"], edge.get("to", "")
-            if kind in ("taken", "jump") and not _branch_target(edge, code[-1], flow):
+            if kind in ("taken", "jump") and not branch_target(edge, code[-1], flow.blocks, flow.position):
                 return False
             if kind == "return":
                 continue
