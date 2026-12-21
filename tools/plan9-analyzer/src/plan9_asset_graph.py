@@ -100,6 +100,8 @@ def _instructions(g):
                 g.link("architecture:register_aliases", template, "operand-class")
             if any(k in {"gpr", "memory", "address-immediate"} for k in shape):
                 g.link("architecture:go_register_aliases", template, "operand-class")
+            if "memory" in shape:
+                g.link("architecture:segment_registers", template, "operand-class")
             if "gpr-alias" in shape:
                 g.link("architecture:go_low_bytes", ins, "register-limit")
                 g.link("architecture:legacy_high_bytes", ins, "register-limit")
@@ -117,6 +119,8 @@ def _instructions(g):
                                 resolution="runtime")
         for field in ("vector_widths", "vector_count", "vector_unit"):
             g.link("architecture:" + field, template, "operand-class")
+        if family not in ("gather", "scatter"):
+            g.link("architecture:segment_registers", template, "operand-class")
         if op in isa.VECTOR_FORMS["vex_only"]:
             g.link("architecture:legacy_vector_count", ins, "register-limit")
         operation = isa.VECTOR_LANE_ALIASES.get(family, family)

@@ -1029,6 +1029,13 @@ try:
     SIB_SCALES = tuple(_ARCH["sib_scales"])
     if len(SIB_SCALES) != 4 or any(type(n) is not int or n != 1 << i for i, n in enumerate(SIB_SCALES)):
         raise ValueError("SIB 比例必须按两位编码的顺序排列")
+    segments = _ARCH["segment_registers"]
+    if (not isinstance(segments, list) or len(segments) != 6
+            or any(not isinstance(r, str) or len(r) != 2 or not r.endswith("S")
+                   or not r.isascii() or not r.isalpha() or not r.isupper() for r in segments)
+            or len(set(segments)) != len(segments)):
+        raise ValueError("非法 AMD64 段寄存器表")
+    UNINDEXED_BASES = frozenset(segments) | {THREAD_LOCAL_LOAD["register"]}
     MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
@@ -1246,8 +1253,14 @@ def ordinary_memory(arg):
     if (symbol and symbol.get("name") in GO_REGISTER_ALIASES and symbol.get("linkage") != "package"
             and not symbol.get("package")):
         return False
-    return (arg.get("kind") == "memory" and arg.get("base") not in BYTE_ALIASES
-            and (_scalar_index(arg) or arg.get("index") == THREAD_LOCAL_LOAD["register"]))
+    # 具名 FP、SP、SB 由 symbol 保存。段寄存器和 TLS 单独作基址时不能再附加变址。
+    base = arg.get("base", "")
+    if arg.get("kind") != "memory" or not isinstance(base, str):
+        return False
+    if base and base not in GPRS and base not in GO_REGISTER_ALIASES:
+        if base not in UNINDEXED_BASES or arg.get("index"):
+            return False
+    return _scalar_index(arg) or arg.get("index") == THREAD_LOCAL_LOAD["register"]
 
 
 def _operand_class(arg):
