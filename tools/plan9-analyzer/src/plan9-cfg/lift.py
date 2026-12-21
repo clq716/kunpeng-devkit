@@ -507,8 +507,12 @@ class _Projector:
             if not lhs or "src" not in op or (kind == "compare-exchange" and old is None):
                 return None
             extra.append("events " + ", ".join(event["id"] for event in op["events"]))
-            if width < 64:
-                extra.append("preserve high bits" if width == 8 else "zero upper 32 bits" if kind != "compare-exchange"
+            if width == 16:
+                extra.append("preserve high 48 bits")
+            elif width == 8:
+                extra.append("preserve high bits")
+            elif width == 32:
+                extra.append("zero upper 32 bits" if kind != "compare-exchange"
                              else "preserve upper AX on success, zero upper AX on failure")
             location = f"mem[{self._address(op)}]"
             if kind == "atomic-exchange":

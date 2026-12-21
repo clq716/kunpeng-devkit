@@ -477,6 +477,7 @@ class Relations:
                 overlap = self.memory_relation(a, pos, "overlap")
                 if overlap == "proven":
                     return "disproven"
-                if overlap == "unknown":
+                # 已知地址不相交也不能跨过屏障证明值不变。同址写入仍优先判定为覆盖。
+                if overlap == "unknown" or memory_barrier(self.ops[pos]):
                     verdict = "unknown"
         return verdict

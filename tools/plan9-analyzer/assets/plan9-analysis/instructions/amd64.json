@@ -599,7 +599,7 @@
     {"operations": {"PAUSE": "pause"}, "form": "none"},
     {"operations": {"LFENCE": "load-fence", "MFENCE": "memory-fence"}, "form": "none"},
     {"operations": {"XCHG": "exchange"}, "form": "exchange", "sizes": ["B", "W", "L", "Q"]},
-    {"operations": {"XCHG": "atomic-exchange"}, "form": "exchange-memory", "sizes": ["B", "L", "Q"]},
+    {"operations": {"XCHG": "atomic-exchange"}, "form": "exchange-memory", "sizes": ["B", "W", "L", "Q"]},
     {"operations": {"XADD": "exchange-add"}, "form": "exchange-add-memory", "sizes": ["L", "Q"], "writes": ["flags"]},
     {"operations": {"CMPXCHG": "compare-exchange"}, "form": "compare-exchange-memory", "sizes": ["L", "Q"], "reads": ["AX"], "writes": ["AX", "flags"]},
     {"operations": {"CMPXCHG16B": "compare-exchange-16b"}, "form": "compare-exchange-16b", "width_bits": 128, "write_width_bits": 64, "reads": ["AX", "DX", "BX", "CX"], "writes": ["AX", "DX", "ZF"]},
