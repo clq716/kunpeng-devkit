@@ -544,7 +544,7 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
         return
     pred, blocked = _memory_predecessors(by_id, edges)
     track_stack = any(by_id[oid].get("kind") == "push" for oid in writers)
-    reloads, push_bases = set(), set()
+    reloads, implicit_bases = set(), set()
     blocks, reads, writes = defaultdict(list), defaultdict(list), {}
     for oid, op in by_id.items():
         blocks[op["block"]].append(oid)
@@ -572,12 +572,12 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
                 elif _narrow_copy_register(op, "read"):
                     reloads.add(oid)
                 continue
-            if op["kind"] == "push":
-                push_bases.add(keys[0][0])
-            elif push_bases and push_bases != {keys[0][0]} and _narrow_copy_register(op, "read"):
-                # 基址无法归约到同一栈地址时，保留窄读原有的可能别名依赖。
+            if op["kind"] == "push" or oid in calls:
+                implicit_bases.add(keys[0][0])
+            elif implicit_bases and implicit_bases != {keys[0][0]} and _narrow_copy_register(op, "read"):
+                # 压栈和调用写与回读的基址无法归约到同一地址时，保留窄读原有的可能别名依赖。
                 reloads.add(oid)
-            if mode != "write":
+            if mode != "write" and oid not in calls:
                 for key in keys:
                     if key in latest:
                         dependents[latest[key]].add(oid)

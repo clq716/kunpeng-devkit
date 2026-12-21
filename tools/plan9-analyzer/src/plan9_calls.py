@@ -9,7 +9,7 @@ from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
     ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
     FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
-    integer_immediate, literal_immediate, preserves_vector_low, unit,
+    integer_immediate, literal_immediate, preserves_vector_low, simple_load_address, unit,
 )
 
 # 单个函数反查依赖时允许的节点访问次数。超过即撤回全部返回定义，并显式报告。
@@ -942,6 +942,36 @@ def _decode(bits, mask):
     return sorted(name for name, index in bits.items() if mask >> index & 1)
 
 
+def _leaf_store(function):
+    """仅收录入口即写、随后直接返回的普通叶。调用点另核对该入口基址的唯一定义。"""
+    if (len(function["blocks"]) != 1 or not plain_entry(function) or eligible_frame(function) != 0
+            or function.get("possible_interior_entry")):
+        return
+    block = function["blocks"][0]
+    if len(block["instructions"]) != 2 or not resolved_exit(function["edges"], block, "return"):
+        return
+    ins, ret = block["instructions"]
+    if (ret["operation"] != "return" or ret.get("macro_id") or ins.get("macro_id")
+            or ins["operation"] != "copy" or ins["roles"] != ["read", "write"]
+            or len(ins["operands"]) != 2 or len(ins["memory"]) != 1):
+        return
+    src, dst = ins["operands"]
+    if src.get("kind") != "register" or src.get("raw") != src.get("register"):
+        return
+    access = ins["memory"][0]
+    address = access["address"]
+    base = address.get("base")
+    if (access.get("operand") != 1 or access["access"] != "write" or address != dst
+            or base not in GPRS or base in LEAF_CLOBBERS or not simple_load_address(address)):
+        return
+    from effects import check_direct_effects
+    try:
+        check_direct_effects(ins, "")
+    except ValueError:
+        return
+    return {"base": base, "offset": address.get("offset", 0), "width_bits": access["width_bits"]}
+
+
 def return_dependencies(function, blocks, order, reaching, control, returns):
     """按返回寄存器从每个出口反查依赖，并把依赖未定义标志输入或条件结果的返回定义撤回。
 
@@ -993,3 +1023,5 @@ def return_dependencies(function, blocks, order, reaching, control, returns):
             "memory": bool(marks & _MEMORY), "conditions": _decode(bits, conditions),
             "unresolved": bool(marks & (_UNDEFINED | _CONDITIONAL)),
         }
+        if store := _leaf_store(function):
+            returns["write_dependencies"]["store"] = store

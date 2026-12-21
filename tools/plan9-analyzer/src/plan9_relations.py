@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from plan9_calls import memory_barrier
 from plan9_gc_safety import fp_address, offset as address_offset
-from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, preserves_vector_low, unit
+from plan9_isa import GPRS, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, preserves_vector_low, unit
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
 
 
@@ -161,10 +161,40 @@ def _interval(op):
     return base, index, scale if index else None, offset, width // 8
 
 
+def _leaf_interval(op):
+    """写点以被调方入口寄存器为基址，不能从合并后的依赖寄存器列表猜测地址。"""
+    effect = op.get("call_effect") or {}
+    write = effect.get("write_dependencies") or {}
+    store = write.get("store")
+    if (not isinstance(store, dict) or not effect.get("callee") or effect.get("via")
+            or effect.get("memory_accesses") != ["write"] or write.get("memory") is not False
+            or write.get("unresolved") is not False or write.get("flags") or write.get("conditions")):
+        return
+    base, offset, width = store.get("base"), store.get("offset"), store.get("width_bits")
+    if (not isinstance(base, str) or base not in GPRS or base not in write.get("registers", ())
+            or base not in effect.get("inputs", ()) or base in op["writes"]
+            or type(offset) is not int or not -(1 << 31) <= offset < (1 << 31)
+            or type(width) is not int or width not in (8, 16, 32, 64)):
+        return
+    defs = op["reads"].get(base, ())
+    if isinstance(defs, (list, tuple)) and len(defs) == 1 and _symbol(defs[0]):
+        return defs[0], None, None, offset, width // 8
+
+
+def _interval_bytes(raw, addresses):
+    if raw is None:
+        return ()
+    form = addresses.form(*raw[:4]) or raw[:4]
+    anchor, start = form[:3], form[3]
+    return tuple((anchor, (start + i) % _MASK) for i in range(raw[4]))
+
+
 def access_bytes(op, addresses, *, stack_delta=None):
-    """单次连续访问的字节键。仅传播未知值时可选用压栈前的 SP 核对隐式写。"""
+    """仅传播未知值时，按单次连续访问、已证压栈或直接叶写生成字节键。"""
+    if op["kind"] == "call":
+        return _interval_bytes(_leaf_interval(op), addresses)
     width = access_width(op, explicit=True)
-    if width is None or width > SEGMENT_BITS[-1] or op["kind"] in ("opaque", "call"):
+    if width is None or width > SEGMENT_BITS[-1] or op["kind"] == "opaque":
         return ()
     operand = op["accesses"][0].get("operand")
     args = op.get("operands", ())
@@ -185,14 +215,8 @@ def access_bytes(op, addresses, *, stack_delta=None):
         start = address_offset(arg)
         if type(start) is not int or arg["symbol"].get("offset", start) != start:
             return ()
-        anchor = "FP"
-    else:
-        raw = _interval(op)
-        if raw is None:
-            return ()
-        form = addresses.form(*raw[:4]) or raw[:4]
-        anchor, start = form[:3], form[3]
-    return tuple((anchor, (start + i) % _MASK) for i in range(width // 8))
+        return tuple(("FP", (start + i) % _MASK) for i in range(width // 8))
+    return _interval_bytes(_interval(op), addresses)
 
 
 class Relations:
