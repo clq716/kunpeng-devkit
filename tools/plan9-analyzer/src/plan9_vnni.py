@@ -188,15 +188,18 @@ def decode_raw(instructions):
         elif form == "xmm-imm8":
             count = data[-1]
             operands = [{"raw": f"${count}", "kind": "immediate", "value": count}, _reg(f"X{data[-2] & 7}")]
-        elif form in ("xmm", "xmm-rex", "xmm-imm8-3a", "xmm-imm8-3a-rex"):
-            rex = data[1] if form.endswith("-rex") else 0
+        elif form.startswith("gpr-f3-reg") or form in ("xmm", "xmm-rex", "xmm-imm8-3a", "xmm-imm8-3a-rex"):
+            rex = data[1] if form.endswith(("-rex", "-w")) else 0
             if rex == 0x40:  # 只识别实际扩展了寄存器的前缀。
                 return
             has_count = form.startswith("xmm-imm8-3a")
             modrm = data[-2 if has_count else -1]
             src = (modrm & 7) | ((rex & 1) << 3)
             dst = (modrm >> 3 & 7) | ((rex & 4) << 1)
-            operands = [_reg(f"X{src}"), _reg(f"X{dst}")]
+            if form.startswith("gpr-f3-reg"):
+                operands = [_reg(MODRM_REGISTERS[src]), _reg(MODRM_REGISTERS[dst])]
+            else:
+                operands = [_reg(f"X{src}"), _reg(f"X{dst}")]
             if has_count:
                 operands.insert(0, {"raw": f"${data[-1]}", "kind": "immediate", "value": data[-1]})
         elif load or form == "prefetch-disp32":

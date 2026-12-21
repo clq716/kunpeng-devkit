@@ -621,6 +621,8 @@ _RAW_LAYOUTS = {
     ("xmm",): (2, "ff ff ff ff c0"),
     ("xmm-imm8",): (2, "ff ff ff f8 00"),
     ("xmm-imm8-3a",): (3, "ff ff ff ff c0 00"),
+    ("gpr-f3-reg",): (2, "ff ff ff c0"),
+    ("gpr-f3-reg-w",): (2, "ff fa ff ff c0"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
     ("vex-load",): (2, "ff 1f ff ff 00"),
@@ -749,6 +751,12 @@ def _raw_encodings(entries, rules):
         elif form in {"vex-byte-shuffle", "vex-select", "vex-select-y", "vex-shuffle"}:
             if pattern[4] != 0xc0:
                 raise ValueError(f"VEX 重排形态不匹配 {op}")
+        elif form.startswith("gpr-f3-reg") and (
+                pattern[:-2] != (b"\xf3\x48\x0f" if form.endswith("-w") else b"\xf3\x0f")
+                or pattern[-2] in (0x38, 0x3A) or shape != ("gpr", "gpr")
+                or rule.roles != ("read", "write") or rule.write_width_bits != rule.width_bits
+                or rule.width_bits != (64 if form.endswith("-w") else 32)):
+            raise ValueError(f"非法 F3 通用寄存器编码 {op}")
         elif form.startswith("double-shift") and (
                 pattern[:-3] != (b"\x48\x0f" if form.endswith("-w") else b"\x0f")
                 or rule.count_register != "CX" or rule.roles != ("read", "read", "read-write")
@@ -759,7 +767,7 @@ def _raw_encodings(entries, rules):
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:
-            if form not in ("xmm", "xmm-imm8-3a", "double-shift-reg") or spec["rex"] != "RB":
+            if form not in ("xmm", "xmm-imm8-3a", "double-shift-reg", "gpr-f3-reg") or spec["rex"] != "RB":
                 raise ValueError(f"不支持的寄存器扩展 {op}")
             # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
             if form == "double-shift-reg":
