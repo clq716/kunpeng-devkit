@@ -302,7 +302,8 @@ def _compile(data):
             raise ValueError(f"非法 64 位立即数形态 {family['form']}")
         narrow_imm32 = form.get("imm32_below_64", False)
         if type(narrow_imm32) is not bool or narrow_imm32 and (
-                not imm32 or roles != ("read", "write") or set(family["operations"].values()) != {"copy"}):
+                not imm32 or not {"B", "W", "L"}.intersection(family.get("sizes", ()))
+                or "count_register" in form):
             raise ValueError(f"非法窄立即数形态 {family['form']}")
         memory_bit_index = form.get("memory_bit_index", False)
         if type(memory_bit_index) is not bool or memory_bit_index and (
@@ -1158,7 +1159,7 @@ def _encoded_imm32(arg, value, width):
     if not _literal_agrees(literal, value, sdk_int64=True):
         return None
     encoded = signed_imm32(value)
-    # 窄写只取实际编码位。原始字面量和 SDK 的 int64 值留给重放。
+    # 窄操作只取实际编码位。原始字面量和 SDK 的 int64 值留给重放。
     if encoded is None or width == 64:
         return encoded
     return encoded % (1 << width)

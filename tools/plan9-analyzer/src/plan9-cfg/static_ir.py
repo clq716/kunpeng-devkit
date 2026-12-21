@@ -859,7 +859,8 @@ def _flags_if_zero(op, reg, width):
     if op["kind"] != "compare" or len(args) != 2 or args[0].get("register") != reg:
         return {}
     rhs = integer_immediate(args[1], op)
-    if rhs is None or not -(1 << 31) <= rhs < (1 << 31):
+    # 由指令形态核验范围。CMPL 取低 32 位，CMPQ 已按 imm32 符号扩展。
+    if rhs is None:
         return {}
     # Plan 9 CMP 按左减右置位。0 - 最小有符号值是唯一溢出情形。
     rhs %= 1 << bits
