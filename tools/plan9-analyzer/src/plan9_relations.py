@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from plan9_calls import memory_barrier
 from plan9_gc_safety import fp_address, offset as address_offset
-from plan9_isa import GPRS, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, preserves_vector_low, unit
+from plan9_isa import GPRS, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, address_scale, preserves_vector_low, unit
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
 
 
@@ -151,7 +151,7 @@ def _interval(op):
     offset, scale = op.get("offset"), op.get("scale")
     if not _symbol(base):
         return None
-    if index is not None and (not _symbol(index) or type(scale) is not int or scale not in (1, 2, 4, 8)):
+    if index is not None and (not _symbol(index) or not address_scale(scale)):
         return None
     if type(offset) is not int:
         return None

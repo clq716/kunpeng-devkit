@@ -1,9 +1,7 @@
 """为指令分析和整函数核对共用 AVX 向量宽度、操作数角色和通道布局。"""
 
-import re
-
 import plan9_isa as isa
-from plan9_isa import integer_immediate as immediate, mask
+from plan9_isa import integer_immediate as immediate, mask, ordinary_memory
 
 SUFFIX = {"B": 8, "W": 16, "D": 32, "Q": 64}
 
@@ -18,12 +16,6 @@ def vector(arg):
     if arg.get("kind") == "register" and arg.get("register_class") == "vector":
         return isa.VECTOR_WIDTHS.get(register(arg), 0)
     return 0
-
-
-def ordinary_memory(arg):
-    """判断操作数是否为不含向量变址寄存器（非 gather/scatter）的普通内存寻址。"""
-    return (arg.get("kind") == "memory" and not isa.byte_address_register(arg)
-            and not re.fullmatch(r"[XYZ]\d+", arg.get("index", "")))
 
 
 def lane_effect(operation, lane_bits, lanes, inputs, output, **extra):

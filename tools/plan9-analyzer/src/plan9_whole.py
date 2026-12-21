@@ -9,7 +9,7 @@ from plan9_calls import (abi0_move_effect, direct_symbol, eligible_frame, frame_
                          matches_arg_size, plain_entry)
 from plan9_gc_safety import offset, simple_address
 from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes, literal_immediate,
-                       lookup, mask, operation_of, unit,
+                       address_scale, lookup, mask, operation_of, unit,
                        track_mxcsr, zeroes_register, zeroes_vector)
 from plan9_operands import apply_operand_effects
 from plan9_provenance import uses_high_byte
@@ -49,7 +49,7 @@ def _valid_operand(a, params):
         return isinstance(role, str) and role.isidentifier()
     if "index" in a or "scale" in a:
         if (not isinstance(a.get("index"), str) or not a["index"].isidentifier()
-                or type(a.get("scale")) is not int or a["scale"] not in (1, 2, 4, 8)):
+                or not address_scale(a.get("scale"))):
             return False
         a = {k: v for k, v in a.items() if k not in ("index", "scale")}
     return (set(a) <= {"at", "offset"} and isinstance(a.get("at"), str)

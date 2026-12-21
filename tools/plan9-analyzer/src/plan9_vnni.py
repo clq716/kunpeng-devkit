@@ -1,6 +1,6 @@
 """解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
-from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_PADDING, RAW_STACK_LOADS, VECTOR_LAYOUTS,
+from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_PADDING, RAW_STACK_LOADS, SIB_SCALES, VECTOR_LAYOUTS,
                        VEX_NO_INDEX_SIB, integer_immediate, literal_immediate, lookup, raw_address_bytes)
 
 
@@ -79,7 +79,7 @@ def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_
         base = sib & 7
         ix = ((sib >> 3) & 7) | ((rex & 2) << 2)
         if ix != 4:
-            index, scale = MODRM_REGISTERS[ix], 1 << (sib >> 6)
+            index, scale = MODRM_REGISTERS[ix], SIB_SCALES[sib >> 6]
         elif sib != 0x24:
             return
     elif rex & 2:

@@ -22,7 +22,7 @@ def indexed(op, args):
     lanes = size // lane_bits
     if (not size or addr.get("kind") != "memory"
             or addr.get("base") and addr["base"] not in isa.GPRS
-            or type(addr.get("scale")) is not int or addr["scale"] not in (1, 2, 4, 8)
+            or not isa.address_scale(addr.get("scale"))
             or isa.VECTOR_WIDTHS.get(index) != max(128, lanes * index_bits)
             or gather and isa.unit(index) == isa.unit(value)):
         return

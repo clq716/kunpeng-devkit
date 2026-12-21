@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from plan9_isa import HIGH_BYTES, signed_imm32, unit
+from plan9_isa import HIGH_BYTES, address_scale, signed_imm32, unit
 
 _MASK = 1 << 64
 _ROOT, _FAIL = "root", "fail"
@@ -57,7 +57,7 @@ def _indexed(op):
     """带变址的取址：结果 = 基址 + 变址×比例 + 位移。字段须完整，并与原始操作数一致。"""
     if (op["kind"] != "address" or op.get("write_width") != 64 or op.get("memory") or op.get("accesses")
             or not _symbol(op.get("base")) or not _symbol(op.get("index"))
-            or type(op.get("scale")) is not int or op["scale"] not in (1, 2, 4, 8)
+            or not address_scale(op.get("scale"))
             or type(op.get("offset")) is not int):
         return None
     for arg in op.get("operands", ()):

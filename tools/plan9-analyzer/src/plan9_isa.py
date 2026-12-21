@@ -1024,6 +1024,9 @@ try:
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
     RAW_PADDING = frozenset(op for op, form in RAW_ENCODINGS if form == "padding")
     RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)
+    SIB_SCALES = tuple(_ARCH["sib_scales"])
+    if len(SIB_SCALES) != 4 or any(type(n) is not int or n != 1 << i for i, n in enumerate(SIB_SCALES)):
+        raise ValueError("SIB 比例必须按两位编码的顺序排列")
     MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
@@ -1208,26 +1211,49 @@ def zeroes_vector(operation, operands, lane):
     return bool(left) and left == right
 
 
-def byte_address_register(arg):
-    """只排除字节寄存器名，保留专用基址和符号寻址。"""
-    return arg.get("base") in BYTE_ALIASES or arg.get("index") in BYTE_ALIASES
+def address_scale(value):
+    """SIB 比例不能用布尔值或浮点值替代。"""
+    return type(value) is int and value in SIB_SCALES
+
+
+def _scalar_index(arg):
+    if "index" not in arg:
+        return "scale" not in arg
+    index, scale = arg["index"], arg.get("scale")
+    if index == "":
+        # 旧图显式保存空索引和零比例，新图省略这两个零值字段。
+        return type(scale) is int and scale == 0
+    if (not isinstance(index, str) or index not in GPRS or index == "SP" or not address_scale(scale)
+            or (arg.get("symbol") or {}).get("pseudo") == "SB"):
+        return False
+    # SDK 展开宏后以空格连接 token，字节解码器使用紧凑写法。无需重新解析位移。
+    if "raw" not in arg:
+        return True
+    raw = arg["raw"]
+    return isinstance(raw, str) and raw.endswith((f"({index}*{scale})", f"( {index} * {scale} )"))
+
+
+def ordinary_memory(arg):
+    """普通向量和标量访存共用地址检查。TLS 变址仍由成对的加载规则处理。"""
+    return (arg.get("kind") == "memory" and arg.get("base") not in BYTE_ALIASES
+            and (_scalar_index(arg) or arg.get("index") == THREAD_LOCAL_LOAD["register"]))
 
 
 def _operand_class(arg):
     kind = arg.get("kind")
     if "float" in arg:
         return "float" if kind == "immediate" and arg.keys() <= {"kind", "raw", "float"} else None
-    if kind == "immediate" and (arg.get("base") or arg.get("index") or arg.get("symbol")):
+    if kind == "immediate" and (arg.get("base") or arg.get("index") or arg.get("symbol") or arg.get("scale")):
         if (arg.get("shift") or arg.get("literal") or arg.get("base") and arg["base"] not in GPRS
-                or arg.get("index") and (arg["index"] not in GPRS or arg.get("scale") not in (1, 2, 4, 8))):
+                or not _scalar_index(arg)):
             return None
         return "address-immediate"
     if kind == "register" and arg.get("shift"):
         return None  # 旧图中可能有尚未拆分的双寄存器，不能按单寄存器匹配。
-    if kind == "memory" and (byte_address_register(arg) or arg.get("index") in _VECTORS):
-        return None  # 字节别名不能参与寻址。向量变址交由 gather/scatter 通道模型解析。
+    if kind == "memory":
+        return kind if ordinary_memory(arg) else None
     if kind != "register":
-        return kind if kind in {"memory", "immediate", "symbol"} else None
+        return kind if kind in {"immediate", "symbol"} else None
     name = arg.get("register")
     cls = arg.get("register_class")
     if name in GPRS:
@@ -1289,8 +1315,7 @@ def scalar_operand(arg):
     if arg["kind"] == "register":
         name = arg["register"]
         return not (base or index or symbol) and (name in GPRS or name in BYTE_ALIASES)
-    if (base and base not in GPRS or not index and arg.get("scale") or index and (
-            index not in GPRS or index == "SP" or type(arg.get("scale")) is not int or arg["scale"] not in (1, 2, 4, 8))):
+    if base and base not in GPRS or not _scalar_index(arg):
         return False
     if symbol:
         return not base and bool(symbol.get("name")) and (
