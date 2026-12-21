@@ -122,6 +122,9 @@ def direct_symbol(ins):
         return None
     operand = ins["operands"][0]
     symbol = operand.get("symbol") or {}
+    raw = operand.get("raw", "")
+    if "indirect" in operand or not isinstance(raw, str) or raw.lstrip().startswith("*") or ins.get("memory"):
+        return None
     if (simple_address(operand) and not operand.get("base") and not operand.get("offset")
             and symbol.get("pseudo") == "SB" and symbol.get("name") and not symbol.get("offset")):
         return symbol

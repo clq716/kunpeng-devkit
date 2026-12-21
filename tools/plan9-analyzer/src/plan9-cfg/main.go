@@ -357,6 +357,12 @@ func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[in
 						continue
 					}
 				}
+				if goarch == "amd64" && node.Mnemonic.Text == "CALL" && len(node.Operands) == 1 {
+					if operand, ok := indirectPackageCall(v.Raw); ok {
+						operands = append(operands, operand)
+						continue
+					}
+				}
 				operands = append(operands, operandFacts(v, goarch, op))
 			}
 			if len(operands) != len(args) {

@@ -51,13 +51,17 @@ def apply_operand_effects(operands, roles, arch, op, width, write_width, lane, r
                 ):
                     read.add(key)
         elif kind == "memory" and role != "address":
+            access_width = width
             if role == "target" and arg.get("symbol", {}).get("pseudo") == "SB" and not arg.get("base"):
-                continue
+                if arch != "amd64" or op != isa.ABI0_CALL or arg.get("indirect") is not True:
+                    continue
+                # 读取指针槽，与被调代码可能执行的任意读写分别建模。
+                access_width = isa.RETURN_BYTES * 8
             access = {
                 "operand": i,
                 "address": arg,
                 "access": "read" if role == "target" else role,
-                "width_bits": width,
+                "width_bits": access_width,
             }
             if lane and lane.get("memory_operand") == i:
                 if "mask" in lane:

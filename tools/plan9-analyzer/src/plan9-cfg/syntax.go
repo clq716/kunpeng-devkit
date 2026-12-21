@@ -1,11 +1,14 @@
 package main
 
 import (
+	"go/token"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"sourcedock.dev/petrbalvin/gasm-sdk/arch"
 	"sourcedock.dev/petrbalvin/gasm-sdk/ast"
+	"sourcedock.dev/petrbalvin/gasm-sdk/parser"
 )
 
 type asmSymbol struct {
@@ -32,6 +35,7 @@ func symbolFacts(s *ast.Symbol) asmSymbol {
 }
 
 type asmOperand struct {
+	Indirect bool       `json:"indirect,omitempty"`
 	Raw      string     `json:"raw"`
 	Kind     string     `json:"kind"`
 	Register string     `json:"register,omitempty"`
@@ -83,6 +87,29 @@ func registerPair(raw string) (asmOperand, asmOperand, bool) {
 	}
 	a, b := reg(left), reg(right)
 	return b, a, a.Register != "" && b.Register != ""
+}
+
+// SDK 不将 * 视作符号的一部分。仅去掉 CALL 的前导星号重读符号，
+// 再按 SDK 的记号间空格核对完整原文，排除偏移、ABI 和尾随变址。
+func indirectPackageCall(raw string) (asmOperand, bool) {
+	if !strings.HasPrefix(raw, "* ·") {
+		return asmOperand{}, false
+	}
+	tree, errs := parser.Parse("", "CALL"+raw[1:])
+	if len(errs) != 0 || len(tree.Orphans) != 1 || len(tree.Decls) != 0 {
+		return asmOperand{}, false
+	}
+	call, ok := tree.Orphans[0].(*ast.Instr)
+	if !ok || len(call.Operands) != 1 {
+		return asmOperand{}, false
+	}
+	sym := call.Operands[0].Addr.Sym
+	if sym == nil || sym.Pseudo != "SB" || !token.IsIdentifier(sym.Name) ||
+		len(sym.Name) != utf8.RuneCountInString(sym.Name) || raw != "* ·"+sym.Name+" ( SB )" {
+		return asmOperand{}, false
+	}
+	s := symbolFacts(sym)
+	return asmOperand{Raw: raw, Kind: "memory", Symbol: &s, Indirect: true}, true
 }
 
 // operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。

@@ -10,7 +10,7 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import CPU_REGISTER_READS, FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
+from plan9_isa import ABI0_CALL, CPU_REGISTER_READS, FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -439,6 +439,37 @@ def _emit_encoding(function, ins, nodes, edges):
         edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
 
 
+def _check_indirect_call(ins, outgoing):
+    """只接受 SDK 分词后的单个同包 SB 槽。旧版 opaque 不凭原文补证据。"""
+    operands = ins["operands"]
+    site = outgoing[0] if outgoing else {}
+    if not any("indirect" in arg for arg in operands):
+        if ins["op"] != ABI0_CALL or not any(arg.get("symbol") for arg in operands):
+            return
+        # 任一来源还保留星号时，不得按直接调用收窄破坏集合。
+        text = ins.get("text")
+        spelling = [arg.get("raw") for arg in operands] + [site.get("target")]
+        spelling.extend(ins.get("args") or ())
+        if isinstance(text, str):
+            spelling.append(text.removeprefix(ABI0_CALL))
+        if not any(isinstance(item, str) and item.lstrip().startswith("*") for item in spelling):
+            return
+    arg = operands[0]
+    symbol = arg.get("symbol")
+    name = symbol.get("name") if isinstance(symbol, dict) else None
+    raw = arg.get("raw")
+    if (ins["op"] != ABI0_CALL or len(operands) != 1 or arg.get("indirect") is not True
+            or arg.get("kind") != "memory" or set(arg) != {"kind", "indirect", "raw", "symbol"}
+            or not isinstance(name, str) or not name.isascii() or not name.isidentifier()
+            or symbol != {"name": name, "linkage": "package", "pseudo": "SB"}
+            or raw != f"* ·{name} ( SB )" or ins.get("args") != [raw] or ins.get("text") != asm_text(ins)
+            or len(outgoing) != 2 or site["kind"] != "call" or outgoing[1]["kind"] != "next"
+            or site.get("opcode") != ABI0_CALL or site.get("line") != ins["line"]
+            or site.get("to") or site.get("target_line") or site.get("target") != raw
+            or site.get("target_kind") != "indirect" or site.get("unresolved_reason") != "indirect-target"):
+        raise ValueError(f"line {ins['line']}: inconsistent indirect CALL evidence; extract the CPG again")
+
+
 def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, entry_sensitive):
     """将函数的所有基本块、标签、指令、操作数与访存访问边写入属性图。"""
     base = function["id"]
@@ -458,6 +489,8 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             is_last = pos + 1 == len(b["instructions"])
             flow = by_source[name][0]["kind"] if is_last and by_source[name] else ""
             ins["flow"] = flow
+            if function["goarch"] == "amd64" and (ins["op"] == ABI0_CALL or flow in ("call", "jump")):
+                _check_indirect_call(ins, by_source[name] if is_last else ())
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
             if (flow == "trap" and function["goarch"] == "amd64" and ins["op"] in TERMINAL_TRAPS

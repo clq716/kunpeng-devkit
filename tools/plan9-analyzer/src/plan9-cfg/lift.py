@@ -639,6 +639,8 @@ class _Projector:
         if effect.get("restores_frame_base"):
             notes.append("SP restored on normal return")
         notes += [f"{key}={_json(effect[key])}" for key in sorted(effect) if key not in _CALL_KEYS and key != "abi0_forward"]
+        if op.get("loaded") and op["operands"][0].get("indirect"):
+            return "call " + self._qualified(op, "loaded")
         return "call " + (_symbol(symbol) if symbol else "<indirect>")
 
     def _repeat(self, op, notes):
