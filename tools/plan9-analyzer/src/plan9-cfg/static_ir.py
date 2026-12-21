@@ -729,7 +729,10 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
         origin = src
         guarded = (calls and source.get("result_requires_nonzero")
                    and source["writes"].get(register) == source.get("result"))
-        if src in low or register in source.get("preserved_flags", ()):
+        if register == "SP" and "push_offset" in source:
+            # 物理 SP 的新值只依赖原 SP 与固定步长，不能把已证槽位当成已证指针。
+            src = (src, register)
+        elif src in low or register in source.get("preserved_flags", ()):
             src = (src, register)
         elif src in calls:
             if register == "SP" and calls[src].get("restores_frame_base"):
@@ -769,7 +772,9 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
                             dependents[high_in].add((dest, output))
                     else:
                         dependents[high_in].add(dest)
-        if dest in low:
+        if register == "SP" and "push_offset" in by_id[dest]:
+            dest = (dest, register)
+        elif dest in low:
             # 整条操作仍报告未决输入。其输出只转发同一物理单元的低段。
             dependents[dest, register].add(dest)
             dest = (dest, register)
@@ -1172,6 +1177,19 @@ def _incomplete_index_inputs(by_id, edges, missing, dependents):
     return _propagate(incomplete, dependents)
 
 
+def _bind_push_slots(function, by_id):
+    """正常返回后的逻辑槽位独立于物理 SP。只有独立寄存器压栈可以分开传播。"""
+    from plan9_regions import verified_push_offsets
+
+    blocks = {block["id"]: block for block in function["blocks"]}
+    for site, offset in verified_push_offsets(function, blocks).items():
+        op = by_id.get(short(site))
+        if (op and op["kind"] == "push" and not op["gaps"] and op.get("store") and len(op["operands"]) == 1
+                and op["operands"][0].get("register") in GPRS and op["operands"][0]["register"] != "SP"
+                and access_bytes(op, BlockAddresses(), stack_delta=stack_change(op))):
+            op["push_offset"] = offset
+
+
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
@@ -1200,6 +1218,8 @@ def lower(function, flow, edges):
     ordered = ()
     if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
         ordered = _ordered_indices(by_id, candidates)
+    if function.get("goarch") == "amd64" and any(op["kind"] == "push" for op in operations):
+        _bind_push_slots(function, by_id)
     _unknown_inputs(by_id, edges, ordered, function.get("edges"))
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
     addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")

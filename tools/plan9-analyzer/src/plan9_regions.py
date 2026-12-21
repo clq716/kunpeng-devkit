@@ -2659,6 +2659,14 @@ def _verified_accesses(fn, instructions, *, registers=False):
         return False
 
 
+def verified_push_offsets(fn, blocks):
+    """只证明正常返回路径上的逻辑槽位。实际 SP 和槽内值必须独立取证。"""
+    offsets = call_push_offsets(fn, blocks)
+    if offsets and _verified_accesses(fn, (i for b in blocks.values() for i in b["instructions"]), registers=True):
+        return offsets
+    return {}
+
+
 def _global_alias(flow, ident, address):
     """只有直线路径的 LEAQ、整字转存和定址读写可合并位移，不推断对象属性或容量。"""
     fn, ins = flow.function, flow.code[ident]
@@ -2851,9 +2859,7 @@ def _sinks(flow, frame, loops=()):
             if (stack is None and mode == "write" and access.get("stack_delta")
                     and flow.arch == "amd64" and ins.get("operation") == "push"):
                 if pushes is None:
-                    pushes = call_push_offsets(fn, flow.blocks)
-                    if pushes and not _verified_accesses(fn, flow.code.values(), registers=True):
-                        pushes = {}
+                    pushes = verified_push_offsets(fn, flow.blocks)
                 if ident in pushes:
                     stack = {"offset": pushes[ident]}
             if stack is None and not local_bytes and address.get("base") == "SP":
