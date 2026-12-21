@@ -239,21 +239,25 @@ def stack_change(ins):
     return changes[0] if len(changes) == 1 else None
 
 
+def _saved_bp_bytes(function, size):
+    """AMD64 序言仅在非 NOFRAME 且有栈帧或调用时保存 BP。"""
+    if "NOFRAME" in (function.get("text_flags") or ()):
+        return 0
+    if size or any(ins.get("operation") == "call" or ins.get("op") in IMPLICIT_CALL_PSEUDOS
+                   for block in function.get("blocks") or () for ins in block.get("instructions") or ()):
+        return RETURN_BYTES
+    return 0
+
+
 def stack_depth_in_range(function, depth):
-    """AMD64 序言仅在非 NOFRAME 且有栈帧或调用时保存 BP。Go 用 int32 累计栈偏移。"""
+    """Go 用 int32 累计栈偏移。仅在最后一个字的边界检查零帧函数是否有隐式调用。"""
     size = frame_bytes(function)
     if size is None or depth < 0 or depth + size >= 1 << 31:
         return False
-    # 仅在最后一个字的边界需要检查零帧函数是否有隐式调用。
-    if depth + size + RETURN_BYTES < 1 << 31 or "NOFRAME" in (function.get("text_flags") or ()):
-        return True
-    return not size and not any(
-        ins.get("operation") == "call" or ins.get("op") in IMPLICIT_CALL_PSEUDOS
-        for block in function.get("blocks") or () for ins in block.get("instructions") or ()
-    )
+    return depth + size + RETURN_BYTES < 1 << 31 or not _saved_bp_bytes(function, size)
 
 
-def _stack_layout(function, blocks, succ, reached, *, pushes=None):
+def _stack_layout(function, blocks, succ, reached, *, pushes=None, named=None):
     """按文本顺序累计栈深，检查所有可达边两端的深度是否一致。"""
     starts, ends, invalid, overflows = {}, {}, set(), []
     first_unproven = {}
@@ -261,6 +265,12 @@ def _stack_layout(function, blocks, succ, reached, *, pushes=None):
     for name, block in blocks.items():
         starts[name] = depth
         for pos, ins in enumerate(block["instructions"]):
+            if named is not None and name in reached:
+                # Go 先调整当前指令的具名位移，再累计 PUSH、POP 或 ADJSP。
+                for arg in ins["operands"]:
+                    symbol = arg.get("symbol")
+                    if symbol and symbol.get("pseudo") in ("SP", "FP"):
+                        named.append((name, pos, ins, arg, depth))
             delta = stack_change(ins)
             if delta is not None:
                 depth -= delta
@@ -287,7 +297,8 @@ def check_stack_offsets(function, blocks, succ, reached):
     function.pop("unproven_frame_offsets", None)
     if function["goarch"] != "amd64":
         return
-    _, invalid, first_unproven, overflows = _stack_layout(function, blocks, succ, reached)
+    named = []
+    _, invalid, first_unproven, overflows = _stack_layout(function, blocks, succ, reached, named=named)
     for ins in overflows:
         ins["gaps"].append("inconsistent-stack-offset")
     # 合流时只要一条可达路径的深度不符，就不能再按符号名绑定槽。
@@ -297,14 +308,26 @@ def check_stack_offsets(function, blocks, succ, reached):
         first_unproven[name] = 0  # 也可能从回边重新进入首次改写 SP 的块。
         pending.extend(succ[name] - invalid)
         invalid.update(succ[name])
-    for name, start in first_unproven.items():
-        for ins in blocks[name]["instructions"][start:]:
-            for operand in ins["operands"]:
-                pseudo = (operand.get("symbol") or {}).get("pseudo")
-                if pseudo == "FP":
-                    function["unproven_frame_offsets"] = True
-                if pseudo in ("SP", "FP") and "inconsistent-stack-offset" not in ins["gaps"]:
-                    ins["gaps"].append("inconsistent-stack-offset")
+    size = frame_bytes(function)
+    bp = None
+    for name, pos, ins, arg, depth in named:
+        fp = arg["symbol"]["pseudo"] == "FP"
+        if name not in first_unproven or pos < first_unproven[name]:
+            # 32 位 LEA 允许位移截断。具名 SP 不含保存的 BP，FP 还需越过返回地址。
+            if size is None or (ins["operation"] == "address" and ins["write_width_bits"] == 32):
+                continue
+            adjustment = size + depth
+            if fp:
+                if bp is None:
+                    bp = _saved_bp_bytes(function, size)
+                adjustment += bp + RETURN_BYTES
+            offset = address_offset(arg)
+            if type(offset) is int and -(1 << 31) <= offset + adjustment < 1 << 31:
+                continue
+        if fp:
+            function["unproven_frame_offsets"] = True
+        if "inconsistent-stack-offset" not in ins["gaps"]:
+            ins["gaps"].append("inconsistent-stack-offset")
 
 
 def unknown_clobber(ins):
