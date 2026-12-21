@@ -676,6 +676,7 @@ _RAW_LAYOUTS = {
     ("xmm-imm8-3a",): (3, "ff ff ff ff c0 00"),
     ("gpr-f3-reg",): (2, "ff ff ff c0"),
     ("gpr-f3-reg-w",): (2, "ff fa ff ff c0"),
+    ("gpr-rex-load",): (2, "f8 ff c0"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
     ("vex-load",): (2, "ff 1f ff ff 00"),
@@ -816,6 +817,13 @@ def _raw_encodings(entries, rules):
                 or rule.write_width_bits != rule.width_bits
                 or rule.width_bits != (64 if form.endswith("-w") else 32)):
             raise ValueError(f"非法双移位编码 {op}")
+        elif form == "gpr-rex-load":
+            # REX.W 8B /r 普通基址载入只放开目的与基址寄存器编号。SIB、位移、RIP 相对
+            # 和 REX.X 都不在本形态能力内，由解码器的 ModR/M 核对拒绝。
+            if (pattern[:2] != b"\x48\x8b" or shape != ("memory", "gpr")
+                    or rule.roles != ("read", "write") or rule.width_bits != 64
+                    or rule.write_width_bits != 64):
+                raise ValueError(f"不支持的通用寄存器内存载入编码 {op}")
         elif shape and pattern[-2 if form.startswith(("xmm-imm8", "double-shift")) else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
@@ -978,13 +986,19 @@ def integer_immediate(arg, instruction=None):
         return value
 
 
+def _literal_agrees(literal, value, *, sdk_int64):
+    """Go SDK 以 int64 保存整数，高半区字面量仅接受等位的负值。"""
+    return (literal is None or literal == value
+            or sdk_int64 and type(value) is int and -(1 << 63) <= value < 0 and literal == value + (1 << 64))
+
+
 def _encoded_imm32(arg, value):
     """对照 CPG 中的原始字面量和 Go SDK 按 int64 解析的数值。"""
     raw = arg.get("raw", "$")
     if not isinstance(raw, str) or not raw.lstrip().startswith("$"):
         return None
     literal = literal_immediate(raw, grouped=True)
-    if literal is not None and literal != value and not (value < 0 and literal == value + (1 << 64)):
+    if not _literal_agrees(literal, value, sdk_int64=True):
         return None
     return signed_imm32(value)
 
@@ -1150,7 +1164,10 @@ def lookup(op, operands, encoding_evidence=None):
                 if rule.operation == FORMULA_UNKNOWN and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
                     return None
                 literal = literal_immediate(raw, grouped=rule.operation == FORMULA_UNKNOWN)
-                if literal is not None and literal != integer_immediate(arg):
+                # 直接助记符的 64 位数据可保留 SDK 表示，编码证据与控制立即数仍需逐值相等。
+                data = (encoding_evidence is None and rule.operation != FORMULA_UNKNOWN
+                        and rule.width_bits == 64 and not rule.count_register and rule.imm_min is None)
+                if not _literal_agrees(literal, integer_immediate(arg), sdk_int64=data):
                     return None
             elif arg["kind"] == "memory" and rule.operation == FORMULA_UNKNOWN and not scalar_operand(arg):
                 return None

@@ -48,9 +48,10 @@ def _reg(name):
     return {"raw": name, "kind": "register", "register": name}
 
 
-def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_sib=True):
+def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_sib=True, gpr_dst=False):
     """仅接受明确基址及可选变址。拒绝无基址、相对 PC 与非规范的额外前缀。
-    dst_prefix 声明 ModR/M reg 字段的目的寄存器类别，allow_sib 关闭 SIB 寻址能力。"""
+    dst_prefix 声明 ModR/M reg 字段的目的寄存器类别，gpr_dst 改用通用寄存器表命名目的，
+    allow_sib 关闭 SIB 寻址能力。"""
     modrm = data[start]
     mod, rm = modrm >> 6, modrm & 7
     if hint:
@@ -93,6 +94,8 @@ def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_
     if hint:
         return [src]
     dst = ((modrm >> 3) & 7) | ((rex & 4) << 1)
+    if gpr_dst:
+        return [src, _reg(MODRM_REGISTERS[dst])]
     return [src, _reg(f"{dst_prefix}{dst}")]
 
 
@@ -206,6 +209,12 @@ def decode_raw(instructions):
             rex = data[1] if form == "xmm-load-rex" else 0
             start = len(pattern) - 1 if load else 2
             operands = _load_address(data, start, rex, op in RAW_STACK_LOADS, hint=not load)
+            if not operands:
+                return
+        elif form == "gpr-rex-load":
+            # REX.W 通用寄存器载入：REX、操作码与 mod=00 已由掩码固定，
+            # SIB、RIP 相对、位移和 REX.X 由 _load_address 关闭 SIB 后核对拒绝。
+            operands = _load_address(data, 2, data[0], op in RAW_STACK_LOADS, allow_sib=False, gpr_dst=True)
             if not operands:
                 return
         elif form.startswith("double-shift"):
