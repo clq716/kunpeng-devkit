@@ -49,6 +49,9 @@ _BARE_TAIL = frozenset(_ARCH["bare_tail_immediate"])
 COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
 RETURN_BYTES = _ARCH["widths"]["Q"] // 8
+ABI0_ZERO_SIZE_EXEMPT_FLAG = _ARCH["abi0_zero_size_exempt_flag"]
+if not isinstance(ABI0_ZERO_SIZE_EXEMPT_FLAG, str) or not ABI0_ZERO_SIZE_EXEMPT_FLAG.isupper():
+    raise ValueError("invalid abi0_zero_size_exempt_flag")
 STACK_ALIGNMENT = _ARCH.get("stack_alignment_bytes")
 if type(STACK_ALIGNMENT) is not int or STACK_ALIGNMENT != RETURN_BYTES:
     raise ValueError("AMD64 Go stack_alignment_bytes must equal the machine word size")

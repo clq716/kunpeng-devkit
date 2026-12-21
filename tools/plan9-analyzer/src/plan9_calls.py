@@ -52,7 +52,12 @@ def matches_arg_size(fn, expected):
     """区分合法省略、旧图遗漏及与显式参数区矛盾的帧。"""
     size = fn.get("args_size")
     omitted = fn.get("args_size_omitted", False)
-    _, sep, suffix = (fn.get("frame") or "").partition("-")
+    frame = fn.get("frame", "")
+    if not isinstance(frame, str):
+        return False
+    # 分离旧图中附在帧后的参数区。帧本身可以带负号，例如 "$ - 0"。
+    raw = frame.strip().removeprefix("$").lstrip()
+    _, sep, suffix = raw.removeprefix("-").partition("-")
     if omitted is True:
         return "args_size" not in fn and not sep
     return (omitted is False and type(size) is int and size == expected

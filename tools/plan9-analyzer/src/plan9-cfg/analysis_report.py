@@ -14,12 +14,12 @@ import run
 import static_ir
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
-from plan9_calls import unknown_memory
+from plan9_calls import matches_arg_size, unknown_memory
 from plan9_flow import ValueFlow
-from plan9_isa import MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
+from plan9_isa import ABI0_ZERO_SIZE_EXEMPT_FLAG, MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
 from plan9_feature_query import refine_register_read
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
-from plan9_regions import applicable_frame, has_write_origin, proven_nonzero_source, symbol_returns
+from plan9_regions import applicable_frame, frame_extent, has_write_origin, proven_nonzero_source, symbol_returns
 
 
 ROOT = ANALYSIS_ASSETS_DIR
@@ -311,6 +311,23 @@ def _fence_ordering(fn, row, by_id):
         row["observable"]["memory_ordering"] = ordering
 
 
+def _argument_size_gap(fn, frame):
+    """只对照已有证据。旧图两项都缺失时，不能当作声明了零。"""
+    if "args_size" not in fn and "args_size_omitted" not in fn:
+        return
+    actual = fn.get("args_size", 0)
+    flags = fn.get("text_flags", [])
+    if (not matches_arg_size(fn, actual) or actual < 0
+            or not isinstance(flags, list) or not all(isinstance(flag, str) for flag in flags)):
+        return {"reason": "inconsistent-text-argument-size"}
+    if not actual and ABI0_ZERO_SIZE_EXEMPT_FLAG in flags:
+        return
+    expected = frame_extent(frame)
+    if actual != expected:
+        return {"reason": "abi-argument-size-mismatch", "expected": expected,
+                "actual": actual, "omitted": fn.get("args_size_omitted", False)}
+
+
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
     for op in ops:
@@ -326,8 +343,11 @@ def _gaps(fn, host, row, ops):
                 and not proven_nonzero_source(fn, ops, op))
     gaps.extend({"operation": op["id"], "reason": "dynamic-string-access-range"} for op in ops if op.get("repeat"))
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
-    if not (applicable_frame(fn, host.get("frame")) or {}).get("complete"):
+    frame = applicable_frame(fn, host.get("frame"))
+    if not frame or not frame.get("complete"):
         gaps.append({"reason": "missing-or-incomplete-go-frame"})
+    elif conflict := _argument_size_gap(fn, frame):
+        gaps.append(conflict)
     # 槽位证据来自 plan9_regions 的原有分析：越界读写按访存指令单列，出口缺失按出口列出未写全的槽。
     # 多次窄写累计覆盖同一槽不在此列，覆盖口径由 _exit_returns 的位图给出。
     for item in row["sinks"].get("slot_overflows") or ():

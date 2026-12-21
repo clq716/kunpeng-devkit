@@ -14,7 +14,7 @@
     {"source": "gap", "reasons": ["unmodelled-instruction-formula"], "layer": "L1", "category": "G6", "priority": "P1"},
     {"source": "gap", "reasons": ["unresolved-operand", "invalid-operation"], "layer": "L1", "category": "G3", "priority": "P0"},
     {"source": "gap", "reasons": ["depends-on-unknown-value"], "layer": "L1", "category": "G3", "priority": "P0"},
-    {"source": "gap", "reasons": ["missing-or-incomplete-go-frame"], "layer": "L0", "category": "G3", "priority": "P0"},
+    {"source": "gap", "reasons": ["missing-or-incomplete-go-frame", "abi-argument-size-mismatch", "inconsistent-text-argument-size"], "layer": "L0", "category": "G3", "priority": "P0"},
     {"source": "gap", "reasons": ["call-effects-require-summary", "inconsistent-stack-offset", "unknown-write-origin", "opaque-control-flow", "indirect-target", "pc-relative-target", "no-in-function-successor"], "layer": "L1", "category": "G6", "priority": "P0"},
     {"source": "gap", "reasons": ["result-requires-nonzero-source", "possible-arithmetic-trap", "runtime-feature-unproven", "assembler-form-unverified", "dynamic-string-access-range", "non-temporal-store-requires-ordering", "memory-ordering-barrier"], "layer": "L1", "category": "G6", "priority": "P1"},
     {"source": "gap", "reasons": ["incomplete-exit-result"], "layer": "L0", "category": "G5", "priority": "P0"},

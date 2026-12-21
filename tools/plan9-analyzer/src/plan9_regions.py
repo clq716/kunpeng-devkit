@@ -1078,7 +1078,7 @@ def _byte_transfer_facts(flow, frame):
     if (len(flow.blocks) != 1 or not flow.order or not frame or not frame.get("complete")
             or frame.get("results") or len(frame.get("params", [])) != 2
             or not plain_entry(fn) or fn.get("caller_live_out") or frame_bytes(fn) != 0
-            or not matches_arg_size(fn, max(s["offset"] + s["size"] for s in frame["params"]))):
+            or not matches_arg_size(fn, frame_extent(frame))):
         return []
     tail = flow.code[flow.order[-1]]
     if (_operation(tail) != "return" or tail.get("operands") or tail.get("gaps")
@@ -2012,8 +2012,7 @@ def _saved_stack(flow, frame):
     if (not frame or not frame.get("complete") or fn["symbol"].get("linkage") != "package"
             or fn["symbol"].get("static") or fn["symbol"].get("package")):
         return {}
-    end = max((s["offset"] + s["size"] for group in ("params", "results") for s in frame.get(group) or ()), default=0)
-    if not matches_arg_size(fn, end):
+    if not matches_arg_size(fn, frame_extent(frame)):
         return {}
     edges = defaultdict(list)
     for edge in fn["edges"]:
@@ -2713,6 +2712,11 @@ def slice_of(flow, fact):
 def _source_range(flow, idents):
     lines = [flow.code[ident]["line"] for ident in idents]
     return {"file": flow.function["file"], "first_line": min(lines), "last_line": max(lines)} if lines else None
+
+
+def frame_extent(frame):
+    """ABI0 参数及返回槽的最远末端。槽位已计入结果区前的对齐，不补齐尾部。"""
+    return max((s["offset"] + s["size"] for group in ("params", "results") for s in frame.get(group) or ()), default=0)
 
 
 def applicable_frame(function, frame):
