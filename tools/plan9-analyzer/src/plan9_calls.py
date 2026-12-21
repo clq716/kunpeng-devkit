@@ -8,7 +8,8 @@ from plan9_gc_safety import fp_address, offset as address_offset, simple_address
 from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
     ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
-    FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
+    FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED,
+    MASK_UNITS, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, preserves_vector_low, simple_load_address, unit,
 )
 
@@ -902,7 +903,7 @@ def return_definitions(function, outgoing):
     possible = {r: sorted(s - {function["id"]}) for r, s in origins.items() if s - {function["id"]}}
     definite = {r: sites for r, sites in possible.items()
                 if function["id"] not in origins[r] and r not in LEAF_CLOBBERS
-                and (r in GPRS or r in VECTOR_UNITS)}
+                and (r in GPRS or r in VECTOR_UNITS or r in MASK_UNITS)}
     return {"possible": possible, "definite": definite}
 
 

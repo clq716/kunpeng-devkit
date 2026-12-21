@@ -105,8 +105,22 @@ _VECTORS = {
     for prefix in _ARCH["vector_widths"]
     for n in range(_ARCH["vector_count"])
 }
-_MASKS = frozenset(f"K{i}" for i in range(8))
 _ALIASES.update({name: _ARCH["vector_unit"] + name[1:] for name in _VECTORS})
+
+
+def _mask_units(spec):
+    """K 寄存器均可保存数据，零号编码在写掩码位置表示不使用掩码。"""
+    if (not isinstance(spec, dict) or spec.keys() != {"data_only", "writemasks"}
+            or spec["data_only"] != "K0" or not isinstance(spec["writemasks"], list)
+            or len(spec["writemasks"]) != 7
+            or any(not isinstance(reg, str) or not re.fullmatch(r"K[1-7]", reg) for reg in spec["writemasks"])
+            or len(set(spec["writemasks"])) != 7):
+        raise ValueError("非法 AMD64 掩码寄存器")
+    writable = frozenset(spec["writemasks"])
+    return writable | {spec["data_only"]}, writable
+
+
+MASK_UNITS, WRITEMASK_UNITS = _mask_units(_ARCH.get("mask_registers"))
 
 
 def _condition(row):
@@ -1157,7 +1171,7 @@ def mask(arg, *, writemask=False):
     """K0 可作为普通寄存器或比较目的，不能作为写掩码。"""
     name = arg.get("register")
     return (arg.get("kind") == "register" and arg.get("register_class") == "mask"
-            and name in _MASKS and (not writemask or name != "K0"))
+            and name in (WRITEMASK_UNITS if writemask else MASK_UNITS))
 
 
 def signed_imm32(value):

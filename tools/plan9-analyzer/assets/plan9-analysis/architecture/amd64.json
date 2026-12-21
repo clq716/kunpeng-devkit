@@ -70,6 +70,7 @@
   "vector_unit": "Z",
   "vector_count": 32,
   "legacy_vector_count": 16,
+  "mask_registers": {"data_only": "K0", "writemasks": ["K1", "K2", "K3", "K4", "K5", "K6", "K7"]},
   "flags": ["CF", "OF", "SF", "ZF", "AF", "PF"],
   "conditions": [
     {"codes": ["HI", "A", "NBE"], "reads": ["CF", "ZF"], "predicate": "CF==0&ZF==0"},
