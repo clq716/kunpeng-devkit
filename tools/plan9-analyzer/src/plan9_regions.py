@@ -218,8 +218,12 @@ def _immediate(ins, index):
     if value is None:
         return None
     width = ins.get("width_bits") or SIZE_BITS.get(ins["op"][-1], 64)
+    return _signed_value(value, width)
+
+
+def _signed_value(value, width):
     limit = 1 << (width - 1)
-    return value - (1 << width) if value >= limit and value < (1 << width) else value
+    return value - (1 << width) if limit <= value < (1 << width) else value
 
 
 def _zeroing(ins):
@@ -1727,22 +1731,31 @@ def _first_result_store(flow, block, frame, depth=0):
 
 
 def _constant_source(flow, store):
-    """结果槽存储写入的常量：直接写立即数时取该立即数；读寄存器时要求它只由同一个立即数装入。"""
+    """只在每条到达路径都确定了存储所读的全部位时，给出结果槽写入常量。"""
     ins = flow.code[store]
-    direct = [_immediate(ins, index) for index, operand in enumerate(ins["operands"]) if operand.get("kind") == "immediate"]
-    if direct:
-        return direct[0]
+    width = ins.get("width_bits")
+    if (ins.get("gaps") or _operation(ins) != "copy" or ins.get("extension")
+            or width not in (8, 16, 32, 64) or uses_high_byte(ins)):
+        return None
+    src = ins["operands"][0]
+    if src["kind"] == "immediate":
+        return _immediate(ins, 0)
+    reg = flow.unit(src.get("register"))
+    if reg not in GPRS or not flow.is_register(reg):
+        return None
     values = set()
-    for register in flow.code[store]["reads"]:
-        if not flow.is_register(register):
-            continue
-        definitions = flow.defs(store, register)
-        if not definitions:
+    # 保留入口定义。任一前驱没有覆盖寄存器时，不可仅用其余分支证明常量。
+    for definition in flow.flow.defs(store, reg):
+        source = flow.code.get(definition)
+        if (not source or flow.single_register_write(definition) != reg or _operation(source) != "copy"
+                or source.get("extension") or uses_high_byte(source)):
             return None
-        for definition in definitions:
-            if _operation(flow.code[definition]) != "copy" or _immediate(flow.code[definition], 0) is None:
-                return None
-            values.add(_immediate(flow.code[definition], 0))
+        bits = source.get("width_bits")
+        if (bits not in (8, 16, 32, 64) or source.get("write_width_bits") != bits
+                or bits < 32 and bits < width or (value := _immediate(source, 0)) is None):
+            return None
+        # 32 位通用寄存器写入清零高段，8/16 位写入保留旧高段。
+        values.add(_signed_value(value % (1 << min(bits, width)), width))
     return values.pop() if len(values) == 1 else None
 
 

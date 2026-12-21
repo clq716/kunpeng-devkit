@@ -211,7 +211,7 @@ class Rule(NamedTuple):
     constant_symbol: str = ""
     family_index: int = -1
     memory_bit_index: bool = False
-    signed_imm32: bool = False
+    encoded_imm32: bool = False
 
 
 def _expand(names):
@@ -292,6 +292,10 @@ def _compile(data):
             or not any("immediate" in classes[k] for row in form["shapes"] for k in row)
         ):
             raise ValueError(f"非法 64 位立即数形态 {family['form']}")
+        narrow_imm32 = form.get("imm32_below_64", False)
+        if type(narrow_imm32) is not bool or narrow_imm32 and (
+                not imm32 or roles != ("read", "write") or set(family["operations"].values()) != {"copy"}):
+            raise ValueError(f"非法窄立即数形态 {family['form']}")
         memory_bit_index = form.get("memory_bit_index", False)
         if type(memory_bit_index) is not bool or memory_bit_index and (
             form["shapes"] != [["imm", "mem"]] or roles not in (("read", "read"), ("read", "read-write"))
@@ -403,17 +407,18 @@ def _compile(data):
                         minimum, maximum = 0, width - 1
                     if form.get("full_immediate") and shape[0] == "immediate":
                         minimum, maximum = -(1 << (width - 1)), (1 << width) - 1
-                    signed = bool(imm32 and width == 64 and "immediate" in shape
-                                  and (imm32 == "all" or "memory" in shape))
-                    if signed and (shape.count("immediate") != 1 or roles[shape.index("immediate")] != "read"
+                    encoded = "immediate" in shape and (
+                        width == 64 and (imm32 == "all" or imm32 == "memory" and "memory" in shape)
+                        or width in (8, 16, 32) and narrow_imm32)
+                    if encoded and (shape.count("immediate") != 1 or roles[shape.index("immediate")] != "read"
                                    or set(shape) - {"gpr", "gpr-alias", "immediate", "memory"}):
-                        raise ValueError(f"非法符号扩展操作数 {op} {shape}")
+                        raise ValueError(f"非法 imm32 操作数 {op} {shape}")
                     rules[op, shape] = Rule(
                         operation, roles, width, out, extension, reads + flags, writes, undefined,
                         form.get("count_register"), minimum, maximum,
                         form.get("first_register"), lane, family.get("predicate"),
                         "evex" if operation == "dot-product" else "", delta, legacy, family_index=family_index,
-                        memory_bit_index=memory_bit_index, signed_imm32=signed,
+                        memory_bit_index=memory_bit_index, encoded_imm32=encoded,
                     )
     if overloads - operations.keys():
         raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
@@ -1077,8 +1082,8 @@ def integer_immediate(arg, instruction=None):
         if instruction:
             op = instruction.get("op") or instruction.get("opcode")
             rule = _RULES.get((op, tuple(map(_operand_class, instruction["operands"]))))
-            if rule and rule.signed_imm32:
-                return _encoded_imm32(arg, value)
+            if rule and rule.encoded_imm32:
+                return _encoded_imm32(arg, value, rule.width_bits)
         return value
 
 
@@ -1088,7 +1093,7 @@ def _literal_agrees(literal, value, *, sdk_int64):
             or sdk_int64 and type(value) is int and -(1 << 63) <= value < 0 and literal == value + (1 << 64))
 
 
-def _encoded_imm32(arg, value):
+def _encoded_imm32(arg, value, width):
     """对照 CPG 中的原始字面量和 Go SDK 按 int64 解析的数值。"""
     raw = arg.get("raw", "$")
     if not isinstance(raw, str) or not raw.lstrip().startswith("$"):
@@ -1096,7 +1101,11 @@ def _encoded_imm32(arg, value):
     literal = literal_immediate(raw, grouped=True)
     if not _literal_agrees(literal, value, sdk_int64=True):
         return None
-    return signed_imm32(value)
+    encoded = signed_imm32(value)
+    # 窄写只取实际编码位。原始字面量和 SDK 的 int64 值留给重放。
+    if encoded is None or width == 64:
+        return encoded
+    return encoded % (1 << width)
 
 
 def literal_immediate(text, *, grouped=False):
@@ -1279,10 +1288,10 @@ def lookup(op, operands, encoding_evidence=None):
     if rule.writes == X87_STATE and (
             operands[1].get("raw") != _X87[0] or not simple_load_address(operands[0])):
         return None
-    if rule.signed_imm32:
+    if rule.encoded_imm32:
         arg = next(arg for arg in operands if arg["kind"] == "immediate")
         value = integer_immediate(arg)
-        if value is None or _encoded_imm32(arg, value) is None:
+        if value is None or _encoded_imm32(arg, value, rule.width_bits) is None:
             return None
     # 旧图可能将绝对地址记成无 $ 的立即数。NOP 忽略地址，仍由下方的范围和格式校验约束。
     if (operands and operands[-1].get("kind") == "immediate" and op not in _BARE_TAIL

@@ -247,7 +247,7 @@
     "pop-register": {"shapes": [["native-reg"]], "roles": ["write"]},
     "address": {"shapes": [["mem", "reg"]], "roles": ["address", "write"]},
     "move-address": {"shapes": [["addr-imm", "native-reg"]], "roles": ["address", "write"], "overload": true},
-    "move": {"shapes": [["reg-imm", "reg-mem"], ["mem", "reg"]], "roles": ["read", "write"], "imm32_when_64": "memory"},
+    "move": {"shapes": [["reg-imm", "reg-mem"], ["mem", "reg"]], "roles": ["read", "write"], "imm32_when_64": "memory", "imm32_below_64": true},
     "load": {"shapes": [["reg-mem", "reg"]], "roles": ["read", "write"]},
     "native-load": {"shapes": [["native-reg-mem", "native-reg"]], "roles": ["read", "write"]},
     "set": {"shapes": [["reg-mem"]], "roles": ["write"]},
