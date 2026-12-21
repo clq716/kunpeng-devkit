@@ -99,6 +99,7 @@ def _instructions(g):
             if any(k in {"gpr", "gpr-alias"} for k in shape):
                 g.link("architecture:register_aliases", template, "operand-class")
             if "gpr-alias" in shape:
+                g.link("architecture:go_low_bytes", ins, "register-limit")
                 g.link("architecture:legacy_high_bytes", ins, "register-limit")
                 g.link("architecture:modrm_registers", ins, "register-limit")
             if any(k in isa._ARCH["vector_widths"] for k in shape):

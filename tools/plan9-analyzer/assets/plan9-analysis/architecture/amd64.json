@@ -43,6 +43,7 @@
     "and": "packed-and", "and-not": "packed-and-not", "or": "packed-or",
     "shift-left": "packed-shift-left", "shift-right": "packed-shift-right"
   },
+  "go_low_bytes": ["AL", "CL", "DL", "BL", "BPB", "SIB", "DIB", "R8B", "R9B", "R10B", "R11B", "R12B", "R13B", "R14B", "R15B"],
   "legacy_high_bytes": ["AH", "CH", "DH", "BH"],
   "register_aliases": {
     "AX": ["AL", "AH", "EAX", "RAX"],

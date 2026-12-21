@@ -982,6 +982,10 @@ try:
     if (tuple(unit(x) for x in _ARCH["legacy_high_bytes"]) != MODRM_REGISTERS[:4]
             or any(not x.endswith("H") for x in HIGH_BYTES)):
         raise ValueError("高字节别名必须按编码顺序对应前四个通用寄存器")
+    BYTE_ALIASES = HIGH_BYTES.union(_ARCH["go_low_bytes"])
+    if (tuple(unit(x) for x in _ARCH["go_low_bytes"]) != tuple(reg for reg in MODRM_REGISTERS if reg != "SP")
+            or BYTE_ALIASES & GPRS or HIGH_BYTES.intersection(_ARCH["go_low_bytes"])):
+        raise ValueError("低字节别名必须按编码顺序对应有独立字节名的通用寄存器")
     RAW_STACK_LOADS = frozenset(op for op, spec in _raw_specs(_TABLE["raw_encodings"])
                                 if {"sp-disp8", "sib-no-index-disp8"}.intersection(spec.get("memory_source", ())))
     MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
@@ -1178,7 +1182,10 @@ def _operand_class(arg):
     if arg.get("register_class") == "float" and name in _X87:
         return "x87-top" if name == _X87[0] else "x87"
     if unit(name) in _GPRS and arg.get("register_class") in (None, "general-purpose", "sub-register"):
-        return "gpr" if name in _GPRS and arg.get("register_class") != "sub-register" else "gpr-alias"
+        if name in BYTE_ALIASES:
+            return "gpr-alias"
+        if name in _GPRS and arg.get("register_class") != "sub-register":
+            return "gpr"
 
 
 def _shift_effect(rule, operand):
@@ -1227,9 +1234,7 @@ def scalar_operand(arg):
     base, index, symbol = arg.get("base"), arg.get("index"), arg.get("symbol")
     if arg["kind"] == "register":
         name = arg["register"]
-        return not (base or index or symbol) and (
-            name in GPRS or name in HIGH_BYTES or name in {"AL", "BL", "CL", "DL", "SIB", "DIB", "BPB"}
-            or name.endswith("B") and name[:-1] in GPRS and name.startswith("R"))
+        return not (base or index or symbol) and (name in GPRS or name in BYTE_ALIASES)
     if (base and base not in GPRS or not index and arg.get("scale") or index and (
             index not in GPRS or index == "SP" or type(arg.get("scale")) is not int or arg["scale"] not in (1, 2, 4, 8))):
         return False
@@ -1292,7 +1297,7 @@ def _legacy_byte_encoding(rule, operands):
         reg = arg.get("register")
         if reg:
             wide = role == "write" and rule.write_width_bits > 8
-            if (reg not in MODRM_REGISTERS[:8] if wide else unit(reg) not in MODRM_REGISTERS[:4]):
+            if unit(reg) not in MODRM_REGISTERS[:8 if wide else 4]:
                 return False
         if any(arg.get(k) and arg[k] not in MODRM_REGISTERS[:8] for k in ("base", "index")):
             return False
