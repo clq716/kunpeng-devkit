@@ -235,6 +235,12 @@ def _check_lane_attributes(attributes, rules):
     for op, attrs in attributes.items():
         if op not in sizes or not isinstance(attrs, dict):
             raise ValueError(f"未知通道操作 {op}")
+        if "same_as" in attrs:
+            ref = attrs["same_as"]
+            if (len(attrs) != 1 or not isinstance(ref, str) or sizes.get(ref) != sizes[op]
+                    or not isinstance(attributes.get(ref), dict) or "same_as" in attributes[ref]):
+                raise ValueError(f"非法通道属性引用 {op}")
+            continue
         for key, value in attrs.items():
             if key in {"index_top_bit_zeroes", "source_signed", "result_signed", "invert_input", "signed",
                        "fused", "negate_product"}:
@@ -694,10 +700,11 @@ def _read_guards(fields, contracts):
 
 
 def raw_address_bytes(form):
-    """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 加载只允许 disp8。"""
+    """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 访存只允许 disp8。"""
     if form.startswith("xmm-load"):
         return 2
-    return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword"})
+    return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword",
+                        "vex-vector-load", "vex-vector-store", "vex-update-memory"})
 
 
 def _raw_specs(entries):
@@ -706,6 +713,14 @@ def _raw_specs(entries):
         if not variants or not all(isinstance(spec, dict) for spec in variants):
             raise ValueError(f"缺少原始指令编码 {op}")
         for spec in variants:
+            form = spec.get("form")
+            if isinstance(form, str) and form in RAW_FORMS:
+                _, mask, prefix, _, opcodes = RAW_FORMS[form]
+                if opcodes:
+                    if set(spec) != {"form"} or op not in opcodes:
+                        raise ValueError(f"指令与固定编码不匹配 {op} {form}")
+                    pattern = (prefix + bytes([opcodes[op]])).ljust(len(mask), b"\0")
+                    spec = dict(spec, pattern=pattern.hex(" "))
             yield op, spec
 
 
@@ -725,6 +740,8 @@ _RAW_LAYOUTS = {
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
     ("vex-load",): (2, "ff 1f ff ff 00"),
+    ("vex-vector-load", "vex-vector-store"): (2, "ff 5f ff ff 00"),
+    ("vex-update-memory",): (3, "ff 5f 87 ff 00"),
     ("vex-nds", "vex-binary", "vex-byte-shuffle",): (3, "ff 1f 83 ff c0"),
     ("vex-insert-qword",): (4, "ff 1f 87 ff 00 00"),
     ("vex-packed",): (-1, "ff 1f 83 ff 00"),
@@ -747,7 +764,7 @@ def _raw_forms(entries):
     dynamic = {layout[0] for layout in VECTOR_LAYOUTS.values()}
     for name, row in entries.items():
         arity, mask = layouts[name]
-        if (not isinstance(row, dict) or "shape" not in row or set(row) - {"shape", "prefix", "operations"}
+        if (not isinstance(row, dict) or "shape" not in row or set(row) - {"shape", "prefix", "operations", "opcodes"}
                 or not isinstance(row.get("prefix", ""), str)
                 or name.startswith("vex-") != ("prefix" in row)):
             raise ValueError(f"非法原始指令形态 {name}")
@@ -764,7 +781,13 @@ def _raw_forms(entries):
                                        or prefix[1] & 31 not in (1, 2, 3)
                                        or any(v & ~m for v, m in zip(prefix, bits))):
             raise ValueError(f"非法 VEX 前缀 {name}")
-        result[name] = (None if shape is None else tuple(shape), bits, prefix, tuple(ops))
+        opcodes = row.get("opcodes", {})
+        if "opcodes" in row and (
+                not prefix or not isinstance(opcodes, dict) or not opcodes or len(bits) != 5
+                or any(op not in _OPERATIONS or type(n) is not int or not 0 <= n <= 255
+                       for op, n in opcodes.items())):
+            raise ValueError(f"非法 VEX 操作码表 {name}")
+        result[name] = (None if shape is None else tuple(shape), bits, prefix, tuple(ops), opcodes)
     return result
 
 
@@ -788,7 +811,7 @@ def _raw_encodings(entries, rules):
                 or not isinstance(spec["pattern"], str)):
             raise ValueError(f"无效原始指令编码 {op}")
         form = spec["form"]
-        shape, mask, prefix, operations = RAW_FORMS[form]
+        shape, mask, prefix, operations, opcodes = RAW_FORMS[form]
         pattern = bytes.fromhex(spec["pattern"])
         if form == "xmm":
             # 强制前缀 + 0F 或 0F 38 指令表 + 操作码 + 寄存器 ModR/M。
@@ -834,6 +857,18 @@ def _raw_encodings(entries, rules):
                     or rule.operation != "prefetch" or rule.roles != ("prefetch",)
                     or rule.reads or rule.writes or rule.width_bits or rule.write_width_bits):
                 raise ValueError(f"预取编码与地址形态不匹配 {op}")
+        elif form in ("vex-vector-load", "vex-vector-store"):
+            # 仅限 256 位无掩码传送。反码 vvvv 必须全 1，方向位与内存角色一致。
+            store = form == "vex-vector-store"
+            if (not opcodes or pattern[2] != 0x7c or pattern[3] & 1 != store
+                    or shape != (("Y", "memory") if store else ("memory", "Y"))
+                    or rule.roles != ("read", "write") or rule.width_bits != 256 or rule.write_width_bits != 256):
+                raise ValueError(f"不支持的 VEX 向量访存编码 {op}")
+        elif form == "vex-update-memory":
+            if (not opcodes or shape != ("memory", "Y", "Y") or rule.roles != ("read", "read", "read-write")
+                    or rule.width_bits != 256 or rule.write_width_bits != 256 or rule.lane_bits != 32
+                    or pattern[2] != 5):
+                raise ValueError(f"不支持的 VEX 向量累积编码 {op}")
         elif form == "vex-load":
             # 仅放宽目的 YMM 与基址的扩展位。SIB、RIP 相对和 disp32 都不在本形态能力内。
             if (rule.roles != ("read", "write") or rule.width_bits != 128
@@ -910,6 +945,10 @@ def _raw_encodings(entries, rules):
 _TABLE = _read("instructions")
 try:
     _RULES, _OPERATIONS = _compile(_TABLE)
+    _LANE_ATTRIBUTES = {
+        name: _TABLE["lane_attributes"][attrs.get("same_as", name)]
+        for name, attrs in _TABLE["lane_attributes"].items()
+    }
     COUNT_BRANCHES = {
         op: (rule, _TABLE["families"][rule.family_index].get("counter_condition"))
         for (op, _), rule in _RULES.items() if rule.operation == "branch" and "CX" in rule.reads
@@ -1356,7 +1395,7 @@ def lanes(rule, operands):
     detail = dict(operation=operation, lane_bits=bits, lanes=count, inputs=inputs, output=output)
     if rule.encoding:
         detail.update(encoding=rule.encoding, zero_upper=True)
-    for key, value in _TABLE["lane_attributes"].get(operation, {}).items():
+    for key, value in _LANE_ATTRIBUTES.get(operation, {}).items():
         detail[key] = list(value) if isinstance(value, list) else value
     if rule.roles[output] == "read-write":
         detail["reads_old_destination"] = True

@@ -49,6 +49,9 @@
     "gpr-rex-load": {"shape": ["memory", "gpr"], "operations": ["copy"]},
     "double-shift-reg": {"shape": ["immediate", "gpr", "gpr"], "operations": ["shld", "shrd"]},
     "double-shift-reg-w": {"shape": ["immediate", "gpr", "gpr"], "operations": ["shld", "shrd"]},
+    "vex-vector-load": {"opcodes": {"VMOVUPS": 16}, "shape": ["memory", "Y"], "prefix": "c4 41 7c", "operations": ["move"]},
+    "vex-vector-store": {"opcodes": {"VMOVUPS": 17}, "shape": ["Y", "memory"], "prefix": "c4 41 7c", "operations": ["move"]},
+    "vex-update-memory": {"opcodes": {"VFMADD213PS": 168}, "shape": ["memory", "Y", "Y"], "prefix": "c4 42 05", "operations": ["float-fmadd-213"]},
     "vex-load": {"shape": ["memory", "Y"], "prefix": "c4 02 7d", "operations": ["broadcast"]},
     "vex-nds": {"shape": ["X", "X", "X"], "prefix": "c4 02 01", "operations": ["dot-product"]},
     "vex-binary": {"shape": ["X", "X", "X"], "prefix": "c4 01 01", "operations": ["unpack-high", "unpack-low", "packed-mul-udq"]},
@@ -108,6 +111,11 @@
     "SHLQ": {"form": "double-shift-reg-w", "pattern": "48 0f a4 c0 00"},
     "SHRL": {"form": "double-shift-reg", "rex": "RB", "pattern": "0f ac c0 00"},
     "SHRQ": {"form": "double-shift-reg-w", "pattern": "48 0f ac c0 00"},
+    "VMOVUPS": [
+      {"form": "vex-vector-load"},
+      {"form": "vex-vector-store"}
+    ],
+    "VFMADD213PS": {"form": "vex-update-memory"},
     "VBROADCASTI128": {"form": "vex-load", "pattern": "c4 02 7d 5a 00"},
     "PREFETCHW": {"form": "prefetch-disp32", "pattern": "0f 0d 88 00 00 00 00"},
     "RDTSCP": {"form": "implicit", "pattern": "0f 01 f9"},
@@ -151,7 +159,7 @@
   "mxcsr_operations": [
     "float-add", "float-sub", "float-mul", "float-div", "float-min", "float-max", "float-sqrt",
     "float-compare", "float-unordered-compare", "scalar-compare", "float-addsub", "float-hadd",
-    "float-fmadd-231", "scalar-fmadd-213-f64", "scalar-fmadd-231-f32", "scalar-fmadd-231-f64",
+    "float-fmadd-213", "float-fmadd-231", "scalar-fmadd-213-f64", "scalar-fmadd-231-f32", "scalar-fmadd-231-f64",
     "scalar-fnmadd-231-f64", "convert-f32-f64", "convert-f64-f32", "convert-s64-f64",
     "convert-f64-s32", "convert-f64-s64", "truncate-f64-s32", "truncate-f64-s64",
     "convert-f32-s32", "truncate-f32-s32", "convert-s32-f32", "packed-float-compare", "packed-float-round"
@@ -190,6 +198,7 @@
     "float-mul": {"source_order": [1, 0], "rounding": "mxcsr", "exceptions": "mxcsr"},
     "float-div": {"source_order": [1, 0], "rounding": "mxcsr", "exceptions": "mxcsr"},
     "float-hadd": {"source_order": [1, 0], "rounding": "mxcsr", "exceptions": "mxcsr", "group_bits": 128, "source_stride": 2},
+    "float-fmadd-213": {"same_as": "scalar-fmadd-213-f64"},
     "float-fmadd-231": {"source_order": [1, 0, 2], "rounding": "mxcsr", "exceptions": "mxcsr", "fused": true},
     "scalar-fmadd-213-f64": {"source_order": [1, 2, 0], "fused": true, "rounding": "mxcsr", "exceptions": "mxcsr"},
     "scalar-fmadd-231-f64": {"source_order": [1, 0, 2], "fused": true, "rounding": "mxcsr", "exceptions": "mxcsr"},
@@ -617,7 +626,7 @@
     {"operations": {"DIVPS": "float-div", "MAXPS": "float-max", "MINPS": "float-min", "HADDPS": "float-hadd", "ADDSUBPS": "float-addsub"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 32},
     {"operations": {"VDIVPS": "float-div", "VMAXPS": "float-max", "VMINPS": "float-min"}, "form": "avx-binary", "vector_width": true, "lane_bits": 32},
     {"operations": {"VADDSUBPS": "float-addsub", "VHADDPS": "float-hadd"}, "form": "avx-binary-xy", "vector_width": true, "lane_bits": 32, "legacy_vectors": true},
-    {"operations": {"VFMADD231PS": "float-fmadd-231"}, "form": "avx-update", "vector_width": true, "lane_bits": 32},
+    {"operations": {"VFMADD213PS": "float-fmadd-213", "VFMADD231PS": "float-fmadd-231"}, "form": "avx-update", "vector_width": true, "lane_bits": 32},
     {"operations": {"DIVPD": "float-div", "MAXPD": "float-max", "MINPD": "float-min", "HADDPD": "float-hadd", "ADDSUBPD": "float-addsub"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 64},
     {"operations": {"VDIVPD": "float-div", "VMAXPD": "float-max", "VMINPD": "float-min"}, "form": "avx-binary", "vector_width": true, "lane_bits": 64},
     {"operations": {"VADDSUBPD": "float-addsub", "VHADDPD": "float-hadd"}, "form": "avx-binary-xy", "vector_width": true, "lane_bits": 64, "legacy_vectors": true},

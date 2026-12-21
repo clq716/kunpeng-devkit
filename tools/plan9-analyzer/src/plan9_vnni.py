@@ -133,8 +133,10 @@ def _vex_operands(data, form):
         first, output = address
     if insert:
         return [count, first, source, output]
-    if form == "vex-packed":
+    if form in ("vex-packed", "vex-update-memory"):
         return [first, source, output]
+    if form == "vex-vector-store":
+        return [output, first]
     return [first, output]
 
 
