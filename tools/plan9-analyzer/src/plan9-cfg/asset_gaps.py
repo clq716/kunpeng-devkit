@@ -11,7 +11,9 @@ from static_ir import uncertainty_graph
 
 
 def _check_digest(path, hashes, actual):
-    if hashes.get(path.name) != actual:
+    if not isinstance(hashes, dict) or not hashes.get(path.name):
+        raise ValueError(f"{path}: 缺少分析证据摘要，请重新分析")
+    if hashes[path.name] != actual:
         raise ValueError(f"{path}: 分析证据摘要不一致")
 
 
@@ -83,14 +85,29 @@ def policy_entries(doc, path, names, *, sources, layers):
     return lookup, fallback
 
 
+def gap_inputs(folder, item):
+    """普通批量与审计都从已核对的操作和缺口判断是否需要追溯。"""
+    hashes = item.get("evidence_sha256")
+    ops = _checked_rows(folder / "semantics.jsonl", hashes)
+    return ops, read(folder / "gaps.json", hashes=hashes)
+
+
+def checked_origins(folder, item, ops):
+    return _propagated_origins(ops, lambda: _checked_rows(folder / "dataflow.jsonl", item.get("evidence_sha256")))
+
+
 def propagated_origins(ops, edges):
+    return _propagated_origins(ops, lambda: list(edges))
+
+
+def _propagated_origins(ops, load_edges):
     """重建已导出字段可证的传播路径。每个状态至多接收两个不同起点，区分唯一、多源和未定位。"""
     targets = {oid for oid, op in ops.items() if op["gaps"] == ["depends-on-unknown-value"]}
     if not targets:
         return {}
     clean = {oid: dict(op, gaps=[]) if oid in targets else op for oid, op in ops.items()}
     # 复用引擎的定义使用关系。已撤回返回证明的调用是可见边界，不猜被调方内部来源。
-    seeds, uses = uncertainty_graph(clean, list(edges))
+    seeds, uses = uncertainty_graph(clean, load_edges())
     causes = defaultdict(set)
     pending = deque()
     for seed in seeds:
@@ -171,12 +188,11 @@ class Audit:
 
     def inspect_with_origins(self, project, folder, item):
         """批处理复用本轮已核对的证据和传播来源，避免二次读取和求解。"""
+        ops, gaps = gap_inputs(folder, item)
         hashes = item["evidence_sha256"]
         path = folder / "function.json"
         _check_digest(path, hashes, file_digest(path))
-        ops = _checked_rows(folder / "semantics.jsonl", hashes)
         facts = _checked_rows(folder / "facts.jsonl", hashes)
-        gaps = read(folder / "gaps.json", hashes=hashes)
         origins = self.function(project, folder, item, ops, facts, gaps)
         return ops, facts, gaps, origins
 
@@ -220,13 +236,14 @@ class Audit:
             self.levels[name].update(operations=len(ids), functions=int(bool(ids)))
         self.totals.update(functions=1, reachable=len(ops), gaps=len(gaps),
                            region_without_rule=int(bool(at["regions"]) and not at["L3"]))
-        origins = self._gaps(project, fn, folder, by_id, gaps) if gaps else {}
+        origins = self._gaps(project, item, folder, by_id, gaps) if gaps else {}
         if item["relation_unknown"]:
             self._relations(project, fn, folder, item)
         return origins
 
-    def _gaps(self, project, fn, folder, ops, gaps):
-        origins = propagated_origins(ops, rows(folder / "dataflow.jsonl"))
+    def _gaps(self, project, item, folder, ops, gaps):
+        fn = item["function_id"]
+        origins = checked_origins(folder, item, ops)
         for target, sources in origins.items():
             if isinstance(sources, list):
                 root = ops[sources[0]]

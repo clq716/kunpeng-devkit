@@ -533,11 +533,10 @@ def _aggregate_project_metrics(
         if not fn_item["gaps"]:
             continue
         if audit is None:
-            ops = asset_gaps.rows(fn_dir / "semantics.jsonl")
-            gaps = asset_gaps.read(fn_dir / "gaps.json")
+            ops, gaps = asset_gaps.gap_inputs(fn_dir, fn_item)
         ops_by_id = {row["id"]: row for row in ops}
         if audit is None:
-            origins = asset_gaps.propagated_origins(ops_by_id, asset_gaps.rows(fn_dir / "dataflow.jsonl"))
+            origins = asset_gaps.checked_origins(fn_dir, fn_item, ops_by_id)
 
         for gap in gaps:
             reason = str(gap.get("reason") or "unknown").partition(":")[0]

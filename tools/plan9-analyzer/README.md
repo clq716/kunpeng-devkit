@@ -124,6 +124,8 @@ python3 -B plan9_analyzer.py audit gaps --analysis-dir "$OUT"
 
 `--jobs` 大于 1 时并发分析项目，主线程按输入顺序依次核验已完成的项目，无需等待整批结束。若 `--audit` 开始后工具或资产摘要发生变化，命令返回失败，不发布本轮汇总。
 
+`batch` 和 `audit gaps` 归因前，按函数的 `evidence_sha256` 核对实际读取的 `semantics.jsonl`、`gaps.json`。存在传播目标时才读取并核对 `dataflow.jsonl`。所需摘要缺失或不匹配时，须重新分析后再归因。
+
 `projects.csv` 和 `summary.json` 汇总逐项目状态、可达操作、直接缺口、传播根因及未知关系。每个可达操作只计入一个最高层级，`L1`、`L2`、`L3` 与 `unknown` 之和等于 `reachable_ops`。指定 `--audit` 时，另写规则归因报告 `audit.json`，其中独立层覆盖允许重叠。
 
 `complete` 要求所有生效函数无缺口且无未决诊断。`skipped` 表示扫描范围无汇编候选，`no-asm` 表示未选出 AMD64 汇编，`no-active` 表示没有生效函数，三者单列。汇总键将连字符替换为下划线。默认发现跳过隐藏目录、下划线目录、`vendor` 和 `testdata`。需要检查特定文件时使用 `analyze --amd64`。

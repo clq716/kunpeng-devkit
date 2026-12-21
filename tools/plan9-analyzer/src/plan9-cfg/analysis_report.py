@@ -40,10 +40,15 @@ def write_json(path, data, *, stream=True):
 
 
 def _lines(path, records):
-    with path.open("w", encoding="utf-8") as out:
+    """用写出的同一份字节生成摘要，避免为证据再读一次数据流。"""
+    digest = sha256()
+    with path.open("wb") as out:
         encode = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode
         for item in records:
-            out.write(encode(item) + "\n")
+            data = (encode(item) + "\n").encode("utf-8")
+            out.write(data)
+            digest.update(data)
+    return digest.hexdigest()
 
 
 def _write_graph(graph, out):
@@ -518,9 +523,9 @@ class Report:
             "flags_omitted": view.stats["dead_flags_omitted"],
             "defects": view.stats["errors"] + view.stats["unprojected"],
         }
-        _lines(output / "semantics.jsonl", ops)
-        _lines(output / "dataflow.jsonl", edges)
-        _lines(output / "facts.jsonl", facts)
+        hashes = {name: _lines(output / name, records) for name, records in (
+            ("semantics.jsonl", ops), ("dataflow.jsonl", edges), ("facts.jsonl", facts),
+        )}
         for name, value in (
             ("function", function), ("regions", regions),
             ("relations", trace),
@@ -529,10 +534,8 @@ class Report:
             write_json(output / (name + ".json"), value, stream=False)
         with (output / "lifted.txt").open("w", encoding="utf-8", newline="\n") as out:
             out.write(view.text)
-        summary["evidence_sha256"] = {
-            name: file_digest(output / name) for name in
-            ("function.json", "semantics.jsonl", "facts.jsonl", "gaps.json")
-        }
+        hashes.update({name: file_digest(output / name) for name in ("function.json", "gaps.json")})
+        summary["evidence_sha256"] = hashes
         write_json(output / "summary.json", summary, stream=False)
         self.entries.append(summary)
         # 摘要的 static_analysis 带上行为视图的文件名，briefs.md 据此给出入口；旧导出的摘要没有这一项。
