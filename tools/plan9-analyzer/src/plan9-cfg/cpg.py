@@ -987,6 +987,31 @@ def check_host_bindings(functions, hosts, package_uses=()):
         check_use(use["target"], use.get("file"))
 
 
+def _replay_scope(graph):
+    """旧版单函数导出仍有全图的 TEXT 节点和编码边。只剔除确属同一图外 TEXT 的证据。"""
+    bodies = {fn["id"] for fn in graph["functions"]}
+    texts, nodes = set(), []
+    for node in graph.get("nodes", ()):
+        if node.get("kind") == "asm_text":
+            texts.add(node.get("id"))
+        elif node.get("kind") == "encoding":
+            nodes.append(node)
+    edges = [e for e in graph["edges"] if e.get("kind") == "encoded_by"]
+    omitted = texts - bodies
+    if omitted:
+        outside = {}
+        for node in nodes:
+            ident = node.get("id")
+            if isinstance(ident, str) and ident.endswith("/encoding"):
+                owner = ident.rsplit("/", 3)[0]
+                if owner in omitted:
+                    outside[ident] = owner
+        nodes = [n for n in nodes if n.get("id") not in outside]
+        edges = [e for e in edges if not isinstance(e.get("from"), str)
+                 or outside.get(e.get("to")) != e["from"].rsplit("/", 2)[0]]
+    return texts != bodies, nodes, edges
+
+
 def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
@@ -1017,15 +1042,18 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
                         return None
                     encoded.add(fn["id"])
                     _emit_encoding(fn, ins, nodes, edges)
-    # 单函数报告可能裁掉取址方。保留已知的入口风险，并独立检查本图仍有的引用。
-    excluded = {fn["id"] for fn in graph["functions"] if fn.get("possible_interior_entry")}
+    # 完整图只信当前引用。裁剪图可能已丢失取址方，已有风险仍要保留。
+    if type(graph.get("partial_assembly_scope", False)) is not bool:
+        return None
+    partial, saved_nodes, saved_edges = _replay_scope(graph)
+    partial = partial or graph.get("partial_assembly_scope", False)
+    excluded = {fn["id"] for fn in graph["functions"] if fn.get("possible_interior_entry")} if partial else set()
     if encoded or excluded:
         excluded.update(_raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ()))
     else:
         excluded = None
     # 原始证据丢失时绝不能把 VEX 当成直接助记符的 EVEX 再分析。
-    if (nodes != [n for n in graph.get("nodes", []) if n.get("kind") == "encoding"]
-            or edges != [e for e in graph["edges"] if e.get("kind") == "encoded_by"]
+    if (nodes != saved_nodes or edges != saved_edges
             or len({n["id"] for n in nodes}) != len(nodes)
             or encoded and encoded & excluded):
         return None
@@ -1040,6 +1068,9 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
         cfg["functions"] = deepcopy([
             {k: v for k, v in fn.items() if k != "regions"} for fn in graph["functions"]
         ])
+    if partial:
+        # 重建节点后已看不到省略的 TEXT，后续重放仍要保留其已知取址风险。
+        cfg["partial_assembly_scope"] = True
     for fn in cfg["functions"]:
         for block in fn["blocks"]:
             for ins in block["instructions"]:

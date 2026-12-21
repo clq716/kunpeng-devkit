@@ -222,7 +222,8 @@ def analyze(args):
     # SDK 宿主可能依赖同包其他汇编文件。先核验完整输入，再缩小报告和已保存 CPG 的范围。
     builder = brief.checked_brief_builder(graph, project, extractor=args.extractor, build_go=args.build_go,
                                           work_dir=args.work_dir)
-    if selected is not None:
+    if selected is not None and len(graph["functions"]) > 1:
+        graph["partial_assembly_scope"] = True
         graph["functions"] = [selected]
     if args.summary_only:
         report = Report(None, graph, per_function=True)

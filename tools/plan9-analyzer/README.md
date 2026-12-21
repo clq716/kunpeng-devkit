@@ -59,6 +59,8 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 `--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。带 `--project-root` 重放时复核构建条件、源码和图中已用的内置头摘要，必要时传原提取器对应的 `--build-go`。省略项目根时仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
 
+当 `--function` 裁掉其他汇编函数时，保存的 CPG 标记 `partial_assembly_scope=true`。重放时复核图内 TEXT 和 DATA 引用，并保留可能来自图外的已知内部入口。完整图根据当前引用重新判断。
+
 AMD64 的显式包名保留汇编拼写。例如 `example·org∕m∕p·T·Read(SB)` 的包是 `example·org∕m∕p`，成员是 `T·Read`。跨包直连须选中双方生效的汇编及 Go 包，并用同一根 `go.mod` 证明归属。CPG 的 `module_proof` 记录模块路径、文件摘要和已核验的目录。未指定 `--module` 时可从该证据获取模块名，单独指定该参数不能证明包归属。重放缺少证明的旧图时不建立 AMD64 跨包边。直连不代表已知调用的寄存器和内存效果。
 
 Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2` 等重名，这时 `fp_name` 记录汇编实际槽名。无名的两个结果分别用 `ret`、`ret1`，显式声明为 `arg1` 和 `arg2` 的结果仍用原名。处理器查询须同时核对名称、方向和偏移。空白槽、名称冲突或旧图无法区分占位名时，保留未证结论。重新提取可补全槽名证据。
