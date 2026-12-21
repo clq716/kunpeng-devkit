@@ -1,6 +1,8 @@
 """从源端分析产物提取维护线索。只做归因和独立计数，不回写指令或事实。"""
 
 from collections import Counter, defaultdict, deque
+from hashlib import sha256
+from io import StringIO
 import json
 
 from analysis_report import ROOT, SCHEMA_VERSION, assets_digest, engine_digest, file_digest
@@ -8,13 +10,43 @@ from plan9_query import _unique
 from static_ir import uncertainty_graph
 
 
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+def _check_digest(path, hashes, actual):
+    if hashes.get(path.name) != actual:
+        raise ValueError(f"{path}: 分析证据摘要不一致")
+
+
+def read(path, *, hashes=None):
+    if hashes is None:
+        text = path.read_text(encoding="utf-8")
+    else:
+        data = path.read_bytes()
+        _check_digest(path, hashes, sha256(data).hexdigest())
+        text = data.decode("utf-8")
+    return json.loads(text, object_pairs_hook=_unique)
 
 
 def rows(path):
     with path.open(encoding="utf-8") as src:
         yield from map(json.loads, src)
+
+
+def _checked_rows(path, hashes):
+    """按完整行分批，核对与解析同一批原始字节。全部通过后才交给审计统计。"""
+    digest, records, error = sha256(), [], None
+    with path.open("rb") as stream:
+        while lines := stream.readlines(262144):
+            data = b"".join(lines)
+            digest.update(data)
+            if error is None:
+                try:
+                    records.extend(map(json.loads, StringIO(data.decode("utf-8"), newline=None)))
+                except ValueError as exc:
+                    # 摘要不匹配优先报告证据变化。后续批次只核对字节。
+                    error = exc
+    _check_digest(path, hashes, digest.hexdigest())
+    if error is not None:
+        raise error
+    return records
 
 
 def load_policy(path=ROOT / "maintenance/gaps.json"):
@@ -139,12 +171,12 @@ class Audit:
 
     def inspect_with_origins(self, project, folder, item):
         """批处理复用本轮已核对的证据和传播来源，避免二次读取和求解。"""
-        for name in ("function.json", "semantics.jsonl", "facts.jsonl", "gaps.json"):
-            if item["evidence_sha256"].get(name) != file_digest(folder / name):
-                raise ValueError(f"{folder / name}: 分析证据摘要不一致")
-        ops = list(rows(folder / "semantics.jsonl"))
-        facts = list(rows(folder / "facts.jsonl"))
-        gaps = read(folder / "gaps.json")
+        hashes = item["evidence_sha256"]
+        path = folder / "function.json"
+        _check_digest(path, hashes, file_digest(path))
+        ops = _checked_rows(folder / "semantics.jsonl", hashes)
+        facts = _checked_rows(folder / "facts.jsonl", hashes)
+        gaps = read(folder / "gaps.json", hashes=hashes)
         origins = self.function(project, folder, item, ops, facts, gaps)
         return ops, facts, gaps, origins
 
