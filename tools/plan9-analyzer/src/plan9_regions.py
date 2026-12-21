@@ -213,7 +213,7 @@ def backward(flow, start, register, max_hops):
 def _immediate(ins, index):
     """返回操作数里的立即数，并按目标运算宽度还原成有符号值。"""
     operand = ins["operands"][index] if len(ins["operands"]) > index else {}
-    value = integer_immediate(operand)
+    value = integer_immediate(operand, ins)
     if value is None:
         return None
     width = ins.get("width_bits") or SIZE_BITS.get(ins["op"][-1], 64)
@@ -232,8 +232,8 @@ def _zeroing(ins):
 
 
 def _hash_immediate(ins):
-    """与 IR 的 constant 保持同一表示。64 位 IMUL、AND 的 imm32 须能原值符号扩展。"""
-    value = integer_immediate(ins["operands"][0])
+    """与 IR 的 constant 保持同一表示。64 位计算只接受可符号扩展的 imm32。"""
+    value = integer_immediate(ins["operands"][0], ins)
     if value is None:
         return None
     limit = 1 << (32 if ins["width_bits"] == 32 else 31)
@@ -2289,7 +2289,7 @@ def _ascending_index(flow, loop, previous, back):
             or any(flow.flow.defs(branch["id"], f) != {compare["id"]} for f in branch["reads"])):
         return
     index = compare["operands"][guard[1]].get("register")
-    limit = integer_immediate(compare["operands"][1 - guard[1]])
+    limit = integer_immediate(compare["operands"][1 - guard[1]], compare)
     if index not in GPRS or index == "SP" or limit is None or not 0 < limit <= 0x7fffffff:
         return
     writers = [i for i in code if index in i["writes"]]

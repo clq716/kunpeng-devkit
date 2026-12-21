@@ -188,6 +188,7 @@ class Rule(NamedTuple):
     constant_symbol: str = ""
     family_index: int = -1
     memory_bit_index: bool = False
+    signed_imm32: bool = False
 
 
 def _expand(names):
@@ -256,6 +257,12 @@ def _compile(data):
         roles = tuple(form["roles"])
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
             raise ValueError(f"操作数与角色不匹配 {family['form']}")
+        imm32 = form.get("imm32_when_64")
+        if "imm32_when_64" in form and (
+            imm32 not in ("all", "memory") or form.keys() & {"full_immediate", "imm8_min", "memory_bit_index"}
+            or not any("immediate" in classes[k] for row in form["shapes"] for k in row)
+        ):
+            raise ValueError(f"非法 64 位立即数形态 {family['form']}")
         memory_bit_index = form.get("memory_bit_index", False)
         if type(memory_bit_index) is not bool or memory_bit_index and (
             form["shapes"] != [["imm", "mem"]] or roles not in (("read", "read"), ("read", "read-write"))
@@ -362,12 +369,17 @@ def _compile(data):
                         minimum, maximum = 0, width - 1
                     if form.get("full_immediate") and shape[0] == "immediate":
                         minimum, maximum = -(1 << (width - 1)), (1 << width) - 1
+                    signed = bool(imm32 and width == 64 and "immediate" in shape
+                                  and (imm32 == "all" or "memory" in shape))
+                    if signed and (shape.count("immediate") != 1 or roles[shape.index("immediate")] != "read"
+                                   or set(shape) - {"gpr", "gpr-alias", "immediate", "memory"}):
+                        raise ValueError(f"非法符号扩展操作数 {op} {shape}")
                     rules[op, shape] = Rule(
                         operation, roles, width, out, extension, reads + flags, writes, undefined,
                         form.get("count_register"), minimum, maximum,
                         form.get("first_register"), lane, family.get("predicate"),
                         "evex" if operation == "dot-product" else "", delta, legacy, family_index=family_index,
-                        memory_bit_index=memory_bit_index,
+                        memory_bit_index=memory_bit_index, signed_imm32=signed,
                     )
     if overloads - operations.keys():
         raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
@@ -883,20 +895,51 @@ def mask(arg, *, writemask=False):
             and name in _MASKS and (not writemask or name != "K0"))
 
 
-def integer_immediate(arg):
+def signed_imm32(value):
+    """Go amd64 接受 int32 和 uint32 写法，越界常量不能靠截断恢复。"""
+    if type(value) is int and -(1 << 31) <= value < 1 << 32:
+        return value if value < 1 << 31 else value - (1 << 32)
+
+
+def integer_immediate(arg, instruction=None):
     """地址立即数的 value 可能只记录位移，不能当作数值参与常量传播。"""
     value = arg.get("value")
     # 允许裸控制字的向量比较可同时带等值 offset。带基址、符号的操作数不适用。
     if (arg.get("kind") == "immediate" and type(value) is int
             and arg.keys() <= {"kind", "raw", "value", "offset"} and arg.get("offset", value) == value):
+        if instruction:
+            op = instruction.get("op") or instruction.get("opcode")
+            rule = _RULES.get((op, tuple(map(_operand_class, instruction["operands"]))))
+            if rule and rule.signed_imm32:
+                return _encoded_imm32(arg, value)
         return value
 
 
-def literal_immediate(text):
-    """仅为缺少类型化操作数的旧图解析单个 Go 整数字面量，不求值表达式。"""
+def _encoded_imm32(arg, value):
+    """对照 CPG 中的原始字面量和 Go SDK 按 int64 解析的数值。"""
+    raw = arg.get("raw", "$")
+    if not isinstance(raw, str) or not raw.lstrip().startswith("$"):
+        return None
+    literal = literal_immediate(raw, grouped=True)
+    if literal is not None and literal != value and not (value < 0 and literal == value + (1 << 64)):
+        return None
+    return signed_imm32(value)
+
+
+def literal_immediate(text, *, grouped=False):
+    """解析单个 Go 整数字面量。仅显式要求时允许分组，不求值表达式。"""
     if not isinstance(text, str) or not text.lstrip().startswith("$"):
         return
     raw = text.lstrip()[1:].strip()
+    if grouped and "(" in raw:
+        # 一个整数前仅允许左括号和至多一个正负号，整数后只能闭合这些括号。
+        match = re.fullmatch(r"([(\s+-]*)([0-9]\w*)([)\s]*)", raw)
+        if not match:
+            return
+        prefix, number, suffix = match.groups()
+        if prefix.count("(") != suffix.count(")") or prefix.count("+") + prefix.count("-") > 1:
+            return
+        raw = ("-" if "-" in prefix else "") + number
     negative = raw.startswith("-")
     if raw.startswith(("-", "+")):
         raw = raw[1:].lstrip()
@@ -1021,6 +1064,11 @@ def lookup(op, operands, encoding_evidence=None):
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
     if not rule:
         return None
+    if rule.signed_imm32:
+        arg = next(arg for arg in operands if arg["kind"] == "immediate")
+        value = integer_immediate(arg)
+        if value is None or _encoded_imm32(arg, value) is None:
+            return None
     # 旧图可能将绝对地址记成无 $ 的立即数。NOP 忽略地址，仍由下方的范围和格式校验约束。
     if (operands and operands[-1].get("kind") == "immediate" and op not in _BARE_TAIL
             and rule.operation != "nop"):

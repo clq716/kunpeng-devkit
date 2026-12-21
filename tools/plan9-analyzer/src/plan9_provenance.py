@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 
+from plan9_isa import signed_imm32
+
 _MASK = 1 << 64
 _ROOT, _FAIL = "root", "fail"
 
@@ -19,8 +21,8 @@ def _blocked(op):
     return op.get("gaps") or op.get("kind") in (None, "opaque", "call")
 
 
-def _imm32(value):
-    """按 x64 立即数语义折叠到有符号 32 位：ADD/SUB/INC/DEC 与地址位移都按 imm32 符号扩展。"""
+def _disp32(value):
+    """折叠已编码的 32 位地址位移。"""
     return ((value + 0x80000000) & 0xFFFFFFFF) - 0x80000000
 
 
@@ -37,9 +39,14 @@ def _offset(op):
         if op.get("index") is not None or any(a.get("index") or a.get("symbol") for a in op.get("operands", ())):
             return None
         if type(op.get("offset")) is int:
-            return op.get("base"), _imm32(op["offset"])
-    if op["kind"] in ("add", "sub") and op.get("width") == 64 and type(op.get("constant")) is int:
-        constant = _imm32(op["constant"])
+            return op.get("base"), _disp32(op["offset"])
+    if op["kind"] in ("add", "sub") and op.get("width") == 64:
+        # 指令级 IR 可能保留原始 uint32 位型。无操作码的代数表达式已给出完整位移。
+        constant = op.get("constant")
+        if op.get("opcode"):
+            constant = signed_imm32(constant)
+        if type(constant) is not int:
+            return None
         return op.get("old"), constant if op["kind"] == "add" else -constant
     if op["kind"] in ("inc", "dec") and op.get("width") == 64:
         return op.get("old"), 1 if op["kind"] == "inc" else -1
@@ -56,7 +63,7 @@ def _indexed(op):
     for arg in op.get("operands", ()):
         if arg.get("kind") == "memory" and (arg.get("symbol") or arg.get("shift")):
             return None
-    return op["base"], op["index"], op["scale"], _imm32(op["offset"])
+    return op["base"], op["index"], op["scale"], _disp32(op["offset"])
 
 
 def _address_step(op, name, index, scale, offset, ambiguous, block):

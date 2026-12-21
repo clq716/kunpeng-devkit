@@ -213,8 +213,7 @@ def effects(ins, arch, flow, pair=None):
                 gaps.append("unmodelled-instruction-formula:" + op)
             if stack_delta < 0 and operands and operands[0]["kind"] == "immediate":
                 # PUSHQ 的 imm32 按符号扩展，源字面量仍留在操作数上供重放。
-                value = operands[0]["value"]
-                ins["stack_immediate"] = value if value < 1 << 31 else value - (1 << 32)
+                ins["stack_immediate"] = isa.signed_imm32(operands[0]["value"])
             if rule.extension:
                 ins["extension"] = rule.extension
             if isa.zeroes_register(op, operands):

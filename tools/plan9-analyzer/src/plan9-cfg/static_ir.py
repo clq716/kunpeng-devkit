@@ -185,7 +185,7 @@ def _operation(ins, block, entry, flow):
                 op["old"] = _input(op, operand)
         if pos < 3 and role == "read":
             key = ("src", "src2", "src3")[pos]
-            if (value := integer_immediate(operand)) is not None:
+            if (value := integer_immediate(operand, ins)) is not None:
                 value = ins.get("stack_immediate", value)
                 if pos == 0:
                     op["constant"] = value
@@ -586,7 +586,7 @@ def _flags_if_zero(op, reg, width):
         return {"ZF": 1, "SF": 0, "CF": 0, "OF": 0}
     if op["kind"] != "compare" or len(args) != 2 or args[0].get("register") != reg:
         return {}
-    rhs = integer_immediate(args[1])
+    rhs = integer_immediate(args[1], op)
     if rhs is None or not -(1 << 31) <= rhs < (1 << 31):
         return {}
     # Plan 9 CMP 按左减右置位。0 - 最小有符号值是唯一溢出情形。
