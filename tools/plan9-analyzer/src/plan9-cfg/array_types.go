@@ -7,8 +7,8 @@ import (
 	"sync"
 )
 
-// 数组长度只接受正整数字面量，或同包唯一、显式由整数字面量初始化的常量。
-// 长度的值由 go/types 计算，不再解析数字文本。
+// 数组长度来源只接受整数字面量，或同包唯一、显式由整数字面量初始化的常量。
+// 长度的值由 go/types 计算，是否允许零长度由使用方决定。
 func arrayLengthSource(expr ast.Expr, names map[string]*ast.Ident, info *types.Info) bool {
 	if id, ok := expr.(*ast.Ident); ok {
 		def := names[id.Name]

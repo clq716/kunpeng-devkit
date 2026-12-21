@@ -731,7 +731,10 @@ type goLocation struct {
 type goSlotField struct {
 	Name   string `json:"name"`
 	Offset int64  `json:"offset"`
-	Size   int64  `json:"size"`
+	// 标量只记 Size。数组保留原名和零长度，不给旧读取器一个可当作整槽的 Size。
+	Size        int64  `json:"size,omitempty"`
+	ArrayLength *int64 `json:"array_length,omitempty"`
+	ElementSize int64  `json:"element_size,omitempty"`
 }
 
 type goSlot struct {
@@ -2678,15 +2681,27 @@ func callSlotPointers(tuple *types.Tuple, caller, callee []goSlot, sizes types.S
 			var end int64
 			for j, off := range sizes.Offsetsof(fields) {
 				field := fields[j]
-				t, ok := field.Type().Underlying().(*types.Basic)
-				if !ok || t.Info()&types.IsInteger == 0 || off != end {
+				if off != end || field.Embedded() || field.Name() == "_" {
 					return nil, false
 				}
+				typ := field.Type().Underlying()
 				width := sizes.Sizeof(field.Type())
-				parts[j] = goSlotField{field.Name(), slot.Offset + off, width}
+				part := goSlotField{Name: field.Name(), Offset: slot.Offset + off}
+				if array, ok := typ.(*types.Array); ok {
+					// 不按数组长度分配。即使长度为零也要证明元素是整数。
+					length := array.Len()
+					part.ArrayLength, part.ElementSize = &length, sizes.Sizeof(array.Elem())
+					typ = array.Elem().Underlying()
+				} else {
+					part.Size = width
+				}
+				if basic, ok := typ.(*types.Basic); !ok || basic.Info()&types.IsInteger == 0 {
+					return nil, false
+				}
+				parts[j] = part
 				end += width
 			}
-			if end != slot.Size {
+			if end == 0 || end != slot.Size {
 				return nil, false
 			}
 			// 暂存于本次匹配的临时帧，两组槽和空白参数均核验后再发布。
@@ -2763,6 +2778,40 @@ func (b callBindings) uniqueType(obj *types.TypeName) bool {
 	return valid
 }
 
+// 字段可直接声明数组，也可经本包类型名或别名引用。两种声明须核对相同的长度来源和元素类型。
+// 数值和实际布局取自已核对声明对象的 go/types 结果，不从汇编操作数反推长度。
+func (b callBindings) localField(expr ast.Expr, typ types.Type) bool {
+	expr = ast.Unparen(expr)
+	if arr, ok := typ.Underlying().(*types.Array); ok {
+		for {
+			id, named := expr.(*ast.Ident)
+			if !named {
+				break
+			}
+			obj, ok := b.info.Uses[id].(*types.TypeName)
+			if !ok || !b.uniqueType(obj) || !types.Identical(obj.Type().Underlying(), arr) {
+				return false
+			}
+			spec := b.localTypeSpec(obj)
+			if spec == nil {
+				return false
+			}
+			expr = ast.Unparen(spec.Type)
+		}
+		array, ok := expr.(*ast.ArrayType)
+		if !ok || !arrayLengthSource(array.Len, b.names, b.info) {
+			return false
+		}
+		expr, typ = ast.Unparen(array.Elt), arr.Elem()
+	}
+	id, ok := expr.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	obj, ok := b.info.Uses[id].(*types.TypeName)
+	return ok && b.uniqueType(obj) && types.Identical(obj.Type(), typ)
+}
+
 // 只对按值传递的结构体沿本包类型名和别名回溯。指针目标的身份核验无需遍历字段。
 // go/types 可丢弃重名成员后继续求布局，必须核对源码字段数量和每个成员的声明对象。
 func (b callBindings) localStruct(expr ast.Expr, typ *types.Struct) bool {
@@ -2789,18 +2838,13 @@ func (b callBindings) localStruct(expr ast.Expr, typ *types.Struct) bool {
 		}
 		i := 0
 		for _, f := range st.Fields.List {
-			name, ok := ast.Unparen(f.Type).(*ast.Ident)
-			if !ok || len(f.Names) == 0 {
-				return false
-			}
-			fieldType, ok := b.info.Uses[name].(*types.TypeName)
-			if !ok || !b.uniqueType(fieldType) {
+			if len(f.Names) == 0 {
 				return false
 			}
 			for _, member := range f.Names {
 				field := typ.Field(i)
 				if member.Name == "_" || field.Embedded() || b.info.Defs[member] != field ||
-					!types.Identical(field.Type(), fieldType.Type()) {
+					!b.localField(f.Type, field.Type()) {
 					return false
 				}
 				i++

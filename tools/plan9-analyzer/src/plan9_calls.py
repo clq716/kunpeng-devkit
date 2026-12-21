@@ -6,8 +6,8 @@ from pathlib import PurePosixPath
 from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
 from plan9_gc_safety import fp_address, offset as address_offset, simple_address
 from plan9_isa import (
-    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_STACK_MAPS,
-    MEMORY_ORDERING, STACK_ALIGNMENT,
+    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
+    ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
     FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
@@ -345,20 +345,34 @@ def _struct_parts(slot):
     if (type(start) is not int or type(size) is not int or start < 0 or size <= 0
             or not isinstance(fields, list) or not fields or slot.get("unnamed") or "complex_kind" in slot):
         return None
+    # 已有纯标量结构体不受展开预算约束。含数组时对整个槽计数，不能逐字段重置。
+    arrays = any(isinstance(f, dict) and "array_length" in f for f in fields)
+    limit = ABI0_MAX_ARRAY_STRUCT_PARTS if arrays else len(fields)
     parts = []
-    offset = start
+    offset, align = start, 1
     for field in fields:
         if not isinstance(field, dict):
             return None
-        name, width = field.get("name"), field.get("size")
-        if (not isinstance(name, str) or not name.isidentifier() or name == "_"
+        array = "array_length" in field
+        keys = {"array_length", "element_size"} if array else {"size"}
+        count = field.get("array_length", 1)
+        name, width = field.get("name"), field.get("element_size" if array else "size")
+        if (field.keys() != {"name", "offset"} | keys
+                or not isinstance(name, str) or not name.isidentifier() or name == "_"
+                or type(count) is not int or not 0 <= count <= limit - len(parts)
                 or type(width) is not int or width not in ABI0_INTEGER_SIZES
                 or type(field.get("offset")) is not int or field["offset"] != offset or offset % width):
             return None
-        parts.append({"name": slot["name"] + ABI0_FIELD_SEPARATOR + name,
-                      "offset": offset, "size": width, "struct_field": name})
-        offset += width
-    return parts if offset == start + size else None
+        align = max(align, width)
+        for index in range(count):
+            member = name + ABI0_FIELD_SEPARATOR + str(index) if array else name
+            parts.append({"name": slot["name"] + ABI0_FIELD_SEPARATOR + member,
+                          "offset": offset, "size": width, "struct_field": member})
+            offset += width
+    # 零长数组仍参与对齐，非空结构体末尾的零宽字段会引入未覆盖的填充。
+    if fields[-1].get("array_length") == 0 or offset != start + size or start % align or size % align:
+        return None
+    return parts
 
 
 def _component(slot):
@@ -382,6 +396,9 @@ def frame_copy_slots(frame, group, code):
                 return None
             structs[item["name"]] = fields
             names.extend(field["name"] for field in fields)
+            # asmdecl 为数组本身也保留名称，即使长度为零。
+            names.extend(item["name"] + ABI0_FIELD_SEPARATOR + f["name"]
+                         for f in item["fields"] if "array_length" in f)
         if "complex_kind" in item:
             names.extend(item["name"] + suffix for suffix in ABI0_COMPLEX_COMPONENTS)
     if len(names) != len(set(names)):

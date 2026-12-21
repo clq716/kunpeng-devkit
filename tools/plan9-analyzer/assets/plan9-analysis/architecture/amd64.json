@@ -22,6 +22,7 @@
   "abi0_forward": {
     "opcode": "CALL",
     "field_separator": "_",
+    "max_array_struct_parts": 64,
     "complex_components": {"real": "_real", "imaginary": "_imag"},
     "argument_map": {"index": 0, "symbol": "go_args_stackmap"},
     "local_map": {"index": 1, "symbol": "no_pointers_stackmap"}

@@ -91,6 +91,9 @@ ABI0_COMPLEX_COMPONENTS = _complex_components(_ARCH["abi0_forward"])
 ABI0_FIELD_SEPARATOR = _ARCH["abi0_forward"].get("field_separator")
 if ABI0_FIELD_SEPARATOR != "_":
     raise ValueError("invalid Go asmdecl field separator")
+ABI0_MAX_ARRAY_STRUCT_PARTS = _ARCH["abi0_forward"].get("max_array_struct_parts")
+if type(ABI0_MAX_ARRAY_STRUCT_PARTS) is not int or ABI0_MAX_ARRAY_STRUCT_PARTS <= 0:
+    raise ValueError("invalid ABI0 max_array_struct_parts")
 ABI0_INTEGER_SIZES = frozenset(bits // 8 for bits in _ARCH["widths"].values())
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
