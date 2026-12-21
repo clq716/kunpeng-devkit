@@ -170,6 +170,26 @@ def preserves_vector_low(op):
             and _LOW_VECTOR_UNITS == set(op["reads"]) == set(op["writes"]))
 
 
+_ZERO_FRAME = _ARCH.get("zero_frame_nosplit")
+if (not isinstance(_ZERO_FRAME, dict) or _ZERO_FRAME.keys() != {"goos", "go_releases"}
+        or not isinstance(_ZERO_FRAME["goos"], str) or not _ZERO_FRAME["goos"].islower()
+        or not isinstance(_ZERO_FRAME["go_releases"], list) or not _ZERO_FRAME["go_releases"]
+        or any(not isinstance(v, str) or not re.fullmatch(r"go[1-9][0-9]*[.][0-9]+", v)
+               for v in _ZERO_FRAME["go_releases"])):
+    raise ValueError("非法零帧叶调用平台或 Go 版本")
+
+
+def zero_frame_nosplit_target(graph):
+    """只匹配经核实的目标发布系列。构建条件缺失或开发版本均不能推断汇编器行为。"""
+    context = graph.get("build_context")
+    version = context.get("go_version") if isinstance(context, dict) else None
+    if graph.get("goos") != _ZERO_FRAME["goos"] or not isinstance(version, str):
+        return False
+    release, _, patch = version.rpartition(".")
+    return (release in _ZERO_FRAME["go_releases"] and patch.isascii() and patch.isdecimal()
+            and (patch == "0" or not patch.startswith("0")))
+
+
 def _leaf_call(spec):
     """将叶调用时仍可能被序言、尾声和链接器改写的单元展开为保守上界。"""
     fields = {"required_text_flags", "optional_text_flags", "implicit_clobbers", "private_leaf_preserves_unwritten"}

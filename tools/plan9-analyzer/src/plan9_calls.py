@@ -438,10 +438,16 @@ def abi0_move_effect(ident):
             "read": "src[:byte_count]", "write": "dst[:byte_count]", "overlap": True}
 
 
-def eligible_frame(function):
+def eligible_frame(function, *, infer_leaf=False):
     flags = set(function.get("text_flags") or ())
     size = frame_bytes(function)
     symbol = function.get("symbol")
+    if infer_leaf and "NOSPLIT" not in flags and size == 0 and plain_entry(function):
+        # Go 判定自动 NOSPLIT 时遍历整个 TEXT，包括不可达调用。原始字节不能证明这一点。
+        if all(not ins["gaps"] and "encoding_evidence" not in ins and ins["operation"] not in ("call", "opaque")
+               and ins["op"] not in IMPLICIT_CALL_PSEUDOS and ins["op"] != ABI0_CALL
+               for block in function["blocks"] for ins in block["instructions"]):
+            flags.add("NOSPLIT")
     if (function.get("goarch") != "amd64" or not LEAF_REQUIRED <= flags <= LEAF_ALLOWED
             or size is None or (size and "NOFRAME" in flags)
             or not isinstance(symbol, dict) or symbol.get("abi", "") not in ("", "ABI0")):
@@ -844,9 +850,9 @@ def private_call_scope(function):
     return writes
 
 
-def leaf_registers(function):
+def leaf_registers(function, *, infer_leaf=False):
     """汇总所有可达路径的改写并集。非叶、外跳和不透明形态都无法缩小改写范围。"""
-    size = eligible_frame(function)
+    size = eligible_frame(function, infer_leaf=infer_leaf)
     if size is None:
         return None
     reached = set(function["reachable_blocks"])

@@ -31,6 +31,7 @@
     "argument_map": {"index": 0, "symbol": "go_args_stackmap"},
     "local_map": {"index": 1, "symbol": "no_pointers_stackmap"}
   },
+  "zero_frame_nosplit": {"goos": "linux", "go_releases": ["go1.26"]},
   "leaf_call": {
     "required_text_flags": ["NOSPLIT"],
     "optional_text_flags": ["NOFRAME"],

@@ -11,7 +11,7 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr
+from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr, zero_frame_nosplit_target
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -771,7 +771,7 @@ def _resolved_transfers(graph):
             yield f, ins, callee, continuations[e["from"]] if call else None
 
 
-def connect_calls(graph):
+def connect_calls(graph, excluded=None):
     """保留直接目标的证据。无帧单跳入口可使用最终叶函数的返回值，不展开调用链。"""
     resolved = list(_resolved_transfers(graph))
     forwards = {f["id"]: target for f, ins, target, after in resolved
@@ -783,17 +783,21 @@ def connect_calls(graph):
             scopes[fn["id"]] = private_call_scope(fn)
         return scopes[fn["id"]]
 
+    # 仅完整图可排除其他 TEXT、DATA 取得中间地址的情形。复用建图时已有的引用扫描。
+    infer = excluded is not None and not graph.get("partial_assembly_scope") and zero_frame_nosplit_target(graph)
     linked, leaves, exits = [], {}, {}
     for caller, ins, target, after in resolved:
         callee = target
         if after is not None:
             if "call_effect" in ins and local_transfer(caller, ins) and target is not caller:
                 end = forwards.get(target["id"], target)
-                if end["id"] not in leaves:
-                    leaves[end["id"]] = leaf_registers(end)
-                if end is not caller and leaves[end["id"]] is not None:
+                direct = infer and target is end and end["id"] not in excluded
+                key = end["id"], direct
+                if key not in leaves:
+                    leaves[key] = leaf_registers(end, infer_leaf=direct)
+                if end is not caller and leaves[key] is not None:
                     callee = end
-                    clobbers, reads = leaves[callee["id"]]
+                    clobbers, reads = leaves[key]
                     if target is end and scope(caller) is not None and (written := scope(end)) is not None:
                         clobbers = sorted(set(clobbers) - (LEAF_PRESERVED - written))
                     ins["reads"] = sorted(reads.union(ins["reads"]))
@@ -1195,7 +1199,7 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
             entry_sensitive[fid]["possible_interior_entry"] = True
         for fid in entry_sensitive.keys() - excluded:
             refine_tls_load(entry_sensitive[fid], graph.get("goos"))
-    linked = connect_calls(graph)
+    linked = connect_calls(graph, excluded)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
     while prepared:
         finish = prepared.popleft()
