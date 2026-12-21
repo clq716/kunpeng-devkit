@@ -192,10 +192,11 @@ def check_stack_offsets(function, blocks, succ, reached):
     if function["goarch"] != "amd64":
         return
     starts, ends, invalid = {}, {}, set()
+    first_unproven = {}
     depth = 0
     for name, block in blocks.items():
         starts[name] = depth
-        for ins in block["instructions"]:
+        for pos, ins in enumerate(block["instructions"]):
             delta = stack_change(ins)
             if delta is not None:
                 depth -= delta
@@ -204,6 +205,11 @@ def check_stack_offsets(function, blocks, succ, reached):
                     invalid.add(name)
                     if name in reached and depth > 0:
                         ins["gaps"].append("inconsistent-stack-offset")
+            elif ("SP" in ins["writes"] and ins["operation"] not in ("call", "return")
+                  and name in reached and name not in first_unproven):
+                # 普通寄存器写会移动实际 SP，汇编器不会同步修正符号位移。该指令自身仍用先前的 SP。
+                first_unproven[name] = pos + 1
+                invalid.update(succ[name])
         ends[name] = depth
     for name in reached:
         invalid.update(child for child in succ[name] if ends[name] != starts[child])
@@ -211,15 +217,17 @@ def check_stack_offsets(function, blocks, succ, reached):
     pending = list(invalid & reached)
     while pending:
         name = pending.pop()
-        for ins in blocks[name]["instructions"]:
+        first_unproven[name] = 0  # 也可能从回边重新进入首次改写 SP 的块。
+        pending.extend(succ[name] - invalid)
+        invalid.update(succ[name])
+    for name, start in first_unproven.items():
+        for ins in blocks[name]["instructions"][start:]:
             for operand in ins["operands"]:
                 pseudo = (operand.get("symbol") or {}).get("pseudo")
                 if pseudo == "FP":
                     function["unproven_frame_offsets"] = True
                 if pseudo in ("SP", "FP") and "inconsistent-stack-offset" not in ins["gaps"]:
                     ins["gaps"].append("inconsistent-stack-offset")
-        pending.extend(succ[name] - invalid)
-        invalid.update(succ[name])
 
 
 def unknown_clobber(ins):
