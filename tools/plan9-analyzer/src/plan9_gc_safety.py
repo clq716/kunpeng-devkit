@@ -21,6 +21,12 @@ def simple_address(address, *, allow_immediate=False):
         address.get("index") or address.get("shift"))
 
 
+def fp_address(operand):
+    """不带基址和变址的直接 FP 槽位。"""
+    return (simple_address(operand) and not operand.get("base")
+            and (operand.get("symbol") or {}).get("pseudo") == "FP")
+
+
 def parameter_slots(host):
     """按 `FP 偏移` 分组索引 Go 宿主函数的 GC 指针槽位元数据。
 

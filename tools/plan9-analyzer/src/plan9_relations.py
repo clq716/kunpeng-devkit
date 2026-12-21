@@ -11,6 +11,7 @@ from bisect import bisect_right
 from collections import defaultdict
 
 from plan9_calls import memory_barrier
+from plan9_gc_safety import fp_address, offset as address_offset
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
 
@@ -140,9 +141,9 @@ def memory_events(op):
 
 
 def _interval(op):
-    """只接收无缺口、非符号寻址的连续访存。返回原始的基址、变址、比例、位移和实际访问字节数。"""
+    """提取非符号寻址的连续访存。返回原始的基址、变址、比例、位移和实际访问字节数。"""
     width = access_width(op)
-    if width is None or op.get("gaps") or op["kind"] in ("opaque", "call"):
+    if width is None or op["kind"] in ("opaque", "call"):
         return None
     base, index = op.get("base"), op.get("index")
     offset, scale = op.get("offset"), op.get("scale")
@@ -156,6 +157,31 @@ def _interval(op):
         if arg.get("kind") == "memory" and (arg.get("symbol") or (arg.get("index") and not index)):
             return None
     return base, index, scale if index else None, offset, width // 8
+
+
+def access_bytes(op, addresses):
+    """单个显式连续访问的字节键。只用于传播未知内容，写入公式未证时仍可核对地址。"""
+    width = access_width(op, explicit=True)
+    if width is None or width > SEGMENT_BITS[-1] or op["kind"] in ("opaque", "call"):
+        return ()
+    operand = op["accesses"][0].get("operand")
+    args = op.get("operands", ())
+    if type(operand) is not int or not 0 <= operand < len(args) or args[operand].get("kind") != "memory":
+        return ()
+    arg = args[operand]
+    if fp_address(arg):
+        # FP 槽由相对偏移定位，与参数显示名无关。不能和物理 SP 或其他基址混用。
+        start = address_offset(arg)
+        if type(start) is not int or arg["symbol"].get("offset", start) != start:
+            return ()
+        anchor = "FP"
+    else:
+        raw = _interval(op)
+        if raw is None:
+            return ()
+        form = addresses.form(*raw[:4]) or raw[:4]
+        anchor, start = form[:3], form[3]
+    return tuple((anchor, (start + i) % _MASK) for i in range(width // 8))
 
 
 class Relations:
@@ -172,7 +198,7 @@ class Relations:
             self.last[block] = pos
             if _possible_write(op):
                 self.writes[block].append(pos)
-            self.raw.append(_interval(op))
+            self.raw.append(None if op.get("gaps") else _interval(op))
         self.reduced = [False] * len(self.raw)
         self.origin = provenance
 

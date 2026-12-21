@@ -96,6 +96,44 @@ def _compose(form, index, scale, offset):
     return root, inner if inner is not None else index, factor if inner is not None else scale, (displacement + offset) % _MASK
 
 
+class BlockAddresses:
+    """按指令次序登记本块的地址。无法表示的结果以自身值 ID 为新根。"""
+
+    def __init__(self):
+        self.forms = {}
+
+    def record(self, op):
+        result = op.get("result")
+        if not result or _blocked(op):
+            return
+        constant = op.get("constant_result")
+        if op["kind"] == "copy" and not op.get("extension"):
+            constant = op.get("constant")
+        if type(constant) is int and constant == 0 and op["write_width"] in (32, 64):
+            self.forms[result] = (None, None, None, 0)
+            return
+        step = _address_step(op, result, None, None, 0, False, op["block"])
+        if isinstance(step, tuple) and _symbol(step[0]):
+            if form := self.form(*step):
+                self.forms[result] = form
+
+    def form(self, base, index, scale, offset):
+        """取址和实际访存共用基址、变址归约，比例为一时加数可交换。"""
+        if index is not None:
+            index, inner, _, bias = self.forms.get(index, (index, None, None, 0))
+            if inner is not None:
+                return None
+            offset += bias * scale
+        left = self.forms.get(base, (base, None, None, 0))
+        merged = _compose(left, index, scale if index is not None else None, offset)
+        if merged is None:
+            return None
+        root, index, scale, offset = merged
+        if scale == 1 and (root is None or index < root):
+            return index, root, 1 if root is not None else None, offset
+        return merged
+
+
 def uses_high_byte(op):
     """AH 等寄存器位于 8..15，不能将归并后的 AX 低字节视为原值。"""
     return any(a.get("register") in ("AH", "BH", "CH", "DH") for a in op.get("operands", ()))

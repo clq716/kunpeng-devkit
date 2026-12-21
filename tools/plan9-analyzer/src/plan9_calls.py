@@ -4,7 +4,7 @@ from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
 from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
-from plan9_gc_safety import offset as address_offset, simple_address
+from plan9_gc_safety import fp_address, offset as address_offset, simple_address
 from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_STACK_MAPS,
     MEMORY_ORDERING, STACK_ALIGNMENT,
@@ -418,7 +418,7 @@ def frame_copy_addresses(slot, src, dst, from_fp):
     """只认可相同偏移的 FP 与 SP 简单地址。组件的槽名还须与对应字段或分量一致。"""
     fp, sp = (src, dst) if from_fp else (dst, src)
     symbol = fp.get("symbol") or {}
-    if not (simple_address(fp) and not fp.get("base") and symbol.get("pseudo") == "FP"
+    if not (fp_address(fp)
             and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
             and address_offset(fp) == slot["offset"] == address_offset(sp)):
         return False

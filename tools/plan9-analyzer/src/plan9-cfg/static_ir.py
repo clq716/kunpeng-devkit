@@ -9,9 +9,9 @@ from plan9_isa import (
     CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
 )
 from plan9_flow import edge_excludes
-from plan9_gc_safety import offset, simple_address
-from plan9_provenance import uses_high_byte
-from plan9_relations import access_width, memory_events, vector_read_segments, vector_transfer, vector_write_segments
+from plan9_gc_safety import fp_address, offset, simple_address
+from plan9_provenance import BlockAddresses, uses_high_byte
+from plan9_relations import access_bytes, access_width, memory_events, vector_read_segments, vector_transfer, vector_write_segments
 
 
 def short(node):
@@ -230,10 +230,6 @@ def _operation(ins, block, entry, flow):
     return op
 
 
-def _fp_address(operand):
-    return simple_address(operand) and not operand.get("base") and operand.get("symbol", {}).get("pseudo") == "FP"
-
-
 def _scalar_operands(function, operations, *, addresses):
     """等宽双寄存器结果不依赖函数形态。需要地址证据时再区分 FP 加载、纯基址读改写。"""
     previous = None
@@ -254,7 +250,7 @@ def _scalar_operands(function, operations, *, addresses):
             continue
         pos = op["accesses"][0].get("operand")
         if (op["kind"] == "set" and op["memory"] == "write" and pos == 0 and len(args) == 1
-                and _fp_address(args[0]) and CONDITIONS.get(op["opcode"][3:], (None,))[0] == "ZF==1"):
+                and fp_address(args[0]) and CONDITIONS.get(op["opcode"][3:], (None,))[0] == "ZF==1"):
             op["fp_offset"] = offset(args[0])
             op["predicate"] = "equal"
             op["zf_in"] = _input(op, {"register": "ZF"})
@@ -263,12 +259,12 @@ def _scalar_operands(function, operations, *, addresses):
             continue
         src, dst = args
         if (op["memory"] == "read" and pos == 0 and op["roles"] == ["read", "write"]
-                and _fp_address(src)
+                and fp_address(src)
                 and dst.get("register") in GPRS and dst["register"] != "SP"):
             op["fp_offset"] = offset(src)
             op["fp_end"] = op["fp_offset"] + op["width"] // 8
         elif (op["memory"] == "write" and pos == 1 and op["roles"] == ["read", "write"]
-              and _fp_address(dst)
+              and fp_address(dst)
               and src.get("register") in GPRS and src["register"] != "SP"):
             op["fp_offset"] = offset(dst)
         elif (op["kind"] == "copy" and op["memory"] == "read" and pos == 0
@@ -369,6 +365,30 @@ def _memory_inputs(by_id, calls, edges, dependents):
             dependents[state].add((use, "writes"))
 
 
+def _local_memory_inputs(by_id, seeds, unproven, dependents):
+    """在同一基本块按字节连接写入和回读。前序可能别名状态不代表本次写入值。"""
+    writers = {oid: (oid, "memory") if "memory" in unproven.get(oid, ()) else oid
+               for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")}
+    if not writers or _propagate(seeds, dependents).isdisjoint(writers.values()):
+        return
+    block = object()
+    for oid, op in by_id.items():
+        if op["block"] != block:
+            block, latest, addresses = op["block"], {}, BlockAddresses()
+        addresses.record(op)
+        mode = op.get("memory")
+        if oid not in writers and not (latest and mode == "read"):
+            continue
+        keys = access_bytes(op, addresses)
+        if mode != "write":
+            for key in keys:
+                if key in latest:
+                    dependents[latest[key]].add(oid)
+        if oid in writers:
+            for key in keys:
+                latest[key] = writers[oid]
+
+
 def _propagate(seeds, dependents):
     queue = deque(seeds)
     while queue:
@@ -386,7 +406,7 @@ def _unproven_outputs(op):
     # 压栈、出栈后的 SP 由栈变化决定，是已证输出。
     proven = {"SP"} if stack_change(op) is not None else set()
     outputs = set(op["writes"]) - proven
-    # 公式未证的读改写也产生未知内存值。只沿已有的可能别名边传播。
+    # 公式未证的读改写也产生未知内存值。按独立的内存输出状态传播。
     if any("write" in access["access"] for access in op.get("accesses", ())):
         outputs.add("memory")
     return outputs
@@ -440,8 +460,10 @@ def uncertainty_graph(by_id, edges):
     """
     calls = {oid: op["call_effect"] for oid, op in by_id.items() if op.get("call_effect")}
     dependents = defaultdict(set)
-    missing, unproven = set(), {}
+    missing, unproven, provisional = set(), {}, set()
     for oid, op in by_id.items():
+        if op.get("kind") == "ordered-string-index":
+            provisional.add(oid)
         outputs = _unproven_outputs(op)
         if outputs is None:
             if op["gaps"]:
@@ -536,6 +558,9 @@ def uncertainty_graph(by_id, edges):
         if register in unproven.get(origin, ()):
             dependents[origin, register].add(dest)
     _memory_inputs(by_id, calls, edges, dependents)
+    # 暂定的索引公式可能在最终核对时撤回，必须提前保留其写入和回读的传递边。
+    if missing or conditional or provisional:
+        _local_memory_inputs(by_id, missing | conditional | provisional, unproven, dependents)
     # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
     if conditional:
         reach = _propagate(conditional, dependents)
@@ -681,10 +706,10 @@ def _zero_replacement(function, operations):
     source, dest = scan["operands"]
     reg = dest.get("register")
     output = store["operands"][1]
-    if (reg not in GPRS or reg == "SP" or not _fp_address(source) or offset(source) != 0
+    if (reg not in GPRS or reg == "SP" or not fp_address(source) or offset(source) != 0
             or scan.get("memory") != "read" or access_width(scan, explicit=True) != width
             or store.get("memory") != "write" or access_width(store, explicit=True) != width
-            or not _fp_address(output) or offset(output) != width // 8
+            or not fp_address(output) or offset(output) != width // 8
             or "memory" in fill or "constant" not in fill or fill["operands"][1].get("register") != reg
             or store["operands"][0].get("register") != reg
             or not scan.get("result") or not fill.get("result")
