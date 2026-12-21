@@ -13,7 +13,7 @@ from collections import defaultdict
 from plan9_calls import memory_barrier
 from plan9_gc_safety import fp_address, offset as address_offset
 from plan9_isa import GPRS, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, address_scale, preserves_vector_low, unit
-from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
+from plan9_provenance import Provenance, _MASK, _compose, _symbol, absolute_address, bound_address, uses_high_byte
 
 
 ORDER_SCOPES = ("adjacent", "block", "function", "iteration", "carried")
@@ -149,14 +149,17 @@ def _interval(op):
         return None
     base, index = op.get("base"), op.get("index")
     offset, scale = op.get("offset"), op.get("scale")
-    if not _symbol(base):
+    if not _symbol(base) and not absolute_address(op):
         return None
     if index is not None and (not _symbol(index) or not address_scale(scale)):
         return None
     if type(offset) is not int:
         return None
     for arg in op.get("operands", ()):
-        if arg.get("kind") == "memory" and (arg.get("symbol") or (arg.get("index") and not index)):
+        if arg.get("kind") != "memory":
+            continue
+        addr = bound_address(op, arg)
+        if addr is None or addr.get("symbol") or addr.get("index") and not index:
             return None
     return base, index, scale if index else None, offset, width // 8
 

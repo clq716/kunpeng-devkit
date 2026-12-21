@@ -1050,12 +1050,16 @@ try:
     if len(SIB_SCALES) != 4 or any(type(n) is not int or n != 1 << i for i, n in enumerate(SIB_SCALES)):
         raise ValueError("SIB 比例必须按两位编码的顺序排列")
     segments = _ARCH["segment_registers"]
-    if (not isinstance(segments, list) or len(segments) != 6
-            or any(not isinstance(r, str) or len(r) != 2 or not r.endswith("S")
-                   or not r.isascii() or not r.isalpha() or not r.isupper() for r in segments)
-            or len(set(segments)) != len(segments)):
+    if (not isinstance(segments, dict) or segments.keys() != {"flat", "runtime"}
+            or any(not isinstance(segments[group], list) or len(segments[group]) != size
+                   for group, size in (("flat", 4), ("runtime", 2)))):
+        raise ValueError("非法 AMD64 段寄存器分组")
+    FLAT_SEGMENTS = frozenset(segments["flat"])
+    SEGMENT_REGISTERS = FLAT_SEGMENTS.union(segments["runtime"])
+    if len(SEGMENT_REGISTERS) != 6 or any(
+            not isinstance(r, str) or len(r) != 2 or not r.endswith("S")
+            or not r.isascii() or not r.isalpha() or not r.isupper() for r in SEGMENT_REGISTERS):
         raise ValueError("非法 AMD64 段寄存器表")
-    UNINDEXED_BASES = frozenset(segments) | {THREAD_LOCAL_LOAD["register"]}
     MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
@@ -1267,6 +1271,33 @@ def _scalar_index(arg):
                for name, reg in GO_REGISTER_ALIASES.items())
 
 
+_SEGMENT_GROUP = re.compile(r"\(\s*(?:" + "|".join(sorted(SEGMENT_REGISTERS)) + r")\s*[*)]")
+
+
+def data_index(arg):
+    """只有普通变址才可作表下标。运行时段基址加 GPR 仅表示地址相加。"""
+    index = arg.get("index")
+    if index and index not in SEGMENT_REGISTERS and arg.get("base") not in SEGMENT_REGISTERS:
+        return index
+    return None
+
+
+def effective_address(arg, *, lea=False):
+    """在原始操作数之外表达线性地址。段前缀不参与 LEA，汇编写法中的比例不产生乘法。"""
+    index = arg.get("index")
+    if index in SEGMENT_REGISTERS:
+        address = {k: v for k, v in arg.items() if k not in ("index", "scale")}
+        if not lea and index not in FLAT_SEGMENTS:
+            # 复用 base + index 的加法语义。实际机器码没有用段寄存器进行 SIB 寻址。
+            if base := address.get("base"):
+                address.update(index=base, scale=1)
+            address["base"] = index
+        return address
+    if arg.get("base") in (SEGMENT_REGISTERS if lea else FLAT_SEGMENTS):
+        return {k: v for k, v in arg.items() if k != "base"}
+    return arg
+
+
 def ordinary_memory(arg):
     """普通向量和标量访存共用地址检查。TLS 变址仍由成对的加载规则处理。"""
     symbol = arg.get("symbol")
@@ -1277,8 +1308,14 @@ def ordinary_memory(arg):
     base = arg.get("base", "")
     if arg.get("kind") != "memory" or not isinstance(base, str):
         return False
+    if base in SEGMENT_REGISTERS or (isinstance(arg.get("index"), str) and arg["index"] in SEGMENT_REGISTERS):
+        return simple_load_address(arg, segment=True)
+    # 旧图若遗漏段字段，不可把原文中的段静默降为普通基址。
+    raw = arg.get("raw")
+    if isinstance(raw, str) and _SEGMENT_GROUP.search(raw):
+        return False
     if base and base not in GPRS and base not in GO_REGISTER_ALIASES:
-        if base not in UNINDEXED_BASES or arg.get("index"):
+        if base != THREAD_LOCAL_LOAD["register"] or arg.get("index"):
             return False
     return _scalar_index(arg) or arg.get("index") == THREAD_LOCAL_LOAD["register"]
 
@@ -1368,13 +1405,14 @@ def scalar_operand(arg):
     return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
 
 
-def simple_load_address(arg, *, sb=False, sp=False):
-    """对照提取器的十进制位移和非变址内存原文。其余表达式保持未证。"""
+def simple_load_address(arg, *, sb=False, sp=False, segment=False):
+    """核对十进制位移和非变址地址的完整原文。段前缀仅在显式请求时准入。"""
     offset = arg.get("offset", 0)
     if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
         return False
+    suffix = []
     if "symbol" in arg:
-        if arg.keys() - {"kind", "raw", "offset", "symbol"}:
+        if segment or arg.keys() - {"kind", "raw", "offset", "symbol"}:
             return False
         sym = arg["symbol"]
         name = sym.get("name") if isinstance(sym, dict) else None
@@ -1397,14 +1435,30 @@ def simple_load_address(arg, *, sb=False, sp=False):
         prefix += ["-" if offset < 0 else "+", str(abs(offset))]
     else:
         base = arg.get("base")
-        if arg.keys() - {"kind", "raw", "offset", "base"} or base not in GPRS:
+        if segment and "index" in arg:
+            if (arg.keys() - {"kind", "raw", "offset", "base", "index", "scale"}
+                    or not isinstance(arg["index"], str) or arg["index"] not in SEGMENT_REGISTERS
+                    or "base" in arg and base not in GPRS
+                    or "scale" in arg and not address_scale(arg["scale"])):
+                return False
+            # SDK 省略值为零的 scale。完整原文须区分省略比例与非法 *0。
+            suffix = ["(", arg["index"]]
+            if "scale" in arg:
+                suffix += ["*", str(arg["scale"])]
+            suffix.append(")")
+        elif arg.keys() - {"kind", "raw", "offset", "base"} or base not in (SEGMENT_REGISTERS if segment else GPRS):
             return False
         prefix = ["-", str(-offset)] if offset < 0 else [str(offset)]
     forms = [prefix]
     if not offset:
         forms.append(prefix[:-2] if "symbol" in arg else [])
+    if base:
+        bases = [base]
+        if segment:
+            bases.extend(name for name, reg in GO_REGISTER_ALIASES.items() if reg == base)
+        forms = [head + ["(", name, ")"] for head in forms for name in bases]
     return any(arg.get("raw") in ("".join(parts), " ".join(parts))
-               for parts in (head + ["(", base, ")"] for head in forms))
+               for parts in (head + suffix for head in forms))
 
 
 def low_vectors(operands):

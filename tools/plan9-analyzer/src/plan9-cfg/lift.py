@@ -11,7 +11,8 @@ import json
 import re
 
 from plan9_calls import stack_change
-from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, MEMORY_ORDERING, VECTOR_WIDTHS
+from plan9_provenance import absolute_address
+from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, MEMORY_ORDERING, SEGMENT_REGISTERS, VECTOR_WIDTHS, effective_address
 
 
 LIST_LIMIT = 16
@@ -269,6 +270,7 @@ class _Projector:
 
     def _address(self, op):
         memory = next((a for a in op["operands"] if a["kind"] == "memory"), {})
+        memory = effective_address(memory, lea=op["kind"] == "address")
         symbol = memory.get("symbol") or {}
         # 位移取操作数上的偏移，没有时取符号自带的槽位偏移；隐式访存（压栈、出栈）只有操作上的偏移。
         offset = memory.get("offset", symbol.get("offset", 0)) if memory else op.get("offset", 0)
@@ -276,11 +278,16 @@ class _Projector:
         if offset and not symbol.get("offset") and symbol:
             text += f"{offset:+d}"
         base = memory.get("base") or (_unit(op["base"]) if op.get("base") and not memory else None)
-        if base:
-            text += f"({base})"
-        if memory.get("index"):
-            text += f"({memory['index']})" + (f"*{memory['scale']}" if memory.get("scale", 1) != 1 else "")
+        if base in SEGMENT_REGISTERS and memory.get("index"):
+            text += f"({base}.base + {memory['index']})"
+        else:
+            if base:
+                text += f"({base})"
+            if memory.get("index"):
+                text += f"({memory['index']})" + (f"*{memory['scale']}" if memory.get("scale", 1) != 1 else "")
         refs = [f"{_unit(op[role])}={self.v(op[role])}" for role in ("base", "index") if op.get(role) is not None]
+        if not text and absolute_address(op):
+            text = "0"
         return text + (":" + ",".join(refs) if refs else "")
 
     def _lhs(self, op):

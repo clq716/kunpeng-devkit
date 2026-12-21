@@ -18,7 +18,7 @@
   "implicit_call_pseudos": ["DUFFCOPY", "DUFFZERO"],
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "sib_scales": [1, 2, 4, 8],
-  "segment_registers": ["ES", "CS", "SS", "DS", "FS", "GS"],
+  "segment_registers": {"flat": ["ES", "CS", "SS", "DS"], "runtime": ["FS", "GS"]},
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
   "x87_stack": ["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"],

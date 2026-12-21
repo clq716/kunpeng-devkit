@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from plan9_isa import HIGH_BYTES, address_scale, signed_imm32, unit
+from plan9_isa import HIGH_BYTES, SEGMENT_REGISTERS, address_scale, effective_address, signed_imm32, unit
 
 _MASK = 1 << 64
 _ROOT, _FAIL = "root", "fail"
@@ -31,15 +31,64 @@ def _whole_copy(op):
             and not op.get("extension") and not op.get("lane_effect"))
 
 
+def merged_input(block, register):
+    return block + ":in:" + register
+
+
+def bound_address(op, arg):
+    """核对段前缀规范化后的 SSA 绑定。旧 IR 若仍按原文变址或缺少输入，则无法证明同址。"""
+    if arg.get("index") not in SEGMENT_REGISTERS and arg.get("base") not in SEGMENT_REGISTERS:
+        return arg
+    offset = arg.get("offset", 0)
+    if (type(offset) is not int or not -(1 << 31) <= offset < (1 << 31) or offset != op.get("offset")
+            or type(op.get("scale")) is not int or op["scale"] != 1
+            or "scale" in arg and not address_scale(arg["scale"])):
+        return None
+    addr = effective_address(arg, lea=op.get("kind") == "address")
+    for key in ("base", "index"):
+        reg, value = addr.get(key), op.get(key)
+        if reg is None:
+            if value is not None:
+                return None
+            continue
+        inputs = op.get("reads", {}).get(reg)
+        if not inputs or not _symbol(value):
+            return None
+        if inputs != [value] and (len(inputs) == 1 or value != merged_input(op.get("block", ""), reg)
+                                  or op.get("merged", {}).get(value) != inputs):
+            return None
+    return addr
+
+
+def absolute_address(op):
+    """基址值 ID 缺失也可能只是没有唯一到达定义。须由实际操作数核对纯 disp32。"""
+    offset = op.get("offset")
+    if (op.get("base") is not None or op.get("index") is not None
+            or type(offset) is not int or not -(1 << 31) <= offset < (1 << 31)):
+        return False
+    args = [a for a in op.get("operands", ()) if a.get("kind") == "memory"]
+    if len(args) != 1:
+        return False
+    arg = bound_address(op, args[0])
+    return (arg is not None and not arg.keys() - {"kind", "offset", "raw"} and type(arg.get("offset", 0)) is int
+            and arg.get("offset", 0) == offset)
+
+
 def _offset(op):
     """只接受单一基址加常量。解引用、符号地址和参与运算的索引不等价于固定偏移。"""
     if op.get("write_width", op.get("width")) != 64 or op.get("memory") or op.get("accesses"):
         return None
     if op["kind"] == "address":
-        if op.get("index") is not None or any(a.get("index") or a.get("symbol") for a in op.get("operands", ())):
+        if op.get("index") is not None:
             return None
+        for arg in op.get("operands", ()):
+            addr = bound_address(op, arg)
+            if addr is None or addr.get("index") or addr.get("symbol"):
+                return None
+        if op.get("base") is None:
+            return (None, op["offset"]) if absolute_address(op) else None
         if type(op.get("offset")) is int:
-            return op.get("base"), _disp32(op["offset"])
+            return op["base"], _disp32(op["offset"])
     if op["kind"] in ("add", "sub") and op.get("width") == 64:
         # 指令级 IR 可能保留原始 uint32 位型。无操作码的代数表达式已给出完整位移。
         constant = op.get("constant")
@@ -61,7 +110,8 @@ def _indexed(op):
             or type(op.get("offset")) is not int):
         return None
     for arg in op.get("operands", ()):
-        if arg.get("kind") == "memory" and (arg.get("symbol") or arg.get("shift")):
+        if arg.get("kind") == "memory" and (
+                arg.get("symbol") or arg.get("shift") or bound_address(op, arg) is None):
             return None
     return op["base"], op["index"], op["scale"], _disp32(op["offset"])
 
@@ -77,9 +127,11 @@ def _address_step(op, name, index, scale, offset, ambiguous, block):
     if ambiguous:
         return _FAIL
     if _whole_copy(op) and not op.get("memory") and not op.get("accesses"):
-        return op.get("src"), index, scale, offset
+        return (op["src"], index, scale, offset) if _symbol(op.get("src")) else _FAIL
     delta = _offset(op)
     if delta is not None:
+        if op["kind"] != "address" and not _symbol(delta[0]):
+            return _FAIL
         return delta[0], index, scale, (offset + delta[1]) % _MASK
     terms = _indexed(op)
     if terms is None:
@@ -113,7 +165,7 @@ class BlockAddresses:
             self.forms[result] = (None, None, None, 0)
             return
         step = _address_step(op, result, None, None, 0, False, op["block"])
-        if isinstance(step, tuple) and _symbol(step[0]):
+        if isinstance(step, tuple) and (step[0] is None or _symbol(step[0])):
             if form := self.form(*step):
                 self.forms[result] = form
 
@@ -395,6 +447,8 @@ class Provenance:
                                      name in self.ambiguous, block)
             if previous == _ROOT:
                 return state
+            if previous != _FAIL and previous[0] is None:
+                return previous
             if previous == _FAIL or not _symbol(previous[0]):
                 return None
             name, index, scale, offset = previous

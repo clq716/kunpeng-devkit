@@ -30,7 +30,7 @@ import run  # noqa: E402
 from plan9_calls import abi0_forward_effect, external_jump_targets, go_jump_target  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
-from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
+from plan9_isa import data_index, integer_immediate, literal_immediate  # noqa: E402
 
 
 class _Signal:
@@ -196,7 +196,7 @@ def _fingerprint_function(fn: Dict[str, Any], frame: Optional[Dict[str, Any]] = 
             if mem.get("width_bits"):
                 widths.add(int(mem["width_bits"]))
             addr = mem.get("address") or {}
-            if addr.get("index") or addr.get("scale", 1) > 1:
+            if data_index(addr) or not addr.get("index") and addr.get("scale", 1) > 1:
                 indexed_mem = True
         if ins.get("flow", "") == "call":
             has_calls = True

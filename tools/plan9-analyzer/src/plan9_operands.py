@@ -30,6 +30,8 @@ def apply_operand_effects(operands, roles, arch, op, width, write_width, lane, r
         if role == "ignore":
             continue  # 带地址的 NOP 也不读取寻址寄存器。
         kind = arg["kind"]
+        if arch == "amd64" and kind == "memory" and role != "unknown":
+            arg = isa.effective_address(arg, lea=role == "address")
         if arch == "amd64" and (arg.get("symbol") or {}).get("pseudo") == "SP":
             read.add("SP")
         # 共享链接的 TLS 变址依赖实际基址。只有成对的初始化和加载能消除此缺口。

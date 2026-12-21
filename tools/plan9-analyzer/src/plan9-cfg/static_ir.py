@@ -8,11 +8,11 @@ from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, 
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
     ZERO_FLAG_FROM_RESULT, CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds,
-    integer_immediate, literal_immediate, lookup, packed_compare, preserves_vector_low, unit,
+    effective_address, integer_immediate, literal_immediate, lookup, packed_compare, preserves_vector_low, unit,
 )
 from plan9_flow import edge_excludes
 from plan9_gc_safety import fp_address, offset, simple_address
-from plan9_provenance import BlockAddresses, uses_high_byte
+from plan9_provenance import BlockAddresses, merged_input, uses_high_byte
 from plan9_relations import access_bytes, access_width, memory_events, vector_read_segments, vector_transfer, vector_write_segments
 
 
@@ -25,17 +25,13 @@ def _reference(definition, register, entry):
     return ("entry" if definition == entry else short(definition)) + ":" + register
 
 
-def _merged_input(block, register):
-    return block + ":in:" + register
-
-
 def _input(op, operand):
     name = operand.get("register")
     register = unit(name) if name else None
     choices = op["reads"].get(register, ())
     if len(choices) > 1:
         # 基本块入口的合流值只在本块内共享。保留所有前驱定义，不任选其中一个。
-        merged = _merged_input(op["block"], register)
+        merged = merged_input(op["block"], register)
         op.setdefault("merged", {})[merged] = choices
         return merged
     return choices[0] if len(choices) == 1 else None
@@ -185,7 +181,7 @@ def _operation(ins, block, entry, flow):
     single = sum(role in ("write", "read-write") for role in ins["roles"]) == 1
     for pos, (operand, role) in enumerate(zip(ins["operands"], ins["roles"])):
         if role == "address":
-            _address(op, operand)
+            _address(op, effective_address(operand, lea=True))
         if single and role in ("write", "read-write") and operand.get("register"):
             name = unit(operand["register"])
             op["result"] = writes.get(name)
@@ -492,7 +488,7 @@ def _continue_merged_addresses(addresses, by_id, blocks, pred, load_cfg):
         for reg, definitions in op["reads"].items():
             if reg not in GPRS or len(definitions) < 2:
                 continue
-            name = _merged_input(block, reg)
+            name = merged_input(block, reg)
             if name not in (op.get("base"), op.get("index")):
                 continue
             item = name, definitions

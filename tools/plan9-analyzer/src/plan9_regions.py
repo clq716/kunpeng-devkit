@@ -20,7 +20,7 @@ from plan9_provenance import uses_high_byte
 from plan9_vnni import encoding_context, verified_instruction
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import CONDITIONS, FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, literal_immediate, lookup, operation_of, packed_compare, simple_load_address, unit
+from plan9_isa import CONDITIONS, FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, data_index, effective_address, integer_immediate, literal_immediate, lookup, operation_of, packed_compare, simple_load_address, unit
 
 
 def _load_rules(path):
@@ -343,7 +343,7 @@ def _table_accesses(flow, site):
                 continue
             for access in ins["memory"]:
                 address = access["address"]
-                if access["access"] == "prefetch" or not address.get("index"):
+                if access["access"] == "prefetch" or not data_index(address):
                     continue
                 key = _address_key(flow, use, address, traced=value)
                 if value in key[:2]:
@@ -702,7 +702,8 @@ def _two_streams(flow, ident):
     streams = set()
     for operand in flow.code[ident]["operands"]:
         if operand.get("kind") == "memory":
-            streams.add((flow.unit(operand.get("base")), flow.unit(operand.get("index"))))
+            address = effective_address(operand) if flow.arch == "amd64" else operand
+            streams.add((flow.unit(address.get("base")), flow.unit(address.get("index"))))
         elif operand.get("kind") == "register":
             # 操作数可能通过搬移或移位来自更早的装载。
             for definition, _, _ in backward(flow, ident, flow.unit(operand["register"]), _LIMITS["comparison_hops"]):
@@ -1618,6 +1619,8 @@ def _address_origin(flow, ident, address, frame, reloads=None):
                 continue
             ins = flow.code[definition]
             op, source = _operation(ins), ins["operands"][0]
+            if flow.arch == "amd64" and source.get("kind") == "memory":
+                source = effective_address(source, lea=op == "address")
             slot = _frame_slot(frame, "params", source)
             if op == "address" and ins.get("write_width_bits", SIZE_BITS.get(ins["op"][-1])) == 64:
                 if not indirect and len(definitions) == 1 and _global_symbol(source.get("symbol") or {}):
@@ -1817,7 +1820,7 @@ def _search_facts(flow, frame, loops):
         source = flow.code[compare]
         if _operation(source) != "compare" or source.get("width_bits") != 8 or ins["op"] not in _RULES["byte_search_edges"]:
             continue
-        stream = [operand for operand in source["operands"] if operand.get("kind") == "memory" and operand.get("index")]
+        stream = [operand for operand in source["operands"] if operand.get("kind") == "memory" and data_index(operand)]
         needles = [operand for operand in source["operands"] if operand.get("kind") == "register"]
         if not stream or not needles:
             continue
@@ -1897,7 +1900,7 @@ def _indexed_loads(flow):
     for ident in flow.order:
         ins = flow.code[ident]
         if _operation(ins) == "gather" or any(
-            access["access"] == "read" and "mask" not in access and access["address"].get("index")
+            access["access"] == "read" and "mask" not in access and data_index(access["address"])
             for access in ins["memory"]
         ):
             yield ident
@@ -2826,7 +2829,7 @@ def _sinks(flow, frame, loops=()):
                     "instruction": flow.short(ident), "group": "frame", "access": mode,
                     "fp_offset": address_offset(address), "width_bits": bits,
                 })
-            if address.get("index"):
+            if data_index(address):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
             stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp,
