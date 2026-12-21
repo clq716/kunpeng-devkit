@@ -32,6 +32,9 @@ def apply_operand_effects(operands, roles, arch, op, width, write_width, lane, r
         kind = arg["kind"]
         if arch == "amd64" and (arg.get("symbol") or {}).get("pseudo") == "SP":
             read.add("SP")
+        # 共享链接的 TLS 变址依赖实际基址。只有成对的初始化和加载能消除此缺口。
+        if arch == "amd64" and arg.get("index") == isa.THREAD_LOCAL_LOAD["register"]:
+            gaps.append("unresolved-operand:" + arg["raw"])
         for reg in ("base", "index"):
             if arg.get(reg):
                 read.add(unit(arg[reg], arch))

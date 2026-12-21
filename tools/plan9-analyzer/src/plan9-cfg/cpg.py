@@ -10,9 +10,9 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, VECTOR_UNITS, track_mxcsr
+from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
-from effects import effects, repeat_pairs
+from effects import effects, repeat_pairs, refine_tls_load
 
 
 def reverse_postorder(entry, successors):
@@ -463,6 +463,7 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             if function["goarch"] == "amd64" and b["reachable"] and (
                     ins.get("result_requires_nonzero") or ins.get("traps") and ins["width_bits"] in (32, 64)
                     or ins.get("operation") == "not" and ins["width_bits"] == 64
+                    or ins["gaps"] and THREAD_LOCAL_LOAD["register"] in ins["reads"]
                     or "SP" in ins["writes"] and ins.get("operation") == "copy"
                     or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
                 entry_sensitive[base] = function
@@ -925,6 +926,8 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
             excluded = _raw_exclusions(functions, data_refs)
         for fid in entry_sensitive.keys() & excluded:
             entry_sensitive[fid]["possible_interior_entry"] = True
+        for fid in entry_sensitive.keys() - excluded:
+            refine_tls_load(entry_sensitive[fid], graph.get("goos"))
     linked = connect_calls(graph)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
     while prepared:

@@ -39,6 +39,7 @@ class Step:
     required: tuple
     joins: tuple
     checks: tuple
+    uniform_sources: tuple
 
 
 @dataclass(frozen=True)
@@ -194,7 +195,9 @@ def _compile(doc, level, schemas, *, source=""):
             if alias not in alternatives:
                 raise ValueError(f"{alias} needs an indexed value, event or address join to an earlier component")
             joins[alias].append(alternatives[alias])
-        steps.append(Step(alias, kind, tuple(sorted(needed[alias])), tuple(joins[alias]), tuple(checks[alias])))
+        clauses = tuple(checks[alias])
+        uniform_sources = tuple(c[2] for c in clauses if c[0] == "uniform_source")
+        steps.append(Step(alias, kind, tuple(sorted(needed[alias])), tuple(joins[alias]), clauses, uniform_sources))
     kind = doc["emits"]
     if schemas.setdefault(kind, schema) != schema:
         raise ValueError(f"inconsistent output schema or type for {kind}")

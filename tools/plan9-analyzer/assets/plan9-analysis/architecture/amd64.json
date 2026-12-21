@@ -7,6 +7,7 @@
     "pkg/include/asm_amd64.h": true,
     "src/runtime/go_tls.h": false
   },
+  "thread_local_load": {"goos": "linux", "opcode": "MOVQ", "register": "TLS", "scale": 1},
   "stack_alignment_bytes": 8,
   "implicit_call_pseudos": ["DUFFCOPY", "DUFFZERO"],
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],

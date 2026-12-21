@@ -82,6 +82,54 @@ def _classify_arm64_roles(op, operands, read, write):
     return None
 
 
+def refine_tls_load(function, goos):
+    """识别 Go TLS 连续读。普通链接省略临时寄存器写，共享链接会写入链接器给出的偏移。"""
+    asset = isa.THREAD_LOCAL_LOAD
+    if (goos != asset["goos"] or len(function["blocks"]) != 1 or not function.get("complete_instruction_order")
+            or function.get("macro_incomplete") or function.get("possible_interior_entry")
+            or len(function["edges"]) != 1):
+        return
+    block, edge = function["blocks"][0], function["edges"][0]
+    code = block["instructions"]
+    if (not block["reachable"] or function["entry"] != block["id"] or edge["from"] != block["id"]
+            or edge["kind"] != "return" or edge.get("to") or edge.get("opcode") != "RET"
+            or any(edge.get(k) for k in ("target", "target_kind", "unresolved", "unresolved_reason"))
+            or not code or code[-1]["op"] != "RET" or code[-1]["operands"]):
+        return
+    tls, opcode = asset["register"], asset["opcode"]
+    for pos in range(len(code) - 1):
+        setup = code[pos]
+        load = code[pos + 1]
+        if (setup["op"] != opcode or load["op"] != opcode or len(setup["operands"]) != 2
+                or setup["gaps"] != ["unmodelled-instruction-effects:" + opcode] or setup["memory"]
+                or load.get("operation") != "copy" or len(load["operands"]) != 2 or len(load["memory"]) != 1
+                or load["width_bits"] != 64 or load["roles"] != ["read", "write"]
+                or "encoding_evidence" in setup or "encoding_evidence" in load):
+            continue
+        symbol, scratch = setup["operands"]
+        addr, dst = load["operands"]
+        reg, out = scratch.get("register"), dst.get("register")
+        if (symbol.get("kind") != "symbol" or symbol.get("symbol") != {"name": tls} or symbol.get("raw") != tls
+                or set(symbol) - {"kind", "raw", "symbol"} or addr.get("kind") != "memory"
+                or load["gaps"] != ["unresolved-operand:" + addr["raw"]]
+                or set(addr) - {"kind", "raw", "base", "index", "scale", "offset"}
+                or reg not in isa.GPRS - {"SP", "BP"} or out not in isa.GPRS - {"SP", "BP"}
+                or any(v.get("kind") != "register" or v.get("raw") != v["register"]
+                       or v.get("register_class", "general-purpose") != "general-purpose"
+                       or set(v) - {"kind", "raw", "register", "register_class"}
+                       for v in (scratch, dst))
+                or addr.get("base") != reg or addr.get("index") != tls
+                or type(addr.get("scale")) is not int or addr["scale"] != asset["scale"]
+                or type(addr.get("offset", 0)) is not int or not -(1 << 31) <= addr.get("offset", 0) < 1 << 31
+                or reg != out and any(reg in ins["reads"] or ins["gaps"] for ins in code[pos + 2:])):
+            continue
+        # 保留两种链接方式下的可能读写，不把临时寄存器当作确定常量或把 TLS 当作整数索引。
+        setup.update(operation="tls-setup", roles=["ignore", "read-write"], reads=sorted((reg, tls)),
+                     writes=[reg], width_bits=64, write_width_bits=64, gaps=[])
+        load.update(operation="tls-load", gaps=[])
+        load["memory"][0]["address"] = {"kind": "memory", "base": tls, "offset": addr.get("offset", 0)}
+
+
 def repeat_pairs(code):
     """仅在同一基本块中配对无显式操作数的前缀和传送。跳入第二条时不能合并。"""
     pairs = {}

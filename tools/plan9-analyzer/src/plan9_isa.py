@@ -701,6 +701,16 @@ try:
     }
     VECTOR_FORMS = _TABLE["vector_forms"]
     VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
+    THREAD_LOCAL_LOAD = _ARCH["thread_local_load"]
+    if (not isinstance(THREAD_LOCAL_LOAD, dict)
+            or set(THREAD_LOCAL_LOAD) != {"goos", "opcode", "register", "scale"}
+            or THREAD_LOCAL_LOAD["goos"] != "linux" or THREAD_LOCAL_LOAD["register"] != "TLS"
+            or type(THREAD_LOCAL_LOAD["scale"]) is not int or THREAD_LOCAL_LOAD["scale"] != 1
+            or _OPERATIONS.get(THREAD_LOCAL_LOAD["opcode"]) != "copy"
+            or any(not (rule := _RULES.get((THREAD_LOCAL_LOAD["opcode"], (src, "gpr"))))
+                   or rule.roles != ("read", "write") or rule.width_bits != 64 or rule.write_width_bits != 64
+                   for src in ("memory", "gpr"))):
+        raise ValueError("Invalid thread_local_load")
     RAW_FORMS = _raw_forms(_TABLE["raw_forms"])
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
     RAW_PADDING = frozenset(op for op, form in RAW_ENCODINGS if form == "padding")
@@ -722,7 +732,7 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract"}
+    "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])
@@ -993,8 +1003,17 @@ def lookup(op, operands, encoding_evidence=None):
         if (value is None or not -(1 << 31) < value < (1 << 31)
                 or not isinstance(raw, str) or not raw.lstrip().startswith("$")):
             return None
+        literal = literal_immediate(raw)
+        if literal is not None and literal != value:
+            return None
+        if len(operands) == 2:
+            dst = operands[1]
+            if (dst.get("register") != "SP" or dst.get("raw") != "SP"
+                    or dst.keys() - {"kind", "register", "register_class", "raw"}):
+                return None
         if value == 0:
-            return rule._replace(operation="nop", width_bits=0, write_width_bits=0, reads=(), writes=(), undefined=())
+            return rule._replace(operation="nop", roles=("ignore",) * len(operands),
+                                 width_bits=0, write_width_bits=0, reads=(), writes=(), undefined=())
     if rule.count_register:
         return _shift_effect(rule, operands[0])
     if operands and "float" in operands[0]:

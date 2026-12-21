@@ -122,6 +122,10 @@ def _instructions(g):
     for op, spec in isa._raw_specs(isa._TABLE["raw_encodings"]):
         g.link("raw-form:" + spec["form"], "opcode:" + op, "decodes",
                **{k: v for k, v in spec.items() if k != "form"})
+    tls_load = "opcode:" + isa.THREAD_LOCAL_LOAD["opcode"]
+    g.link("architecture:thread_local_load", tls_load, "operand-class")
+    for role in ("tls-setup", "tls-load"):
+        g.link(tls_load, "operation:" + role, "models", resolution="runtime")
     prefix = g.node("opcode", isa.REPEAT["prefix"], "L1")
     g.link(root, prefix, "architecture")
     g.link(prefix, "operation:repeat-prefix", "prefix")

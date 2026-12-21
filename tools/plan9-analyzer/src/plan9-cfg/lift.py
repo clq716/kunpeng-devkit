@@ -374,6 +374,10 @@ class _Projector:
             lane = op.get("lane_bits") or 0
             suffix = f" {{i{lane} x{op['write_width'] // lane}}}" if lane and op["write_width"] % lane == 0 else ""
             return lhs, f"#{op['constant_result']}{suffix}", data, flag_reads, []
+        if kind == "tls-setup":
+            return lhs, f"shared ? TLS.offset : {old}", data, flag_reads, []
+        if kind == "tls-load":
+            return lhs, f"load{bits}[TLS{op.get('offset', 0):+d}]", data, flag_reads, []
         if kind in ("copy", "move") and memory in (None, "read"):
             extension = op.get("extension")
             rhs = (f"{'zext' if extension == 'zero' else 'sext'}.{width}->{op['write_width']}({src})"

@@ -208,23 +208,23 @@ class _Matcher:
         return "proven"
 
     def check(self, rule, check, chosen, sources):
-        op, (alias, field), other, *args = check
+        op, (alias, field), other = check[:3]
         left = chosen[alias].values[field]
         right = chosen[other[0]].values[other[1]] if isinstance(other, tuple) else other
         if op == "sum_eq":
-            target, key = args[0]
+            target, key = check[3]
             return left + right == chosen[target].values[key]
         if op in _COMPARE:
             return _COMPARE[op](left, right)
         if op == "uniform_source":
             self.charge()
-            status = self.uniform(left, right, *args, sources)
+            status = self.uniform(left, right, *check[3:], sources)
         elif op == "value_flow":
             self.charge()
-            status = self.provenance.value_flow(left, right, *args)
+            status = self.provenance.value_flow(left, right, *check[3:])
         else:
             # 关系名及其参数在编译期按封闭枚举校验。
-            status = getattr(self.graph(), op)(self.positions[left], self.positions[right], *args)
+            status = getattr(self.graph(), op)(self.positions[left], self.positions[right], *check[3:])
         self.verdicts[op][status] += 1
         if status == "unknown" and len(self.unknown) < 32:
             self.unknown.append({"rule": rule.id, "relation": op, "left": left, "right": right})
@@ -294,10 +294,13 @@ class _Matcher:
         return group
 
     def run(self, rule):
-        if (not all(self.rows[step.kind] for step in rule.steps)
-                or any(not self.rows[clause[2]] for step in rule.steps for clause in step.checks
-                       if clause[0] == "uniform_source")):
-            return
+        rows = self.rows
+        for step in rule.steps:
+            if not rows.get(step.kind):
+                return
+            for kind in step.uniform_sources:
+                if not rows.get(kind):
+                    return
         tables = [self.index(step) for step in rule.steps]
         if all(tables):
             self._visit(rule, tables, {}, 0, {})
@@ -308,16 +311,26 @@ class _Matcher:
             self.emit(rule, chosen, sources)
             return
         step = rule.steps[depth]
-        key = tuple(self.key(chosen[a].values[k], typ) for _, a, k, typ in step.joins)
+        key = ()
+        if len(step.joins) == 1:
+            _, alias, field, typ = step.joins[0]
+            key = (self.key(chosen[alias].values[field], typ),)
+        elif step.joins:
+            key = tuple(self.key(chosen[a].values[k], typ) for _, a, k, typ in step.joins)
         group = tables[depth].get(key, ())
         for row in self.candidates(step, group, chosen):
             self.charge()
             if not depth and any(row.values.get(k) in (None, "", "unknown") for k in step.required):
                 continue
             chosen[step.alias] = row
-            self.charge_evidence(len(sources))
-            fresh = sources.copy()
-            if all(self.check(rule, clause, chosen, fresh) for clause in step.checks):
+            if sources:
+                self.charge_evidence(len(sources))
+            # 只有 uniform_source 谓词会写入当前候选的来源证据。
+            fresh = sources.copy() if step.uniform_sources else sources
+            for clause in step.checks:
+                if not self.check(rule, clause, chosen, fresh):
+                    break
+            else:
                 self._visit(rule, tables, chosen, depth + 1, fresh)
             del chosen[step.alias]
 
@@ -333,7 +346,7 @@ def match_rule(program, rule_id, operations, *, facts=(), budget=250000, functio
     if rule is None:
         raise ValueError(f"unknown rule: {rule_id}")
     inputs = {s.kind for s in rule.steps}
-    inputs.update(c[2] for s in rule.steps for c in s.checks if c[0] == "uniform_source")
+    inputs.update(kind for s in rule.steps for kind in s.uniform_sources)
     schemas = {r.kind: dict(r.types) for r in program if r.kind in inputs}
     return _execute((rule,), operations, budget, function, trace, schemas, facts)
 

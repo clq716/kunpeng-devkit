@@ -469,6 +469,10 @@ def uncertainty_graph(by_id, edges):
             continue
         register = edge["value"]
         source = by_id[src]
+        # 已配对的读只依赖 TLS 块。普通链接忽略旧寄存器，共享链接先用重定位值覆盖它。
+        if (source.get("kind") == "tls-setup" and by_id[dest].get("kind") == "tls-load"
+                and register in source["writes"]):
+            continue
         origin = src
         guarded = (calls and source.get("result_requires_nonzero")
                    and source["writes"].get(register) == source.get("result"))
