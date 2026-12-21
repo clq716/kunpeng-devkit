@@ -4,7 +4,8 @@ from collections import defaultdict, deque
 
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
-    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
+    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
+    ZERO_FLAG_FROM_RESULT,
     FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
 )
 from plan9_gc_safety import offset, simple_address
@@ -541,8 +542,16 @@ def uncertainty_graph(by_id, edges):
     return missing, dependents
 
 
-def _unknown_inputs(by_id, edges):
+def _unknown_inputs(by_id, edges, ordered):
     missing, dependents = uncertainty_graph(by_id, edges)
+    if ordered:
+        incomplete = _incomplete_index_inputs(by_id, edges, missing, dependents)
+        for op in ordered:
+            if op["id"] in incomplete:
+                # 索引和标志都依赖本次比较。撤销整个公式，再按普通规则传播给消费者。
+                op["kind"], op["gaps"] = FORMULA_UNKNOWN, op.pop("source_gaps")
+                del op["string_index"]
+                missing.add(op["id"])
     _propagate(missing, dependents)
     for oid, op in by_id.items():
         if oid in missing and not op["gaps"]:
@@ -851,41 +860,11 @@ def _scan_guards(function, operations, constants):
             op.pop("result_requires_nonzero")
 
 
-def _ordered_indices(by_id, edges, candidates):
-    """只提升控制字和读写均可复核的模式。保留动态长度，在未知输入传播前绑定。"""
+def _ordered_indices(by_id, candidates):
+    """核对模式和直接输入，暂定索引与标志公式，待依赖图复核全部来源。"""
     from effects import check_direct_effects
 
-    previous = defaultdict(set)
-    for edge in edges:
-        if edge["kind"] == "may_alias":
-            previous[edge["to"]].add(edge["from"])
-
-    def clean_load(oid):
-        # 目前无法证明任意先行写与本次加载互不别名，沿内存前驱退回到入口。
-        seen, work = set(), [oid]
-        while work:
-            cur = work.pop()
-            if cur == "entry" or cur in seen:
-                continue
-            source = by_id.get(cur)
-            if (not source or unknown_memory(source) or source.get("kind") == "call"
-                    or any("write" in m["access"] for m in source.get("accesses", ()))):
-                return False
-            seen.add(cur)
-            work.extend(previous[cur])
-        return True
-
-    def full_input(value, bits):
-        if not value or ":" not in value:
-            return False
-        origin, reg = value.rsplit(":", 1)
-        if origin == "entry":
-            return True
-        source = by_id.get(origin)
-        return bool(source and source["writes"].get(reg) == value and source["kind"] != "call"
-                    and source["write_width"] >= bits and not source.get("result_requires_nonzero")
-                    and (not source.get("accesses") or clean_load(origin)))
-
+    ordered = []
     for ins in candidates:
         op = by_id[short(ins["id"])]
         mode = ORDERED_STRING_INDICES[ins["op"]].get(op.get("constant"))
@@ -906,18 +885,45 @@ def _ordered_indices(by_id, edges, candidates):
                     suffix += f"({index}*{second['scale']})"
                 if (base not in GPRS or not op.get("base") or not text.endswith(suffix)
                         or second.keys() - {"kind", "base", "offset", "raw", "index", "scale"}
-                        or literal_immediate("$" + (text[:-len(suffix)] or "0")) != second.get("offset", 0)
-                        or not clean_load(op["id"])):
+                        or literal_immediate("$" + (text[:-len(suffix)] or "0")) != second.get("offset", 0)):
                     continue
-            elif not full_input(op.get("src2"), op["width"]):
-                continue
             a, b = (_input(op, {"register": reg}) for reg in ("AX", "DX"))
-            if not (full_input(a, 32) and full_input(b, 32) and full_input(op.get("src3"), op["width"])):
+            # 地址可由循环更新，所有前驱都要通过来源核对。长度和向量仍须唯一绑定。
+            values = (a, b, op.get("src2"), op.get("src3"))
+            if not all(v and v not in op.get("merged", ()) for v in values):
                 continue
         except (KeyError, TypeError, AttributeError, ValueError):
             continue
         op.update(kind="ordered-string-index", source_gaps=op["gaps"], gaps=[],
                   string_index=dict(mode, length_a=a, length_b=b))
+        ordered.append(op)
+    return ordered
+
+
+def _incomplete_index_inputs(by_id, edges, missing, dependents):
+    """沿稀疏别名边传播可能的写入，再沿数据边传播未证值，包含基址和下标。"""
+    incomplete = missing.copy()
+    aliases, dirty = defaultdict(set), set()
+    for oid, op in by_id.items():
+        if (op["kind"] == "call" or unknown_memory(op)
+                or any("write" in m["access"] for m in op.get("accesses", ()))):
+            dirty.add(oid)
+        if op["write_width"] < VECTOR_SEGMENTS[0] and not VECTOR_UNITS.isdisjoint(op["writes"]):
+            incomplete.add(oid)
+    for edge in edges:
+        src, dest = edge["from"], edge["to"]
+        if edge["kind"] == "may_alias":
+            aliases[src].add(dest)
+        elif edge["kind"] == "reaching_def" and src != "entry":
+            source, reg = by_id[src], edge["value"]
+            # 32 位通用寄存器写入清零高位。条件结果仅影响对应寄存器，不影响已证标志。
+            if (source["kind"] == "call" or reg not in source["writes"]
+                    or source.get("result_requires_nonzero") and source["writes"][reg] == source.get("result")
+                    or reg in GPRS and source["write_width"] < 32):
+                incomplete.add(dest)
+    # 别名只传递可能的写入。未证地址上的纯读只影响该读的使用者，不污染后续独立读取。
+    incomplete.update(_propagate(dirty, aliases))
+    return _propagate(incomplete, dependents)
 
 
 def lower(function, flow, edges):
@@ -940,9 +946,10 @@ def lower(function, flow, edges):
         for definition in definitions:
             op = by_id[short(definition)]
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
+    ordered = ()
     if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
-        _ordered_indices(by_id, edges, candidates)
-    _unknown_inputs(by_id, edges)
+        ordered = _ordered_indices(by_id, candidates)
+    _unknown_inputs(by_id, edges, ordered)
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
     addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")
     _scalar_operands(function, operations, addresses=addresses)
