@@ -236,10 +236,14 @@ def effects(ins, arch, flow, pair=None):
                 # 有效计数可能为零时旧标志只流向同一标志，不参与计算目标寄存器。
                 ins["preserved_flags"] = sorted(set(rule.reads).intersection(isa.FLAGS))
             stack_delta = rule.stack_delta
-            # 浮点载入的方向与清零高段的无参形态都须与图中原文一致。
-            if ((rule.writes == isa.X87_STATE or operation == "zero-upper")
+            # 窄读写按寄存器分段传播，高字节别名与低位不能互换。
+            narrow = width in (8, 16) and operation in ("copy", "test", "compare")
+            if ((narrow or rule.writes == isa.X87_STATE or operation == "zero-upper")
                     and ("line" in ins or "args" in ins or "text" in ins)):
                 _check_spelling(ins)
+                if narrow and any(arg["kind"] == "register" and arg["raw"].upper() != arg["register"]
+                                  for arg in operands):
+                    raise ValueError(f"line {ins.get('line')}: register evidence does not match {op}")
             if operation == isa.FORMULA_UNKNOWN:
                 # 读写结构和编码已证，计算公式留给缺口；不生成通道、常量或可绑定结果。
                 gaps.append("unmodelled-instruction-formula:" + op)

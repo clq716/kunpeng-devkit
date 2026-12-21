@@ -424,7 +424,13 @@ def _narrow_copy(op):
 
 
 def _reads_low_only(source, target, register):
-    """窄存储只观察来源的已写部分。同一寄存器还参与寻址时仍需全部位。"""
+    """窄存储和整数比较只观察已写低位。同一寄存器还参与寻址时仍需全部位。"""
+    if target.get("kind") in ("compare", "test"):
+        args = target["operands"]
+        return (target.get("width") in (8, 16) and target["width"] <= source["write_width"]
+                and target["roles"] == ["read", "read"] and not uses_high_byte(target)
+                and any(unit(arg.get("register")) == register for arg in args)
+                and not any(_uses_address_register(arg, register) for arg in args))
     if (not _narrow_copy(target) or target["width"] > source["write_width"]
             or target.get("memory") != "write"):
         return False
