@@ -129,7 +129,7 @@ def _vex_operands(data, form):
             return [count, _reg(width + str(rm)), source if form == "vex-shift" else output]
     insert = form == "vex-insert-qword"
     if modrm >> 6 == 3:
-        if len(data) != 5 + insert or form not in {"vex-low-rm", "vex-insert-qword"}:
+        if len(data) != 5 + insert or form not in {"vex-low-rm", "vex-low-gpr", "vex-insert-qword"}:
             return
         first = dict(_reg(MODRM_REGISTERS[rm]), register_class="general-purpose")
     else:
@@ -144,6 +144,11 @@ def _vex_operands(data, form):
     if form in ("vex-packed", "vex-update-memory"):
         return [first, source, output]
     if form == "vex-vector-store":
+        return [output, first]
+    if form == "vex-low-gpr":
+        # ModR/M.reg 是 X 源，r/m 是通用寄存器目的。原始搬运不推断物理 SP 改写。
+        if first.get("register") in (None, "SP"):
+            return
         return [output, first]
     return [first, output]
 

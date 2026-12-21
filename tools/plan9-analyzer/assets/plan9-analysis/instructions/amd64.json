@@ -68,6 +68,7 @@
     "vex-shuffle": {"shape": ["immediate", "X", "X"], "prefix": "c4 01 79", "operations": ["shuffle"]},
     "vex-low-memory": {"shape": null, "prefix": "c4 01 7a", "operations": ["low-move"]},
     "vex-low-rm": {"shape": null, "prefix": "c4 01 f9", "operations": ["low-move"]},
+    "vex-low-gpr": {"shape": null, "prefix": "c4 41 f9", "operations": ["low-move"]},
     "vex-permute-qword": {"shape": null, "prefix": "c4 03 fd", "operations": ["permute"]}
   },
   "raw_encodings": {
@@ -88,7 +89,8 @@
     "VPADDQ": {"form": "vex-packed", "pattern": "c4 01 01 d4 00"},
     "VMOVQ": [
       {"form": "vex-low-memory", "pattern": "c4 01 7a 7e 00"},
-      {"form": "vex-low-rm", "pattern": "c4 01 f9 6e 00"}
+      {"form": "vex-low-rm", "pattern": "c4 01 f9 6e 00"},
+      {"form": "vex-low-gpr", "pattern": "c4 41 f9 7e c0"}
     ],
     "VPINSRQ": {"form": "vex-insert-qword", "pattern": "c4 03 81 22 00 00"},
     "VPUNPCKLQDQ": {"form": "vex-binary", "pattern": "c4 01 01 6c c0"},

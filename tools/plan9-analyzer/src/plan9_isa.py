@@ -807,6 +807,7 @@ _RAW_LAYOUTS = {
     ("vex-select",): (4, "ff 1f 83 ff c0 00"),
     ("vex-select-y",): (4, "ff 1f 87 ff c0 00"),
     ("vex-shuffle",): (3, "ff 1f fb ff c0 00"),
+    ("vex-low-gpr",): (-1, "ff 5f ff ff c0"),
     ("vex-low-memory", "vex-low-rm",): (-1, "ff 1f ff ff 00"),
     ("vex-permute-qword",): (-1, "ff 1f ff ff c0 00"),
 }
@@ -909,7 +910,7 @@ def _raw_encodings(entries, rules):
             elif form == "vex-permute-qword":
                 valid = family == "permute" and bits == 64 and pattern[4] == 0xc0
             else:
-                valid = form in {"vex-low-memory", "vex-low-rm"} and family == "low-move" and bits == 64
+                valid = form in {"vex-low-memory", "vex-low-gpr", "vex-low-rm"} and family == "low-move" and bits == 64
             if not valid or family not in operations or set(spec) != {"form", "pattern"}:
                 raise ValueError(f"VEX 动态布局与编码不匹配 {op}")
             add(op, form, pattern, mask)
