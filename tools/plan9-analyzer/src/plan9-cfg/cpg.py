@@ -515,7 +515,11 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
                         v["address"].get("base") == FRAME_POINTER for v in ins["memory"])
                     or "SP" in ins["writes"] and ins.get("operation") == "copy"
                     or ins.get("operation") == "address" and (ins["operands"][0].get("symbol") or {}).get("pseudo") == "SB"
-                    or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
+                    or "SP" in ins["reads"] and any(
+                        v["address"].get("index") or (
+                            v["address"].get("base") == "SP" and v["access"] == "read"
+                            and v.get("width_bits") == 64 and ins.get("operation") == "copy")
+                        for v in ins["memory"])):
                 entry_sensitive[base] = function
             if "encoding_evidence" in ins:
                 _emit_encoding(function, ins, nodes, edges)

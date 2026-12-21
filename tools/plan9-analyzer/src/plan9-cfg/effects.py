@@ -166,7 +166,7 @@ def _repeat(ins, prefix, read, write, memory):
     return "repeat-" + mode, bits
 
 
-def _check_spelling(ins):
+def _check_spelling(ins, *, registers=False):
     op = ins["op"]
     args = [arg.get("raw") for arg in ins["operands"]]
     text = ins.get("text")
@@ -175,6 +175,9 @@ def _check_spelling(ins):
     if (not all(isinstance(arg, str) for arg in args) or ins.get("args") != args
             or text != op + (" " + ", ".join(args) if args else "")):
         raise ValueError(f"line {ins.get('line')}: operand evidence does not match {op}")
+    if registers and any(arg["kind"] == "register" and arg["raw"].upper() != arg["register"]
+                         for arg in ins["operands"]):
+        raise ValueError(f"line {ins.get('line')}: register evidence does not match {op}")
 
 
 def check_direct_effects(ins, flow, *, formula_gap=False, flag_inputs=()):
@@ -240,10 +243,7 @@ def effects(ins, arch, flow, pair=None):
             narrow = width in (8, 16) and operation in ("copy", "test", "compare")
             if ((narrow or rule.writes == isa.X87_STATE or operation == "zero-upper")
                     and ("line" in ins or "args" in ins or "text" in ins)):
-                _check_spelling(ins)
-                if narrow and any(arg["kind"] == "register" and arg["raw"].upper() != arg["register"]
-                                  for arg in operands):
-                    raise ValueError(f"line {ins.get('line')}: register evidence does not match {op}")
+                _check_spelling(ins, registers=narrow)
             if operation == isa.FORMULA_UNKNOWN:
                 # 读写结构和编码已证，计算公式留给缺口；不生成通道、常量或可绑定结果。
                 gaps.append("unmodelled-instruction-formula:" + op)
