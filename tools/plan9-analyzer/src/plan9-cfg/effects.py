@@ -166,12 +166,18 @@ def _repeat(ins, prefix, read, write, memory):
     return "repeat-" + mode, bits
 
 
+def _check_spelling(ins):
+    op = ins["op"]
+    args = [arg.get("raw") for arg in ins["operands"]]
+    if (not all(isinstance(arg, str) for arg in args) or ins.get("args") != args
+            or ins.get("text") != op + (" " + ", ".join(args) if args else "")):
+        raise ValueError(f"line {ins.get('line')}: operand evidence does not match {op}")
+
+
 def check_direct_effects(ins, flow, *, formula_gap=False, flag_inputs=()):
     """从原始操作数重算直接指令效果。仅在预期的缺口上允许进一步推导。"""
     op, operands = ins["op"], ins["operands"]
-    args = [arg["raw"] for arg in operands]
-    if ins["args"] != args or ins["text"] != op + (" " + ", ".join(args) if args else ""):
-        raise ValueError(f"line {ins['line']}: operand evidence does not match {op}")
+    _check_spelling(ins)
     fresh = {"op": op, "operands": operands}
     effects(fresh, "amd64", flow)
     expected = ["unmodelled-instruction-formula:" + op] if formula_gap else []
@@ -228,6 +234,9 @@ def effects(ins, arch, flow, pair=None):
                 ins["preserved_flags"] = sorted(set(rule.reads).intersection(isa.FLAGS))
             stack_delta = rule.stack_delta
             if operation == isa.FORMULA_UNKNOWN:
+                # 同一助记符可表示入栈和存储，图中的操作数次序必须与指令原文一致。
+                if rule.writes == isa.X87_STATE and ("line" in ins or "args" in ins or "text" in ins):
+                    _check_spelling(ins)
                 # 读写结构和编码已证，计算公式留给缺口；不生成通道、常量或可绑定结果。
                 gaps.append("unmodelled-instruction-formula:" + op)
             if stack_delta < 0 and operands and operands[0]["kind"] == "immediate":

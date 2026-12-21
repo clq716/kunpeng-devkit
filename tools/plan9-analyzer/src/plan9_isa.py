@@ -120,8 +120,14 @@ def _condition(row):
 
 
 CONDITIONS = _unique((code, _condition(row)) for row in _ARCH["conditions"] for code in row["codes"])
+_X87 = tuple(_ARCH["x87_stack"])
+if _X87 != tuple(f"F{i}" for i in range(8)):
+    raise ValueError("invalid AMD64 x87 stack order")
+# 入栈会改变 TOP 和逻辑槽位的对应关系。整体保留控制、状态、标记和异常环境。
+X87_STATE = (*_X87, "X87ENV")
 _GROUPS = {
     "flags": FLAGS,
+    "x87-state": X87_STATE,
     "low-vectors": tuple(_ARCH["vector_unit"] + str(n) for n in range(_ARCH["legacy_vector_count"])),
 }
 
@@ -258,7 +264,7 @@ def _compile(data):
     rules, operations, overloads = {}, {}, set()
     classes = data["operand_classes"]
     valid_kinds = {"memory", "immediate", "address-immediate", "float", "symbol",
-                   "gpr", "gpr-alias", "x87", "K", *_ARCH["vector_widths"]}
+                   "gpr", "gpr-alias", "x87", "x87-top", "K", *_ARCH["vector_widths"]}
     if any(not group or set(group) - valid_kinds for group in classes.values()):
         raise ValueError("操作数类别包含空集或未知类型")
     for family_index, family in enumerate(data["families"]):
@@ -334,6 +340,11 @@ def _compile(data):
                     if family.get("vector_result"):
                         out = _ARCH["vector_widths"][shape[-1]]
                     delta = family.get("stack_delta", 0)
+                    if family["form"] == "x87-load" or ("x87-top" in shape and "ignore" not in roles):
+                        if (shape != ("memory", "x87-top") or roles != ("read", "write")
+                                or operation != FORMULA_UNKNOWN or width not in (32, 64) or out != 80
+                                or reads != X87_STATE or writes != reads):
+                            raise ValueError(f"非法 x87 入栈形态 {op}")
                     if "ignore" in roles and (op not in ("NOP", "NOPW", "NOPL") or operation != "nop"
                                               or roles != ("ignore",) or reads or writes):
                         raise ValueError(f"非法忽略操作数形态 {op}")
@@ -1066,8 +1077,8 @@ def _operand_class(arg):
         return "K"
     if name in _VECTORS and arg.get("register_class") in (None, "vector"):
         return _VECTORS[name]
-    if arg.get("register_class") == "float" and name in {"F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"}:
-        return "x87"
+    if arg.get("register_class") == "float" and name in _X87:
+        return "x87-top" if name == _X87[0] else "x87"
     if unit(name) in _GPRS and arg.get("register_class") in (None, "general-purpose", "sub-register"):
         return "gpr" if name in _GPRS and arg.get("register_class") != "sub-register" else "gpr-alias"
 
@@ -1131,6 +1142,34 @@ def scalar_operand(arg):
     return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
 
 
+def _simple_load_address(arg):
+    """对照提取器的十进制位移和非变址内存原文。其余表达式保持未证。"""
+    offset = arg.get("offset", 0)
+    if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
+        return False
+    if "symbol" in arg:
+        if arg.keys() - {"kind", "raw", "offset", "symbol"}:
+            return False
+        sym = arg["symbol"]
+        name = sym.get("name") if isinstance(sym, dict) else None
+        if (not isinstance(name, str) or not name.isidentifier() or sym.get("pseudo") != "FP"
+                or sym.keys() - {"name", "pseudo", "offset"} or type(sym.get("offset", 0)) is not int
+                or sym.get("offset", 0) != offset):
+            return False
+        base = "FP"
+        prefix = [name, "-" if offset < 0 else "+", str(abs(offset))]
+    else:
+        base = arg.get("base")
+        if arg.keys() - {"kind", "raw", "offset", "base"} or base not in GPRS:
+            return False
+        prefix = ["-", str(-offset)] if offset < 0 else [str(offset)]
+    forms = [prefix]
+    if not offset:
+        forms.append(prefix[:1] if base == "FP" else [])
+    return any(arg.get("raw") in ("".join(parts), " ".join(parts))
+               for parts in (head + ["(", base, ")"] for head in forms))
+
+
 def low_vectors(operands):
     return all(arg.get("register") not in _VECTORS or unit(arg["register"]) in _GROUPS["low-vectors"]
                for arg in operands)
@@ -1140,6 +1179,9 @@ def lookup(op, operands, encoding_evidence=None):
     """只接受已登记的形态和编码条件，未建模的指令由调用方记录缺口。"""
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
     if not rule:
+        return None
+    if rule.writes == X87_STATE and (
+            operands[1].get("raw") != _X87[0] or not _simple_load_address(operands[0])):
         return None
     if rule.signed_imm32:
         arg = next(arg for arg in operands if arg["kind"] == "immediate")

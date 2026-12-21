@@ -19,6 +19,7 @@
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
+  "x87_stack": ["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"],
   "vector_widths": {"X": 128, "Y": 256, "Z": 512},
   "abi0_forward": {
     "opcode": "CALL",

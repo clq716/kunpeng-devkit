@@ -195,7 +195,8 @@
   "operand_classes": {
     "native-reg": ["gpr"],
     "native-reg-mem": ["gpr", "memory"],
-    "pseudo-nop": ["gpr", "memory", "address-immediate", "X", "x87"],
+    "pseudo-nop": ["gpr", "memory", "address-immediate", "X", "x87", "x87-top"],
+    "st0": ["x87-top"],
     "reg": ["gpr", "gpr-alias"],
     "reg-mem": ["gpr", "gpr-alias", "memory"],
     "reg-imm": ["gpr", "gpr-alias", "immediate"],
@@ -220,6 +221,7 @@
   "forms": {
     "none": {"shapes": [[]], "roles": []},
     "memory-input": {"shapes": [["mem"]], "roles": ["read"]},
+    "x87-load": {"shapes": [["mem", "st0"]], "roles": ["read", "write"]},
     "memory-output": {"shapes": [["mem"]], "roles": ["write"]},
     "branch": {"shapes": [["target"]], "roles": ["target"]},
     "prefetch": {"shapes": [["mem"]], "roles": ["prefetch"]},
@@ -408,6 +410,8 @@
     {"operations": {"VZEROUPPER": "zero-upper"}, "form": "none", "reads": ["low-vectors"], "writes": ["low-vectors"]},
     {"operations": {"VZEROALL": "zero-all-vectors"}, "form": "none", "writes": ["low-vectors"], "write_width_bits": 512},
     {"operations": {"SFENCE": "store-fence"}, "form": "none"},
+    {"operations": {"FMOVF": "formula-unknown"}, "form": "x87-load", "width_bits": 32, "write_width_bits": 80, "reads": ["x87-state"], "writes": ["x87-state"]},
+    {"operations": {"FMOVD": "formula-unknown"}, "form": "x87-load", "width_bits": 64, "write_width_bits": 80, "reads": ["x87-state"], "writes": ["x87-state"]},
     {"operations": {"LDMXCSR": "load-mxcsr"}, "form": "memory-input", "width_bits": 32, "writes": ["MXCSR"]},
     {"operations": {"STMXCSR": "store-mxcsr"}, "form": "memory-output", "width_bits": 32, "reads": ["MXCSR"]},
     {"operations": {"AESENC": "aes-enc", "AESENCLAST": "aes-enc-last", "AESDEC": "aes-dec", "AESDECLAST": "aes-dec-last"}, "form": "sse-binary", "width_bits": 128},
