@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
 from plan9_gc_safety import fp_address, offset as address_offset, simple_address
+from plan9_vnni import encoding_context, encoding_successor, verified_instruction
 from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
     ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
@@ -439,16 +440,71 @@ def abi0_move_effect(ident):
             "read": "src[:byte_count]", "write": "dst[:byte_count]", "overlap": True}
 
 
+def _straight_copy_encodings(function):
+    """只核对普通寄存器搬运和基址读取。每段原始字节须唯一顺序到达下一块，最终是源码 RET。"""
+    blocks = function["blocks"]
+    if (not encoding_context(function) or function["entry"] != blocks[0]["id"]
+            or len(function["edges"]) != len(blocks)):
+        return False
+    edges = defaultdict(list)
+    for edge in function["edges"]:
+        edges[edge["from"]].append(edge)
+    if not resolved_exit(edges[blocks[-1]["id"]], blocks[-1], "return"):
+        return False
+    previous = None
+    for pos, block in enumerate(blocks):
+        last = block["instructions"][-1]
+        for ins in block["instructions"]:
+            if "SP" in ins["reads"] or "SP" in ins["writes"]:
+                return False
+            if "encoding_evidence" not in ins:
+                if ins["flow"] and not (ins is last and ins["flow"] == "return" and pos == len(blocks) - 1):
+                    return False
+                previous = None
+                continue
+            if (ins is not last or pos == len(blocks) - 1 or ins["operation"] != "copy"
+                    or not verified_instruction(ins) or len(ins["operands"]) != 2):
+                return False
+            source, dest = ins["operands"]
+            if dest.get("register") not in GPRS or not (
+                    source.get("register") in GPRS or source["kind"] == "memory" and source.get("base") in GPRS
+                    and simple_load_address(source)):
+                return False
+            parts = ins["encoding_evidence"]
+            if parts[0].get("raw_prev_id") != previous or ins.get("column") != parts[0].get("column"):
+                return False
+            previous = parts[-1]["id"]
+            if any(not part["id"].startswith(function["id"] + "/")
+                   or part.get("source_file") != ins.get("source_file")
+                   or part.get("macro_id") != ins.get("macro_id") for part in parts):
+                return False
+        if pos + 1 < len(blocks):
+            outgoing = edges[block["id"]]
+            if (len(outgoing) != 1 or "encoding_evidence" not in last
+                    or not encoding_successor(last, outgoing[0], blocks[pos + 1])):
+                return False
+    return True
+
+
+def _uninterrupted_leaf(function):
+    """Go 判断自动 NOSPLIT 时遍历整个 TEXT，包括不可达调用。"""
+    encoded = False
+    for block in function["blocks"]:
+        for ins in block["instructions"]:
+            if (ins["gaps"] or ins["operation"] in ("call", "opaque") or ins["op"] == ABI0_CALL
+                    or ins["op"] in IMPLICIT_CALL_PSEUDOS):
+                return False
+            encoded |= "encoding_evidence" in ins
+    return not encoded or _straight_copy_encodings(function)
+
+
 def eligible_frame(function, *, infer_leaf=False):
     flags = set(function.get("text_flags") or ())
     size = frame_bytes(function)
     symbol = function.get("symbol")
-    if infer_leaf and "NOSPLIT" not in flags and size == 0 and plain_entry(function):
-        # Go 判定自动 NOSPLIT 时遍历整个 TEXT，包括不可达调用。原始字节不能证明这一点。
-        if all(not ins["gaps"] and "encoding_evidence" not in ins and ins["operation"] not in ("call", "opaque")
-               and ins["op"] not in IMPLICIT_CALL_PSEUDOS and ins["op"] != ABI0_CALL
-               for block in function["blocks"] for ins in block["instructions"]):
-            flags.add("NOSPLIT")
+    if (infer_leaf and "NOSPLIT" not in flags and size == 0 and plain_entry(function)
+            and _uninterrupted_leaf(function)):
+        flags.add("NOSPLIT")
     if (function.get("goarch") != "amd64" or not LEAF_REQUIRED <= flags <= LEAF_ALLOWED
             or size is None or (size and "NOFRAME" in flags)
             or not isinstance(symbol, dict) or symbol.get("abi", "") not in ("", "ABI0")):

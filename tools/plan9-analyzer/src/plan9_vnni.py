@@ -301,6 +301,13 @@ def encoding_context(fn):
                  for ins in block["instructions"] if "encoding_evidence" in ins}) <= 1)
 
 
+def encoding_successor(ins, edge, successor):
+    """原始字节结束基本块，后继必须是紧随其后的同一函数基本块。"""
+    return (edge["kind"] == "next" and edge.get("to") == successor["id"]
+            and edge.get("line") == ins["line"] and edge.get("target_line") == successor.get("start_line")
+            and not any(edge.get(k) for k in ("opcode", "target", "target_kind", "unresolved", "unresolved_reason")))
+
+
 def verified_encoding(fn, ins):
     return encoding_context(fn) and verified_instruction(ins)
 

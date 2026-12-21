@@ -7,7 +7,7 @@ from plan9_calls import (
 from plan9_gc_safety import offset, simple_address
 from plan9_flow import edge_excludes
 from plan9_regions import applicable_frame
-from plan9_vnni import verified_encoding
+from plan9_vnni import encoding_successor, verified_encoding
 from effects import check_direct_effects
 
 
@@ -144,9 +144,7 @@ def check_register_read_effects(fn, ins):
     blocks = fn["blocks"]
     block, = (i for i, b in enumerate(blocks[:-1]) if b["instructions"][-1] == ins)
     edge, = (e for e in fn["edges"] if e["from"] == blocks[block]["id"])
-    if (edge["kind"] != "next" or edge.get("to") != blocks[block + 1]["id"]
-            or edge.get("line") != ins["line"] or edge.get("unresolved_reason")
-            or any(edge.get(k) for k in ("opcode", "target", "target_kind", "unresolved"))):
+    if not encoding_successor(ins, edge, blocks[block + 1]):
         raise ValueError("unverified register read continuation")
     direct = ins.copy()
     del direct["encoding_evidence"]
