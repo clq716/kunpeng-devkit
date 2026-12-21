@@ -19,7 +19,9 @@ from analysis_report import _declared_sites
 import brief
 
 
-_ROOT = asset_registry.default_assets_dir().parent / "plan9-analysis"
+from analyzer_common import ANALYSIS_ASSETS_DIR
+
+_ROOT = ANALYSIS_ASSETS_DIR
 
 
 class _Graph:
@@ -182,6 +184,8 @@ def _recall(g, target, rules):
 
 
 def _registry(g, registry, specs):
+    if not registry.get("base_dir"):
+        return
     base = Path(registry["base_dir"]).resolve()
     sites = _declared_sites(registry)
     opts = registry["optimizations"]
@@ -285,7 +289,7 @@ def _registry(g, registry, specs):
             optimization(target, family, name)
 
 
-def build_graph(*, analysis_root=None, registry=None, program=None):
+def build_graph(*, analysis_root=None, registry=None, program=None, target_assets=None):
     """可单独指定 L2/L3 查询根目录。架构、指令和识别表必须与当前引擎加载的版本一致。"""
     root = Path(analysis_root) if analysis_root is not None else _ROOT
     try:
@@ -297,7 +301,7 @@ def build_graph(*, analysis_root=None, registry=None, program=None):
                     if path.read_bytes() != (_ROOT / path.relative_to(root)).read_bytes():
                         raise ValueError(f"声明与当前加载的引擎资产不一致: {path}")
         if registry is None:
-            registry = asset_registry.load_registry()
+            registry = asset_registry.load_registry(target_assets)
         specs = plan9_patterns.analysis_bindings(program, registry)
         graph = _Graph()
         _instructions(graph)

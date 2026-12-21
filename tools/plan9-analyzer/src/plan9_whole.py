@@ -4,7 +4,7 @@ import json
 import re
 
 import plan9_lane_graph
-from script_common import align_up, go_abi_slot
+from analyzer_common import align_up, go_abi_slot
 from plan9_calls import (abi0_move_effect, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
                          matches_arg_size, plain_entry)
 from plan9_gc_safety import offset, simple_address

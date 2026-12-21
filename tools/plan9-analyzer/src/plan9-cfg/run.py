@@ -20,10 +20,12 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from render import items, render, unresolved  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from analyzer_common import amd64_target_state, ensure_import_paths, isolated_go_environment  # noqa: E402
+
+ensure_import_paths()
+from render import items, render, unresolved  # noqa: E402
 from cpg import build_cpg  # noqa: E402
-from script_common import amd64_target_state, isolated_go_environment  # noqa: E402
 
 
 CFG_DIRECTORY = "asm_graph"
@@ -619,7 +621,8 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         from analysis_report import export
 
         dest = work / "analysis" / tag
-        export(cpg, project, dest, brief.build_briefs, brief.render_markdown, consume=True, save_cpg=True)
+        export(cpg, project, dest, brief.build_briefs, brief.render_markdown,
+               consume=True, save_cpg=True, target_assets=getattr(args, "target_assets", None))
         return dict(summary, cpg=str(dest / "cpg.json"), briefs=str(dest / "briefs.json"),
                     markdown=str(dest / "briefs.md"), index=str(dest / "index.json"))
 
@@ -659,6 +662,8 @@ def main():
                         help="Build replayable CPG, briefs and evidence under analysis/<tag> without rendering CFG; "
                              "requires --tag and either --package-dir or at least one --amd64 file")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
+    parser.add_argument("--target-assets", type=Path, default=None,
+                        help="Optional external target-mapping assets directory for L4 matching")
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))

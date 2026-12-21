@@ -20,9 +20,11 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from script_common import (  # noqa: E402
-    confirmed_asm_context, isolated_go_environment, load_json_dict, run_process_group,
+from analyzer_common import (  # noqa: E402
+    ANALYSIS_ASSETS_DIR, ensure_import_paths, isolated_go_environment, load_json_dict, run_process_group,
 )
+
+ensure_import_paths()
 
 MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
@@ -124,45 +126,17 @@ def version_key(version_string):
 
 
 def resolve_launcher(build_go, work_dir, sanitized_path):
-    """显式重扫优先。已确认的工作目录复用实测启动器，其他场景按登记表与宿主环境解析。"""
-    confirmed = False
-    if not build_go and work_dir:
-        reports = Path(work_dir) / "reports"
-        state = load_json_dict(reports / "migration_state.json")
-        if (state.get("asm_judgment_context") or {}).get("classified"):
-            try:
-                context = confirmed_asm_context(state, reports / "preflight.json")
-            except ValueError as exc:
-                raise PreparationError(str(exc)) from exc
-            build_go = context.get("go_bin")
-            if not build_go:
-                raise PreparationError("missing confirmed go_bin; rerun preflight and confirm")
-            confirmed = True
+    """按显式 `--build-go` 或宿主机 PATH 解析 Go 构建启动器。"""
+    launcher = build_go or shutil.which("go", path=sanitized_path)
+    if not launcher:
+        raise PreparationError("Go launcher unavailable; provide --build-go or ensure Go >= 1.23 is on PATH")
     try:
-        from go_toolchain import GoToolchainError, resolve_go
-    except ImportError:
-        resolve_go = None
-        GoToolchainError = None
-
-    if resolve_go is not None:
-        try:
-            resolved = resolve_go(
-                explicit=build_go,
-                min_version=MIN_GO_VERSION,
-                work_dir=work_dir,
-                path=sanitized_path,
-                env=dict(isolated_go_environment(), GOTOOLCHAIN="local", PATH=sanitized_path),
-            )
-        except GoToolchainError as exc:
-            raise PreparationError(str(exc)) from exc
-        if build_go and resolved["source"] != "explicit":
-            raise PreparationError(f"Cannot use requested Go launcher {build_go}: {resolved['rejected']}")
-        return Path(resolved["path"]).resolve(strict=True), "confirmed" if confirmed else resolved["source"]
-
-    launcher = shutil.which(build_go or "go", path=sanitized_path)
-    if launcher is None:
-        raise PreparationError("Go launcher unavailable; provide --build-go")
-    return Path(launcher).resolve(strict=True), "PATH"
+        resolved = Path(launcher).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise PreparationError(f"Cannot use Go launcher {launcher}: {exc}") from exc
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise PreparationError(f"Cannot use Go launcher {launcher}: not an executable file")
+    return resolved, "explicit" if build_go else "PATH"
 
 
 def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False, *, scratch=None):
@@ -226,7 +200,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
             content = (include / name).read_bytes().decode("utf-8")
             headers.append(f'builtinHeaders["{name}"] = {json.dumps(content, ensure_ascii=False)}')
         # Go 工具链把少数向量比较的末位裸常量改成立即数。与内置头一起计入缓存摘要。
-        arch = _SCRIPTS_DIR.parent / "assets/plan9-analysis/architecture/amd64.json"
+        arch = ANALYSIS_ASSETS_DIR / "architecture" / "amd64.json"
         bare = load_json_dict(arch).get("bare_tail_immediate")
         if (not isinstance(bare, list) or not bare
                 or not all(isinstance(op, str) and re.fullmatch(r"[A-Z][A-Z0-9]*", op) for op in bare)
@@ -385,8 +359,8 @@ def main():
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded Go >= 1.23 toolchain tarball for offline builds")
-    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first; the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
-    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY; required for toolchain downloads; pass off only with --build-go on a fully offline host)")
+    parser.add_argument("--goproxy", default="off", help="Helper-module GOPROXY (default: off for vendored offline builds)")
+    parser.add_argument("--gosumdb", default="off", help="Helper-module GOSUMDB (default: off for vendored offline builds)")
     parser.add_argument("--force", action="store_true", help="Rebuild plan9-cfg even if a cached up-to-date binary exists")
     args = parser.parse_args()
     try:

@@ -52,7 +52,14 @@ def _load_rules(path):
         raise ValueError(f"Invalid region recognition rules {path}: {exc}") from exc
 
 
-_RECOGNITION = Path(__file__).resolve().parents[1] / "assets/plan9-analysis/recognition"
+import sys
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths
+
+ensure_import_paths()
+_RECOGNITION = ANALYSIS_ASSETS_DIR / "recognition"
 _RULES = _load_rules(_RECOGNITION / "regions.json")
 _WHOLE = load_profiles(_RECOGNITION, _RULES.get("whole_profiles"))
 _LIMITS = _RULES["limits"]

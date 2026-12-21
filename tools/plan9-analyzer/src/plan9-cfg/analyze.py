@@ -13,11 +13,12 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import analyzer_common
+analyzer_common.ensure_import_paths()
 import brief
 import cpg
 import prepare
 import run
-import script_common
 from analysis_report import Report, export
 
 
@@ -33,7 +34,7 @@ def _walk_asm_candidates(project):
 def _discover(project):
     """为冻结清单保留原有文件名候选规则，实时分析使用构建判定。"""
     for path in _walk_asm_candidates(project):
-        if script_common.arch_filename_component(path.name, "amd64"):
+        if analyzer_common.arch_filename_component(path.name, "amd64"):
             yield path.relative_to(project)
 
 
@@ -66,13 +67,13 @@ def _finish_discover(project, args, candidates):
         rel = str(path)
         probe = active.get(rel) or {}
         entry = {"amd64_active": probe.get("amd64"), "arm64_active": probe.get("arm64")}
-        state = script_common.amd64_target_state(entry)
+        state = analyzer_common.amd64_target_state(entry)
         if rel in reasons or state == "unverified":
             unresolved.append({"file": rel, "reason": reasons.get(rel, "classify returned no verdict")})
         elif state == "target":
             admitted.append(path)
         elif (probe["amd64"] is False and probe["arm64"] is False
-              and script_common.arch_filename_component(path.name, "amd64")):
+              and analyzer_common.arch_filename_component(path.name, "amd64")):
             inactive.append(path)
     return admitted, unresolved, inactive
 
@@ -179,11 +180,14 @@ def analyze(args):
         selected = brief._resolve_function({"functions": active}, args.function)
         graph["functions"] = [selected]
     del active
+    target_assets = getattr(args, "target_assets", None)
     if getattr(args, "summary_only", False):
-        report = Report(None, graph, per_function=True)
-        result = brief.build_briefs(graph, project, report=report, consume=True, summary_only=True)
+        report = Report(None, graph, per_function=True, target_assets=target_assets)
+        result = brief.build_briefs(graph, project, report=report, consume=True,
+                                    summary_only=True, target_assets=target_assets)
     else:
-        _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown, consume=True)
+        _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown,
+                          consume=True, target_assets=target_assets)
         result = {"status": index["status"], "function_count": index["function_count"],
                   "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
     unresolved = getattr(args, "constraint_unresolved", None) or []
@@ -216,6 +220,8 @@ def main():
     parser.add_argument("--baseline-tag", default=run.DEFAULT_BASELINE_TAG,
                         help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
+    parser.add_argument("--target-assets", type=Path, default=None,
+                        help="optional external target-mapping assets directory for L4 matching")
     parser.set_defaults(arm64=[], module=None, revision=None)
     args = parser.parse_args()
     # 明细和摘要都按函数释放查询索引，减少循环回收时对整包长寿命图的反复遍历。

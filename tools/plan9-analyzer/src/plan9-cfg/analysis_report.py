@@ -13,14 +13,15 @@ import lift
 import run
 import static_ir
 import plan9_patterns
-from asset_registry import OBSERVED_BY_CALLER, _covered_operations, default_assets_dir
+from analyzer_common import ANALYSIS_ASSETS_DIR
+from asset_registry import OBSERVED_BY_CALLER, _covered_operations, resolve_target_assets
 from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
 from plan9_regions import applicable_frame, has_write_origin, symbol_returns
 
 
-ROOT = default_assets_dir().parent / "plan9-analysis"
+ROOT = ANALYSIS_ASSETS_DIR
 # 调用、返回、转移和没有操作数的隐式读取没有逐位使用范围，按整个物理寄存器观察。
 WHOLE_REGISTER = len(SEGMENT_BITS)
 
@@ -72,12 +73,17 @@ def _write_object(data, out, *, sort_keys):
     out.write("}")
 
 
-def assets_digest():
-    """将分析知识及算子/原语声明纳入版本，避免仅以资产名判断两次分析等价。"""
+def assets_digest(target_assets=None):
+    """将分析知识及可选算子/原语声明纳入版本，避免仅以资产名判断两次分析等价。"""
     digest = sha256()
-    for root in (ROOT, default_assets_dir()):
-        for path in sorted(root.rglob("*.json")):
-            digest.update(path.relative_to(ROOT.parent).as_posix().encode())
+    for path in sorted(ROOT.rglob("*.json")):
+        digest.update(path.relative_to(ROOT.parent).as_posix().encode())
+        digest.update(sha256(path.read_bytes()).digest())
+    resolved_target = resolve_target_assets(target_assets)
+    if resolved_target is not None:
+        digest.update(b"target-assets-v1")
+        for path in sorted(resolved_target.rglob("*.json")):
+            digest.update(f"target/{path.relative_to(resolved_target).as_posix()}".encode())
             digest.update(sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -469,7 +475,7 @@ def _group_edges(graph):
 class Report:
     """每次提取只编译一次规则；每个函数独立输出，内存中仅保留索引。"""
 
-    def __init__(self, path, graph, *, per_function=False):
+    def __init__(self, path, graph, *, per_function=False, target_assets=None):
         self.path = path
         self.graph = graph
         self.program = plan9_patterns.load_patterns(ROOT)
@@ -477,7 +483,8 @@ class Report:
         self.edges = None if per_function else static_ir.edge_index(graph)
         self.specs = None
         self.entries = []
-        self.digest = assets_digest()
+        self.target_assets = target_assets
+        self.digest = assets_digest(target_assets)
 
     def take_flow(self, fn):
         """独占的摘要图按函数构造两套索引，保留长 ID 值流及短 ID 局部证据。"""
@@ -681,7 +688,7 @@ def _publish(staged, dest):
         os.close(lock)
 
 
-def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False):
+def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False, target_assets=None):
     """阶段 4 与独立入口共用一次摘要分析，并在全部明细生成后发布索引。"""
     dest = run.absolute_directory(dest.absolute(), "--analysis-dir", False)
     if project and (dest.is_relative_to(project) or project.is_relative_to(dest)):
@@ -698,8 +705,8 @@ def export(graph, project, dest, builder, renderer=None, *, consume=False, save_
                 raise ValueError("no graph edges for plan replay")
             with (stage / "cpg.json").open("w", encoding="utf-8") as out:
                 _write_graph(graph, out)
-        report = Report(stage, graph, per_function=consume)
-        doc = builder(graph, project, report=report, consume=consume)
+        report = Report(stage, graph, per_function=consume, target_assets=target_assets)
+        doc = builder(graph, project, report=report, consume=consume, target_assets=target_assets)
         index = report.index(doc)
         write_json(stage / "index.json", index)
         if renderer:

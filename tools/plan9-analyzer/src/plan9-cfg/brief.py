@@ -17,12 +17,12 @@ import sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_SRC_DIR = Path(__file__).resolve().parents[1]
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths  # noqa: E402
 
-try:
-    from upstream_c_sniff import UpstreamScan
-except ImportError:
-    UpstreamScan = None
+ensure_import_paths()
 
 from asset_registry import (  # noqa: E402
     ADDRESS_REVIEW, PLATFORM_REVIEW, REVIEW_ROUTES,
@@ -62,7 +62,7 @@ class _Signal:
         )
 
 
-_SIGNALS_PATH = Path(__file__).resolve().parents[2] / "assets/plan9-analysis/recognition/signals.json"
+_SIGNALS_PATH = ANALYSIS_ASSETS_DIR / "recognition" / "signals.json"
 _SIGNALS = json.loads(_SIGNALS_PATH.read_text(encoding="utf-8"))
 if _SIGNALS["schema_version"] != 1:
     raise ValueError(f"不支持的指令信号表版本 {_SIGNALS_PATH}")
@@ -201,50 +201,12 @@ def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dic
 
 
 def _file_sources(project_root: Optional[Path]):
-    """单轮按汇编文件记住结果，同目录多文件共享项目与目录扫描。"""
-    if project_root is None or UpstreamScan is None:
-        return None
-    scan = UpstreamScan(project_root)
-
-    @lru_cache(maxsize=None)
-    def source(asm_rel):
-        try:
-            return scan.sniff(asm_rel)
-        except (OSError, ValueError):
-            return {"found": False}
-
-    return source
+    """独立静态分析工具不包含上游 C 启发式探测，保留占位返回 None。"""
+    return None
 
 
 def _resolve_upstream_c(fn, go_name, source) -> Optional[Dict[str, Any]]:
-    """只用精确符号匹配或唯一显式引用。"""
-    asm_rel = fn.get("file")
-    if not asm_rel or source is None:
-        return None
-    sniff = source(asm_rel)
-    sym_matches = sniff.get("symbol_matches") or {}
-    sym_matches_clean = {k.lstrip("·"): v for k, v in sym_matches.items()}
-    raw_sym = fn.get("name", "")
-    matched = (
-        sym_matches.get(raw_sym)
-        or sym_matches_clean.get(raw_sym.lstrip("·"))
-        or sym_matches_clean.get(go_name.lstrip("·"))
-    )
-    if matched:
-        return {**matched, "generator_tool": sniff.get("generator_tool", "")}
-    if sniff.get("found"):
-        explicit_cands = [c for c in (sniff.get("candidates") or []) if c.get("explicit_ref")]
-        if len(explicit_cands) == 1:
-            c0 = explicit_cands[0]
-            return {
-                "file": c0.get("file", ""),
-                "func": "",
-                "line": 1,
-                "kind": c0.get("kind", "portable-c"),
-                "confidence": "low",
-                "generator_tool": sniff.get("generator_tool", ""),
-                "evidence": sniff.get("evidence") or [],
-            }
+    """保留 `upstream_c_source` 输出字段结构，独立模式固定返回 None。"""
     return None
 
 
@@ -860,17 +822,18 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False, summary_only=False) -> Dict[str, Any]:
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False, summary_only=False, target_assets: Optional[Path] = None) -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
     # 读取任何 Go 参考片段之前先核对源码：内容、候选文件集或构建输入已变时直接拒绝，旧图缺记录时要求重新提取。
     source_checked = run.verify_replay_sources(project_root, cpg) if project_root is not None else False
+    resolved_target = target_assets if target_assets is not None else getattr(report, "target_assets", None)
     if report is None:
         current = graph_for_analysis(cpg, consume=consume, syntax_nodes=not consume)
         if current is not None:
             from analysis_report import Report
             cpg = current
-            report = Report(None, cpg, per_function=consume)
-    registry = load_registry()
+            report = Report(None, cpg, per_function=consume, target_assets=resolved_target)
+    registry = load_registry(resolved_target)
     magic_table = collect_magic_constants(registry)
     hosts: List[Dict[str, Any]] = cpg.get("go_hosts", [])
     host_by_fn: Dict[str, Dict[str, Any]] = {}
@@ -1540,6 +1503,7 @@ def main() -> int:
     ap.add_argument("--region", action="append", help="A loop id, `body` or `slice-<site id>` to list instructions, complete consumers and "
                         "source look-back (an operation name with several sites is refused with the candidate ids; requires --function; "
                         "repeat the flag to query several regions of the same function, returned in input order)")
+    ap.add_argument("--target-assets", type=Path, default=None, help="Optional external target-mapping assets directory for L4 matching")
     ap.add_argument("--json", action="store_true", help="Print a query result or diagnostic as JSON. Multiple regions return an ordered array on success.")
     args = ap.parse_args()
 
@@ -1576,9 +1540,9 @@ def main() -> int:
             current = graph_for_analysis(cpg, consume=True, syntax_nodes=False)
             if current is None:
                 raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
-            doc, _ = export(current, project, args.analysis_dir, build_briefs, consume=True)
+            doc, _ = export(current, project, args.analysis_dir, build_briefs, consume=True, target_assets=args.target_assets)
         else:
-            doc = build_briefs(cpg, project, consume=True)
+            doc = build_briefs(cpg, project, consume=True, target_assets=args.target_assets)
     except (ValueError, KeyError, OSError, TypeError) as exc:
         ap.exit(1, f"{ap.prog}: {exc}\n")
 

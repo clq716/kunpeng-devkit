@@ -9,7 +9,14 @@ import struct
 from typing import NamedTuple
 
 
-_ROOT = Path(__file__).resolve().parents[1] / "assets" / "plan9-analysis"
+import sys
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths
+
+ensure_import_paths()
+_ROOT = ANALYSIS_ASSETS_DIR
 _ROLES = {"read", "write", "read-write", "address", "target", "prefetch", "ignore"}
 # 只声明读写结构和编码约束、不声明计算公式的指令族。命中后保留公式缺口，不生成通道或常量。
 FORMULA_UNKNOWN = "formula-unknown"

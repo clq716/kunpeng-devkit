@@ -70,9 +70,9 @@ def propagated_origins(ops, edges):
 class Audit:
     """按函数流式汇总，独立层允许交叠。项目诊断与代表函数缺口各自计数。"""
 
-    def __init__(self, graph, *, examples=False):
+    def __init__(self, graph, *, examples=False, target_assets=None):
         self.categories, self.policy, self.fallback = load_policy()
-        self.digest = assets_digest()
+        self.digest = assets_digest(target_assets)
         self.nodes = {n["id"]: n for n in graph["nodes"]}
         self.examples = examples
         self.groups = {}
