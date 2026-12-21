@@ -18,6 +18,18 @@ PLAN9_CFG_DIR = SRC_DIR / "plan9-cfg"
 ANALYSIS_ASSETS_DIR = TOOL_ROOT / "assets" / "plan9-analysis"
 KILL_GRACE_SEC = 5
 
+
+def go_register_aliases(architecture):
+    """Go 汇编的全宽寄存器别名区分大小写。子寄存器不能作为等宽别名。"""
+    aliases = architecture.get("go_register_aliases")
+    if not isinstance(aliases, dict) or not aliases or any(
+            not name.isascii() or not name.isidentifier() or not name.islower()
+            or not isinstance(reg, str) or reg not in architecture["register_aliases"]
+            for name, reg in aliases.items()):
+        raise ValueError("invalid Go register aliases")
+    return aliases
+
+
 # Go ABI0 标量/组合类型规格：(大小, 对齐, 类别, 装载操作码, 回存操作码)
 GO_SCALAR_TYPES = {
     "bool":       (1, 1, "gpr", "MOVBU", "MOVB"),

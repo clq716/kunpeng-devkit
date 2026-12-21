@@ -225,6 +225,7 @@ func isAMD64GPR(name string) bool {
 }
 
 func (p *displacement) index(result *asmOperand, reg string) bool {
+	reg = amd64RegisterName(reg)
 	if p.take() != "*" || !isAMD64GPR(reg) || reg == "SP" {
 		return false
 	}
@@ -246,7 +247,7 @@ func amd64Displacement(raw, op string) asmOperand {
 		return unknown
 	}
 	result := asmOperand{Raw: raw, Kind: "memory", Offset: off}
-	reg := p.take()
+	reg := amd64RegisterName(p.take())
 	if !isAMD64GPR(reg) {
 		return unknown
 	}

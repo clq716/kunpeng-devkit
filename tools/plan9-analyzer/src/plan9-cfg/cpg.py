@@ -4,13 +4,14 @@ from collections import defaultdict, deque
 from copy import deepcopy
 from functools import partial
 from pathlib import PurePosixPath
+import re
 
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr
+from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -1012,6 +1013,60 @@ def _replay_scope(graph):
     return texts != bodies, nodes, edges
 
 
+_GO_ADDRESS_ALIAS = re.compile(r"\(\s*(" + "|".join(GO_REGISTER_ALIASES) + r")\s*([*)])")
+_GO_TARGETS = {prefix + name: reg for name, reg in GO_REGISTER_ALIASES.items() for prefix in ("", "*", "* ")}
+
+
+def _alias_evidence(arg):
+    """拒绝别名原文与寄存器字段矛盾的旧图。地址中保留的旧名在重建副本中展开。"""
+    raw = arg.get("raw")
+    if arg.get("kind") == "register":
+        return not isinstance(raw, str) or raw not in _GO_TARGETS or arg.get("register") == _GO_TARGETS[raw]
+    if arg.get("kind") not in ("memory", "immediate"):
+        return True
+    base, index = arg.get("base"), arg.get("index")
+    if isinstance(raw, str) and "(" in raw:
+        for name, end in _GO_ADDRESS_ALIAS.findall(raw):
+            if end == "*":
+                if index not in (name, GO_REGISTER_ALIASES[name]):
+                    return False
+                index = None
+            else:
+                if base not in (name, GO_REGISTER_ALIASES[name]):
+                    return False
+                base = None
+    return base not in GO_REGISTER_ALIASES and index not in GO_REGISTER_ALIASES
+
+
+def _alias_targets_match(fn):
+    """只允许控制转移的别名证据指向未解析的寄存器目标，不能改作同名标签。"""
+    targets = {}
+    for edge in fn.get("edges") or ():
+        raw = edge.get("target")
+        if raw in _GO_TARGETS:
+            if (edge.get("target_kind") != "indirect" or edge.get("to") or edge.get("target_line")
+                    or edge.get("unresolved_reason") != "indirect-target" or edge["from"] in targets):
+                return False
+            targets[edge["from"]] = edge
+    for block in fn["blocks"]:
+        code = block.get("instructions")
+        if not code:
+            continue
+        ins = code[-1]
+        args = ins.get("operands")
+        if not args or ins.get("op") not in (ABI0_CALL, "JMP"):
+            continue
+        raw = args[-1].get("raw")
+        if raw in _GO_TARGETS:
+            edge = targets.pop(block["id"], {})
+            if (len(args) != 1 or args[0].get("kind") != "register" or ins.get("args") != [raw]
+                    or edge.get("target") != raw or edge.get("opcode") != ins["op"]
+                    or edge.get("line") != ins.get("line")
+                    or edge.get("kind") != ("call" if ins["op"] == ABI0_CALL else "jump")):
+                return False
+    return not targets
+
+
 def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
@@ -1027,11 +1082,15 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
         if active and (not fn.get("entry") or not fn.get("blocks") or "edges" not in fn
                        or not fn.get("reachable_blocks") or not fn.get("regions")):
             return None
+        if not _alias_targets_match(fn):
+            return None
         for block in fn["blocks"]:
             if active and not block.get("instructions"):
                 return None
             for ins in block["instructions"]:
                 if not ins.get("id") or not isinstance(ins.get("operands"), list):
+                    return None
+                if not all(map(_alias_evidence, ins["operands"])):
                     return None
                 if "encoding_evidence" in ins:
                     if not context_checked:
@@ -1074,6 +1133,11 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     for fn in cfg["functions"]:
         for block in fn["blocks"]:
             for ins in block["instructions"]:
+                if fn["goarch"] == "amd64":
+                    for arg in ins["operands"]:
+                        for field in ("base", "index"):
+                            if arg.get(field) in GO_REGISTER_ALIASES:
+                                arg[field] = GO_REGISTER_ALIASES[arg[field]]
                 for key in ("gc_pointer_writes", "callee", "callee_summary", "call_resolution"):
                     ins.pop(key, None)
     cfg["go_host_facts"] = {

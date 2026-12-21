@@ -13,7 +13,7 @@ import sys
 
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths
+from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths, go_register_aliases
 
 ensure_import_paths()
 _ROOT = ANALYSIS_ASSETS_DIR
@@ -98,6 +98,8 @@ ABI0_INTEGER_SIZES = frozenset(bits // 8 for bits in _ARCH["widths"].values())
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
+GO_REGISTER_ALIASES = go_register_aliases(_ARCH)
+_ALIASES.update(GO_REGISTER_ALIASES)
 _VECTORS = {
     f"{prefix}{n}": prefix
     for prefix in _ARCH["vector_widths"]
@@ -1230,11 +1232,20 @@ def _scalar_index(arg):
     if "raw" not in arg:
         return True
     raw = arg["raw"]
-    return isinstance(raw, str) and raw.endswith((f"({index}*{scale})", f"( {index} * {scale} )"))
+    if not isinstance(raw, str):
+        return False
+    if raw.endswith((f"({index}*{scale})", f"( {index} * {scale} )")):
+        return True
+    return any(reg == index and raw.endswith((f"({name}*{scale})", f"( {name} * {scale} )"))
+               for name, reg in GO_REGISTER_ALIASES.items())
 
 
 def ordinary_memory(arg):
     """普通向量和标量访存共用地址检查。TLS 变址仍由成对的加载规则处理。"""
+    symbol = arg.get("symbol")
+    if (symbol and symbol.get("name") in GO_REGISTER_ALIASES and symbol.get("linkage") != "package"
+            and not symbol.get("package")):
+        return False
     return (arg.get("kind") == "memory" and arg.get("base") not in BYTE_ALIASES
             and (_scalar_index(arg) or arg.get("index") == THREAD_LOCAL_LOAD["register"]))
 
@@ -1414,8 +1425,10 @@ def lookup(op, operands, encoding_evidence=None):
     if op in RAW_OPS or rule.operation == FORMULA_UNKNOWN:
         for arg in operands:
             if arg["kind"] == "register":
+                raw = arg.get("raw", arg["register"])
                 if (arg.keys() - {"kind", "register", "register_class", "raw"}
-                        or arg.get("raw", arg["register"]) != arg["register"]):
+                        or raw != arg["register"] and (encoding_evidence is not None
+                            or not isinstance(raw, str) or GO_REGISTER_ALIASES.get(raw) != arg["register"])):
                     return None
             elif arg["kind"] == "immediate":
                 raw = arg.get("raw")

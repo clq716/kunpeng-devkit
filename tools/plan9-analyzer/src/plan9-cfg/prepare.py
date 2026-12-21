@@ -20,7 +20,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from analyzer_common import (  # noqa: E402
-    ANALYSIS_ASSETS_DIR, ensure_import_paths, isolated_go_environment, load_json_dict, run_process_group,
+    ANALYSIS_ASSETS_DIR, ensure_import_paths, go_register_aliases, isolated_go_environment, load_json_dict, run_process_group,
 )
 
 ensure_import_paths()
@@ -301,6 +301,8 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
                 or len(set(bare)) != len(bare)):
             raise PreparationError(f"Invalid bare_tail_immediate rules: {arch}")
         headers.extend(f'bareTailImmediate["{op}"] = true' for op in sorted(bare))
+        for alias, register in sorted(go_register_aliases(architecture).items()):
+            headers.append(f'amd64RegisterAliases[{json.dumps(alias)}] = {json.dumps(register)}')
         # SDK 根与受限候选进入生成的 headers.go：-trimpath 构建抹掉运行时 GOROOT，
         # 提取器据构建时记录的根定位标准库源码；候选随 headers.go 字节进入缓存指纹。
         headers.append(f'builtinGOROOT = {json.dumps(goroot.as_posix())}')

@@ -46,6 +46,7 @@
   },
   "go_low_bytes": ["AL", "CL", "DL", "BL", "BPB", "SIB", "DIB", "R8B", "R9B", "R10B", "R11B", "R12B", "R13B", "R14B", "R15B"],
   "legacy_high_bytes": ["AH", "CH", "DH", "BH"],
+  "go_register_aliases": {"g": "R14"},
   "register_aliases": {
     "AX": ["AL", "AH", "EAX", "RAX"],
     "BX": ["BL", "BH", "EBX", "RBX"],

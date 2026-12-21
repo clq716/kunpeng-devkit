@@ -247,7 +247,8 @@ func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, reg
 		e.TargetKind, e.UnresolvedReason = "indirect", "indirect-target"
 	case a.Base == "PC" || (a.Sym != nil && a.Sym.Pseudo == "PC"):
 		e.TargetKind, e.UnresolvedReason = "pc-relative", "pc-relative-target"
-	case a.Base != "" || a.Index != "" || registers.IsRegister(operand.Raw):
+	case a.Base != "" || a.Index != "" || registers.IsRegister(operand.Raw) ||
+		registers.Arch == arch.AMD64 && amd64RegisterAliases[operand.Raw] != "":
 		e.TargetKind, e.UnresolvedReason = "indirect", "indirect-target"
 	case a.Sym != nil && a.Sym.Pseudo == "SB":
 		// 已知外部符号边界，不指向当前函数内基本块。

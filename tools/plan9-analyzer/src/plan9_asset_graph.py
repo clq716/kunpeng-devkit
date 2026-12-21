@@ -98,6 +98,8 @@ def _instructions(g):
                 g.link("architecture:flags", ins, "flags")
             if any(k in {"gpr", "gpr-alias"} for k in shape):
                 g.link("architecture:register_aliases", template, "operand-class")
+            if any(k in {"gpr", "memory", "address-immediate"} for k in shape):
+                g.link("architecture:go_register_aliases", template, "operand-class")
             if "gpr-alias" in shape:
                 g.link("architecture:go_low_bytes", ins, "register-limit")
                 g.link("architecture:legacy_high_bytes", ins, "register-limit")

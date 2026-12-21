@@ -60,8 +60,21 @@ type asmOperand struct {
 	Class    string     `json:"register_class,omitempty"`
 }
 
+// 由 prepare.py 生成的全宽别名仅用于 AMD64 寄存器位置。原文与符号不改写。
+var amd64RegisterAliases = map[string]string{}
+
+func amd64RegisterName(raw string) string {
+	if name := amd64RegisterAliases[raw]; name != "" {
+		return name
+	}
+	return raw
+}
+
 // goRegister 识别目标架构寄存器及其类别，并补充 Go x86 汇编特有的低字节名与 EVEX X16..31/Y16..31 寄存器。
 func goRegister(raw, target string) (name, class string) {
+	if target == "amd64" {
+		raw = amd64RegisterName(raw)
+	}
 	if reg, ok := arch.ForArch(arch.Arch(target)).Register(raw); ok {
 		return strings.ToUpper(reg.Name), reg.Class.String()
 	}
@@ -127,7 +140,7 @@ func operandFacts(o *ast.Operand, target, op string) asmOperand {
 	// x86 的 CALL *reg 与 CALL reg 都读取寄存器。星号不代表读内存，
 	// 不改变 resolveTarget 的间接目标判定，也不适用于符号或带括号的地址。
 	if rest, ok := strings.CutPrefix(o.Raw, "*"); ok && target == "amd64" && (op == "CALL" || op == "JMP") {
-		reg := strings.TrimSpace(rest)
+		reg := amd64RegisterName(strings.TrimSpace(rest))
 		if name, class := goRegister(reg, target); name == reg && class == arch.GPR.String() {
 			return asmOperand{Raw: o.Raw, Kind: "register", Register: name, Class: class}
 		}
@@ -198,6 +211,9 @@ func operandFacts(o *ast.Operand, target, op string) asmOperand {
 			}
 			return asmOperand{Raw: v.Raw, Kind: "memory", Offset: off}
 		}
+	}
+	if target == "amd64" {
+		v.Base, v.Index = amd64RegisterName(v.Base), amd64RegisterName(v.Index)
 	}
 	return v
 }

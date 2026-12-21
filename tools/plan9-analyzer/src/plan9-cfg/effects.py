@@ -175,7 +175,8 @@ def _check_spelling(ins, *, registers=False):
     if (not all(isinstance(arg, str) for arg in args) or ins.get("args") != args
             or text != op + (" " + ", ".join(args) if args else "")):
         raise ValueError(f"line {ins.get('line')}: operand evidence does not match {op}")
-    if registers and any(arg["kind"] == "register" and arg["raw"].upper() != arg["register"]
+    if registers and any(arg["kind"] == "register"
+                         and isa.GO_REGISTER_ALIASES.get(arg["raw"], arg["raw"].upper()) != arg["register"]
                          for arg in ins["operands"]):
         raise ValueError(f"line {ins.get('line')}: register evidence does not match {op}")
 
