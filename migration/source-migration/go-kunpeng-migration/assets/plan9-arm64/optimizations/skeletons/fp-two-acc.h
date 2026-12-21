@@ -60,6 +60,12 @@ static inline kp_real kp_add_order(kp_real a, kp_real b) {
 /* The sum adapter passes x twice. In the narrow form the alignment prefix
  * follows the last input pointer. Only its first lane participates. */
 static inline kp_real kp_two_acc(const kp_real *x, const kp_real *y, int64_t n) {
+    /* A full vector always needs at least two elements. Preserve the
+     * horizontal +0 even for a tiny negative product rounded to -0. */
+    if (n <= 1) {
+        if (!n) return 0;
+        return kp_scalar_step(0, *x, *y) + 0;
+    }
     kp_real initial = 0, tail = 0;
     if (!KP_WIDE) {
         while (n && ((uintptr_t)y & 15)) {
