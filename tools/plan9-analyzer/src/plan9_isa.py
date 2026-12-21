@@ -719,6 +719,8 @@ _RAW_LAYOUTS = {
     ("xmm-imm8-3a",): (3, "ff ff ff ff c0 00"),
     ("gpr-f3-reg",): (2, "ff ff ff c0"),
     ("gpr-f3-reg-w",): (2, "ff fa ff ff c0"),
+    ("gpr-sib-word-load",): (2, "f8 ff ff c7 00 00"),
+    ("gpr-sib-word-store",): (2, "ff f8 ff c7 00 00"),
     ("gpr-rex-load",): (2, "f8 ff c0"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
@@ -860,6 +862,15 @@ def _raw_encodings(entries, rules):
                 or rule.write_width_bits != rule.width_bits
                 or rule.width_bits != (64 if form.endswith("-w") else 32)):
             raise ValueError(f"非法双移位编码 {op}")
+        elif form in ("gpr-sib-word-load", "gpr-sib-word-store"):
+            # mod=01 且 r/m=100，必须有 SIB 与有符号 disp8，载入零扩展，写入取低 16 位。
+            store = form.endswith("-store")
+            if (pattern[:4] != (b"\x66\x40\x89\x44" if store else b"\x48\x0f\xb7\x44")
+                    or shape != (("gpr", "memory") if store else ("memory", "gpr"))
+                    or rule.roles != ("read", "write") or rule.width_bits != 16
+                    or rule.write_width_bits != (16 if store else 64)
+                    or rule.extension != ("" if store else "zero")):
+                raise ValueError(f"不支持的变址字传送编码 {op}")
         elif form == "gpr-rex-load":
             # REX.W 8B /r 普通基址载入只放开目的与基址寄存器编号。SIB、位移、RIP 相对
             # 和 REX.X 都不在本形态能力内，由解码器的 ModR/M 核对拒绝。
@@ -1240,9 +1251,9 @@ def lookup(op, operands, encoding_evidence=None):
                 if rule.operation == FORMULA_UNKNOWN and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
                     return None
                 literal = literal_immediate(raw, grouped=rule.operation == FORMULA_UNKNOWN)
-                # 直接助记符的 64 位数据可保留 SDK 表示，编码证据与控制立即数仍需逐值相等。
-                data = (encoding_evidence is None and rule.operation != FORMULA_UNKNOWN
-                        and rule.width_bits == 64 and not rule.count_register and rule.imm_min is None)
+                # 直接助记符的复制源可保留 SDK 的 int64 表示，编码证据与控制立即数仍需逐值相等。
+                data = (encoding_evidence is None and rule.operation == "copy"
+                        and not rule.count_register and rule.imm_min is None)
                 if not _literal_agrees(literal, integer_immediate(arg), sdk_int64=data):
                     return None
             elif arg["kind"] == "memory" and rule.operation == FORMULA_UNKNOWN and not scalar_operand(arg):

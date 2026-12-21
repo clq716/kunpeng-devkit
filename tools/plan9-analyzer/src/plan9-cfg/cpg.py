@@ -323,6 +323,10 @@ def region(
     }
 
 
+# 只记录提取器 instruction 的源码字段。旧图里 BYTE 等伪指令的效果由新指令重新计算。
+_DIRECTIVE_FIELDS = ("source_file", "line", "op", "args", "text", "id", "column", "operands", "macro_id", "raw_prev_id")
+
+
 def _decode_raw_blocks(function):
     """只在函数内全部不透明边都能还原时提交拼接。未知前缀或跳转可能改变其余指令的边界。"""
     blocks = function["blocks"]
@@ -376,6 +380,7 @@ def _decode_raw_blocks(function):
         kinds.add(decoded["op"] in RAW_PADDING)
         if len(kinds) > 1:
             return
+        parts = [{key: p[key] for key in _DIRECTIVE_FIELDS if key in p} for p in parts]
         original = parts[0]
         instruction = {
             **original, **decoded,
