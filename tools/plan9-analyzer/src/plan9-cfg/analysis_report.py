@@ -269,7 +269,7 @@ def _terminal_copy(fn, row, by_id):
     # CALL 的通用缺口和传参依据仍可复核，不能将它当作不读写内存的空操作。
     op["source_gaps"], op["gaps"] = op["gaps"], []
     op["terminal_call"] = effect
-    row["observable"].update(terminal_call=effect, gap_count=0)
+    row["observable"]["terminal_call"] = effect
 
 
 def _forward_call(fn, row, by_id):
@@ -286,7 +286,7 @@ def _forward_call(fn, row, by_id):
     op["source_gaps"], op["gaps"] = op["gaps"], []
     # static_ir 与 CPG 共享原始 call_effect，不得原地更新。
     op["call_effect"] = dict(op["call_effect"], abi0_forward=evidence)
-    row["observable"].update(abi0_forward=evidence, gap_count=0)
+    row["observable"]["abi0_forward"] = evidence
 
 
 def _fence_ordering(fn, row, by_id):
@@ -344,6 +344,20 @@ def _gaps(fn, host, row, ops):
             # 已定位全局写，但参数写回契约不能证明整核替换也会更新这个符号。
             gaps.append({"operation": store["instruction"], "reason": "global-write-requires-contract"})
     return gaps
+
+
+def _summarize_gaps(fn, row, gaps, by_id):
+    """预览和循环只统计可定位的指令、控制边。整函数判定还包括无位置的宿主和模式诊断。"""
+    local = [g for g in gaps if "operation" in g or "block" in g]
+    if row.get("regions"):
+        counts = Counter(by_id[g["operation"]]["block"] if "operation" in g else g["block"] for g in local)
+        for region in row["regions"]:
+            region["gaps"] = sum(counts[block] for block in region["blocks"])
+    row["gaps"] = {"count": len(local), "items": [
+        {"at": fn["id"] + "/" + g["operation"] if "operation" in g else g["block"], "reason": g["reason"]}
+        for g in local[:6]
+    ]}
+    row["observable"].update(gap_count=len(local), analysis_gap_count=len(gaps))
 
 
 def _group_edges(graph):
@@ -423,7 +437,7 @@ class Report:
             site["pattern_ids"] = sorted({f["id"] for f in linked})
             if site["anchor"] in uncertain or any(op_id in uncertain for op_id in evidence):
                 site["certainty"] = "unknown"
-        row["observable"]["analysis_gap_count"] = len(gaps)
+        _summarize_gaps(fn, row, gaps, by_id)
         return ops, edges, facts, gaps, trace, by_id
 
     @staticmethod

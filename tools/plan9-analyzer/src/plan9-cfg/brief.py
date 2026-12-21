@@ -664,7 +664,6 @@ def build_single_brief(
         "regions": regions,
         "region_count": region_count,
         "queryable": _queryable(regions, facts, len(fp["insns"])),
-        "gaps": _gap_summary(gaps),
         "sinks": {
             # 保留全部写点，便于核对每条指令。
             "abi_returns": sinks["abi_returns"],
@@ -681,6 +680,7 @@ def build_single_brief(
         "observable": {
             **analysis["exits"],
             "state_write_count": len(sinks["state_writes"]),
+            # 转调证明前仍检查原图是否仅有唯一调用缺口且不在循环里。
             "gap_count": len(gaps) + sum(len(region["gaps"]) for region in analysis["regions"]),
         },
     }
@@ -692,24 +692,12 @@ def build_single_brief(
             if proof is not None:
                 row["observable"]["abi0_forward"] = proof
         detail = report.analyze(fn, host, row, flow)
-        if orders := row["observable"].get("memory_ordering"):
-            # 函数与循环摘要只扣除已说明的具体屏障。原图保留通用缺口和数据依赖。
-            covered = {fn["id"] + "/" + item["instruction"] for item in orders}
-
-            def unresolved(items):
-                return [g for g in items if g.get("instruction") not in covered or g["reason"] != "memory-ordering-barrier"]
-
-            remaining = unresolved(gaps)
-            row["gaps"] = _gap_summary(remaining)
-            for region in analysis["regions"]:
-                region["gaps"] = unresolved(region["gaps"])
-            row["regions"], row["region_count"] = _key_regions(analysis["regions"], fn["id"])
-            row["observable"]["gap_count"] = len(remaining) + sum(len(r["gaps"]) for r in analysis["regions"])
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)
     else:
         # 旧接口接受只有指纹的输入。可显示线索，但缺边或缺 AST 时不确认操作事实。
-        row["observable"]["analysis_gap_count"] = 1
+        row["gaps"] = _gap_summary(gaps)
+        row["observable"].update(gap_count=len(gaps), analysis_gap_count=1)
         for site in facts:
             site["certainty"] = "unknown"
     return row
@@ -1126,7 +1114,7 @@ def _region_document(document, analysis, ff, macro, region: str) -> Dict[str, An
                 for definition in ff.defs(ident, value):
                     if definition not in inside:
                         outside.setdefault(definition, set()).add(ff.short(ident))
-            gap = f"  ! {', '.join(ins['gaps'])}" if ins["gaps"] else ""
+            gap = f"  ! {', '.join(ins['gaps'])} [CPG]" if ins["gaps"] else ""
             rows.append(f"{ff.short(ident):10s} L{ins['line']:<5d} {ins['text'][:44]:44s} {defined[:90]:90s} {used[:70]}{gap}")
             # 上面的行只是局部证据：每个值最多列 3 个定义和使用，文本截到 44 字符。切片的完整集合在 `flow`。
             if site:

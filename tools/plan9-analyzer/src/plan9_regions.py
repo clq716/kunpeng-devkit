@@ -439,18 +439,27 @@ def _resolved_result_slot(flow, frame, ident, address):
         return None
     limit = _LIMITS["address_hops"]
     entry = flow.function["id"]
-    work = [(ident, base, address.get("offset", 0))]
-    visited = set()
+    # 双分支可共享地址前缀。只有当前路径上的重复节点是回边；已核实的节点
+    # 可以复用，但两条路径沿该寄存器累计的位移必须相同。
+    work = [((ident, base), address.get("offset", 0), False)]
+    active, checked = set(), {}
     origins = set()
     slots_by_name = {}
     while work:
-        site, reg, rel = work.pop()
-        if len(visited) >= limit:
+        key, rel, leaving = work.pop()
+        if leaving:
+            active.remove(key)
+            checked[key] = rel
+            continue
+        if key in checked:
+            if checked[key] != rel:
+                return None
+            continue
+        if key in active or len(active) + len(checked) >= limit:
             return None
-        key = (site, reg)
-        if key in visited:
-            return None
-        visited.add(key)
+        active.add(key)
+        work.append((key, rel, True))
+        site, reg = key
         defs = flow.flow.defs(site, reg)
         if not defs or len(defs) > limit:
             return None
@@ -475,17 +484,17 @@ def _resolved_result_slot(flow, frame, ident, address):
                     origins.add((matched["name"], fp_off))
                     slots_by_name[matched["name"]] = matched
                 elif not sym and src.get("base") in GPRS and src.get("base") != "SP":
-                    work.append((defn, src["base"], rel + src.get("offset", 0)))
+                    work.append(((defn, src["base"]), rel + src.get("offset", 0), False))
                 else:
                     return None
             elif (op == "copy" and ins["width_bits"] == 64 and src.get("kind") == "register"
                   and src.get("register") in GPRS and src["register"] != "SP" and not _reads_destination(ins)):
-                work.append((defn, src["register"], rel))
+                work.append(((defn, src["register"]), rel, False))
             elif op in ("add", "sub") and src.get("kind") == "immediate" and _reads_destination(ins):
                 delta = _immediate(ins, 0)
                 if delta is None:
                     return None
-                work.append((defn, reg, rel + (delta if op == "add" else -delta)))
+                work.append(((defn, reg), rel + (delta if op == "add" else -delta), False))
             else:
                 return None
     if len(origins) != 1:

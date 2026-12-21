@@ -595,10 +595,9 @@ def _flags_if_zero(op, reg, width):
             "CF": int(rhs != 0), "OF": int(rhs == 1 << (bits - 1))}
 
 
-def _nonzero_edge(ops, edge, reg, width, difference=None):
-    if len(ops) < 2 or edge["kind"] not in ("taken", "fallthrough"):
+def _edge_excludes(producer, branch, edge, zero_flags):
+    if edge["kind"] not in ("taken", "fallthrough"):
         return False
-    producer, branch = ops[-2:]
     if branch["kind"] != "branch" or branch["gaps"]:
         return False
     code = branch["opcode"][1:]
@@ -606,6 +605,14 @@ def _nonzero_edge(ops, edge, reg, width, difference=None):
     if (not flags or branch.get("undefined_flag_inputs")
             or any(f not in producer["writes"] or branch["reads"].get(f) != [producer["writes"][f]] for f in flags)):
         return False
+    outcome = condition_holds(code, zero_flags)
+    return outcome is not None and outcome != (edge["kind"] == "taken")
+
+
+def _nonzero_edge(ops, edge, reg, width, difference=None):
+    if len(ops) < 2:
+        return False
+    producer, branch = ops[-2:]
     # 若输入为零时恰好不能走此边，则沿该边执行扫描时可排除零。
     if difference is None:
         zero_flags = _flags_if_zero(producer, reg, width)
@@ -616,8 +623,38 @@ def _nonzero_edge(ops, edge, reg, width, difference=None):
                 or {a.get("register") for a in producer["operands"]} != difference):
             return False
         zero_flags = {"ZF": 1, "SF": 0, "CF": 0, "OF": 0}
-    outcome = condition_holds(code, zero_flags)
-    return outcome is not None and outcome != (edge["kind"] == "taken")
+    return _edge_excludes(producer, branch, edge, zero_flags)
+
+
+def _mask_guards(scan, extract, parents, blocks):
+    """提取通道最高位再扫描时，每条入边都要证明比较结果包含全一通道。"""
+    bits = extract.get("source_lane_bits")
+    if (not parents or not bits or extract["width"] // bits > scan["width"]
+            or extract.get("result") != scan["src"] or extract.get("gaps")):
+        return []
+    vector = extract["operands"][0]["register"]
+    reaching = set()
+    guards = []
+    for edge in parents:
+        source = blocks[edge["from"]]
+        if len(source) < 3:
+            return []
+        comparison, test, branch = source[-3:]
+        # 仅比较的布尔通道有全零或全一的保证。一般向量非零不能推出提取的位非零。
+        result = comparison.get("result")
+        if (not result or not comparison.get("predicate") or comparison.get("lane_bits") != bits
+                or comparison["kind"] != "packed-compare" or comparison["write_width"] != extract["width"]
+                or comparison["operands"][-1].get("register") != vector
+                or test["kind"] != "test" or test["gaps"] or test["width"] != extract["width"]
+                or [a.get("register") for a in test["operands"]] != [vector, vector]
+                or test.get("src") != result or test.get("src2") != result
+                or not _edge_excludes(test, branch, edge, {"ZF": 1})):
+            return []
+        reaching.add(result)
+        guards.append(branch["id"])
+    if reaching != set(extract["reads"].get(unit(vector), ())):
+        return []
+    return guards
 
 
 def _zero_replacement(function, operations):
@@ -715,6 +752,8 @@ def _proving_branches(op, blocks, incoming, entry):
         if pos < 1:
             return []
         prefix, last = block_ops[:pos - 1], block_ops[pos - 1]
+        if not prefix and last["kind"] == "extract-mask":
+            return _mask_guards(op, last, incoming[block], blocks)
         if (last["kind"] == "xor" and last["width"] in (32, 64) and not last["gaps"]
                 and last.get("result") == op["src"] and last["writes"].get(reg) == op["src"]
                 and len(last["operands"]) == 2):
