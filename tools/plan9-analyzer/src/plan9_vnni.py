@@ -80,7 +80,7 @@ def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_
     if not mod and base == 5:
         return
     name = MODRM_REGISTERS[base | ((rex & 1) << 3)]
-    if name == "SP" and (not stack or not mod or not gpr and (rex or index)):
+    if name == "SP" and (not stack or not gpr and (not mod or rex or index)):
         return
     disp = int.from_bytes(data[-disp_bytes:], "little", signed=True) if disp_bytes else 0
     raw = (str(disp) if disp else "") + f"({name})"
@@ -222,10 +222,13 @@ def decode_raw(instructions):
             if store:
                 operands.reverse()
         elif form == "gpr-rex-load":
-            # REX.W 通用寄存器载入：REX、操作码与 mod=00 已由掩码固定，
-            # SIB、RIP 相对、位移和 REX.X 由 _load_address 关闭 SIB 后核对拒绝。
-            operands = _load_address(data, 2, data[0], op in RAW_STACK_LOADS, allow_sib=False, gpr=True)
-            if not operands:
+            # 普通基址仍限 mod=00。无变址 SIB 仅有规范的 0x24，REX.B 选择 SP 或 R12。
+            sib = data[2] & 7 == 4
+            if not sib and data[2] >> 6:
+                return
+            allow_sib = op in RAW_STACK_LOADS
+            operands = _load_address(data, 2, data[0], allow_sib, allow_sib=allow_sib, gpr=True)
+            if not operands or "index" in operands[0] or sib and operands[1]["register"] == "SP":
                 return
         elif form.startswith("double-shift"):
             # 寄存器双移位：立即数按 imm8 带符号规范化，与 Go 汇编器一致；内存与 CL 形态不登记。

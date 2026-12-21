@@ -106,7 +106,7 @@
     "POPCNTQ": {"form": "gpr-f3-reg-w", "pattern": "f3 48 0f b8 c0"},
     "MOVWQZX": {"form": "gpr-sib-word-load", "pattern": "48 0f b7 44 00 00"},
     "MOVW": {"form": "gpr-sib-word-store", "pattern": "66 40 89 44 00 00"},
-    "MOVQ": {"form": "gpr-rex-load", "pattern": "48 8b 00"},
+    "MOVQ": {"form": "gpr-rex-load", "pattern": "48 8b 00", "memory_source": ["sib-no-index-disp8"]},
     "SHLL": {"form": "double-shift-reg", "rex": "RB", "pattern": "0f a4 c0 00"},
     "SHLQ": {"form": "double-shift-reg-w", "pattern": "48 0f a4 c0 00"},
     "SHRL": {"form": "double-shift-reg", "rex": "RB", "pattern": "0f ac c0 00"},

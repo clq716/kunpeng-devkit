@@ -700,8 +700,8 @@ def _read_guards(fields, contracts):
 
 
 def raw_address_bytes(form):
-    """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 访存只允许 disp8。"""
-    if form.startswith("xmm-load"):
+    """模式固定字节之外的最长寻址尾部。XMM 和通用寄存器载入可有 SIB 与 disp8，VEX 访存只允许 disp8。"""
+    if form.startswith("xmm-load") or form == "gpr-rex-load":
         return 2
     return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword",
                         "vex-vector-load", "vex-vector-store", "vex-update-memory"})
@@ -736,7 +736,7 @@ _RAW_LAYOUTS = {
     ("gpr-f3-reg-w",): (2, "ff fa ff ff c0"),
     ("gpr-sib-word-load",): (2, "f8 ff ff c7 00 00"),
     ("gpr-sib-word-store",): (2, "ff f8 ff c7 00 00"),
-    ("gpr-rex-load",): (2, "f8 ff c0"),
+    ("gpr-rex-load",): (2, "fa ff 80"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
     ("vex-load",): (2, "ff 1f ff ff 00"),
@@ -907,9 +907,8 @@ def _raw_encodings(entries, rules):
                     or rule.extension != ("" if store else "zero")):
                 raise ValueError(f"不支持的变址字传送编码 {op}")
         elif form == "gpr-rex-load":
-            # REX.W 8B /r 普通基址载入只放开目的与基址寄存器编号。SIB、位移、RIP 相对
-            # 和 REX.X 都不在本形态能力内，由解码器的 ModR/M 核对拒绝。
-            if (pattern[:2] != b"\x48\x8b" or shape != ("memory", "gpr")
+            # 固定 REX.W=1、X=0 和 mod 的高位。仅无变址 SIB 形态允许 mod=01。
+            if (pattern != b"\x48\x8b\x00" or shape != ("memory", "gpr")
                     or rule.roles != ("read", "write") or rule.width_bits != 64
                     or rule.write_width_bits != 64):
                 raise ValueError(f"不支持的通用寄存器内存载入编码 {op}")
@@ -926,8 +925,10 @@ def _raw_encodings(entries, rules):
             else:
                 add(op, form + "-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
         if "memory_source" in spec:
-            memory = rules.get((op, ("memory", "X")))
             sources = spec["memory_source"]
+            if form == "gpr-rex-load" and sources == ["sib-no-index-disp8"]:
+                continue
+            memory = rules.get((op, ("memory", "X")))
             if (form != "xmm" or not memory or memory.width_bits != rule.width_bits
                     or memory.write_width_bits != 128 or memory.roles != ("read", "write")
                     or memory.operation != rule.operation
@@ -973,7 +974,7 @@ try:
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
     RAW_STACK_LOADS = frozenset(op for op, spec in _raw_specs(_TABLE["raw_encodings"])
-                                if "sp-disp8" in spec.get("memory_source", ()))
+                                if {"sp-disp8", "sib-no-index-disp8"}.intersection(spec.get("memory_source", ())))
     MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
                         for (_, form), (pattern, _) in RAW_ENCODINGS.items())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
