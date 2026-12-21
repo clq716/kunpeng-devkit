@@ -6,8 +6,9 @@ from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, 
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
     ZERO_FLAG_FROM_RESULT,
-    FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
+    CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
 )
+from plan9_flow import edge_excludes
 from plan9_gc_safety import offset, simple_address
 from plan9_provenance import uses_high_byte
 from plan9_relations import access_width, memory_events, vector_read_segments, vector_transfer, vector_write_segments
@@ -604,20 +605,6 @@ def _flags_if_zero(op, reg, width):
             "CF": int(rhs != 0), "OF": int(rhs == 1 << (bits - 1))}
 
 
-def _edge_excludes(producer, branch, edge, zero_flags):
-    if edge["kind"] not in ("taken", "fallthrough"):
-        return False
-    if branch["kind"] != "branch" or branch["gaps"]:
-        return False
-    code = branch["opcode"][1:]
-    _, flags = CONDITIONS.get(code, (None, ()))
-    if (not flags or branch.get("undefined_flag_inputs")
-            or any(f not in producer["writes"] or branch["reads"].get(f) != [producer["writes"][f]] for f in flags)):
-        return False
-    outcome = condition_holds(code, zero_flags)
-    return outcome is not None and outcome != (edge["kind"] == "taken")
-
-
 def _nonzero_edge(ops, edge, reg, width, difference=None):
     if len(ops) < 2:
         return False
@@ -632,7 +619,7 @@ def _nonzero_edge(ops, edge, reg, width, difference=None):
                 or {a.get("register") for a in producer["operands"]} != difference):
             return False
         zero_flags = {"ZF": 1, "SF": 0, "CF": 0, "OF": 0}
-    return _edge_excludes(producer, branch, edge, zero_flags)
+    return edge_excludes(producer, branch, edge, zero_flags)
 
 
 def _mask_guards(scan, extract, parents, blocks):
@@ -657,7 +644,7 @@ def _mask_guards(scan, extract, parents, blocks):
                 or test["kind"] != "test" or test["gaps"] or test["width"] != extract["width"]
                 or [a.get("register") for a in test["operands"]] != [vector, vector]
                 or test.get("src") != result or test.get("src2") != result
-                or not _edge_excludes(test, branch, edge, {"ZF": 1})):
+                or not edge_excludes(test, branch, edge, {"ZF": 1})):
             return []
         reaching.add(result)
         guards.append(branch["id"])
@@ -929,7 +916,7 @@ def _incomplete_index_inputs(by_id, edges, missing, dependents):
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
-    operations, candidates = [], []
+    operations, candidates, reads = [], [], []
     for block in function["blocks"]:
         if not block["reachable"]:
             continue
@@ -939,6 +926,8 @@ def lower(function, flow, edges):
             operations.append(_operation(ins, block["id"], entry, flow))
             if ins["op"] in ORDERED_STRING_INDICES:
                 candidates.append(ins)
+            elif ins["op"] in CPU_REGISTER_READS:
+                reads.append(ins)
     by_id = {op["id"]: op for op in operations}
     if not operations or len(by_id) != len(operations):
         raise ValueError(f"{entry}: missing reachable instructions or duplicate ids")
@@ -946,6 +935,9 @@ def lower(function, flow, edges):
         for definition in definitions:
             op = by_id[short(definition)]
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
+    if len(reads) == 1 and len(function["blocks"]) > 1:
+        from plan9_feature_query import refine_guarded_read
+        refine_guarded_read(function, by_id, reads[0])
     ordered = ()
     if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
         ordered = _ordered_indices(by_id, candidates)

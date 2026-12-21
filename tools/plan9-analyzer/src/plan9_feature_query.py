@@ -1,9 +1,11 @@
-"""核对单块处理器查询的输入、返回槽和符号结果。"""
+"""核对处理器查询的输入、运行前提、返回槽和符号结果。"""
 
 import plan9_isa as isa
 from plan9_calls import eligible_frame, frame_bytes, matches_arg_size, plain_entry, resolved_exit
 from plan9_gc_safety import offset, simple_address
+from plan9_flow import edge_excludes
 from plan9_regions import applicable_frame
+from plan9_vnni import verified_encoding
 from effects import check_direct_effects
 
 
@@ -141,6 +143,36 @@ def _single_return(fn):
     return code
 
 
+def check_register_read_effects(fn, ins):
+    """复核只读寄存器查询本身。选择值和运行条件由使用方另证。"""
+    prefix = fn["id"] + "/"
+    if (fn.get("goarch") != "amd64" or ins["op"] not in isa.CPU_REGISTER_READS
+            or fn.get("possible_interior_entry") or fn.get("macro_incomplete") or ins.get("macro_id")
+            or not ins["id"].startswith(prefix) or ins.get("source_file") != fn.get("source_file")):
+        raise ValueError("unverified register read origin")
+    if "encoding_evidence" not in ins:
+        return check_direct_effects(ins, "", formula_gap=True)
+    if not verified_encoding(fn, ins):
+        raise ValueError("unverified register read encoding")
+    parts = ins["encoding_evidence"]
+    if (ins.get("column") != parts[0].get("column") or "raw_prev_id" in parts[0]
+            or any(not p["id"].startswith(prefix) or p.get("macro_id")
+                   or p.get("source_file") != ins.get("source_file")
+                   or isa.literal_immediate(p["args"][0], grouped=True) != p["operands"][0]["value"]
+                   for p in parts)):
+        raise ValueError("inconsistent register read encoding source")
+    # 拼接的伪指令结束基本块，且只能顺序到达原码后的下一块。
+    blocks = fn["blocks"]
+    block, = (i for i, b in enumerate(blocks[:-1]) if b["instructions"][-1] == ins)
+    edge, = (e for e in fn["edges"] if e["from"] == blocks[block]["id"])
+    if (edge["kind"] != "next" or edge.get("to") != blocks[block + 1]["id"]
+            or edge.get("line") != ins["line"] or edge.get("unresolved_reason")):
+        raise ValueError("unverified register read continuation")
+    direct = ins.copy()
+    del direct["encoding_evidence"]
+    check_direct_effects(direct, "next", formula_gap=True)
+
+
 def _pair_contract(fn, frame, ops, contract):
     """复核唯一的立即数选择值、同一次环境读取和原序返回的两个字。"""
     if (fn.get("goarch") != "amd64" or not fn.get("build_active") or not plain_entry(fn)
@@ -187,14 +219,167 @@ def refine_register_read(fn, frame, ops):
             return
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return
-    query = ops[1]
-    query.update(kind="cpu-register-read", runtime_read={
+    _bind_register_read(ops[1], contract)
+    for op in ops[2:4]:
+        op["source_gaps"], op["gaps"] = op["gaps"], []
+
+
+def _bind_register_read(query, contract, guard=None):
+    """只重建本次读取的两个符号结果，不把宿主能力或环境状态当作常量。"""
+    evidence = {
         "source": contract["source"], "requires": contract["requires"],
         "parts": [{"register": reg, "lsb": i * 32, "width": 32, "value": query["writes"][reg]}
                   for i, reg in enumerate(isa.CPU_QUERIES[query["opcode"]]["writes"])],
-    })
-    for op in ops[1:4]:
-        op["source_gaps"], op["gaps"] = op["gaps"], []
+    }
+    if guard:
+        evidence["guard"] = guard
+    query.update(kind="cpu-register-read", runtime_read=evidence, source_gaps=query["gaps"], gaps=[])
+
+
+def _guard_path(fn, block):
+    """只沿查询块到入口的唯一前驱链取证。核对分支目标与顺序边，不跨调用或循环。"""
+    blocks = {b["id"]: b for b in fn["blocks"]}
+    if (fn.get("build_active") is not True or not plain_entry(fn) or fn.get("caller_live_out")
+            or fn["entry"] != next(iter(blocks))
+            or len(blocks) != len(fn["blocks"]) or set(fn["reachable_blocks"]) != blocks.keys()):
+        return
+    labels = [label for b in blocks.values() for label in b["labels"]]
+    if len(labels) != len(set(labels)):
+        return
+    order = list(blocks)
+    following = dict(zip(order, order[1:]))
+    incoming, outgoing = {k: [] for k in order}, {k: {} for k in order}
+    for edge in fn["edges"]:
+        src, kind, dst = edge["from"], edge["kind"], edge.get("to")
+        if (edge.get("unresolved_reason") or edge.get("unresolved") or kind in outgoing[src]
+                or kind not in ("taken", "fallthrough", "next", "return")):
+            return
+        outgoing[src][kind] = edge
+        if kind != "return":
+            incoming[dst].append(edge)
+        if kind in ("next", "fallthrough") and (
+                following.get(src) != dst or edge.get("target_line") != blocks[dst]["instructions"][0]["line"]):
+            return
+    for key, node in blocks.items():
+        edges = outgoing[key]
+        code = node["instructions"]
+        end = code[-1]
+        if not node["reachable"] or any(ins.get("flow") or "target" in ins["roles"]
+                                         or ins["operation"] in ("return", "terminal-trap") for ins in code[:-1]):
+            return
+        if end["flow"] == "return":
+            if not resolved_exit(list(edges.values()), node, "return"):
+                return
+        elif end["flow"] == "taken":
+            if edges.keys() != {"taken", "fallthrough"}:
+                return
+            jump = edges["taken"]
+            label = jump.get("target")
+            target = blocks[jump["to"]]
+            if (end["operation"] != "branch" or jump.get("target_kind") != "local-label"
+                    or target["labels"] != [label] or jump["target_line"] != target["start_line"]
+                    or end["text"] != end["op"] + " " + label or end["operands"][0]["raw"] != label
+                    or end["args"] != [label] or end["operands"][0].get("symbol") != {"name": label}
+                    or any(e.get("opcode") != end["op"] or e["line"] != end["line"] for e in edges.values())):
+                return
+        elif (end["flow"] != "next" or edges.keys() != {"next"} or "target" in end["roles"]
+              or end["operation"] in ("return", "terminal-trap")):
+            return
+    path = []
+    while block != fn["entry"]:
+        if len(incoming[block]) != 1 or len(path) >= len(blocks):
+            return
+        edge, = incoming[block]
+        block = edge["from"]
+        path.append((blocks[block], edge))
+    if not incoming[block]:
+        return path
+
+
+def _required_bit(block, edge, ops, guard):
+    """直接测试须只包含目标位。取反后测试为零可以同时证明掩码中的每一位。"""
+    probe, selector, leaf, register, bit = guard
+    code = block["instructions"]
+    if len(code) < 4 or edge["kind"] not in ("taken", "fallthrough"):
+        return
+    test, branch = code[-2:]
+    if test["operation"] != "test" or test["width_bits"] != 32 or branch["reads"] != ["ZF"]:
+        return
+    check_direct_effects(test, "")
+    check_direct_effects(branch, "taken", flag_inputs=("ZF",))
+    immediate, dst = test["operands"]
+    mask = isa.integer_immediate(immediate)
+    if (_register(dst) != register or mask is None or not 0 < mask < 2**32 or not mask & (1 << bit)
+            or (isa.literal_immediate(immediate["raw"], grouped=True) != mask
+                and not (mask == 1 << bit and immediate["raw"].split() == ["$", "(", "1", "<<", str(bit), ")"]))):
+        return
+    index = len(code) - 3
+    inverted = code[index]["operation"] == "not"
+    if inverted:
+        inv = code[index]
+        check_direct_effects(inv, "")
+        if inv["width_bits"] != 32 or _register(inv["operands"][0]) != register:
+            return
+        index -= 1
+    elif mask != 1 << bit:
+        return
+    query = code[index]
+    if index < 1 or query["op"] != probe:
+        return
+    check_direct_effects(query, "")
+    load = code[index - 1]
+    # 可跳过一个已复核的无关输入清零，但不得用窄写或旧图的寄存器名推断叶号。
+    if "constant_result" in load:
+        check_direct_effects(load, "")
+        unused = set(isa.CPU_QUERIES[probe]["reads"]) - {selector}
+        if (index < 2 or load["constant_result"] != 0 or load["write_width_bits"] not in (32, 64)
+                or any(_register(a) not in unused for a in load["operands"])):
+            return
+        load = code[index - 2]
+    check_direct_effects(load, "")
+    if (_constant_op(load, "copy") != (selector, leaf)
+            or ops[query["id"]]["reads"].get(selector) != [ops[load["id"]]["writes"][selector]]):
+        return
+    if not edge_excludes(ops[test["id"]], ops[branch["id"]], edge, {"ZF": int(not inverted)}):
+        return
+    return {"query": ops[query["id"]]["id"], "leaf": leaf, "test": ops[test["id"]]["id"],
+            "branch": ops[branch["id"]]["id"], "edge": edge["kind"], "mask": mask,
+            "register": register, "bit": bit, "inverted": inverted}
+
+
+def refine_guarded_read(fn, by_id, ins):
+    """在未知值传播前核验同函数运行前提。任何证据不足都保留原始缺口。"""
+    try:
+        check_register_read_effects(fn, ins)
+        code = [i for b in fn["blocks"] for i in b["instructions"]]
+        if any(i.get("macro_id") or (i is not ins and i["gaps"]) for i in code):
+            return
+        ops = {fn["id"] + "/" + ident: op for ident, op in by_id.items()}
+        query = ops[ins["id"]]
+        pos = code.index(ins)
+        if not pos or query["kind"] != isa.FORMULA_UNKNOWN or query["gaps"] != ins["gaps"]:
+            return
+        setup = code[pos - 1]
+        load = ops[setup["id"]]
+        selector, = isa.CPU_QUERIES[ins["op"]]["reads"]
+        contract = isa.CPU_REGISTER_READS[ins["op"]]
+        if (load["block"] != query["block"] or load["write_width"] not in (32, 64)
+                or query["reads"] != {selector: [load["writes"][selector]]}):
+            return
+        check_direct_effects(setup, "")
+        if "constant_result" in setup:
+            if (setup["constant_result"] != contract["value"]
+                    or any(_register(a) != selector for a in setup["operands"])):
+                return
+        elif _constant_op(setup, "copy") != (selector, contract["value"]):
+            return
+        for block, edge in _guard_path(fn, query["block"]) or ():
+            guard = _required_bit(block, edge, ops, isa.CPU_READ_GUARDS[ins["op"]])
+            if guard:
+                _bind_register_read(query, contract, guard)
+                return
+    except (KeyError, IndexError, StopIteration, TypeError, ValueError, AttributeError):
+        return
 
 
 def _result_name(fn, frame):

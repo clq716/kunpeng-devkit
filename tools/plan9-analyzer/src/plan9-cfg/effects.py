@@ -166,7 +166,7 @@ def _repeat(ins, prefix, read, write, memory):
     return "repeat-" + mode, bits
 
 
-def check_direct_effects(ins, flow, *, formula_gap=False):
+def check_direct_effects(ins, flow, *, formula_gap=False, flag_inputs=()):
     """从原始操作数重算直接指令效果。仅在预期的缺口上允许进一步推导。"""
     op, operands = ins["op"], ins["operands"]
     args = [arg["raw"] for arg in operands]
@@ -175,9 +175,11 @@ def check_direct_effects(ins, flow, *, formula_gap=False):
     fresh = {"op": op, "operands": operands}
     effects(fresh, "amd64", flow)
     expected = ["unmodelled-instruction-formula:" + op] if formula_gap else []
-    if (ins.get("flow") != flow or fresh["gaps"] != expected or set(fresh["reads"]).intersection(isa.FLAGS)
+    if (ins.get("flow") != flow or fresh["gaps"] != expected
+            or set(fresh["reads"]).intersection(isa.FLAGS) != set(flag_inputs)
+            or ("constant_result" in ins) != ("constant_result" in fresh)
             or any(ins.get(k) != v for k, v in fresh.items())
-            or any(k in ins for k in ("encoding_evidence", "raw_prev_id", "extension", "constant_result",
+            or any(k in ins for k in ("encoding_evidence", "raw_prev_id", "extension",
                                        "lane_effect", "repeat", "traps", "preserved_flags", "undefined_flag_inputs",
                                        "stack_immediate", "result_requires_nonzero", "call_effect"))):
         raise ValueError(f"line {ins['line']}: unexpected effects, flag input or encoded bytes for {op}")

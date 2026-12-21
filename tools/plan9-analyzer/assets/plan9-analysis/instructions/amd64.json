@@ -29,7 +29,7 @@
     {
       "op": "CPUID", "selector": "AX", "value": 1, "unused_inputs": ["CX"],
       "bits": {
-        "CX": {"0": "SSE3", "9": "SSSE3", "19": "SSE4_1", "20": "SSE4_2"},
+        "CX": {"0": "SSE3", "9": "SSSE3", "19": "SSE4_1", "20": "SSE4_2", "27": "OSXSAVE"},
         "DX": {"25": "SSE", "26": "SSE2"}
       }
     }

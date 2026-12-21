@@ -378,7 +378,7 @@ class _Projector:
             env = op["runtime_read"]
             low, high = (part["register"] for part in env["parts"])
             return None, f"{low}, {high} := split32.lo_hi(read({env['source']}))", data, flag_reads, [
-                "requires " + env["requires"]]
+                "requires " + env["requires"] + (" via " + env["guard"]["branch"] if "guard" in env else "")]
         if kind == "tls-setup":
             return lhs, f"shared ? TLS.offset : {old}", data, flag_reads, []
         if kind == "tls-load":

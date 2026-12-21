@@ -331,7 +331,7 @@ def _argument_size_gap(fn, frame):
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
     for op in ops:
-        if read := op.get("runtime_read"):
+        if (read := op.get("runtime_read")) and not read.get("guard"):
             gaps.append({"operation": op["id"], "reason": "runtime-feature-unproven", "feature": read["requires"]})
         # 零栈增量在 IR 中不改变寄存器。Go 汇编器可能拒绝带立即数的 NOP。
         if op["kind"] == "nop" and operation_of(op["opcode"]) == "adjust-stack":

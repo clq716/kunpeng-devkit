@@ -2,6 +2,23 @@
 
 from collections import defaultdict
 
+from plan9_isa import CONDITIONS, condition_holds
+
+
+def edge_excludes(producer, branch, edge, zero_flags):
+    """条件码必须来自同一生产者，且给定标志状态不可能沿这条边到达。"""
+    if edge["kind"] not in ("taken", "fallthrough"):
+        return False
+    if branch["kind"] != "branch" or branch["gaps"]:
+        return False
+    code = branch["opcode"][1:]
+    _, flags = CONDITIONS.get(code, (None, ()))
+    if (not flags or branch.get("undefined_flag_inputs")
+            or any(f not in producer["writes"] or branch["reads"].get(f) != [producer["writes"][f]] for f in flags)):
+        return False
+    outcome = condition_holds(code, zero_flags)
+    return outcome is not None and outcome != (edge["kind"] == "taken")
+
 
 class ValueFlow:
     """将属性图中的定义-使用、控制依赖、循环携带与指令后继边建索引以支持常数时间查询。"""

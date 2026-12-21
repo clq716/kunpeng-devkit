@@ -130,6 +130,9 @@ def _instructions(g):
         g.link("raw-form:" + spec["form"], "opcode:" + op, "decodes",
                **{k: v for k, v in spec.items() if k != "form"})
     for opcode, detail in isa.CPU_REGISTER_READS.items():
+        probe, selector, leaf, register, bit = isa.CPU_READ_GUARDS[opcode]
+        g.link("opcode:" + probe, "opcode:" + opcode, "guard", selector=selector, value=leaf,
+               register=register, bit=bit, feature=detail["requires"])
         g.link("opcode:" + opcode, "operation:cpu-register-read", "models", resolution="runtime", contract=detail)
     g.link("architecture:abi0_forward", "opcode:" + isa.ABI0_CALL, "models", resolution="runtime")
     tls_load = "opcode:" + isa.THREAD_LOCAL_LOAD["opcode"]

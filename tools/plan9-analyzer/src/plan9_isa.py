@@ -629,6 +629,21 @@ def _feature_fields(entries, queries, rules):
     return fields
 
 
+def _read_guards(fields, contracts):
+    """读取前提与普通布尔特性查询分开索引。每个前提必须有唯一的位来源。"""
+    guards = {}
+    features = {key: bits.copy() for key, bits in fields.items()}
+    for opcode, contract in contracts.items():
+        matches = [(key, site) for key, bits in fields.items()
+                   for site, name in bits.items() if name == contract["requires"]]
+        if len(matches) != 1:
+            raise ValueError(f"处理器读取前提缺失或不唯一 {opcode}")
+        key, site = matches[0]
+        features[key].pop(site, None)
+        guards[opcode] = (*key, *site)
+    return features, guards
+
+
 def raw_address_bytes(form):
     """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 加载只允许 disp8。"""
     if form.startswith("xmm-load"):
@@ -872,7 +887,8 @@ try:
                        for k in ("source", "requires"))):
             raise ValueError(f"无效的处理器寄存器读取规则 {opcode}")
     COUNTER_READS = frozenset(_cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
-    CPU_FEATURE_FIELDS = _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES)
+    CPU_FEATURE_FIELDS, CPU_READ_GUARDS = _read_guards(
+        _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES), CPU_REGISTER_READS)
     REPEAT = _TABLE["repeat"]
     REPEATED = _repeat(REPEAT, _OPERATIONS)
 except (ValueError, TypeError, KeyError) as exc:
