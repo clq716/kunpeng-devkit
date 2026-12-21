@@ -2,7 +2,7 @@
 
 import plan9_isa as isa
 from plan9_isa import mask
-from plan9_vector import condition_mask, lane_effect, ordinary_memory, register, vector, vector_operation
+from plan9_vector import condition_mask, lane_effect, register, vector, vector_operation
 
 def indexed(op, args):
     """按 VSIB 索引位宽和数据位宽分别推算实际访问的通道，检查物理寄存器重叠。"""
@@ -62,11 +62,11 @@ def indexed(op, args):
 
 
 def avx_effect(op, args):
-    """AVX/EVEX 指令语义建模总入口：依次匹配 VPTEST、索引访存、掩码运算与通用向量指令。"""
-    if op == "VPTEST" and len(args) == 2:
-        width = vector(args[1])
-        if width in (128, 256) and (vector(args[0]) == width or ordinary_memory(args[0])):
-            return ["read", "read"], width, lane_effect("test", width, 1, [0, 1], None)
+    """整向量测试按固定 ISA 形态核对，其余按索引、掩码和通道布局匹配。"""
+    if op.startswith("V") and isa.operation_of(op) == "test":
+        if rule := isa.lookup(op, args):
+            return list(rule.roles), rule.width_bits, lane_effect(rule.operation, rule.width_bits, 1, [0, 1], None)
+        return None
     return (
         indexed(op, args)
         or condition_mask(op, args)
