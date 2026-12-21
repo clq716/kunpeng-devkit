@@ -328,11 +328,12 @@ def _gaps(fn, host, row, ops):
     gaps.extend(gap for gap in fn["regions"][0]["gaps"] if "block" in gap)
     if not (applicable_frame(fn, host.get("frame")) or {}).get("complete"):
         gaps.append({"reason": "missing-or-incomplete-go-frame"})
-    # 槽位证据来自 plan9_regions 的原有分析：跨槽越界按写回指令单列，出口缺失按出口列出未写全的槽。
+    # 槽位证据来自 plan9_regions 的原有分析：越界读写按访存指令单列，出口缺失按出口列出未写全的槽。
     # 多次窄写累计覆盖同一槽不在此列，覆盖口径由 _exit_returns 的位图给出。
     for item in row["sinks"].get("slot_overflows") or ():
-        gaps.append({"operation": item["instruction"], "reason": "abi-slot-overflow", "slot": item["slot"],
-                     "group": item["group"], "width_bits": item["width_bits"], "slot_bits": item["slot_bits"]})
+        evidence = dict(item)
+        operation = evidence.pop("instruction")
+        gaps.append({"operation": operation, "reason": "abi-slot-overflow", **evidence})
     for exit_ in (row.get("observable") or {}).get("exits") or ():
         if exit_["missing"]:
             gaps.append({"operation": exit_["instruction"], "reason": "incomplete-exit-result",

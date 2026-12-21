@@ -404,19 +404,22 @@ def _frame_slot(frame, group, address):
     return None
 
 
+def _fixed_fp_access(frame, ins, access):
+    """只用完整声明和直接定宽访存核对 FP 边界，取址与掩码访存不参与。"""
+    address = access["address"]
+    bits = access["width_bits"]
+    return ((address.get("symbol") or {}).get("pseudo") == "FP"
+            and frame and frame.get("complete") is True
+            and simple_address(address) and not address.get("base")
+            and access["access"] in ("read", "write", "read-write") and _operation(ins) != "address"
+            and not access.keys() & {"mask", "lanes", "count_register"} and bits > 0 and bits % 8 == 0)
+
+
 def _slot_bounds(slot, fp_offset, width_bits):
-    """计算 FP 偏移处 width_bits 写入在结果槽内的 (起始字节, 槽内字节数, 越界字节数)。"""
+    """计算 FP 偏移处 width_bits 访存在槽内的 (起始字节, 槽内字节数, 越界字节数)。"""
     start = fp_offset - slot["offset"]
     width = width_bits // 8
     return start, max(0, min(width, slot["size"] - start)), max(0, start + width - slot["size"])
-
-
-def _slot_range(slot, address, width_bits):
-    """一次访存落在槽内的字节区间：返回 (槽内起始字节, 槽内字节数, 越过槽末端的字节数)。
-
-    起点在槽内时宽度可能越过末端，越过的字节不计入本槽；宽度未知时槽内字节数为 0。
-    """
-    return _slot_bounds(slot, address_offset(address), width_bits)
 
 
 def _resolved_result_slot(flow, frame, ident, address):
@@ -2425,31 +2428,37 @@ def _sinks(flow, frame, loops=()):
                 continue
             address = access["address"]
             resolved = _resolved_result_slot(flow, frame, ident, address)
-            if resolved:
-                slot, fp_offset = resolved
-                if "write" in access["access"]:
-                    start, inside, beyond = _slot_bounds(slot, fp_offset, access["width_bits"])
+            slot = resolved[0] if resolved else _frame_slot(frame, "params", address)
+            mode, bits = access["access"], access["width_bits"]
+            if slot:
+                writing = "write" in mode
+                if not writing and not _fixed_fp_access(frame, ins, access):
+                    continue
+                fp_offset = resolved[1] if resolved else address_offset(address)
+                start, inside, beyond = _slot_bounds(slot, fp_offset, bits)
+                if resolved and writing:
                     store = {"instruction": flow.short(ident), "result": slot["name"],
-                             "offset": start, "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8}
+                             "offset": start, "width_bits": bits, "slot_bits": slot["size"] * 8}
                     if start == 0 and store["slot_bits"] == store["width_bits"] == 64:
                         if origin := _returned_address(flow, ident):
                             store["symbol_address"] = origin
                     result["abi_returns"].append(store)
-                    if beyond:
-                        result.setdefault("slot_overflows", []).append(
-                            {"instruction": flow.short(ident), "slot": slot["name"], "group": "results",
-                             "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8})
+                # 读改写只记一次，沿用参数写宽度未知时的保守处理。
+                if beyond or (not resolved and not inside):
+                    evidence = {"instruction": flow.short(ident), "slot": slot["name"],
+                                "group": "results" if resolved else "params",
+                                "width_bits": bits, "slot_bits": slot["size"] * 8}
+                    if mode != "write":  # 保持已有纯写诊断格式。
+                        evidence["access"] = mode
+                    result.setdefault("slot_overflows", []).append(evidence)
                 continue
-            slot = _frame_slot(frame, "params", address)
-            if slot:
-                if "write" in access["access"]:
-                    start, inside, beyond = _slot_range(slot, address, access["width_bits"])
-                    if beyond or not inside:
-                        # 写越过参数槽末端或宽度未知：保留证据，不当作普通的参数槽访问。
-                        result.setdefault("slot_overflows", []).append(
-                            {"instruction": flow.short(ident), "slot": slot["name"], "group": "params",
-                             "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8})
-                continue
+            if (_fixed_fp_access(frame, ins, access) and isinstance(frame.get("params"), list)
+                    and isinstance(frame.get("results"), list)):
+                # 起点在帧外或对齐填充内。无对应槽，保留下方的数据读和状态写。
+                result.setdefault("slot_overflows", []).append({
+                    "instruction": flow.short(ident), "group": "frame", "access": mode,
+                    "fp_offset": address_offset(address), "width_bits": bits,
+                })
             if address.get("index"):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
