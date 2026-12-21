@@ -88,6 +88,7 @@ class FunctionFlow:
         self.reachable = set(function["reachable_blocks"]) if "reachable_blocks" in function else set(self.blocks)
         # 构建条件下不生效的汇编（被构建标签排除）保留在图里供核对，但不参与任何分析。
         self.build_active = function.get("build_active", True)
+        self._successor_edges = None
         self.code = {}
         self.order = []
         self.block_of = {}
@@ -137,8 +138,17 @@ class FunctionFlow:
         return written[0] if len(written) == 1 and not ins["gaps"] else None
 
     def successors(self, block):
-        """返回基本块的后继 `(目标块, 边类型)`；跳出函数的目标为空串。"""
-        return [(edge.get("to") or "", edge["kind"]) for edge in self.function.get("edges") or [] if edge["from"] == block]
+        """返回基本块的后继 `(目标块, 边类型)`；跳出函数的目标为空串。
+
+        后继按边表原序分桶缓存，重复边与空目标逐条保留。
+        """
+        index = self._successor_edges
+        if index is None:
+            index = defaultdict(list)
+            for edge in self.function.get("edges") or []:
+                index[edge["from"]].append((edge.get("to") or "", edge["kind"]))
+            self._successor_edges = index
+        return list(index.get(block, ()))
 
     def block_number(self, block):
         return int(block[1:]) if block else -1
@@ -1782,15 +1792,25 @@ def _search_facts(flow, frame, loops):
 
     同时核对：数据流来自哪个输入切片、命中分支是否退出循环、返回的是不是扫描位置、未命中返回什么值。
     """
+    if not loops:
+        return []
+    # 同一块属于多个循环时只保留最短者，等长沿用输入顺序。
+    owners = {}
+    for loop in loops:
+        body = set(loop["blocks"])
+        for block in body:
+            if block not in owners or len(loop["blocks"]) < len(owners[block][0]["blocks"]):
+                owners[block] = loop, body
     by_loop = defaultdict(list)
+    result_store_ids = None
     for ident in flow.order:
         ins = flow.code[ident]
         if ins.get("flow") not in ("taken", "fallthrough"):
             continue
-        owners = [loop for loop in loops if flow.block_of[ident] in loop["blocks"]]
-        if not owners:
+        owner = owners.get(flow.block_of[ident])
+        if owner is None:
             continue
-        loop = min(owners, key=lambda item: len(item["blocks"]))
+        loop, body = owner
         compare = _flag_definition(flow, ident)
         if compare is None:
             continue
@@ -1805,7 +1825,6 @@ def _search_facts(flow, frame, loops):
         if not names:
             continue
         index = flow.unit(stream[0].get("index"))
-        body = set(loop["blocks"])
         match_edge = _RULES["byte_search_edges"][ins["op"]]
         target = next((to for to, kind in flow.successors(flow.block_of[ident]) if kind == match_edge), "")
         hit = "unknown" if not target else "exit-loop" if target not in body else "stay-in-loop"
@@ -1822,11 +1841,13 @@ def _search_facts(flow, frame, loops):
                 returned, selection = "index", "first"
         elif hit == "stay-in-loop":
             # 命中后不退出循环：若命中路径把当前位置存进另一个寄存器并最终返回，就是"最后一次命中"。
+            # 结果槽存储集合在首次进入该路径时算一次，不随候选指令重复全函数扫描。
+            if result_store_ids is None:
+                result_store_ids = {store for store, _, _, _ in _result_stores(flow, frame)}
             for candidate in flow.blocks[target]["instructions"] if target in flow.blocks else []:
                 saved = flow.single_register_write(candidate["id"]) if candidate["id"] in flow.position else None
                 if saved and _operation(candidate) == "copy" and index in candidate["reads"] and any(
-                    use in [store for store, _, _, _ in _result_stores(flow, frame)]
-                    for use, _, _ in forward(flow, candidate["id"], saved, 6)
+                    use in result_store_ids for use, _, _ in forward(flow, candidate["id"], saved, 6)
                 ):
                     selection = "last"
         base, origin = _address_origin(flow, compare, stream[0], frame)
@@ -1848,10 +1869,8 @@ def _search_facts(flow, frame, loops):
         )):
             continue
         # 未命中返回值取自除各命中边以外的循环出口；各出口常量不一致或不是常量时记为未知。
-        others = [
-            exit_ for exit_ in _loop_exit_stores(flow, loop, frame)
-            if (exit_["from"], exit_["kind"]) not in {(flow.block_of[r["branch"]], r["match_edge"]) for r in records}
-        ]
+        hits = {(flow.block_of[r["branch"]], r["match_edge"]) for r in records}
+        others = [e for e in _loop_exit_stores(flow, loop, frame) if (e["from"], e["kind"]) not in hits]
         miss_values = {exit_["constant"] for exit_ in others}
         count = len({name for record in records for name in record["names"]})
         facts.append({
