@@ -10,7 +10,7 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
+from plan9_isa import ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -920,6 +920,62 @@ def _call_summaries(linked, returns, edges, functions):
                 effect["dependency_budget_exhausted"] = True
 
 
+def _package_text_id(fn, name, abi):
+    """匹配提取器保留的 TEXT 原文。单个偏移字面量还须与已折叠的零值一致。"""
+    prefix = f'{fn["goarch"]}:{fn["file"]}:·{name}' + (f"<{abi}>" if abi else "")
+    ident = fn["id"]
+    if not ident.startswith(prefix) or not ident.endswith("(SB)"):
+        return False
+    offset = ident[len(prefix):-4]
+    # 复合表达式由 Go 提取器折叠，重放不再引入另一套求值器。
+    return not offset or (offset[0] in "+-" and len(offset) > 1
+                          and literal_immediate("$" + offset, grouped=True) in (None, 0))
+
+
+def check_host_bindings(functions, hosts, package_uses=()):
+    """复核图内声明及 Go 引用，单函数导出的图外目标仍留待完整图验证。"""
+    if not hosts and not package_uses:
+        return
+    entries = {fn["id"]: fn for fn in functions if "id" in fn}
+    declared = defaultdict(list)
+    for host in hosts:
+        for ident in host.get("assembly", ()):
+            fn = entries.get(ident)
+            if fn is None:
+                continue
+            name = host.get("name")
+            sym = fn.get("symbol") or {}
+            if (host.get("role") != "declaration" or host.get("receiver") or not name or name != fn.get("name")
+                    or host.get("goarch") != fn["goarch"] or not host.get("file")
+                    or host["file"].endswith("_test.go")
+                    or PurePosixPath(host["file"]).parent != PurePosixPath(fn["file"]).parent
+                    or sym.get("pseudo") != "SB" or sym.get("abi", "") not in ("", "ABI0")
+                    or not matches_target(fn, {"name": name, "linkage": "package"})
+                    or not _package_text_id(fn, name, sym.get("abi"))):
+                raise ValueError(f"inconsistent Go declaration binding for {ident}, extract the CPG again")
+            declared[ident].append(host)
+
+    def check_use(ident, file, arch=None):
+        fn = entries.get(ident)
+        if fn is None:
+            return
+        owners = declared[ident]
+        if (len(owners) != 1 or len(owners[0]["assembly"]) != 1
+                or arch and arch != fn["goarch"]
+                or file and PurePosixPath(file).parent != PurePosixPath(fn["file"]).parent):
+            raise ValueError(f"inconsistent Go reference to {ident}, extract the CPG again")
+
+    for host in hosts:
+        for field in ("calls", "function_value_uses"):
+            for item in host.get(field, ()):
+                check_use(item["target"], host["file"], host.get("goarch"))
+        for call in host.get("function_value_dispatches", ()):
+            for target in dispatch_targets(call):
+                check_use(target, host["file"], host.get("goarch"))
+    for use in package_uses or ():
+        check_use(use["target"], use.get("file"))
+
+
 def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
     """从带类型的 AST 重建依赖。原图即使有角色字段，仍可能缺失到达定义边。"""
     if (graph.get("schema_version") != 1 or not graph.get("edges")
@@ -1000,6 +1056,7 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
     轻量图省略语法节点及指令后继边。导出完整图或使用 ValueFlow.successors 前必须按默认参数重建。
     """
     hosts = cfg.pop("go_host_facts")
+    check_host_bindings(cfg["functions"], hosts["functions"], hosts.get("package_function_value_uses"))
     graph = {
         **cfg,
         "schema_version": 1,

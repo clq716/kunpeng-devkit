@@ -260,6 +260,12 @@ func (h *hostAvailability) check(o buildOptions, k hostScope) error {
 	return nil
 }
 
+// Go 声明只能绑定当前包的普通 ABI0 入口。裸名同样没有包前缀，但链接范围不同。
+func (s asmSymbol) packageEntry() bool {
+	return s.Linkage == "package" && !s.Static && s.Package == "" &&
+		s.Offset == 0 && (s.ABI == "" || s.ABI == "ABI0")
+}
+
 // 缺省保留未能关联宿主的独立汇编。数据文件、宏未解、混合文件仍需复查。
 func (h hostAvailability) excludes(o buildOptions, root, file string, data []byte) bool {
 	if len(h.declared) == 0 {
@@ -271,8 +277,7 @@ func (h hostAvailability) excludes(o buildOptions, root, file string, data []byt
 		return false
 	}
 	for _, f := range probe.Functions {
-		s := f.Symbol
-		if s.Static || s.Linkage != "package" || s.Package != "" || (s.ABI != "" && s.ABI != "ABI0") || !h.declared[f.Name] {
+		if !f.Symbol.packageEntry() || !h.declared[f.Name] {
 			return false
 		}
 	}
@@ -1873,11 +1878,9 @@ func collectActivePackages(root string, out *result, h *hostFacts, paired bool, 
 				}
 			}
 		}
-		if !f.Symbol.Static && f.Symbol.Package == "" && (f.Symbol.ABI == "" || f.Symbol.ABI == "ABI0") {
+		if f.Symbol.packageEntry() {
 			packages[k][f.Name] = append(packages[k][f.Name], f.ID)
-			if f.Symbol.Linkage == "package" && f.Symbol.Offset == 0 {
-				packageText[f.ID] = true
-			}
+			packageText[f.ID] = true
 		}
 	}
 	// nil 表示只取布局证据，不引入依赖包的汇编。即使没有活动 TEXT 也要复核生成头。
@@ -3004,7 +3007,10 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 			}
 			key := item.Receiver + "|" + item.Name
 			if f.Body == nil {
-				item.Role, item.Assembly = "declaration", source.declared[pkg][f.Name.Name]
+				item.Role = "declaration"
+				if f.Recv == nil {
+					item.Assembly = source.declared[pkg][f.Name.Name]
+				}
 				if len(item.Assembly) == 1 {
 					names := append([]string{}, directives[p.file]...)
 					if _, linked := renamed[item.Name]; linked {

@@ -25,7 +25,7 @@ from analyzer_common import amd64_target_state, ensure_import_paths, isolated_go
 
 ensure_import_paths()
 from render import items, render, unresolved  # noqa: E402
-from cpg import build_cpg  # noqa: E402
+from cpg import build_cpg, check_host_bindings  # noqa: E402
 
 
 CFG_DIRECTORY = "asm_graph"
@@ -681,6 +681,9 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
     旧图没有包文件集记录时无法完成这项核对，配置了基线标签就必须重新提取；包内有文件缺摘要时返回 False，
     调用方保持未核实状态，不得当作已核对。
     """
+    if cpg.get("schema_version") == 1:
+        check_host_bindings(cpg.get("functions", ()), cpg.get("go_hosts") or (),
+                            cpg.get("package_function_value_uses"))
     # 先核对候选文件集的名字：新增或删除的文件在这里报出；内容摘要随后再比，报错文案与旧版一致。
     packages = cpg.get("go_host_packages")
     if packages is None:
