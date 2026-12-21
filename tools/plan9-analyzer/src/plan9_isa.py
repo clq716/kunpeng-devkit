@@ -371,6 +371,16 @@ def _compile(data):
     return rules, operations
 
 
+def _vector_lane_aliases(aliases, layouts, operations):
+    """动态布局与实际通道操作的异名关系，不参与双输入形态准入。"""
+    required = {family for family, _ in layouts.values()} & {"aligned-move", "broadcast-group"}
+    binary = _ARCH["vector_operations"]
+    if (not isinstance(aliases, dict) or aliases.keys() != required or aliases.keys() & binary.keys()
+            or any(not isinstance(op, str) or op not in operations or op in binary for op in aliases.values())):
+        raise ValueError("非法动态向量通道操作映射")
+    return aliases
+
+
 def _vector_layouts(layouts, forms, existing):
     """动态布局使用有限形态和精确助记符，位宽按操作数角色计算。"""
     valid = set(_ARCH["vector_operations"]) | {
@@ -490,6 +500,19 @@ def _traps(spec, rules):
     if spec.keys() - {rule.operation for rule in rules.values()}:
         raise ValueError("异常表引用了未知操作")
     return spec
+
+
+def _memory_ordering(spec, rules):
+    """指令执行前后的可见性约束。null 表示仅凭访存顺序不能描述全部效果。"""
+    if not isinstance(spec, dict) or set(spec) != {"load-fence", "store-fence", "memory-fence"}:
+        raise ValueError("访存屏障声明不完整")
+    for name, accesses in spec.items():
+        forms = [(shape, rule) for (_, shape), rule in rules.items() if rule.operation == name]
+        if (not forms or any(shape or rule.roles or rule.reads or rule.writes or rule.width_bits
+                             or rule.write_width_bits or rule.stack_delta for shape, rule in forms)
+                or accesses is not None and accesses not in (["store"], ["load", "store"])):
+            raise ValueError(f"非法访存屏障声明 {name}")
+    return {name: tuple(items or ()) for name, items in spec.items()}
 
 
 def _terminal_traps(spec, rules):
@@ -776,6 +799,7 @@ try:
     MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
                         for (_, form), (pattern, _) in RAW_ENCODINGS.items())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
+    MEMORY_ORDERING = _memory_ordering(_TABLE["memory_ordering"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     TERMINAL_TRAPS = _terminal_traps(_TABLE["terminal_traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
@@ -809,6 +833,7 @@ if not RESULT_REQUIRES_NONZERO or RESULT_REQUIRES_NONZERO - OPERATIONS:
 if _MXCSR_OPERATIONS - OPERATIONS:
     raise ValueError("MXCSR 操作表引用了未声明的操作")
 VECTOR_OPERATIONS = _ARCH["vector_operations"]
+VECTOR_LANE_ALIASES = _vector_lane_aliases(_ARCH.get("vector_lane_aliases"), VECTOR_LAYOUTS, OPERATIONS)
 if not set(VECTOR_OPERATIONS.values()) <= OPERATIONS:
     raise ValueError("向量操作映射引用了未声明的操作")
 VECTOR_WIDTHS = {name: _ARCH["vector_widths"][kind] for name, kind in _VECTORS.items()}

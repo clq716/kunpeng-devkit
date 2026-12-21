@@ -233,7 +233,7 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
             meta = {}
             if family == "aligned-move" and (ordinary_memory(src) or ordinary_memory(dest)):
                 meta["aligned_to_bytes"] = width // 8
-            return "move", layout, width // layout, meta
+            return isa.VECTOR_LANE_ALIASES.get(family, family), layout, width // layout, meta
     if family == "low-move" and len(inputs) == 1:
         if (
             widths[0] == 128
@@ -259,7 +259,7 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
     if len(inputs) == 1 and family == "broadcast-group" and size > layout[0] and ordinary_memory(src):
         group_bits, bits = layout
         lanes = size // bits
-        return "broadcast", bits, lanes, {
+        return isa.VECTOR_LANE_ALIASES[family], bits, lanes, {
             "group_bits": group_bits, "access_bits": group_bits,
             "lane_map": [[source_indices[0], i % (group_bits // bits)] for i in range(lanes)],
         }

@@ -11,6 +11,11 @@
     "div": ["divide-by-zero", "quotient-overflow"],
     "idiv": ["divide-by-zero", "quotient-overflow"]
   },
+  "memory_ordering": {
+    "memory-fence": ["load", "store"],
+    "store-fence": ["store"],
+    "load-fence": null
+  },
   "cpu_queries": ["CPUID", "XGETBV"],
   "terminal_traps": {"UD2": ["invalid-opcode"], "UNDEF": ["invalid-opcode"]},
   "cpu_register_reads": {

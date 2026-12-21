@@ -11,7 +11,7 @@ import json
 import re
 
 from plan9_calls import stack_change
-from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, VECTOR_WIDTHS
+from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, MEMORY_ORDERING, VECTOR_WIDTHS
 
 
 LIST_LIMIT = 16
@@ -28,7 +28,6 @@ _PACKED = {"add": "+", "sub": "-", "and": "&", "or": "|", "xor": "^", "and-not":
 _ARITHMETIC = set(_INFIX) | set(_CARRY) | set(_SHIFT) | set(_FUNCTION) | {
     "andn", "rorx", "rol", "ror", "shld", "shrd", "crc32c", "carryless-mul", "not", "neg"} | {
     "packed-" + name for name in _PACKED if name not in ("not", "abs")}
-_BARRIERS = {"load-fence", "store-fence", "memory-fence"}
 # 没有数据结果、只写标志的比较类操作。
 _COMPARE = {"compare", "test", "float-compare", "float-unordered-compare", "ktest", "kortest", "packed-test"}
 # ZF 等于“结果为零”的运算。位扫描类指令的 ZF 表示源为零，不在此列，不能套用同一种含义。
@@ -762,8 +761,11 @@ class _Projector:
                 shown |= set(op["writes"])
             elif kind == "prefetch":
                 body = f"prefetch[{self._address(op)}]"
-            elif kind in ("nop", "pause", "lock-prefix", "repeat-prefix") or kind in _BARRIERS:
+            elif kind in ("nop", "pause", "lock-prefix", "repeat-prefix") or kind in MEMORY_ORDERING:
                 body = kind
+                if order := op.get("memory_ordering"):
+                    notes.append(f"if executed: global visibility [{', '.join(order['before'])}] before "
+                                 f"-> [{', '.join(order['after'])}] after")
             elif kind in _COMPARE:
                 body = self._compare(
                     op, f"{kind}.{op['width']}({self._qualified(op, 'src')}, {self._qualified(op, 'src2')})", shown)
@@ -1019,7 +1021,7 @@ class _Projector:
         groups = (
             ("calls", [op["id"] for op in body if op["kind"] == "call"]),
             ("traps", [op["id"] for op in body if op.get("traps")]),
-            ("barriers", [op["id"] for op in body if op["kind"] in _BARRIERS or ordering & set(op["gaps"])]),
+            ("barriers", [op["id"] for op in body if op["kind"] in MEMORY_ORDERING or ordering & set(op["gaps"])]),
             ("unknown", [op["id"] for op in body if op["gaps"] and op["kind"] != "call"]),
             ("state-writes", [oid for oid in self.stores if oid in ids]),
             ("abi-returns", [oid for oid in self.returns if oid in ids]),

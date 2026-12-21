@@ -14,8 +14,9 @@ import run
 import static_ir
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
+from plan9_calls import unknown_memory
 from plan9_flow import ValueFlow
-from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
+from plan9_isa import MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
 from plan9_feature_query import refine_register_read
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
 from plan9_regions import applicable_frame, has_write_origin, proven_nonzero_source, symbol_returns
@@ -288,6 +289,28 @@ def _forward_call(fn, row, by_id):
     row["observable"].update(abi0_forward=evidence, gap_count=0)
 
 
+def _fence_ordering(fn, row, by_id):
+    """仅说明实际执行该指令时的可见性次序。不推断其他路径、写入配对或整段访存顺序。"""
+    fences = [g for g in fn["regions"][0]["gaps"]
+              if g.get("reason") == "memory-ordering-barrier" and "instruction" in g]
+    # 未建模调用或指令可能包含其他可观察访存，不能仅用已知的访问类别说明其排序。
+    if not fences or fn.get("macro_incomplete") or any(unknown_memory(op) for op in by_id.values()):
+        return
+    ordering = []
+    for gap in fences:
+        op = by_id.get(static_ir.short(gap["instruction"]))
+        if (not op or not (accesses := MEMORY_ORDERING.get(op["kind"])) or operation_of(op["opcode"]) != op["kind"]
+                or op["gaps"] != [gap["reason"]] or op["operands"] or op["roles"] or op["reads"] or op["writes"]
+                or op.get("accesses") or op["width"] or op["write_width"] or "encoding_evidence" in op):
+            continue
+        op["source_gaps"], op["gaps"] = op["gaps"], []
+        op["memory_ordering"] = {"scope": "if-executed", "relation": "global-visibility",
+                                 "before": list(accesses), "after": list(accesses)}
+        ordering.append({"instruction": op["id"], **op["memory_ordering"]})
+    if ordering:
+        row["observable"]["memory_ordering"] = ordering
+
+
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
     for op in ops:
@@ -380,6 +403,7 @@ class Report:
         ops, edges, facts, diagnostics, trace, by_id = self.match_sites(fn, row, flow)
         _terminal_copy(fn, row, by_id)
         _forward_call(fn, row, by_id)
+        _fence_ordering(fn, row, by_id)
         refine_register_read(fn, host.get("frame"), ops)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))

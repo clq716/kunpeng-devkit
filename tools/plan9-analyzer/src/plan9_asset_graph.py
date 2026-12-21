@@ -64,6 +64,8 @@ def _instructions(g):
         g.link(root, g.node("architecture", key, "L0"), "defines")
     for name in sorted(isa.OPERATIONS):
         g.node("operation", name, "L1")
+    for name, accesses in isa.MEMORY_ORDERING.items():
+        g.link(root, "operation:" + name, "memory-ordering", visibility=list(accesses))
     memory = g.node("operation", "memory-access", "L1", resolution="runtime")
     forms = defaultdict(list)
     for op, shape, rule, form, sizes, conditional in isa.instruction_shapes():
@@ -109,8 +111,10 @@ def _instructions(g):
             g.link("architecture:" + field, template, "operand-class")
         if op in isa.VECTOR_FORMS["vex_only"]:
             g.link("architecture:legacy_vector_count", ins, "register-limit")
-        operation = family
-        if family in isa.VECTOR_OPERATIONS and op not in isa.VECTOR_FORMS["group_bytes"]:
+        operation = isa.VECTOR_LANE_ALIASES.get(family, family)
+        if operation != family:
+            g.link("architecture:vector_lane_aliases", ins, "normalizes")
+        elif family in isa.VECTOR_OPERATIONS and op not in isa.VECTOR_FORMS["group_bytes"]:
             g.link("architecture:vector_operations", ins, "normalizes")
             operation = isa.VECTOR_OPERATIONS[family]
         if operation in isa.OPERATIONS:

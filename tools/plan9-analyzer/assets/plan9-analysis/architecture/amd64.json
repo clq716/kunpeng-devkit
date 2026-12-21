@@ -30,6 +30,9 @@
     "private_leaf_preserves_unwritten": ["R14", "R15"],
     "implicit_clobbers": ["SP", "BP", "R14", "R15", "flags", "MXCSR", "DF"]
   },
+  "vector_lane_aliases": {
+    "aligned-move": "move", "broadcast-group": "broadcast"
+  },
   "vector_operations": {
     "add": "packed-add", "sub": "packed-sub", "xor": "packed-xor",
     "and": "packed-and", "and-not": "packed-and-not", "or": "packed-or",

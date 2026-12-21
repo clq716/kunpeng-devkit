@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from go_signature import compare_go_signatures, parse_go_signature
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
-    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_STACK_MAPS, STACK_ALIGNMENT,
+    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
     FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
@@ -223,10 +223,12 @@ def unknown_memory(ins):
     return _structure_unknown(ins)
 
 
+_BARRIERS = MEMORY_ORDERING.keys() | {"lock-prefix", "atomic-exchange"}
+
+
 def memory_barrier(ins):
-    """指令自身构成内存屏障：访问未知或排序未决。已声明的访存由调用方另行判断。"""
-    # 获取同一前缀在建图和静态 IR 中的语义。内存交换即使没有 LOCK 也构成屏障。
-    return ins.get("operation", ins.get("kind")) in ("lock-prefix", "atomic-exchange") or bool(_reasons(ins) - _VALUE_GAPS)
+    """屏障与未决访存都阻断内存稳定性证明。即使报告已说明可见性次序也不能重排。"""
+    return ins.get("operation", ins.get("kind")) in _BARRIERS or bool(_reasons(ins) - _VALUE_GAPS)
 
 
 def mark_normal_returns(function, blocks, by_source, reached):
@@ -333,6 +335,8 @@ def frame_copy_slots(frame, group, code):
     if not any("complex_kind" in slot for slot in slots):
         return slots
     names = [s["name"] for g in ("params", "results") for s in frame[g]]
+    if not all(isinstance(name, str) and name and name != "_" for name in names):
+        return None
     occupied = set(names)
     if len(names) != len(occupied):
         return None
@@ -347,7 +351,8 @@ def frame_copy_slots(frame, group, code):
         if (type(size) is not int or size not in (8, 16) or type(offset) is not int
                 or offset < 0 or offset % (size // 2) or i >= len(code)
                 or slot["complex_kind"] != f"complex{size * 8}"
-                or not name or name == "_" or slot.get("unnamed") or occupied.intersection(component_names)):
+                or (slot["type"] != slot["complex_kind"] and "." not in slot["type"])
+                or slot.get("unnamed") or occupied.intersection(component_names)):
             return None
         # 单次等宽搬移仍用整槽。拆分时只接受按实部、虚部连续传送的两个半槽。
         if code[i].get("width_bits") == size * 8:
@@ -376,7 +381,7 @@ def frame_copy_addresses(slot, src, dst, from_fp):
 
 
 def _forward_slots(fn, host, facts, call):
-    """沿用当前图的整槽搬运事实，绑定调用点和整段指令，补核具名 FP 与可见改写。"""
+    """沿用当前图的搬运事实，绑定调用点和整段指令，补核具名 FP 与可见改写。"""
     frame = host["frame"]
     signature = parse_go_signature(host["signature"])
     groups = ("params", "results")
@@ -395,6 +400,10 @@ def _forward_slots(fn, host, facts, call):
         if not slots:
             continue
         fact = copies.pop(0)
+        # 复数没有 GC 指针，不能让拆开的字宽分量变成指针槽的替代证据。
+        complex_offsets = {s["offset"] for s in slots if "complex_kind" in s}
+        if complex_offsets and complex_offsets.intersection(host["call_body"]["pointer_" + group]):
+            return None
         returning = group == "results"
         if (fact["certainty"] != "observed" or fact["after_normal_return"] is not returning
                 or prefix + fact["call_site"] != call["id"]

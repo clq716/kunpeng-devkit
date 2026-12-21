@@ -399,6 +399,12 @@ def _key_regions(regions: List[Dict[str, Any]], function_id: str) -> Tuple[List[
     return out, len(regions)
 
 
+def _gap_summary(gaps):
+    return {"count": len(gaps), "items": [
+        {"at": gap.get("instruction", gap.get("block")), "reason": gap.get("reason")} for gap in gaps[:6]
+    ]}
+
+
 def _queryable(regions: List[Dict[str, Any]], facts: List[Dict[str, Any]], instruction_count: int = 0) -> List[Dict[str, Any]]:
     """列出摘要给出的每个可查询项：全部循环与全部事实站点。"""
     loops = sorted(
@@ -658,13 +664,7 @@ def build_single_brief(
         "regions": regions,
         "region_count": region_count,
         "queryable": _queryable(regions, facts, len(fp["insns"])),
-        "gaps": {
-            "count": len(gaps),
-            "items": [
-                {"at": gap.get("instruction", gap.get("block")), "reason": gap.get("reason")}
-                for gap in gaps[:6]
-            ],
-        },
+        "gaps": _gap_summary(gaps),
         "sinks": {
             # 保留全部写点，便于核对每条指令。
             "abi_returns": sinks["abi_returns"],
@@ -692,6 +692,19 @@ def build_single_brief(
             if proof is not None:
                 row["observable"]["abi0_forward"] = proof
         detail = report.analyze(fn, host, row, flow)
+        if orders := row["observable"].get("memory_ordering"):
+            # 函数与循环摘要只扣除已说明的具体屏障。原图保留通用缺口和数据依赖。
+            covered = {fn["id"] + "/" + item["instruction"] for item in orders}
+
+            def unresolved(items):
+                return [g for g in items if g.get("instruction") not in covered or g["reason"] != "memory-ordering-barrier"]
+
+            remaining = unresolved(gaps)
+            row["gaps"] = _gap_summary(remaining)
+            for region in analysis["regions"]:
+                region["gaps"] = unresolved(region["gaps"])
+            row["regions"], row["region_count"] = _key_regions(analysis["regions"], fn["id"])
+            row["observable"]["gap_count"] = len(remaining) + sum(len(r["gaps"]) for r in analysis["regions"])
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)
     else:
