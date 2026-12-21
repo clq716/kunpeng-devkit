@@ -1721,16 +1721,19 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 			t := v.Type()
 			label := types.TypeString(t, nil)
 			ptr, isPointer := t.Underlying().(*types.Pointer)
-			if !knownLayout(t) || isPointer && ptr.Elem().Underlying() == types.Typ[types.Invalid] {
+			if !knownLayout(t) || isPointer && !knownLayout(ptr.Elem()) {
 				if g != 0 {
 					return frame
 				}
-				expr := explicitSlotType(syntax.Params, i)
-				if _, ok := ast.Unparen(expr).(*ast.StarExpr); !ok {
-					return frame
+				// 只保留可证输入前缀。已识别的本地类型必须保留限定名，供补帧时核对。
+				partial = true
+				if !isPointer || ptr.Elem().Underlying() == types.Typ[types.Invalid] {
+					expr := explicitSlotType(syntax.Params, i)
+					if _, ok := ast.Unparen(expr).(*ast.StarExpr); !ok {
+						return frame
+					}
+					t, label = types.Typ[types.Uintptr], goText(set, expr)
 				}
-				// 仅获知指针本身的宽度，保留可证输入前缀。不得推导目标布局或完整返回区。
-				partial, t, label = true, types.Typ[types.Uintptr], goText(set, expr)
 			}
 			size, align := sizes.Sizeof(t), sizes.Alignof(t)
 			if size < 0 || align <= 0 || offset > (1<<63-1)-(align-1) {

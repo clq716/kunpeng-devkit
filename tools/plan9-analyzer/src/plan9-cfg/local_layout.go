@@ -207,11 +207,6 @@ func (idx *layoutIndex) complete(h *hostFacts, textArgs map[string]*int64) {
 			for j := range frame.Params {
 				old := host.Frame.Params[j]
 				typ := sig.Params().At(j).Type()
-				// 指针大小已知也可能只解析出部分字段，GC 槽相等不足以证明被指向的结构。
-				if ptr, ok := typ.Underlying().(*types.Pointer); ok && !knownLayout(ptr.Elem()) {
-					direct = nil
-					break
-				}
 				ptr, ok := typ.(*types.Pointer)
 				if !ok {
 					continue
