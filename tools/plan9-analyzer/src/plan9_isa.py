@@ -286,6 +286,9 @@ def _compile(data):
         roles = tuple(form["roles"])
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
             raise ValueError(f"操作数与角色不匹配 {family['form']}")
+        sized = form.get("sized_registers", False)
+        if type(sized) is not bool or sized and not family.get("sizes"):
+            raise ValueError(f"非法定宽寄存器形态 {family['form']}")
         imm32 = form.get("imm32_when_64")
         if "imm32_when_64" in form and (
             imm32 not in ("all", "memory") or form.keys() & {"full_immediate", "imm8_min", "memory_bit_index"}
@@ -349,6 +352,10 @@ def _compile(data):
             for row in form["shapes"]:
                 for shape in product(*(classes[kind] for kind in row)):
                     width = _ARCH["widths"][size] if size else family.get("width_bits", 0)
+                    # 移位首操作数由计数寄存器约束单独核验，其余字节别名只用于字节宽度。
+                    if (sized and width > _ARCH["widths"]["B"]
+                            and "gpr-alias" in shape[1 if form.get("count_register") else 0:]):
+                        continue
                     if family.get("vector_width"):
                         widths = {_ARCH["vector_widths"][k] for k in shape if k in _ARCH["vector_widths"]}
                         if len(widths) != 1:
