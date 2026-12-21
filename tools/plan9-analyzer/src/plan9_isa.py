@@ -978,6 +978,10 @@ try:
     MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
+    HIGH_BYTES = frozenset(_ARCH["legacy_high_bytes"])
+    if (tuple(unit(x) for x in _ARCH["legacy_high_bytes"]) != MODRM_REGISTERS[:4]
+            or any(not x.endswith("H") for x in HIGH_BYTES)):
+        raise ValueError("高字节别名必须按编码顺序对应前四个通用寄存器")
     RAW_STACK_LOADS = frozenset(op for op, spec in _raw_specs(_TABLE["raw_encodings"])
                                 if {"sp-disp8", "sib-no-index-disp8"}.intersection(spec.get("memory_source", ())))
     MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
@@ -1224,7 +1228,7 @@ def scalar_operand(arg):
     if arg["kind"] == "register":
         name = arg["register"]
         return not (base or index or symbol) and (
-            name in GPRS or name in {"AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH", "SIB", "DIB", "BPB"}
+            name in GPRS or name in HIGH_BYTES or name in {"AL", "BL", "CL", "DL", "SIB", "DIB", "BPB"}
             or name.endswith("B") and name[:-1] in GPRS and name.startswith("R"))
     if (base and base not in GPRS or not index and arg.get("scale") or index and (
             index not in GPRS or index == "SP" or type(arg.get("scale")) is not int or arg["scale"] not in (1, 2, 4, 8))):
@@ -1280,10 +1284,29 @@ def low_vectors(operands):
                for arg in operands)
 
 
+def _legacy_byte_encoding(rule, operands):
+    """高字节不能配 REX。字节数据只允许前四个单元，地址与较宽的目的允许前八个。"""
+    if rule.width_bits != 8 or rule.extension and rule.write_width_bits == 64:
+        return False
+    for arg, role in zip(operands, rule.roles):
+        reg = arg.get("register")
+        if reg:
+            wide = role == "write" and rule.write_width_bits > 8
+            if (reg not in MODRM_REGISTERS[:8] if wide else unit(reg) not in MODRM_REGISTERS[:4]):
+                return False
+        if any(arg.get(k) and arg[k] not in MODRM_REGISTERS[:8] for k in ("base", "index")):
+            return False
+    return True
+
+
 def lookup(op, operands, encoding_evidence=None):
     """只接受已登记的形态和编码条件，未建模的指令由调用方记录缺口。"""
-    rule = _RULES.get((op, tuple(map(_operand_class, operands))))
+    shape = tuple(map(_operand_class, operands))
+    rule = _RULES.get((op, shape))
     if not rule:
+        return None
+    if ("gpr-alias" in shape and any(a.get("register") in HIGH_BYTES for a in operands)
+            and not _legacy_byte_encoding(rule, operands)):
         return None
     if rule.writes == X87_STATE and (
             operands[1].get("raw") != _X87[0] or not simple_load_address(operands[0])):

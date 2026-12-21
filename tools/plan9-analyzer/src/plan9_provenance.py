@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from plan9_isa import signed_imm32
+from plan9_isa import HIGH_BYTES, signed_imm32, unit
 
 _MASK = 1 << 64
 _ROOT, _FAIL = "root", "fail"
@@ -134,9 +134,10 @@ class BlockAddresses:
         return merged
 
 
-def uses_high_byte(op):
+def uses_high_byte(op, register=None):
     """AH 等寄存器位于 8..15，不能将归并后的 AX 低字节视为原值。"""
-    return any(a.get("register") in ("AH", "BH", "CH", "DH") for a in op.get("operands", ()))
+    return any(a.get("register") in HIGH_BYTES and (register is None or unit(a["register"]) == register)
+               for a in op.get("operands", ()))
 
 
 def _transfer(op, mode, arg):

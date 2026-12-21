@@ -98,6 +98,9 @@ def _instructions(g):
                 g.link("architecture:flags", ins, "flags")
             if any(k in {"gpr", "gpr-alias"} for k in shape):
                 g.link("architecture:register_aliases", template, "operand-class")
+            if "gpr-alias" in shape:
+                g.link("architecture:legacy_high_bytes", ins, "register-limit")
+                g.link("architecture:modrm_registers", ins, "register-limit")
             if any(k in isa._ARCH["vector_widths"] for k in shape):
                 for field in ("vector_widths", "vector_count", "vector_unit"):
                     g.link("architecture:" + field, template, "operand-class")

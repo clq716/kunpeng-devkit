@@ -428,7 +428,8 @@ def _reads_low_only(source, target, register):
     if target.get("kind") in ("compare", "test"):
         args = target["operands"]
         return (target.get("width") in (8, 16) and target["width"] <= source["write_width"]
-                and target["roles"] == ["read", "read"] and not uses_high_byte(target)
+                and target["roles"] == ["read", "read"]
+                and (source["write_width"] == 16 or not uses_high_byte(target, register))
                 and any(unit(arg.get("register")) == register for arg in args)
                 and not any(_uses_address_register(arg, register) for arg in args))
     if (not _narrow_copy(target) or target["width"] > source["write_width"]
