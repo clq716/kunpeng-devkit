@@ -253,12 +253,9 @@ def stack_depth_in_range(function, depth):
     )
 
 
-def check_stack_offsets(function, blocks, succ, reached):
-    """Go 按文本顺序调整具名 SP/FP 偏移。跳过调栈指令时，路径深度可能与编码不同。"""
-    function.pop("unproven_frame_offsets", None)
-    if function["goarch"] != "amd64":
-        return
-    starts, ends, invalid = {}, {}, set()
+def _stack_layout(function, blocks, succ, reached, *, pushes=None):
+    """按文本顺序累计栈深，检查所有可达边两端的深度是否一致。"""
+    starts, ends, invalid, overflows = {}, {}, set(), []
     first_unproven = {}
     depth = 0
     for name, block in blocks.items():
@@ -267,11 +264,13 @@ def check_stack_offsets(function, blocks, succ, reached):
             delta = stack_change(ins)
             if delta is not None:
                 depth -= delta
+                if pushes is not None and ins["operation"] == "push":
+                    pushes[ins["id"]] = -depth
                 # 缺固定帧信息时不能证明整体偏移溢出，也不影响单条压栈的已知效果。
                 if frame_bytes(function) is not None and not stack_depth_in_range(function, depth):
                     invalid.add(name)
                     if name in reached and depth > 0:
-                        ins["gaps"].append("inconsistent-stack-offset")
+                        overflows.append(ins)
             elif ("SP" in ins["writes"] and ins["operation"] not in ("call", "return")
                   and name in reached and name not in first_unproven):
                 # 普通寄存器写会移动实际 SP，汇编器不会同步修正符号位移。该指令自身仍用先前的 SP。
@@ -280,6 +279,17 @@ def check_stack_offsets(function, blocks, succ, reached):
         ends[name] = depth
     for name in reached:
         invalid.update(child for child in succ[name] if ends[name] != starts[child])
+    return ends, invalid, first_unproven, overflows
+
+
+def check_stack_offsets(function, blocks, succ, reached):
+    """Go 按文本顺序调整具名 SP/FP 偏移。跳过调栈指令时，路径深度可能与编码不同。"""
+    function.pop("unproven_frame_offsets", None)
+    if function["goarch"] != "amd64":
+        return
+    _, invalid, first_unproven, overflows = _stack_layout(function, blocks, succ, reached)
+    for ins in overflows:
+        ins["gaps"].append("inconsistent-stack-offset")
     # 合流时只要一条可达路径的深度不符，就不能再按符号名绑定槽。
     pending = list(invalid & reached)
     while pending:
@@ -338,6 +348,41 @@ def mark_normal_returns(function, blocks, by_source, reached):
                 frame_intact = False
     for ins in direct:
         ins["call_effect"] = {"restores_frame_base": frame_intact}
+
+
+def call_push_offsets(function, blocks):
+    """仅按直接调用正常返回的路径核对压栈位置。调用前后的槽值、寄存器和物理 SP 仍未知。"""
+    if (not plain_entry(function) or function.get("possible_interior_entry")
+            or not stack_depth_in_range(function, 0)
+            or direct_predecessors(function, blocks, conditional_only=False) is None):
+        return {}
+    returns = set()
+    succ = defaultdict(set)
+    for edge in function["edges"]:
+        if edge.get("to"):
+            succ[edge["from"]].add(edge["to"])
+        elif edge["kind"] == "return":
+            returns.add(edge["from"])
+    calls = False
+    for block in blocks.values():
+        for ins in block["instructions"]:
+            if ins["operation"] == "call":
+                # call_effect 由 mark_normal_returns 检查正常后继后重建，不能据此认定已恢复入口帧。
+                summary = ins.get("callee_summary") or {}
+                if (not ins.get("call_effect") or not ins.get("callee") or not local_transfer(function, ins)
+                        or summary.get("gaps") != [] or not isinstance(summary.get("outputs"), list)
+                        or "SP" in summary["outputs"]):
+                    return {}
+                calls = True
+            elif ins["gaps"] or ("SP" in ins["writes"] and ins["operation"] not in ("push", "pop")):
+                return {}
+    if not calls or not returns:
+        return {}
+    offsets = {}
+    ends, invalid, unproven, _ = _stack_layout(function, blocks, succ, blocks, pushes=offsets)
+    if invalid or unproven or any(ends[r] for r in returns):
+        return {}
+    return offsets
 
 
 def external_jump_targets(function):

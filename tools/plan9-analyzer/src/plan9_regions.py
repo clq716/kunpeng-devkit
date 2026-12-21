@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from plan9_calls import (
-    direct_predecessors, eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
+    call_push_offsets, direct_predecessors, eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
     plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
@@ -2740,7 +2740,7 @@ def _sinks(flow, frame, loops=()):
     local_bytes = frame_bytes(flow.function) or 0
     restored_calls = {ident for ident, ins in flow.code.items()
                       if ins.get("call_effect", {}).get("restores_frame_base")} if local_bytes else set()
-    saved = None
+    saved = pushes = None
     spills, reloads, can_forward = {}, {}, None
     # 多来源证明要求帧基固定，防止写点落在已释放的区间。
     writers = [ins for ins in flow.code.values() if "SP" in ins["writes"]] if local_bytes else []
@@ -2826,6 +2826,14 @@ def _sinks(flow, frame, loops=()):
                         reloads[ident] = source
             if stack is None and indexed:
                 stack = indexed.get(ident)
+            if (stack is None and mode == "write" and access.get("stack_delta")
+                    and flow.arch == "amd64" and ins.get("operation") == "push"):
+                if pushes is None:
+                    pushes = call_push_offsets(fn, flow.blocks)
+                    if pushes and not _verified_accesses(fn, flow.code.values(), registers=True):
+                        pushes = {}
+                if ident in pushes:
+                    stack = {"offset": pushes[ident]}
             if stack is None and not local_bytes and address.get("base") == "SP":
                 if saved is None:
                     saved = _saved_stack(flow, frame)
