@@ -543,7 +543,8 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
     if not writers or _propagate(seeds, dependents).isdisjoint(writers.values()):
         return
     pred, blocked = _memory_predecessors(by_id, edges)
-    reloads = set()
+    track_stack = any(by_id[oid].get("kind") == "push" for oid in writers)
+    reloads, push_bases = set(), set()
     blocks, reads, writes = defaultdict(list), defaultdict(list), {}
     for oid, op in by_id.items():
         blocks[op["block"]].append(oid)
@@ -556,16 +557,26 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
         for oid in blocks[block]:
             op = by_id[oid]
             addresses.record(op)
+            # 压栈内容未证时，SP 的固定增量仍可连接嵌套压栈和先前保存的栈地址。
+            delta = stack_change(op) if track_stack and "SP" in op["writes"] else None
+            if type(delta) is int and len(previous := op["reads"].get("SP", ())) == 1:
+                if form := addresses.form(previous[0], None, None, delta):
+                    addresses.forms[op["writes"]["SP"]] = form
             mode = op.get("memory")
             if oid not in writers and (mode != "read" or not (latest or pred.get(block))):
                 continue
-            keys = access_bytes(op, addresses)
+            keys = access_bytes(op, addresses, stack_delta=delta)
             if not keys:
                 if oid in writers:
                     blocked = blocks.keys()
                 elif _narrow_copy_register(op, "read"):
                     reloads.add(oid)
                 continue
+            if op["kind"] == "push":
+                push_bases.add(keys[0][0])
+            elif push_bases and push_bases != {keys[0][0]} and _narrow_copy_register(op, "read"):
+                # 基址无法归约到同一栈地址时，保留窄读原有的可能别名依赖。
+                reloads.add(oid)
             if mode != "write":
                 for key in keys:
                     if key in latest:

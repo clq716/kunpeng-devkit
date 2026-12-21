@@ -161,17 +161,26 @@ def _interval(op):
     return base, index, scale if index else None, offset, width // 8
 
 
-def access_bytes(op, addresses):
-    """单个显式连续访问的字节键。只用于传播未知内容，写入公式未证时仍可核对地址。"""
+def access_bytes(op, addresses, *, stack_delta=None):
+    """单次连续访问的字节键。仅传播未知值时可选用压栈前的 SP 核对隐式写。"""
     width = access_width(op, explicit=True)
     if width is None or width > SEGMENT_BITS[-1] or op["kind"] in ("opaque", "call"):
         return ()
     operand = op["accesses"][0].get("operand")
     args = op.get("operands", ())
-    if type(operand) is not int or not 0 <= operand < len(args) or args[operand].get("kind") != "memory":
+    if op["kind"] == "push":
+        # 仅接受单个隐式写。含内存源的压栈有两次访问，不能把读地址当写地址。
+        if (type(stack_delta) is not int or stack_delta != -(width // 8) or op.get("offset") != stack_delta
+                or operand is not None or op["memory"] != "write" or op.get("width") != width
+                or op.get("index") is not None or op["reads"].get("SP") != [op.get("base")]
+                or len(args) != 1 or args[0].get("kind") not in ("register", "immediate")):
+            return ()
+        arg = None
+    elif type(operand) is int and 0 <= operand < len(args) and args[operand].get("kind") == "memory":
+        arg = args[operand]
+    else:
         return ()
-    arg = args[operand]
-    if fp_address(arg):
+    if arg and fp_address(arg):
         # FP 槽由相对偏移定位，与参数显示名无关。不能和物理 SP 或其他基址混用。
         start = address_offset(arg)
         if type(start) is not int or arg["symbol"].get("offset", start) != start:
