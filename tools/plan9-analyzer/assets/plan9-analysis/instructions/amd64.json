@@ -66,6 +66,7 @@
     "vex-select": {"shape": ["immediate", "X", "X", "X"], "prefix": "c4 03 01", "operations": ["align-right"]},
     "vex-select-y": {"shape": ["immediate", "Y", "Y", "Y"], "prefix": "c4 03 05", "operations": ["permute-128"]},
     "vex-shuffle": {"shape": ["immediate", "X", "X"], "prefix": "c4 01 79", "operations": ["shuffle"]},
+    "vex-aligned-load": {"opcodes": {"VMOVDQA": 111}, "sib": "no-index", "shape": null, "prefix": "c4 41 79", "operations": ["aligned-move"]},
     "vex-low-memory": {"shape": null, "prefix": "c4 01 7a", "operations": ["low-move"]},
     "vex-low-rm": {"shape": null, "prefix": "c4 01 f9", "operations": ["low-move"]},
     "vex-low-gpr": {"shape": null, "prefix": "c4 41 f9", "operations": ["low-move"]},
@@ -87,6 +88,7 @@
     "VPAND": {"form": "vex-packed", "pattern": "c4 01 01 db 00"},
     "VPADDD": {"form": "vex-packed", "pattern": "c4 01 01 fe 00"},
     "VPADDQ": {"form": "vex-packed", "pattern": "c4 01 01 d4 00"},
+    "VMOVDQA": {"form": "vex-aligned-load"},
     "VMOVQ": [
       {"form": "vex-low-memory", "pattern": "c4 01 7a 7e 00"},
       {"form": "vex-low-rm", "pattern": "c4 01 f9 6e 00"},

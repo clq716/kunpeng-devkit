@@ -759,7 +759,7 @@ def raw_address_bytes(form):
     if form.startswith("xmm-load") or form == "gpr-rex-load" or form in VEX_NO_INDEX_SIB:
         return 2
     return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword",
-                        "vex-vector-load", "vex-vector-store", "vex-update-memory"})
+                        "vex-vector-load", "vex-vector-store", "vex-update-memory", "vex-aligned-load"})
 
 
 def _raw_specs(entries):
@@ -802,6 +802,7 @@ _RAW_LAYOUTS = {
     ("vex-update-memory",): (3, "ff 5f 87 ff 00"),
     ("vex-nds", "vex-binary", "vex-byte-shuffle",): (3, "ff 1f 83 ff c0"),
     ("vex-insert-qword",): (4, "ff 1f 87 ff 00 00"),
+    ("vex-aligned-load",): (-1, "ff 5f fb ff 00"),
     ("vex-packed",): (-1, "ff 1f 83 ff 00"),
     ("vex-shift",): (-1, "ff 9f 83 ff f8 00"),
     ("vex-select",): (4, "ff 1f 83 ff c0 00"),
@@ -841,13 +842,16 @@ def _raw_forms(entries):
                                        or any(v & ~m for v, m in zip(prefix, bits))):
             raise ValueError(f"非法 VEX 前缀 {name}")
         opcodes = row.get("opcodes", {})
+        dynamic_load = name == "vex-aligned-load"
         if "opcodes" in row and (
                 not prefix or not isinstance(opcodes, dict) or not opcodes or len(bits) != 5
-                or any(op not in _OPERATIONS or type(n) is not int or not 0 <= n <= 255
+                or any(op not in (VECTOR_LAYOUTS if dynamic_load else _OPERATIONS)
+                       or type(n) is not int or not 0 <= n <= 255
                        for op, n in opcodes.items())):
             raise ValueError(f"非法 VEX 操作码表 {name}")
-        # 固定访存形态必须将反码 X 固定为 1，否则无变址字段会扩展成 R12 变址。
-        if "sib" in row and (row["sib"] != "no-index" or not opcodes or "memory" not in (shape or ())
+        # 反码 X 必须固定为 1，否则无变址字段会扩展成 R12 变址。
+        memory = dynamic_load or "memory" in (shape or ())
+        if "sib" in row and (row["sib"] != "no-index" or not opcodes or not memory
                              or not prefix[1] & bits[1] & 0x40):
             raise ValueError(f"非法 VEX 无变址 SIB 声明 {name}")
         result[name] = (None if shape is None else tuple(shape), bits, prefix, tuple(ops), opcodes)
@@ -907,6 +911,10 @@ def _raw_encodings(entries, rules):
                          and bits in (32, 64) and op in VECTOR_FORMS["shared_counts"])
             elif form == "vex-packed":
                 valid = family in _ARCH["vector_operations"] and not family.startswith("shift-")
+            elif form == "vex-aligned-load":
+                # L 位选择 X/Y，vvvv 保留，方向位不得切换为存储。
+                valid = (family == "aligned-move" and bits == 8 and op in opcodes
+                         and prefix[1:] == b"\x41\x79" and not pattern[3] & 0x10)
             elif form == "vex-permute-qword":
                 valid = family == "permute" and bits == 64 and pattern[4] == 0xc0
             else:
