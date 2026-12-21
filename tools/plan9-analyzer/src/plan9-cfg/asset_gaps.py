@@ -93,21 +93,23 @@ def gap_inputs(folder, item):
 
 
 def checked_origins(folder, item, ops):
-    return _propagated_origins(ops, lambda: _checked_rows(folder / "dataflow.jsonl", item.get("evidence_sha256")))
+    hashes = item.get("evidence_sha256")
+    return _propagated_origins(ops, lambda: _checked_rows(folder / "dataflow.jsonl", hashes),
+                               lambda: read(folder / "function.json", hashes=hashes).get("cfg"))
 
 
-def propagated_origins(ops, edges):
-    return _propagated_origins(ops, lambda: list(edges))
+def propagated_origins(ops, edges, *, cfg=None):
+    return _propagated_origins(ops, lambda: list(edges), lambda: cfg)
 
 
-def _propagated_origins(ops, load_edges):
+def _propagated_origins(ops, load_edges, load_cfg):
     """重建已导出字段可证的传播路径。每个状态至多接收两个不同起点，区分唯一、多源和未定位。"""
     targets = {oid for oid, op in ops.items() if op["gaps"] == ["depends-on-unknown-value"]}
     if not targets:
         return {}
     clean = {oid: dict(op, gaps=[]) if oid in targets else op for oid, op in ops.items()}
     # 复用引擎的定义使用关系。已撤回返回证明的调用是可见边界，不猜被调方内部来源。
-    seeds, uses = uncertainty_graph(clean, load_edges())
+    seeds, uses = uncertainty_graph(clean, load_edges(), load_cfg=load_cfg)
     causes = defaultdict(set)
     pending = deque()
     for seed in seeds:

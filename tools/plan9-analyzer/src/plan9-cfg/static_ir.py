@@ -1,6 +1,8 @@
 """把已有 CPG 的到达定义投影为函数内唯一的值 ID，保留控制、访存、位宽和缺口。"""
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+from graphlib import CycleError, TopologicalSorter
+from itertools import chain
 
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
@@ -23,13 +25,17 @@ def _reference(definition, register, entry):
     return ("entry" if definition == entry else short(definition)) + ":" + register
 
 
+def _merged_input(block, register):
+    return block + ":in:" + register
+
+
 def _input(op, operand):
     name = operand.get("register")
     register = unit(name) if name else None
     choices = op["reads"].get(register, ())
     if len(choices) > 1:
         # 基本块入口的合流值只在本块内共享。保留所有前驱定义，不任选其中一个。
-        merged = op["block"] + ":in:" + register
+        merged = _merged_input(op["block"], register)
         op.setdefault("merged", {})[merged] = choices
         return merged
     return choices[0] if len(choices) == 1 else None
@@ -365,28 +371,189 @@ def _memory_inputs(by_id, calls, edges, dependents):
             dependents[state].add((use, "writes"))
 
 
-def _local_memory_inputs(by_id, seeds, unproven, dependents):
-    """在同一基本块按字节连接写入和回读。前序可能别名状态不代表本次写入值。"""
+def _fixed_store_loops(by_id, edges):
+    """只去掉单块纯写循环的内存自依赖。每轮写相同字节，最后一轮覆盖先前各轮。"""
+    loops = {e["from"] for e in edges if e["kind"] == "loop_carried"
+             and e["from"] == e["to"] and e.get("value") == "@memory"}
+    addresses, stores = BlockAddresses(), set()
+    for op in by_id.values():
+        block = op["block"]
+        if block not in loops:
+            continue
+        if op["kind"] == "call" or unknown_memory(op):
+            loops.discard(block)
+        elif op.get("accesses"):
+            if op.get("memory") != "write" or not access_bytes(op, addresses):
+                loops.discard(block)
+                continue
+            # 入口定义在循环内不变。拒绝合流、循环内的重新定义及无法核对的隐式地址。
+            arg = op["operands"][op["accesses"][0]["operand"]]
+            for key in ("base", "index") if arg.get("index") else ("base",):
+                reg = arg.get(key)
+                if (reg not in GPRS or op.get(key) != "entry:" + reg
+                        or op["reads"].get(reg) != [op[key]]):
+                    loops.discard(block)
+                    break
+            else:
+                stores.add(block)
+    return loops & stores
+
+
+def _memory_predecessors(by_id, edges):
+    """按访存与唯一寄存器定义排序。寄存器依赖只约束归约顺序，不传递写入。"""
+    positions = {oid: i for i, oid in enumerate(by_id)}
+    memory, order = defaultdict(set), defaultdict(set)
+    fixed = None
+    for edge in edges:
+        source, use = edge["from"], edge["to"]
+        if source == "entry" or edge["kind"] not in ("may_alias", "reaching_def"):
+            continue
+        src, dest = by_id[source]["block"], by_id[use]["block"]
+        if src == dest and positions[source] < positions[use]:
+            continue
+        if edge["kind"] == "may_alias":
+            if src == dest:
+                if fixed is None:
+                    fixed = _fixed_store_loops(by_id, edges)
+                if src in fixed:
+                    continue
+            memory[dest].add(src)
+        elif edge["value"] not in GPRS or len(by_id[use]["reads"].get(edge["value"], ())) != 1:
+            continue
+        order[dest].add(src)
+    if not memory:
+        return {}
+    schedule = TopologicalSorter(order)
+    try:
+        schedule.prepare()
+    except CycleError:
+        # 环及其后继不沿用上次迭代的地址。图中不依赖环的前缀仍可排序。
+        pass
+    pred = {}
+    while ready := schedule.get_ready():
+        for block in ready:
+            pred[block] = memory.get(block, ())
+        schedule.done(*ready)
+    return pred
+
+
+def _incoming_memory_inputs(pred, reads, writes, dependents):
+    """只传递跨块读需要的字节。may_alias 给出可达方向，是否重叠仍由地址键决定。"""
+    needed = Counter(key for block in reads.values() for key, _ in block)
+    remaining = Counter(src for parents in pred.values() for src in parents)
+    exits = {}
+    for block, parents in pred.items():
+        current = {}
+        for src in parents:
+            remaining[src] -= 1
+            prior = exits[src] if remaining[src] else exits.pop(src)
+            if not current:
+                # 单后继直接移交，避免沿长直链反复复制整个栈或内存。
+                current = prior.copy() if remaining[src] else prior
+                continue
+            for key, writer in prior.items():
+                old = current.get(key)
+                if old is None:
+                    current[key] = writer
+                elif old != writer:
+                    # 多路径上的不同来源共用一个状态，不为每次回读展开全部写点。
+                    joined = (block, "byte", key)
+                    if old != joined:
+                        dependents[old].add(joined)
+                    dependents[writer].add(joined)
+                    current[key] = joined
+        for key, use in reads.get(block, ()):
+            if key in current:
+                dependents[current[key]].add(use)
+            needed[key] -= 1
+            if not needed[key]:
+                current.pop(key, None)
+        if remaining[block]:
+            current.update((key, src) for key, src in writes[block].items() if needed[key])
+            exits[block] = current
+
+
+def _continue_merged_addresses(addresses, by_id, blocks, pred, load_cfg):
+    """仅为内存字节键连接相邻块的合流基址和变址，不更改 IR 值 ID。"""
+    merged = defaultdict(dict)
+    for op in by_id.values():
+        if not op.get("merged") or not op.get("memory"):
+            continue
+        block = op["block"]
+        for reg, definitions in op["reads"].items():
+            if reg not in GPRS or len(definitions) < 2:
+                continue
+            name = _merged_input(block, reg)
+            if name not in (op.get("base"), op.get("index")):
+                continue
+            item = name, definitions
+            if op["merged"].get(name) != definitions or merged[block].setdefault(reg, item) != item:
+                return
+    if len(merged) < 2:
+        return
+    # 内存令牌会跳过不访存的路径。另查控制流，排除绕入、回边和未知目标。
+    positions = {block: i for i, block in enumerate(blocks)}
+    incoming, outgoing, direct = Counter(), Counter(), {}
+    for edge in load_cfg() or ():
+        src, dst = edge["from"], edge.get("to")
+        if edge["kind"] == "return" and not dst:
+            continue
+        if (src not in positions or dst not in positions or positions[src] >= positions[dst]
+                or edge.get("unresolved") or edge.get("unresolved_reason")
+                or edge.get("target_kind") in ("indirect", "pc-relative")):
+            return
+        incoming[dst] += 1
+        outgoing[src] += 1
+        if edge["kind"] == "next" and positions[dst] == positions[src] + 1:
+            direct[dst] = src
+    for dst, parents in pred.items():
+        src = direct.get(dst)
+        if not src or incoming[dst] != 1 or outgoing[src] != 1 or parents != {src}:
+            continue
+        for reg, (name, definitions) in merged.get(dst, {}).items():
+            prior = merged.get(src, {}).get(reg)
+            if not prior or prior[1] != definitions:
+                continue
+            if any(reg in op["writes"] or op["kind"] == "call" or unknown_memory(op)
+                   for op in map(by_id.get, chain(blocks[src], blocks[dst]))):
+                continue
+            addresses.forms[name] = addresses.form(prior[0], None, None, 0)
+
+
+def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg):
+    """先按本块最后写入连接每个字节，只有尚未覆盖的读才需要检查其他块。"""
     writers = {oid: (oid, "memory") if "memory" in unproven.get(oid, ()) else oid
                for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")}
     if not writers or _propagate(seeds, dependents).isdisjoint(writers.values()):
         return
-    block = object()
+    pred = _memory_predecessors(by_id, edges)
+    blocks, reads, writes = defaultdict(list), defaultdict(list), {}
     for oid, op in by_id.items():
-        if op["block"] != block:
-            block, latest, addresses = op["block"], {}, BlockAddresses()
-        addresses.record(op)
-        mode = op.get("memory")
-        if oid not in writers and not (latest and mode == "read"):
-            continue
-        keys = access_bytes(op, addresses)
-        if mode != "write":
-            for key in keys:
-                if key in latest:
-                    dependents[latest[key]].add(oid)
-        if oid in writers:
-            for key in keys:
-                latest[key] = writers[oid]
+        blocks[op["block"]].append(oid)
+    shared = BlockAddresses()
+    if pred and load_cfg:
+        _continue_merged_addresses(shared, by_id, blocks, pred, load_cfg)
+    for block in chain(pred, (b for b in blocks if b not in pred)):
+        addresses = shared if block in pred else BlockAddresses()
+        latest = writes[block] = {}
+        for oid in blocks[block]:
+            op = by_id[oid]
+            addresses.record(op)
+            mode = op.get("memory")
+            if oid not in writers and (mode != "read" or not (latest or pred.get(block))):
+                continue
+            keys = access_bytes(op, addresses)
+            if mode != "write":
+                for key in keys:
+                    if key in latest:
+                        dependents[latest[key]].add(oid)
+                    elif pred.get(block):
+                        reads[block].append((key, oid))
+            if oid in writers:
+                for key in keys:
+                    latest[key] = writers[oid]
+    if reads:
+        _incoming_memory_inputs(pred, reads, writes, dependents)
 
 
 def _propagate(seeds, dependents):
@@ -461,7 +628,7 @@ def _preserved_inputs(by_id):
     return upper, low
 
 
-def uncertainty_graph(by_id, edges):
+def uncertainty_graph(by_id, edges, *, load_cfg=None):
     """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。
 
     调用的每个返回寄存器和它的内存写入各是一个状态 (调用点, 寄存器|"writes")，只有依赖未决输入的
@@ -573,7 +740,7 @@ def uncertainty_graph(by_id, edges):
     _memory_inputs(by_id, calls, edges, dependents)
     # 暂定的索引公式可能在最终核对时撤回，必须提前保留其写入和回读的传递边。
     if missing or conditional or provisional:
-        _local_memory_inputs(by_id, missing | conditional | provisional, unproven, dependents)
+        _explicit_memory_inputs(by_id, edges, missing | conditional | provisional, unproven, dependents, load_cfg)
     # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
     if conditional:
         reach = _propagate(conditional, dependents)
@@ -581,8 +748,8 @@ def uncertainty_graph(by_id, edges):
     return missing, dependents
 
 
-def _unknown_inputs(by_id, edges, ordered):
-    missing, dependents = uncertainty_graph(by_id, edges)
+def _unknown_inputs(by_id, edges, ordered, cfg):
+    missing, dependents = uncertainty_graph(by_id, edges, load_cfg=lambda: cfg)
     if ordered:
         incomplete = _incomplete_index_inputs(by_id, edges, missing, dependents)
         for op in ordered:
@@ -979,7 +1146,7 @@ def lower(function, flow, edges):
     ordered = ()
     if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
         ordered = _ordered_indices(by_id, candidates)
-    _unknown_inputs(by_id, edges, ordered)
+    _unknown_inputs(by_id, edges, ordered, function.get("edges"))
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
     addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")
     _scalar_operands(function, operations, addresses=addresses)
