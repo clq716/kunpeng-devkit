@@ -796,6 +796,16 @@ def _raw_forms(entries):
     return result
 
 
+def _xmm_widths(rule):
+    """传统 XMM 的标量舍入仅改低通道，其他已登记编码整写 XMM。"""
+    if not rule.legacy_vectors:
+        return False
+    if rule.operation == "float-round":
+        return (rule.width_bits == rule.write_width_bits == rule.lane_bits and rule.lane_bits in (32, 64)
+                and rule.roles == ("read", "read", "read-write") and (rule.imm_min, rule.imm_max) == (0, 15))
+    return rule.write_width_bits == 128 and rule.width_bits in (64, 128)
+
+
 def _raw_encodings(entries, rules):
     """模式的可变位必须为零，指令不得借同形编码引用其他操作。"""
     if not isinstance(entries, dict) or not entries:
@@ -849,9 +859,7 @@ def _raw_encodings(entries, rules):
             continue
         rule = rules.get((op, shape))
         if (not rule or rule.operation not in operations
-                # 仅限目标为完整 XMM 的寄存器形态。复制低双字时源宽仍是 64 位。
-                or form.startswith("xmm") and (not rule.legacy_vectors or rule.write_width_bits != 128
-                                              or rule.width_bits not in (64, 128))
+                or form.startswith("xmm") and not _xmm_widths(rule)
                 or form == "vex-nds" and not rule.encoding
                 or form == "implicit" and rule.operation != FORMULA_UNKNOWN
                 or form == "padding" and (rule.operation != "nop" or pattern != b"\x90")):
@@ -1531,7 +1539,9 @@ def lanes(rule, operands):
             detail["select_bit"] = bits - 1
         if operation == "extract-mask" or mask(operands[output]):
             detail.update(lane_bits=1, lanes=rule.width_bits // bits, source_lane_bits=bits, zero_upper=True)
-    elif operation == "packed-float-round":
+    elif operation in ("packed-float-round", "float-round"):
+        if operation == "float-round":
+            detail.update(xmm_upper="preserve", above_xmm="preserve")
         control = detail["immediate"]
         detail["rounding"] = "mxcsr" if control & 4 else ("nearest-even", "down", "up", "toward-zero")[control & 3]
         detail["suppress_precision_exception"] = bool(control & 8)
