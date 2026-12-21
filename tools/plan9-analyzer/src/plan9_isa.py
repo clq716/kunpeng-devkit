@@ -1228,17 +1228,17 @@ def _operand_class(arg):
     if kind != "register":
         return kind if kind in {"memory", "immediate", "symbol"} else None
     name = arg.get("register")
+    cls = arg.get("register_class")
+    if name in GPRS:
+        return "gpr" if cls in (None, "general-purpose") else None
+    if name in BYTE_ALIASES:
+        return "gpr-alias" if cls in (None, "general-purpose", "sub-register") else None
+    if name in _VECTORS and cls in (None, "vector"):
+        return _VECTORS[name]
     if mask(arg):
         return "K"
-    if name in _VECTORS and arg.get("register_class") in (None, "vector"):
-        return _VECTORS[name]
-    if arg.get("register_class") == "float" and name in _X87:
+    if cls == "float" and name in _X87:
         return "x87-top" if name == _X87[0] else "x87"
-    if unit(name) in _GPRS and arg.get("register_class") in (None, "general-purpose", "sub-register"):
-        if name in BYTE_ALIASES:
-            return "gpr-alias"
-        if name in _GPRS and arg.get("register_class") != "sub-register":
-            return "gpr"
 
 
 def _shift_effect(rule, operand):
