@@ -212,6 +212,7 @@ class Rule(NamedTuple):
     family_index: int = -1
     memory_bit_index: bool = False
     encoded_imm32: bool = False
+    explicit_byte_rex: bool = False
 
 
 def _expand(names):
@@ -289,6 +290,10 @@ def _compile(data):
         sized = form.get("sized_registers", False)
         if type(sized) is not bool or sized and not family.get("sizes"):
             raise ValueError(f"非法定宽寄存器形态 {family['form']}")
+        explicit_rex = form.get("explicit_byte_rex", False)
+        if type(explicit_rex) is not bool or explicit_rex and (
+                not sized or roles != ("read", "read-write") or form["shapes"] != [["reg-mem", "native-reg"]]):
+            raise ValueError(f"非法 explicit_byte_rex 形态 {family['form']}")
         imm32 = form.get("imm32_when_64")
         if "imm32_when_64" in form and (
             imm32 not in ("all", "memory") or form.keys() & {"full_immediate", "imm8_min", "memory_bit_index"}
@@ -426,6 +431,7 @@ def _compile(data):
                         form.get("first_register"), lane, family.get("predicate"),
                         "evex" if operation == "dot-product" else "", delta, legacy, family_index=family_index,
                         memory_bit_index=memory_bit_index, encoded_imm32=encoded,
+                        explicit_byte_rex=explicit_rex and width == 8 and out == 32 and shape[0] == "gpr",
                     )
     if overloads - operations.keys():
         raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
@@ -1325,7 +1331,7 @@ def _legacy_byte_encoding(rule, operands):
     for arg, role in zip(operands, rule.roles):
         reg = arg.get("register")
         if reg:
-            wide = role == "write" and rule.write_width_bits > 8
+            wide = role in ("write", "read-write") and rule.write_width_bits > 8
             if unit(reg) not in MODRM_REGISTERS[:8 if wide else 4]:
                 return False
         if any(arg.get(k) and arg[k] not in MODRM_REGISTERS[:8] for k in ("base", "index")):
@@ -1338,6 +1344,10 @@ def lookup(op, operands, encoding_evidence=None):
     shape = tuple(map(_operand_class, operands))
     rule = _RULES.get((op, shape))
     if not rule:
+        return None
+    # 这种读改写形态不为裸低字节添加 REX。此时编码 4..7 实际读取高字节。
+    if (rule.explicit_byte_rex and operands[0]["register"] in MODRM_REGISTERS[4:8]
+            and operands[1]["register"] in MODRM_REGISTERS[:8]):
         return None
     if ("gpr-alias" in shape and any(a.get("register") in HIGH_BYTES for a in operands)
             and not _legacy_byte_encoding(rule, operands)):
