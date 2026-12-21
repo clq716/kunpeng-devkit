@@ -518,42 +518,62 @@ def _raw_specs(entries):
             yield op, spec
 
 
-# 各类 VEX 形态使用规范化三字节前缀，R/X/B、vvvv、L 按形态掩码放开。
-# 操作码和指令映射只在 raw_encodings 中登记。
-_VEX_PREFIX = {
-    "vex-load": "c4 02 7d", "vex-nds": "c4 02 01", "vex-binary": "c4 01 01",
-    "vex-byte-shuffle": "c4 02 01", "vex-packed": "c4 01 01", "vex-shift": "c4 81 01",
-    "vex-select": "c4 03 01", "vex-select-y": "c4 03 05", "vex-shuffle": "c4 01 79",
-    "vex-low-memory": "c4 01 7a", "vex-low-rm": "c4 01 f9",
-    "vex-permute-qword": "c4 03 fd", "vex-insert-qword": "c4 03 81",
+# 掩码只由解码器的物理位域决定，禁止指令声明自由放开操作码或寻址位。-1 走动态向量布局。
+_RAW_LAYOUTS = {
+    ("padding",): (0, "ff"),
+    ("implicit",): (0, "ff ff ff"),
+    ("prefetch-disp32",): (1, "ff ff f8 00 00 00 00"),
+    ("xmm",): (2, "ff ff ff ff c0"),
+    ("xmm-imm8",): (2, "ff ff ff f8 00"),
+    ("xmm-imm8-3a",): (3, "ff ff ff ff c0 00"),
+    ("double-shift-reg",): (3, "ff ff c0 00"),
+    ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
+    ("vex-load",): (2, "ff 1f ff ff 00"),
+    ("vex-nds", "vex-binary", "vex-byte-shuffle",): (3, "ff 1f 83 ff c0"),
+    ("vex-insert-qword",): (4, "ff 1f 87 ff 00 00"),
+    ("vex-packed",): (-1, "ff 1f 83 ff 00"),
+    ("vex-shift",): (-1, "ff 9f 83 ff f8 00"),
+    ("vex-select",): (4, "ff 1f 83 ff c0 00"),
+    ("vex-select-y",): (4, "ff 1f 87 ff c0 00"),
+    ("vex-shuffle",): (3, "ff 1f fb ff c0 00"),
+    ("vex-low-memory", "vex-low-rm",): (-1, "ff 1f ff ff 00"),
+    ("vex-permute-qword",): (-1, "ff 1f ff ff c0 00"),
 }
 
 
+def _raw_forms(entries):
+    """按解码方式核对操作数、规范化前缀和可用操作。加载时检查所有声明。"""
+    layouts = {name: spec for names, spec in _RAW_LAYOUTS.items() for name in names}
+    if not isinstance(entries, dict) or entries.keys() != layouts.keys():
+        raise ValueError("原始指令形态与解码器不匹配")
+    result = {}
+    fixed = {rule.operation for rule in _RULES.values()}
+    dynamic = {layout[0] for layout in VECTOR_LAYOUTS.values()}
+    for name, row in entries.items():
+        arity, mask = layouts[name]
+        if (not isinstance(row, dict) or "shape" not in row or set(row) - {"shape", "prefix", "operations"}
+                or not isinstance(row.get("prefix", ""), str)
+                or name.startswith("vex-") != ("prefix" in row)):
+            raise ValueError(f"非法原始指令形态 {name}")
+        shape, ops = row["shape"], row.get("operations", [])
+        if ((arity == -1 and shape is not None) or arity >= 0 and (
+                not isinstance(shape, list) or len(shape) != arity or not all(isinstance(s, str) for s in shape))
+                or not isinstance(ops, list) or not ops
+                or not all(isinstance(op, str) and op in (fixed if arity >= 0 else dynamic) for op in ops)
+                or len(set(ops)) != len(ops)):
+            raise ValueError(f"无效原始指令操作数或操作 {name}")
+        prefix = bytes.fromhex(row.get("prefix", ""))
+        bits = bytes.fromhex(mask)
+        if name.startswith("vex-") and (len(prefix) != 3 or prefix[0] != 0xc4
+                                       or prefix[1] & 31 not in (1, 2, 3)
+                                       or any(v & ~m for v, m in zip(prefix, bits))):
+            raise ValueError(f"非法 VEX 前缀 {name}")
+        result[name] = (None if shape is None else tuple(shape), bits, prefix, tuple(ops))
+    return result
+
+
 def _raw_encodings(entries, rules):
-    """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位、立即数及已登记的位移。"""
-    forms = {
-        "padding": ((), "ff"),
-        "implicit": ((), "ff ff ff"),
-        "prefetch-disp32": (("memory",), "ff ff f8 00 00 00 00"),
-        "xmm": (("X", "X"), "ff ff ff ff c0"),
-        "xmm-imm8": (("immediate", "X"), "ff ff ff f8 00"),
-        # 0F 3A 三字节指令表的 /r 形态：立即数居首，ModR/M 两侧都是寄存器。
-        "xmm-imm8-3a": (("immediate", "X", "X"), "ff ff ff ff c0 00"),
-        # C4 三字节 VEX 内存加载：0F 38 表加 W=0、空 vvvv、L=1、pp=66，ModR/M 只放开地址位。
-        "vex-load": (("memory", "Y"), "ff 1f ff ff 00"),
-        "vex-nds": (("X", "X", "X"), "ff 1f 83 ff c0"),
-        "vex-binary": (("X", "X", "X"), "ff 1f 83 ff c0"),
-        "vex-insert-qword": (("immediate", "memory", "X", "X"), "ff 1f 87 ff 00 00"),
-        "vex-byte-shuffle": (("X", "X", "X"), "ff 1f 83 ff c0"),
-        "vex-packed": (None, "ff 1f 83 ff 00"),
-        "vex-shift": (None, "ff 9f 83 ff f8 00"),
-        "vex-select": (("immediate", "X", "X", "X"), "ff 1f 83 ff c0 00"),
-        "vex-select-y": (("immediate", "Y", "Y", "Y"), "ff 1f 87 ff c0 00"),
-        "vex-shuffle": (("immediate", "X", "X"), "ff 1f fb ff c0 00"),
-        "vex-low-memory": (None, "ff 1f ff ff 00"),
-        "vex-low-rm": (None, "ff 1f ff ff 00"),
-        "vex-permute-qword": (None, "ff 1f ff ff c0 00"),
-    }
+    """模式的可变位必须为零，指令不得借同形编码引用其他操作。"""
     if not isinstance(entries, dict) or not entries:
         raise ValueError("缺少原始指令编码表")
     compiled = {}
@@ -568,12 +588,12 @@ def _raw_encodings(entries, rules):
 
     for op, spec in _raw_specs(entries):
         if (set(spec) - {"memory_source", "rex"} != {"form", "pattern"}
-                or not isinstance(spec["form"], str) or spec["form"] not in forms
+                or not isinstance(spec["form"], str) or spec["form"] not in RAW_FORMS
                 or not isinstance(spec["pattern"], str)):
             raise ValueError(f"无效原始指令编码 {op}")
         form = spec["form"]
-        shape, fixed = forms[form]
-        mask, pattern = bytes.fromhex(fixed), bytes.fromhex(spec["pattern"])
+        shape, mask, prefix, operations = RAW_FORMS[form]
+        pattern = bytes.fromhex(spec["pattern"])
         if form == "xmm":
             # 强制前缀 + 0F 或 0F 38 指令表 + 操作码 + 寄存器 ModR/M。
             if (pattern[:1] not in (b"\x66", b"\xf2", b"\xf3") or pattern[1:2] != b"\x0f"
@@ -586,7 +606,7 @@ def _raw_encodings(entries, rules):
             raise ValueError(f"非法 0F 3A 立即数编码 {op}")
         if len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask)):
             raise ValueError(f"原始指令编码长度或可变位不匹配 {op}")
-        if form in _VEX_PREFIX and pattern[:3] != bytes.fromhex(_VEX_PREFIX[form]):
+        if prefix and pattern[:3] != prefix:
             raise ValueError(f"VEX 前缀与形态不匹配 {op}")
         if shape is None:
             family, bits = VECTOR_LAYOUTS.get(op, (None, None))
@@ -598,13 +618,13 @@ def _raw_encodings(entries, rules):
             elif form == "vex-permute-qword":
                 valid = family == "permute" and bits == 64 and pattern[4] == 0xc0
             else:
-                valid = family == "low-move" and bits == 64
-            if not valid or set(spec) != {"form", "pattern"}:
+                valid = form in {"vex-low-memory", "vex-low-rm"} and family == "low-move" and bits == 64
+            if not valid or family not in operations or set(spec) != {"form", "pattern"}:
                 raise ValueError(f"VEX 动态布局与编码不匹配 {op}")
             add(op, form, pattern, mask)
             continue
         rule = rules.get((op, shape))
-        if (not rule
+        if (not rule or rule.operation not in operations
                 # 仅限目标为完整 XMM 的寄存器形态。复制低双字时源宽仍是 64 位。
                 or form.startswith("xmm") and (not rule.legacy_vectors or rule.write_width_bits != 128
                                               or rule.width_bits not in (64, 128))
@@ -624,26 +644,34 @@ def _raw_encodings(entries, rules):
                     or rule.write_width_bits != 256 or not rule.legacy_vectors):
                 raise ValueError(f"不支持的 VEX 内存加载编码 {op}")
         elif form == "vex-insert-qword":
-            if (rule.operation != "insert" or rule.lane_bits != 64 or rule.width_bits != 64
+            if (rule.lane_bits != 64 or rule.width_bits != 64
                     or rule.write_width_bits != 128):
                 raise ValueError(f"VEX 插入形态不匹配 {op}")
         elif form == "vex-binary":
-            if (rule.operation not in ("unpack-high", "unpack-low", "packed-mul-udq") or rule.lane_bits != 64
+            if (rule.lane_bits != 64
                     or rule.write_width_bits != 128 or rule.width_bits != 128 or pattern[4] != 0xc0):
                 raise ValueError(f"VEX 双源形态不匹配 {op}")
         elif form in {"vex-byte-shuffle", "vex-select", "vex-select-y", "vex-shuffle"}:
-            family = {"vex-byte-shuffle": "byte-shuffle", "vex-select": "align-right",
-                      "vex-select-y": "permute-128", "vex-shuffle": "shuffle"}[form]
-            if rule.operation != family or pattern[4] != 0xc0:
+            if pattern[4] != 0xc0:
                 raise ValueError(f"VEX 重排形态不匹配 {op}")
-        elif shape and pattern[-2 if form.startswith("xmm-imm8") else -1] >> 6 != 3:
+        elif form.startswith("double-shift") and (
+                pattern[:-3] != (b"\x48\x0f" if form.endswith("-w") else b"\x0f")
+                or rule.count_register != "CX" or rule.roles != ("read", "read", "read-write")
+                or rule.write_width_bits != rule.width_bits
+                or rule.width_bits != (64 if form.endswith("-w") else 32)):
+            raise ValueError(f"非法双移位编码 {op}")
+        elif shape and pattern[-2 if form.startswith(("xmm-imm8", "double-shift")) else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:
-            if form not in ("xmm", "xmm-imm8-3a") or spec["rex"] != "RB":
+            if form not in ("xmm", "xmm-imm8-3a", "double-shift-reg") or spec["rex"] != "RB":
                 raise ValueError(f"不支持的寄存器扩展 {op}")
             # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
-            add(op, form + "-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
+            if form == "double-shift-reg":
+                # 0F 表双移位没有传统前缀，REX 直接位于操作码表字节之前。
+                add(op, form + "-rex", b"\x40" + pattern, b"\xfa" + mask)
+            else:
+                add(op, form + "-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
         if "memory_source" in spec:
             memory = rules.get((op, ("memory", "X")))
             sources = spec["memory_source"]
@@ -670,6 +698,7 @@ try:
     }
     VECTOR_FORMS = _TABLE["vector_forms"]
     VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
+    RAW_FORMS = _raw_forms(_TABLE["raw_forms"])
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
     RAW_PADDING = frozenset(op for op, form in RAW_ENCODINGS if form == "padding")
     RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)

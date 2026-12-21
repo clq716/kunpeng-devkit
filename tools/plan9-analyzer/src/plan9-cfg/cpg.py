@@ -439,7 +439,7 @@ def _emit_encoding(function, ins, nodes, edges):
         edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
 
 
-def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, divisions):
+def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, entry_sensitive):
     """将函数的所有基本块、标签、指令、操作数与访存访问边写入属性图。"""
     base = function["id"]
     for name, b in blocks.items():
@@ -460,8 +460,11 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
-            if ins.get("traps") and b["reachable"] and ins["width_bits"] in (32, 64):
-                divisions[base] = function
+            if function["goarch"] == "amd64" and b["reachable"] and (
+                    ins.get("result_requires_nonzero") or ins.get("traps") and ins["width_bits"] in (32, 64)
+                    or ins.get("operation") == "not" and ins["width_bits"] == 64
+                    or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
+                entry_sensitive[base] = function
             if "encoding_evidence" in ins:
                 _emit_encoding(function, ins, nodes, edges)
             # 分析按块内指令顺序和函数 CFG 查询后继。编码证据、调用和数据流仍须保留。
@@ -533,7 +536,7 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
                 })
 
 
-def _prepare_function(function, graph, inactive, syntax_nodes, divisions):
+def _prepare_function(function, graph, inactive, syntax_nodes, entry_sensitive):
     """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
     function.pop("caller_live_out", None)
     function.pop("possible_interior_entry", None)
@@ -562,7 +565,7 @@ def _prepare_function(function, graph, inactive, syntax_nodes, divisions):
     order = [] if inactive else reverse_postorder(function["entry"], succ)
     reached = set(order)
     function["reachable_blocks"] = sorted(reached)
-    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, divisions)
+    _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax_nodes, entry_sensitive)
 
     function["regions"] = []
     if not order:
@@ -911,16 +914,16 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
     inactive = set(hosts.get("inactive_assembly", []))
     functions, data_refs = graph["functions"], graph.get("data_symbol_references") or ()
     excluded = _decode_raw_functions(functions, data_refs, _excluded)
-    divisions = {}
+    entry_sensitive = {}
     # 次序不变：先完成全部函数准备与调用解析，再按原顺序逐个执行数据流；
     # 队列消费让已结束函数的 order/succ/pred/incoming/by_source 立即释放。
-    prepared = deque(_prepare_function(f, graph, f["id"] in inactive, syntax_nodes, divisions) for f in functions)
-    # 其他 TEXT 或 DATA 可直接指向除法之前的块内地址，绕过局部赋值。与原始编码复用一次引用扫描。
-    if divisions:
+    prepared = deque(_prepare_function(f, graph, f["id"] in inactive, syntax_nodes, entry_sensitive) for f in functions)
+    # 其他 TEXT 或 DATA 可直接指向块内地址，绕过除法、位扫描或变址所需的初始化。与原始编码复用一次引用扫描。
+    if entry_sensitive:
         if excluded is None:
             excluded = _raw_exclusions(functions, data_refs)
-        for fid in divisions.keys() & excluded:
-            divisions[fid]["possible_interior_entry"] = True
+        for fid in entry_sensitive.keys() & excluded:
+            entry_sensitive[fid]["possible_interior_entry"] = True
     linked = connect_calls(graph)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
     while prepared:

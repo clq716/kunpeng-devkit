@@ -157,6 +157,20 @@ def vector_evidence(op, operands, evidence):
     return bool(decoded and decoded["op"] == op and _same_operands(operands, decoded["operands"]))
 
 
+def _index_encodings():
+    """将完整编码按首字节与长度分桶，保留每个掩码覆盖的全部前缀。"""
+    index = {}
+    for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
+        first = (pattern[0],) if mask[0] == 255 else [b for b in range(256) if b & mask[0] == pattern[0]]
+        for byte in first:
+            for n in range(len(pattern), len(pattern) + raw_address_bytes(form) + 1):
+                index.setdefault((byte, n), []).append((op, form, pattern, mask))
+    return index
+
+
+_RAW_INDEX = _index_encodings()
+
+
 def decode_raw(instructions):
     """精确匹配一条编码。无 REX 的 SSE 只能访问 X0..X7，移位的 /digit 不表示目的寄存器。"""
     data = _raw_bytes(instructions)
@@ -165,10 +179,8 @@ def decode_raw(instructions):
     # C5 是 map=0F、W=0、X=B=1 的短前缀，补回 C4 后复用同一资产。
     if len(data) >= 2 and data[0] == 0xC5:
         data = bytes([0xC4, 0x61 | (data[1] & 0x80), data[1] & 0x7F]) + data[2:]
-    for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
+    for op, form, pattern, mask in _RAW_INDEX.get((data[0], len(data)), ()):
         load = form.startswith("xmm-load")
-        if not 0 <= len(data) - len(pattern) <= raw_address_bytes(form):
-            continue
         if any(v & m != p for v, m, p in zip(data, mask, pattern)):
             continue
         if form in ("implicit", "padding"):
@@ -193,6 +205,18 @@ def decode_raw(instructions):
             operands = _load_address(data, start, rex, op in RAW_STACK_LOADS, hint=not load)
             if not operands:
                 return
+        elif form.startswith("double-shift"):
+            # 寄存器双移位：立即数按 imm8 带符号规范化，与 Go 汇编器一致；内存与 CL 形态不登记。
+            if form != "double-shift-reg" and data[0] == 0x40:
+                return  # 只识别实际扩展了寄存器的前缀。
+            rex = 0 if form == "double-shift-reg" else data[0]
+            modrm = data[-2]
+            count = data[-1] - 256 if data[-1] >= 128 else data[-1]
+            operands = [
+                {"raw": f"${count}", "kind": "immediate", "value": count},
+                _reg(MODRM_REGISTERS[(modrm >> 3 & 7) | (rex & 4) << 1]),
+                _reg(MODRM_REGISTERS[(modrm & 7) | (rex & 1) << 3]),
+            ]
         elif form.startswith("vex-"):
             operands = _vex_operands(data, form)
             if not operands:

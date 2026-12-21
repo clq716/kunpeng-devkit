@@ -1930,19 +1930,31 @@ def _empty_sinks():
 
 
 def _alignment_mask(flow, ident, source):
-    """只接受立即数或唯一整寄存器常量定义，掩码必须只清除连续低位。"""
+    """只接受立即数或唯一整寄存器常量，可含一次全宽取反。低位必须连续清零。"""
     if source["kind"] == "register":
-        defs = flow.flow.defs(ident, source["register"])
-        if len(defs) != 1:
-            return None
-        ident = next(iter(defs))
-        load = flow.code.get(ident)
-        if (not load or load["gaps"] or _operation(load) != "copy"
-                or load.get("width_bits") != 64 or load["operands"][0]["kind"] != "immediate"):
-            return None
-    elif source["kind"] != "immediate":
+        reg = source["register"]
+        for inverted in (False, True):
+            defs = flow.flow.defs(ident, reg)
+            if len(defs) != 1:
+                return None
+            ident = next(iter(defs))
+            load = flow.code.get(ident)
+            if (not load or load["gaps"] or load.get("width_bits") != 64
+                    or load.get("write_width_bits") != 64 or flow.single_register_write(ident) != reg):
+                return None
+            if _operation(load) == "copy" and load["operands"][0]["kind"] == "immediate":
+                mask = _immediate(load, 0)
+                if inverted and mask is not None:
+                    mask = ~mask
+                break
+            if (inverted or _operation(load) != "not" or len(load["operands"]) != 1
+                    or load["operands"][0].get("register") != reg or not _reads_destination(load)
+                    or flow.function.get("possible_interior_entry")):
+                return None
+    elif source["kind"] == "immediate":
+        mask = _immediate(flow.code[ident], 0)
+    else:
         return None
-    mask = _immediate(flow.code[ident], 0)
     return mask if mask is not None and mask < 0 and (-mask & (-mask - 1)) == 0 else None
 
 
@@ -2134,6 +2146,96 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp):
     return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp)
 
 
+def _ascending_index(flow, loop, previous, back):
+    """单块自循环中，比较指令使用本轮唯一递增后的值。出口必须恰好命中上界。"""
+    block = loop["header"]
+    if (block == flow.function["entry"] or len(loop["entries"]) != 1 or len(loop["exits"]) != 1
+            or len(loop["back_edges"]) != 1 or loop["entries"][0]["from"] not in flow.reachable):
+        return
+    code = flow.blocks[block]["instructions"]
+    if len(code) < 3 or any(i["gaps"] or unknown_memory(i) for i in code):
+        return
+    compare, branch = code[-2:]
+    guard = _RULES["ascending_index_guards"].get(branch["op"])
+    if (not guard or back != [guard[0]] or _operation(branch) != "branch"
+            or _operation(compare) != "compare" or compare["width_bits"] != 64
+            or len(compare["operands"]) != 2 or not branch["reads"]
+            or any(flow.flow.defs(branch["id"], f) != {compare["id"]} for f in branch["reads"])):
+        return
+    index = compare["operands"][guard[1]].get("register")
+    limit = integer_immediate(compare["operands"][1 - guard[1]])
+    if index not in GPRS or index == "SP" or limit is None or not 0 < limit <= 0x7fffffff:
+        return
+    writers = [i for i in code if index in i["writes"]]
+    if len(writers) != 1:
+        return
+    writer, = writers
+    update = writer["id"]
+    if (flow.single_register_write(update) != index or writer["width_bits"] != 64
+            or index not in writer["reads"] or flow.flow.defs(compare["id"], index) != {update}):
+        return
+    op = _operation(writer)
+    step = 1 if op == "inc" else _immediate(writer, 0) if op == "add" else None
+    if step is None or not 0 < step <= 0x7fffffff:
+        return
+
+    pred = loop["entries"][0]["from"]
+    tail = flow.blocks[pred]["instructions"][-1]
+    if flow.single_register_write(tail["id"]) == index and _zeroing(tail):
+        start, initial = 0, tail["id"]
+    elif pred in previous:
+        reg, initial, start, target = previous[pred]
+        if reg != index or target != block:
+            return
+    else:
+        return
+    if (start >= limit or (limit - start) % step
+            or flow.flow.defs(update, index) != {initial, update}):
+        return
+    previous[block] = index, update, limit, loop["exits"][0]["to"]
+    return index, start, limit - step, update, initial
+
+
+def _indexed_frame_slots(flow, loops, size):
+    """固定帧内的裸 SP 变址。按源顺序串接相邻循环，每处地址独立核对完整访问宽度。"""
+    if not size or flow.arch != "amd64" or flow.function.get("possible_interior_entry"):
+        return {}
+    single = {row["header"]: row for row in loops if len(row["blocks"]) == 1}
+    if not single or not any("SP" in i["reads"] and i["memory"] for i in flow.code.values()):
+        return {}
+    if (any(i.get("call_effect") or "SP" in i["writes"] for i in flow.code.values())
+            or any(e.get("unresolved_reason") and e["from"] in flow.reachable for e in flow.function["edges"])):
+        return {}
+    back = defaultdict(list)
+    for edge in flow.function["edges"]:
+        if edge["from"] == edge.get("to"):
+            back[edge["from"]].append(edge["kind"])
+    slots, previous = {}, {}
+    for block in sorted(single, key=lambda k: flow.position[flow.blocks[k]["instructions"][0]["id"]]):
+        bounds = _ascending_index(flow, single[block], previous, back[block])
+        if not bounds:
+            continue
+        index, start, last, update, initial = bounds
+        for ins in flow.blocks[block]["instructions"]:
+            ident = ins["id"]
+            if ident == update:
+                break
+            if len(ins["memory"]) != 1:
+                continue
+            access = ins["memory"][0]
+            address = access["address"]
+            if (address.get("base") != "SP" or address.get("index") != index or address.get("symbol")
+                    or address.get("shift") or address.get("scale", 1) != 1 or "stack_delta" in access
+                    or access.get("lanes") or access["width_bits"] <= 0
+                    or access["access"] not in ("read", "write", "read-write")
+                    or flow.flow.defs(ident, index) != {initial, update} or _stack_depth(flow, ident) != 0):
+                continue
+            offset = address.get("offset", 0)
+            if type(offset) is int and 0 <= start + offset and (last + offset)*8 + access["width_bits"] <= size*8:
+                slots[ident] = {"offset_min": start + offset, "offset_max": last + offset}
+    return slots
+
+
 def _returned_address(flow, ident):
     """仅证明结果写点的 SB 地址来源，不由取址推断符号类型或目标 ABI。"""
     if flow.arch != "amd64":
@@ -2173,7 +2275,7 @@ def symbol_returns(fn, flow, frame):
     return [s for s in _sinks(FunctionFlow(fn, flow), frame)["abi_returns"] if s.get("symbol_address")]
 
 
-def _sinks(flow, frame):
+def _sinks(flow, frame, loops=()):
     """分类全部可观察写入：ABI 返回槽写入、经指针参数的业务状态写入，以及带变址的表访问。"""
     result = {"abi_returns": [], "state_writes": [], "indexed_accesses": []}
     local_bytes = frame_bytes(flow.function) or 0
@@ -2182,6 +2284,7 @@ def _sinks(flow, frame):
     # 新的多来源证明要求帧基固定，防止写点落在已释放的区间。
     stable_sp = local_bytes and all("SP" not in ins["writes"] or ident in restored_calls
                                     for ident, ins in flow.code.items())
+    indexed = _indexed_frame_slots(flow, loops, local_bytes) if stable_sp else {}
     for ident in flow.order:
         ins = flow.code[ident]
         for access in ins["memory"]:
@@ -2218,6 +2321,8 @@ def _sinks(flow, frame):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
             stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp)
+            if stack is None and address.get("index"):
+                stack = indexed.get(ident)
             variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag") if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame)
@@ -2354,7 +2459,7 @@ def _result_values(flow, frame):
 def build_regions(function, flow, facts, frame=None):
     """沿自然循环整理关键区域：入口、出口条件、循环携带值、直接成员与嵌套循环、区域内的写入点与操作事实。"""
     loops = [region for region in function.get("regions") or [] if region.get("kind") == "loop"]
-    sinks = _sinks(flow, frame)
+    sinks = _sinks(flow, frame, loops)
     nested = defaultdict(list)
     for loop in loops:
         for other in loops:

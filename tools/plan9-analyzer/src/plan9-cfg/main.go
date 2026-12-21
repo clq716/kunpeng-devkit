@@ -936,6 +936,7 @@ func run() error {
 	flag.Var(candidates, "classify-file", "candidate .s file classified by build constraints (repeatable)")
 	classify := flag.Bool("classify", false, "classify -classify-file candidates by real go/build contexts instead of extracting")
 	paired := flag.Bool("paired-go-hosts", false, "also inspect arm64 Go declarations matching active amd64 TEXT names")
+	autoHeader := flag.Bool("auto-header-layout", false, "discover nested standard-library modules (nearest go.mod named src declaring module std) for go_asm.h offsets of AMD64 discovery inputs")
 	root := flag.String("root", "", "absolute project root used for relative file names")
 	module := flag.String("module", "", "project module name for the report")
 	revision := flag.String("revision", "", "source revision for the report")
@@ -986,13 +987,20 @@ func run() error {
 		}
 		layoutDirs[i] = path
 	}
+	if *autoHeader && (*root == "" || *classify || *paired || len(arm64) != 0 || len(layoutDirs) != 0 || len(amd64) == 0) {
+		return fmt.Errorf("-auto-header-layout requires -root and -amd64 without -arm64, -layout-dir, classification or paired hosts")
+	}
 	if *classify {
 		return classifyFiles(*root, opts, *candidates)
 	}
 	out := newResult(opts)
 	out.Module, out.Revision = *module, *revision
 	// 生成头的导入路径依赖显式模块，必须在设置模块后解析。
-	out.headerSources = newHeaderSources(*root, layoutDirs, out)
+	var owners []string
+	if *autoHeader {
+		owners = amd64
+	}
+	out.headerSources = newHeaderSources(*root, layoutDirs, owners, out)
 	files := map[string]bool{}
 	if len(amd64) != 0 {
 		out.Arch = "amd64"

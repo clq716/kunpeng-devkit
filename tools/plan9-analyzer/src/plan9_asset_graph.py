@@ -116,6 +116,12 @@ def _instructions(g):
             g.link(ins, "operation:" + operation, "dynamic-layout", resolution="runtime")
         else:
             g.issue(ins, "runtime-layout", "向量布局需专用分析器判定，未声明可查询的输出操作", "info")
+    for name, row in isa._TABLE["raw_forms"].items():
+        ident = g.node("raw-form", name, "L1", source="instructions/amd64.json", **row)
+        g.link(root, ident, "architecture")
+    for op, spec in isa._raw_specs(isa._TABLE["raw_encodings"]):
+        g.link("raw-form:" + spec["form"], "opcode:" + op, "decodes",
+               **{k: v for k, v in spec.items() if k != "form"})
     prefix = g.node("opcode", isa.REPEAT["prefix"], "L1")
     g.link(root, prefix, "architecture")
     g.link(prefix, "operation:repeat-prefix", "prefix")

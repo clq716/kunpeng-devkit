@@ -123,6 +123,8 @@ def _extract(args):
         run.selected_files(project, args)
     # 包选择与显式文件分析都要核对两端 Go 声明。批量发现仍按源端逐文件提取。
     args.paired_go_hosts = not discover and not args.layout_dir
+    # 仅自动发现的 AMD64 提取允许按嵌套标准库模块自动定位 go_asm.h 布局；显式选择流程不变。
+    args.auto_header_layout = discover
     _prepare_extraction(args)
     if discover:
         args.amd64, unresolved, inactive = _finish_discover(project, args, candidates)

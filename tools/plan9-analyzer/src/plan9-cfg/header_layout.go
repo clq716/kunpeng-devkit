@@ -8,41 +8,116 @@ import (
 	"go/types"
 	"go/version"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 )
 
-// 依赖目录必须由调用方显式选定。按各自架构为生成头提供直接字段偏移，
-// 常规声明、调用和其他生成宏仍按原有的包内证据判定。
+// 依赖目录必须由调用方显式选定，或在自动发现分支按嵌套标准库模块定位。
+// 按各自架构为生成头提供直接字段偏移，常规声明、调用和其他生成宏仍按原有的包内证据判定。
 type headerLayout struct {
 	layoutProof
 	Arch         string   `json:"goarch"`
 	HeaderSHA256 string   `json:"header_sha256"`
 	Owner        string   `json:"owner"`
 	Imports      []string `json:"imports"`
+	// ModuleDir 只在自动发现的嵌套模块下记录项目相对模块根；显式布局沿用项目根本身。
+	ModuleDir string `json:"module_dir,omitempty"`
+}
+
+type headerLibrary struct {
+	lib *types.Package
+	pkg goPackage
 }
 
 type headerSources struct {
-	index   *layoutIndex
-	dirs    map[string]string
-	checked map[hostScope]*types.Package
-	inputs  map[hostScope]goPackage
+	index              *layoutIndex
+	dirs               map[string]string
+	checked            map[hostScope]headerLibrary
+	inputs             map[hostScope]goPackage
+	project, moduleDir string
 }
 
-func newHeaderSources(root string, dirs []string, o *result) *headerSources {
-	if len(dirs) == 0 || o.Build.Cgo || o.Build.GoVersion == "" {
+// 接受项目内真实目录，生成头的包不能跨 workspace、隐藏目录或 vendor。
+func nestedHeaderDir(root, dir string) bool {
+	if !filepath.IsLocal(dir) || filepath.Clean(dir) != dir || dir == "." {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(root, "go.work")); !os.IsNotExist(err) {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if part == "vendor" || strings.HasPrefix(part, ".") {
+			return false
+		}
+		root = filepath.Join(root, part)
+		if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+			return false
+		}
+		if _, err := os.Lstat(filepath.Join(root, "go.work")); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+// 每个宿主只检查到其最近的 go.mod。其他模块不提供布局；多个标准库来源有歧义。
+func nestedStandardLibrary(root string, owners []string) *layoutIndex {
+	var idx *layoutIndex
+	seen := map[string]bool{}
+	for _, file := range owners {
+		dir := filepath.Dir(file)
+		if !slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "src") || !nestedHeaderDir(root, dir) {
+			continue
+		}
+		for ; dir != "." && !seen[dir]; dir = filepath.Dir(dir) {
+			seen[dir] = true
+			path := filepath.Join(root, dir)
+			if _, err := os.Lstat(filepath.Join(path, "go.mod")); os.IsNotExist(err) {
+				continue
+			}
+			if filepath.Base(dir) == "src" {
+				if candidate := layoutCandidates(path); candidate != nil && candidate.module == "std" {
+					if idx != nil {
+						return nil
+					}
+					idx = candidate
+				}
+			}
+			break
+		}
+	}
+	return idx
+}
+
+func newHeaderSources(root string, dirs, owners []string, o *result) *headerSources {
+	if o.Build.Cgo || o.Build.GoVersion == "" {
 		return nil
 	}
-	idx := layoutCandidates(root)
-	if idx == nil || o.Module != "" && idx.module != o.Module || idx.module == "std" && (o.Module != "std" || filepath.Base(root) != "src") {
-		return nil
+	var idx *layoutIndex
+	var moduleDir string
+	if len(owners) > 0 {
+		idx = nestedStandardLibrary(root, owners)
+		if idx == nil || len(dirs) != 0 {
+			return nil
+		}
+		moduleDir = displayPath(root, idx.root)
+	} else {
+		if len(dirs) == 0 {
+			return nil
+		}
+		idx = layoutCandidates(root)
+		if idx == nil || o.Module != "" && idx.module != o.Module || idx.module == "std" && (o.Module != "std" || filepath.Base(root) != "src") {
+			return nil
+		}
 	}
 	if !version.IsValid(idx.goVersion) || version.Compare(idx.goVersion, o.Build.GoVersion) > 0 || version.Compare(idx.goVersion, runtime.Version()) > 0 {
 		return nil
 	}
-	h := &headerSources{idx, map[string]string{}, map[hostScope]*types.Package{}, map[hostScope]goPackage{}}
+	h := &headerSources{index: idx, dirs: map[string]string{}, checked: map[hostScope]headerLibrary{}, inputs: map[hostScope]goPackage{}, project: root, moduleDir: moduleDir}
 	for _, dir := range dirs {
 		rel := displayPath(root, dir)
 		if !idx.validDirectory(rel) {
@@ -56,6 +131,26 @@ func newHeaderSources(root string, dirs []string, o *result) *headerSources {
 	return h
 }
 
+// 每个宿主独立校验 internal 的可见性，不能从类型缓存推断。
+func (h *headerSources) dependency(path, owner string) string {
+	if h.moduleDir == "" {
+		return h.dirs[path]
+	}
+	parts := strings.Split(path, "/")
+	if strings.Contains(parts[0], ".") || path == "C" || !nestedHeaderDir(h.index.root, path) || !h.index.validDirectory(path) {
+		return ""
+	}
+	for i, part := range parts {
+		if part == "internal" && i > 0 {
+			parent := strings.Join(parts[:i], "/")
+			if owner != parent && !strings.HasPrefix(owner, parent+"/") {
+				return ""
+			}
+		}
+	}
+	return path
+}
+
 func (h *headerSources) importPath(dir string) string {
 	if h.index.module == "std" {
 		return filepath.ToSlash(dir)
@@ -64,14 +159,14 @@ func (h *headerSources) importPath(dir string) string {
 }
 
 // 按本次目标构建选出声明。目录无效、类型不完整或还需导入其他包时拒绝。
-func (h *headerSources) load(path, arch string, out *result) *types.Package {
-	k := hostScope{filepath.Join(h.index.root, h.dirs[path]), arch}
+func (h *headerSources) load(path, dir, arch string, out *result) *types.Package {
+	k := hostScope{filepath.Join(h.index.root, dir), arch}
 	if lib, ok := h.checked[k]; ok {
-		return lib
+		return lib.lib
 	}
-	h.checked[k] = nil
+	h.checked[k] = headerLibrary{}
 	var failed bool
-	source := parsePackageFiles(h.index.root, k, out, nil, &hostFacts{Files: map[string]string{}}, func(string, error) { failed = true })
+	source := parsePackageFiles(h.project, k, out, nil, &hostFacts{Files: map[string]string{}}, func(string, error) { failed = true })
 	if failed || len(source.files) == 0 {
 		return nil
 	}
@@ -87,8 +182,7 @@ func (h *headerSources) load(path, arch string, out *result) *types.Package {
 	if err != nil {
 		return nil
 	}
-	h.inputs[hostScope{source.pkg.Directory, arch}] = source.pkg
-	h.checked[k] = lib
+	h.checked[k] = headerLibrary{lib, source.pkg}
 	return lib
 }
 
@@ -135,10 +229,25 @@ func directOffset(expr ast.Expr, info *types.Info) bool {
 
 func (h *headerSources) offsets(out *result, source packageSource, files []*ast.File, define func(string, string)) {
 	arch := source.pkg.Arch
-	if h == nil || (arch != "amd64" && arch != "arm64") || !h.index.validDirectory(source.pkg.Directory) {
+	if h == nil || (arch != "amd64" && arch != "arm64") || h.moduleDir != "" && arch != "amd64" {
 		return
 	}
-	owner := h.importPath(source.pkg.Directory)
+	// 自动发现的宿主按项目根记录目录；布局判定与导入路径换算到最近模块根之下。
+	dir := source.pkg.Directory
+	if h.moduleDir != "" {
+		if !nestedHeaderDir(h.project, dir) {
+			return
+		}
+		rel, err := filepath.Rel(h.index.root, filepath.Join(h.project, filepath.FromSlash(dir)))
+		if err != nil || !filepath.IsLocal(rel) {
+			return
+		}
+		dir = filepath.ToSlash(rel)
+	}
+	if !h.index.validDirectory(dir) {
+		return
+	}
+	owner := h.importPath(dir)
 	libs := map[string]*types.Package{}
 	var dirs []string
 	for _, f := range files {
@@ -150,15 +259,15 @@ func (h *headerSources) offsets(out *result, source packageSource, files []*ast.
 			if path == "unsafe" || libs[path] != nil {
 				continue
 			}
-			dir, ok := h.dirs[path]
-			if !ok {
+			dep := h.dependency(path, owner)
+			if dep == "" {
 				return
 			}
-			lib := h.load(path, arch, out)
+			lib := h.load(path, dep, arch, out)
 			if lib == nil {
 				return
 			}
-			dirs = append(dirs, dir)
+			dirs = append(dirs, dep)
 			libs[path] = lib
 		}
 	}
@@ -192,10 +301,14 @@ func (h *headerSources) offsets(out *result, source packageSource, files []*ast.
 	}
 	if added {
 		slices.Sort(dirs)
+		for _, dep := range dirs {
+			pkg := h.checked[hostScope{filepath.Join(h.index.root, dep), arch}].pkg
+			h.inputs[hostScope{pkg.Directory, arch}] = pkg
+		}
 		h.inputs[hostScope{source.pkg.Directory, arch}] = source.pkg
 		out.HeaderLayouts = append(out.HeaderLayouts, headerLayout{
 			layoutProof: layoutProof{h.index.module, h.index.sha, dirs}, Arch: arch,
-			Owner: source.pkg.Directory, Imports: slices.Sorted(maps.Keys(libs))})
+			Owner: source.pkg.Directory, Imports: slices.Sorted(maps.Keys(libs)), ModuleDir: h.moduleDir})
 	}
 }
 

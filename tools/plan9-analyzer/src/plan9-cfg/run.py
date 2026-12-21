@@ -267,6 +267,31 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None, build
     return [rel for rel in missing if selected["active"][rel].get("arm64") is True]
 
 
+def _layout_path(value, *, nested=False):
+    if not isinstance(value, str) or not value:
+        raise ValueError("invalid layout directory")
+    path = Path(value)
+    if (path.is_absolute() or path.as_posix() != value or {"..", "vendor"}.intersection(path.parts)
+            or nested and (not path.parts or any(s.startswith(".") for s in path.parts))):
+        raise ValueError(f"invalid layout directory {value}")
+    return path
+
+
+def _layout_digest(project, base):
+    root = project / base
+    mod = root / "go.mod"
+    reject_symlinks(mod)
+    if (not mod.is_file() or mod.stat().st_size > 1 << 20
+            or any(os.path.lexists(project / p / "go.work") for p in (base, *base.parents))):
+        raise ValueError("go.mod or workspace changed; extract the CPG again")
+    data = mod.read_bytes()
+    if base.parts:
+        fields = (line.split(b"//", 1)[0].split() for line in data.splitlines())
+        if base.name != "src" or [v for v in fields if v[:1] == [b"module"]] != [[b"module", b"std"]]:
+            raise ValueError("unconfirmed nested standard library root; extract the CPG again")
+    return sha256(data).hexdigest()
+
+
 def _verify_layout_modules(project, graph, *, files_checked):
     """跨包帧与生成头只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
     from plan9_calls import frame_imports
@@ -305,41 +330,52 @@ def _verify_layout_modules(project, graph, *, files_checked):
     if not proofs:
         return
     packages = {(p["goarch"], p["directory"]): p for p in graph.get("go_host_packages") or ()}
-    mod = project / "go.mod"
-    reject_symlinks(mod)
-    if not mod.is_file() or mod.stat().st_size > 1 << 20 or os.path.lexists(project / "go.work"):
-        raise ValueError("go.mod or workspace changed; extract the CPG again")
-    digest = sha256(mod.read_bytes()).hexdigest()
-    checked = set()
+    checked, digests = set(), {}
     for arch, owner, proof, paths, header in proofs:
-        if not isinstance(proof, dict) or proof.get("sha256") != digest:
+        if not isinstance(proof, dict):
+            raise ValueError("missing go.mod layout proof; extract the CPG again")
+        nested = "module_dir" in proof
+        base = _layout_path(proof["module_dir"], nested=True) if nested else Path(".")
+        if base not in digests:
+            digests[base] = _layout_digest(project, base)
+        if proof.get("sha256") != digests[base]:
             raise ValueError("go.mod changed; extract the CPG again")
         deps = proof.get("packages")
         if not isinstance(deps, list) or not deps or not all(isinstance(s, str) for s in deps):
             raise ValueError("missing layout dependencies; extract the CPG again")
         root = proof.get("path")
         std = header and root == "std"
-        if std and (project.name != "src" or graph.get("module") != "std"):
+        if nested:
+            if not std or proof.get("goarch") != "amd64" or not proof.get("header_sha256"):
+                raise ValueError("invalid nested module proof; extract the CPG again")
+            owner = _layout_path(owner, nested=True).relative_to(base).as_posix()
+            for dep in deps:
+                parts = _layout_path(dep, nested=True).parts
+                if ("." in parts[0] or dep in {"C", "unsafe"}
+                        or any(p == "internal" and Path(*parts[:i]) not in (Path(owner), *Path(owner).parents)
+                               for i, p in enumerate(parts))):
+                    raise ValueError("invalid nested layout dependency; extract the CPG again")
+        elif std and (project.name != "src" or graph.get("module") != "std"):
             raise ValueError("unconfirmed standard library root; extract the CPG again")
         expected = set(deps) if std else {root if dep == "." else f"{root}/{dep}" for dep in deps}
         if not root or not paths or owner in deps or not paths <= expected or (header and paths != expected):
             raise ValueError("missing layout import identity; extract the CPG again")
         for name in (owner, *deps):
-            if (Path(name).is_absolute() or Path(name).as_posix() != name
-                    or {"..", "vendor"}.intersection(Path(name).parts)):
-                raise ValueError(f"invalid layout directory {name}")
-            key = arch, name
-            if key in checked:
+            relative = _layout_path(name, nested=nested)
+            key = arch, (base / relative).as_posix()
+            if (base, key) in checked:
                 continue
             pkg = packages.get(key)
-            if not pkg or not all(row.get("sha256") for row in pkg["sources"].values()):
+            if not pkg or not pkg.get("sources") or not all(row.get("sha256") for row in pkg["sources"].values()):
                 raise ValueError(f"incomplete layout package {name}; extract the CPG again")
             if not files_checked:
                 verify_package_files(project, pkg)
-            for parent in (Path(name), *Path(name).parents):
-                if parent.parts and os.path.lexists(project / parent / "go.mod"):
-                    raise ValueError(f"nested go.mod under {parent}; extract the CPG again")
-            checked.add(key)
+            for parent in (relative, *relative.parents):
+                current = project / base / parent
+                if parent.parts and (os.path.lexists(current / "go.mod")
+                                     or nested and os.path.lexists(current / "go.work")):
+                    raise ValueError(f"nested go.mod or go.work under {base / parent}; extract the CPG again")
+            checked.add((base, key))
 
 
 def verify_replay_sources(project, cpg):
@@ -563,6 +599,8 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         if not (project / directory).is_dir():
             raise ValueError(f"--layout-dir not found: {directory}")
         command.extend(("-layout-dir", directory.as_posix()))
+    if getattr(args, "auto_header_layout", False) and any("src" in Path(name).parts[:-1] for _, name in selected):
+        command.append("-auto-header-layout")
     if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
         command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
     command.extend(("-go-version", goversion))

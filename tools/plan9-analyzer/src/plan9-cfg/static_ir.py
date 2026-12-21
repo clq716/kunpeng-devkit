@@ -764,7 +764,7 @@ def _scan_guards(function, operations, constants):
     """只认同块常量或所有可达前驱分别证明的保护条件。"""
     scans, division_blocks = [], set()
     for op in operations:
-        if op.get("traps") and function.get("edges") and not function.get("possible_interior_entry"):
+        if op.get("traps") and function.get("edges"):
             division_blocks.add(op["block"])
         if not op.get("result_requires_nonzero"):
             continue
@@ -813,8 +813,9 @@ def lower(function, flow, edges):
     if locked:
         _retry_edges(function, operations)
     constants = _constants(operations)
-    _zero_replacement(function, operations)
-    _scan_guards(function, operations, constants)
+    if not function.get("possible_interior_entry"):
+        _zero_replacement(function, operations)
+        _scan_guards(function, operations, constants)
     return operations, edges
 
 

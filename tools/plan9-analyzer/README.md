@@ -61,6 +61,10 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 头文件先查汇编入口所在目录。内置头按 `architecture/amd64.json` 的 `assembler_headers` 从构建工具链 GOROOT 加载，路径相对 GOROOT，布尔值表示是否必需。可选头不存在时不嵌入，使用该头的文件保留诊断。`go_asm.h` 仍按包布局生成。
 
+自动发现 AMD64 源时，若宿主位于项目内唯一可确认的嵌套标准库中，允许按同模块生效包补充 `go_asm.h` 的直接结构体字段偏移。模块根需名为 `src`、声明 `module std`，且 Go 版本与本次构建兼容。导入路径、源码集合或模块摘要发生变化时必须重新提取。显式文件、包选择与 `--layout-dir` 保持原有范围。
+
+指令表的 `raw_forms` 描述原始编码的操作数形态、适用操作和规范 VEX 前缀。`raw_encodings` 绑定实际编码。工具按首字节和长度筛选，逐项校验编码及控制流边界。使用 `audit graph` 可从 `raw-form` 追溯到指令。
+
 ## 批量分析及规则审查
 
 ```bash
