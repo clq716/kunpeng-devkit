@@ -108,7 +108,7 @@ class _TypeReader:
         self.take()
         return _TYPE_ALIASES.get(token, token)
 
-    def list(self, closer: str) -> str:
+    def list(self, closer: str, names: Optional[List[str]] = None) -> str:
         """读取逗号分隔的参数或结果列表，返回只含类型的规范化文本。
 
         Go 规定同一列表要么全部带名字要么全部不带：先判断是否带名字，再让单独出现的名字沿用其后第一个类型。
@@ -145,6 +145,8 @@ class _TypeReader:
             pending = 0
         if pending:
             raise _SignatureError("parameter without type")
+        if names is not None:
+            names.extend(item[0] if named else "" for item in items)
         return ",".join(types)
 
 
@@ -173,22 +175,24 @@ def is_identifier(token: Optional[str]) -> bool:
     return token is not None and token not in _NAME_KEYWORDS and bool(re.fullmatch(r"[A-Za-z_]\w*", token))
 
 
-def parse_go_signature(text: Any) -> Optional[Dict[str, Any]]:
-    """解析 `func Name(params) results` 文本，返回函数名与规范化参数、返回类型列表；无法唯一解析时返回 None。"""
+def parse_go_signature(text: Any, *, with_names: bool = False) -> Optional[Dict[str, Any]]:
+    """解析 Go 签名的类型序列。可选保留顶层槽声明名，匿名槽用空串标识。"""
     if not isinstance(text, str) or not text.strip().startswith("func"):
         return None
     try:
         reader = _TypeReader(text)
         reader.take("func")
         name, params, group = "", [], ""
+        param_names, result_names = ([], []) if with_names else (None, None)
         if reader.peek() == "(":
             reader.take()
-            group = reader.list(")")
+            group = reader.list(")", param_names)
             # 第一个括号组之后紧跟"标识符 + 左括号"时它是接收者；否则它就是省略函数名签名的参数表。
             if is_identifier(reader.peek()) and reader.peek_at(1) == "(":
                 name = reader.take()
                 reader.take("(")
-                params = reader.list(")")
+                param_names = [] if with_names else None
+                params = reader.list(")", param_names)
             else:
                 params = group
         elif is_identifier(reader.peek()):
@@ -196,17 +200,22 @@ def parse_go_signature(text: Any) -> Optional[Dict[str, Any]]:
             if reader.peek() != "(":
                 return None
             reader.take("(")
-            params = reader.list(")")
+            params = reader.list(")", param_names)
         results = ""
         if reader.peek() == "(":
             reader.take()
-            results = reader.list(")")
+            results = reader.list(")", result_names)
         elif reader.peek() is not None:
             results = reader.type(variadic=False)
+            if with_names:
+                result_names = [""]
         if reader.peek() not in (None, ";"):
             return None
         split = lambda types: types.split(",") if types else []
-        return {"name": name, "params": split(params), "results": split(results)}
+        signature = {"name": name, "params": split(params), "results": split(results)}
+        if with_names:
+            signature["names"] = {"params": param_names, "results": result_names}
+        return signature
     except _SignatureError:
         return None
 

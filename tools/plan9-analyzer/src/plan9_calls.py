@@ -499,17 +499,55 @@ def _component(slot):
     return "complex_kind" in slot or "struct_field" in slot
 
 
+def fp_slot_names(slots, stem, *, declared=None, blank_offset=None):
+    """核对 asmdecl 名称。旧图只给出的 argN 可能是占位名，不能据此证明 FP 访问。"""
+    if declared is not None and len(declared) != len(slots):
+        return
+    names = []
+    anonymous = 0
+    for i, slot in enumerate(slots):
+        display = slot.get("name")
+        name = slot.get("fp_name", display)
+        if not isinstance(name, str) or not name or display == "_":
+            return
+        unnamed = False
+        if display == f"arg{i + 1}":
+            if "fp_name" not in slot:
+                return
+            if name == "_":
+                if stem != "arg" or blank_offset is None or slot["offset"] != blank_offset:
+                    return
+            elif name != display:
+                if name != (stem + str(i) if i else stem):
+                    return
+                unnamed = True
+                anonymous += 1
+        elif "fp_name" in slot:
+            return
+        if declared is not None and declared[i] != ("" if unnamed else name):
+            return
+        names.append(name)
+    if anonymous in (0, len(slots)):
+        return names
+
+
 def frame_copy_slots(frame, group, code):
     """展开已由 go/types 核实的结构体字段及复数分量，保留签名中的逻辑槽。"""
     slots = frame[group]
     if not any("complex_kind" in slot or "fields" in slot for slot in slots):
         return slots
-    names = [s["name"] for g in ("params", "results") for s in frame[g]]
-    if not all(isinstance(name, str) and name and name != "_" for name in names):
-        return None
-    # asmdecl 的 FP 名称在参数区和结果区共享，原名和展开名均不得冲突。
-    structs = {}
+    # asmdecl 的 FP 名称在参数区和结果区共享。这里只预留名字，空白标量仍须在转调时核实。
+    names, structs = [], {}
     for item in (*frame["params"], *frame["results"]):
+        display = item["name"]
+        name = item.get("fp_name", display)
+        if (not isinstance(display, str) or not display or display == "_"
+                or not isinstance(name, str) or not name):
+            return None
+        # go/types 只为具名槽发布结构字段和复数拆分信息。
+        if ("fields" in item or "complex_kind" in item) and name != display:
+            return None
+        names.append(name)
         if "fields" in item:
             fields = _struct_parts(item)
             if not fields:
@@ -551,16 +589,17 @@ def frame_copy_slots(frame, group, code):
     return parts
 
 
-def frame_copy_addresses(slot, src, dst, from_fp):
-    """只认可相同偏移的 FP 与 SP 简单地址。组件的槽名还须与对应字段或分量一致。"""
+def frame_copy_addresses(slot, src, dst, from_fp, *, require_name=False):
+    """核对 FP 和 SP 同偏移。组件展开和最终转调证明还须核对 FP 符号。"""
     fp, sp = (src, dst) if from_fp else (dst, src)
     symbol = fp.get("symbol") or {}
     if not (fp_address(fp)
             and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
             and address_offset(fp) == slot["offset"] == address_offset(sp)):
         return False
-    return not _component(slot) or (
-        symbol.get("name") == slot["name"] and not (set(symbol) - {"name", "pseudo", "offset"})
+    return not (require_name or _component(slot)) or (
+        symbol.get("name") == slot.get("fp_name", slot["name"])
+        and not (set(symbol) - {"name", "pseudo", "offset"})
         and symbol.get("offset", 0) == slot["offset"]
         and all(type(v) is int for v in (address_offset(fp), address_offset(sp), symbol.get("offset", 0)))
     )
@@ -569,7 +608,7 @@ def frame_copy_addresses(slot, src, dst, from_fp):
 def _forward_slots(fn, host, facts, call):
     """沿用当前图的搬运事实，绑定调用点和整段指令，补核具名 FP 与可见改写。"""
     frame = host["frame"]
-    signature = parse_go_signature(host["signature"])
+    signature = parse_go_signature(host["signature"], with_names=True)
     groups = ("params", "results")
     copies = [fact for fact in facts if fact["operation"] == "abi0-frame-copy"]
     if (not signature or frame["complete"] is not True
@@ -579,11 +618,17 @@ def _forward_slots(fn, host, facts, call):
     blank = body.get("blank_param_offset")
     # 旧提取器也会把 _ 写成 argN，只有当前两份签名和独立的槽位证明同时匹配才可采用。
     if "blank_param_offset" in body:
+        target = parse_go_signature(body["signature"], with_names=True)
         if (type(blank) is not int or blank < 0 or blank in body["pointer_params"]
-                or not any(s["offset"] == blank for s in frame["params"])
+                or not target or not any(s["offset"] == blank and a == b == "_" for s, a, b in zip(
+                    frame["params"], signature["names"]["params"], target["names"]["params"]))
                 or blank_identifier_count(host["signature"]) != 1 or blank_identifier_count(body["signature"]) != 1):
             return None
     elif blank_identifier_count(host["signature"]):
+        return None
+    params = fp_slot_names(frame["params"], "arg", declared=signature["names"]["params"], blank_offset=blank)
+    results = fp_slot_names(frame["results"], "ret", declared=signature["names"]["results"])
+    if params is None or results is None or len(set(params + results)) != len(params) + len(results):
         return None
     result = {"call": call["id"], "target": body}
     prefix = fn["id"] + "/"
@@ -607,19 +652,17 @@ def _forward_slots(fn, host, facts, call):
                 or len(fact["slots"]) != len(slots)):
             return None
         for slot, copy, load, store in zip(slots, fact["slots"], code[::2], code[1::2]):
-            fp = store["operands"][1] if returning else load["operands"][0]
             reg = load["operands"][1]["register"]
-            # 空白仅改变 FP 符号的拼写，不改变该槽的搬运和宽度要求。
-            expected = "_" if not returning and slot["offset"] == blank else slot["name"]
             if (any(type(x) is not int for x in (slot["offset"], slot["size"], copy["offset"], copy["bytes"]))
                     or (copy["offset"], copy["bytes"]) != (slot["offset"], slot["size"])
-                    or fp["symbol"]["name"] != expected or reg in ("SP", FRAME_POINTER)
+                    or not frame_copy_addresses(slot, load["operands"][0], store["operands"][1], not returning,
+                                                require_name=True)
+                    or reg in ("SP", FRAME_POINTER)
                     or load["writes"] != [reg] or store["writes"] or load["flow"] or store["flow"]
                     or load["operation"] != "copy" or store["operation"] != "copy"):
                 return None
             if _component(slot) and (
                     reg not in GPRS or store["operands"][0].get("register") != reg or load["op"] != store["op"]
-                    or not frame_copy_addresses(slot, load["operands"][0], store["operands"][1], not returning)
                     or any(move["width_bits"] != slot["size"] * 8 or move["write_width_bits"] != slot["size"] * 8
                            for move in (load, store))):
                 return None

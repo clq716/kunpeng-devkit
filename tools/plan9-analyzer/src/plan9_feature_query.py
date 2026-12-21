@@ -1,35 +1,14 @@
 """核对处理器查询的输入、运行前提、返回槽和符号结果。"""
 
 import plan9_isa as isa
-from plan9_calls import direct_predecessors, eligible_frame, frame_bytes, matches_arg_size, plain_entry, resolved_exit
+from plan9_calls import (
+    direct_predecessors, eligible_frame, fp_slot_names, frame_bytes, matches_arg_size, plain_entry, resolved_exit,
+)
 from plan9_gc_safety import offset, simple_address
 from plan9_flow import edge_excludes
 from plan9_regions import applicable_frame
 from plan9_vnni import verified_encoding
 from effects import check_direct_effects
-
-
-def _query_slots(slots, stem):
-    """核对 asmdecl 名称。旧图只给出的 argN 可能是占位名，不能据此证明 FP 访问。"""
-    names = []
-    anonymous = 0
-    for i, slot in enumerate(slots):
-        display = slot.get("name")
-        name = slot.get("fp_name", display)
-        if not isinstance(name, str) or not name or name == "_":
-            return
-        if display == f"arg{i + 1}":
-            if "fp_name" not in slot:
-                return
-            if name != display:
-                if name != (stem + str(i) if i else stem):
-                    return
-                anonymous += 1
-        elif "fp_name" in slot:
-            return
-        names.append(name)
-    if anonymous in (0, len(slots)):
-        return names
 
 
 def asm_leaf_evidence(fn, frame, *, empty=False):
@@ -56,8 +35,8 @@ def asm_leaf_evidence(fn, frame, *, empty=False):
             and fn.get("args_size") == results[-1]["offset"] + results[-1]["size"]
             and all(s["type"] == "uint32" and s["size"] == 4 for s in params + results)):
         reasons.append("TEXT requires a zero local frame and the exact declared uint32 ABI0 layout")
-    param_names = _query_slots(params, "arg")
-    result_names = _query_slots(results, "ret")
+    param_names = fp_slot_names(params, "arg")
+    result_names = fp_slot_names(results, "ret")
     if param_names is None or result_names is None:
         return evidence, reasons + ["missing or ambiguous FP slot name"]
     names = param_names + result_names
@@ -406,7 +385,7 @@ def _counter_leaf(fn, frame, ops, index):
             or any(e["kind"] not in ("next", "return") for e in fn["edges"])):
         return
     slot, = frame["results"]
-    result, = _query_slots([slot], "ret")
+    result, = fp_slot_names([slot], "ret")
     if (type(slot["offset"]) is not int or slot["offset"] != 0 or type(slot["size"]) is not int
             or slot["size"] != 8 or slot["type"] not in ("int", "uint", "int64", "uint64")):
         return
