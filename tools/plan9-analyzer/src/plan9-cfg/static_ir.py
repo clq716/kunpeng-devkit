@@ -7,8 +7,8 @@ from itertools import chain
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
-    ZERO_FLAG_FROM_RESULT,
-    CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, preserves_vector_low, unit,
+    ZERO_FLAG_FROM_RESULT, CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds,
+    integer_immediate, literal_immediate, lookup, packed_compare, preserves_vector_low, unit,
 )
 from plan9_flow import edge_excludes
 from plan9_gc_safety import fp_address, offset, simple_address
@@ -531,6 +531,9 @@ def _continue_merged_addresses(addresses, by_id, blocks, pred, load_cfg):
 
 def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg, calls):
     """先按本块最后写入连接每个字节，只有尚未覆盖的读才需要检查其他块。"""
+    # 纯寄存器归因图可省略块与访存字段。没有读事件时无需构建字节覆盖关系。
+    if not any(op.get("memory") in ("read", "read-write") for op in by_id.values()):
+        return
     writers = {oid: (oid, "memory") if "memory" in unproven.get(oid, ()) else oid
                for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")
                or op.get("gaps") and op["kind"] != "call" and unknown_memory(op)}
@@ -632,13 +635,20 @@ def _narrow_copy_register(op, access):
 
 
 def _reads_low_only(source, target, register):
-    """比较和存储只消费已覆盖的位。高字节在 16 位加载后才有定义。"""
+    """只忽略本次读取不使用的旧高位；同一寄存器还可能参与数据运算或寻址。"""
+    args = target.get("operands", ())
+    if args and unit(args[0].get("register")) == register and not target.get("gaps"):
+        # 变量计数只取低字节，实际数据宽度不能作为计数宽度。标志仍沿各自的依赖边传播。
+        rule = lookup(target.get("opcode"), args)
+        if (rule and rule.count_register == register and register not in rule.reads
+                and rule.operation == target.get("kind") and tuple(target.get("roles", ())) == rule.roles):
+            return not any(unit(arg.get("register")) == register or _uses_address_register(arg, register)
+                           for arg in args[1:])
     width = target.get("width")
     if (width not in (8, 16) or width > source["write_width"]
             or source["write_width"] == 8 and uses_high_byte(target, register)):
         return False
     if target.get("kind") in ("compare", "test"):
-        args = target["operands"]
         return (target["roles"] == ["read", "read"]
                 and any(unit(arg.get("register")) == register for arg in args)
                 and not any(_uses_address_register(arg, register) for arg in args))
