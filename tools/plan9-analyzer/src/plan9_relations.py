@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from plan9_calls import memory_barrier
 from plan9_gc_safety import fp_address, offset as address_offset
-from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, unit
+from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, preserves_vector_low, unit
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, uses_high_byte
 
 
@@ -77,6 +77,8 @@ def vector_write_segments(op):
     units = VECTOR_UNITS.intersection(op["writes"])
     if not units:
         return {}
+    if preserves_vector_low(op):
+        return dict.fromkeys(units, ("preserve",) + ("zero",) * (len(SEGMENT_BITS) - 1))
     lane = op.get("lane_effect") or {}
     if op["gaps"] or (lane.get("mask") or {}).get("inactive") == "merge":
         return dict.fromkeys(units, ("unknown",) * len(SEGMENT_BITS))

@@ -6,7 +6,7 @@ from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, 
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
     ZERO_FLAG_FROM_RESULT,
-    CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
+    CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, preserves_vector_low, unit,
 )
 from plan9_flow import edge_excludes
 from plan9_gc_safety import fp_address, offset, simple_address
@@ -433,13 +433,15 @@ def _reads_low_only(source, target, register):
             and not _uses_address_register(address, register))
 
 
-def _preserved_upper_inputs(by_id):
-    """完整重写低段且保留高段时，把旧高段与本次计算所读的值分开。"""
-    upper = {}
+def _preserved_inputs(by_id):
+    """分离窄写保留的旧高段，以及成组清零高段时各单元保留的低段。"""
+    upper, low = {}, set()
     for oid, op in by_id.items():
         if op.get("call_effect"):
             continue
-        if not VECTOR_UNITS.isdisjoint(op.get("writes", ())):
+        if preserves_vector_low(op):
+            low.add(oid)
+        elif not VECTOR_UNITS.isdisjoint(op.get("writes", ())):
             for reg, effect in vector_write_segments(op).items():
                 if effect == ("written", "preserve", "preserve"):
                     upper[oid, reg] = (oid, reg, "upper")
@@ -449,7 +451,7 @@ def _preserved_upper_inputs(by_id):
             if (reg in GPRS and reg != "SP" and reg in op["writes"]
                     and address.get("kind") == "memory" and not _uses_address_register(address, reg)):
                 upper[oid, reg] = (oid, reg, "upper")
-    return upper
+    return upper, low
 
 
 def uncertainty_graph(by_id, edges):
@@ -474,7 +476,7 @@ def uncertainty_graph(by_id, edges):
         if calls.get(oid, {}).get("write_dependencies", {}).get("unresolved"):
             missing.add((oid, "writes"))
     conditional = set()
-    upper = _preserved_upper_inputs(by_id)
+    upper, low = _preserved_inputs(by_id)
     reads = {}
     for oid, op in by_id.items():
         for flag in op.get("preserved_flags", ()):
@@ -500,14 +502,14 @@ def uncertainty_graph(by_id, edges):
         origin = src
         guarded = (calls and source.get("result_requires_nonzero")
                    and source["writes"].get(register) == source.get("result"))
-        if register in by_id[src].get("preserved_flags", ()):
+        if src in low or register in source.get("preserved_flags", ()):
             src = (src, register)
         elif src in calls:
             if register == "SP" and calls[src].get("restores_frame_base"):
                 continue
             if register in calls[src].get("return_definitions", {}):
                 src = (src, register)
-        if upper and (register in VECTOR_UNITS or register in GPRS):
+        if upper and dest not in low and (register in VECTOR_UNITS or register in GPRS):
             high_in = upper.get((origin, register))
             high_out = upper.get((dest, register))
             target = by_id[dest]
@@ -521,16 +523,16 @@ def uncertainty_graph(by_id, edges):
                     size = 0 if high_out else 1 if _reads_low_only(source, target, register) else 2
                     if high_in and high_out and source["write_width"] > target["write_width"]:
                         dependents[src].add(high_out)
-                if high_out:
+                if high_out and origin not in low:
                     dependents[high_in or src].add(high_out)
                     if guarded:
                         # BSF/BSR 的条件结果可沿被保留的高位到达后续调用。
                         conditional.add(high_out)
                     if register in unproven.get(origin, ()):
                         dependents[origin, register].add(high_out)
-                    if not size:
-                        # 仅保留旧高段的定义边不参与低段的数据计算。
-                        continue
+                if high_out and not size:
+                    # 仅保留旧高段的定义边不参与低段的数据计算。
+                    continue
                 # 部分写仍可能保留同一物理寄存器的高段，无法拆分时按整个输入传播。
                 partial = not high_out and register in target["writes"]
                 if high_in and (size != 1 or partial or target["gaps"] or dest in calls):
@@ -540,7 +542,11 @@ def uncertainty_graph(by_id, edges):
                             dependents[high_in].add((dest, output))
                     else:
                         dependents[high_in].add(dest)
-        if register in by_id[dest].get("preserved_flags", ()):
+        if dest in low:
+            # 整条操作仍报告未决输入。其输出只转发同一物理单元的低段。
+            dependents[dest, register].add(dest)
+            dest = (dest, register)
+        elif register in by_id[dest].get("preserved_flags", ()):
             dest = (dest, register)
         elif dest in calls and register in calls[dest].get("inputs", ()):
             fed = [(dest, output) for output in _input_outputs(calls[dest], register)]
@@ -932,7 +938,7 @@ def _incomplete_index_inputs(by_id, edges, missing, dependents):
             if (source["kind"] == "call" or reg not in source["writes"]
                     or source.get("result_requires_nonzero") and source["writes"][reg] == source.get("result")
                     or reg in GPRS and source["write_width"] < 32):
-                incomplete.add(dest)
+                incomplete.add((dest, reg) if preserves_vector_low(by_id[dest]) else dest)
     # 别名只传递可能的写入。未证地址上的纯读只影响该读的使用者，不污染后续独立读取。
     incomplete.update(_propagate(dirty, aliases))
     return _propagate(incomplete, dependents)

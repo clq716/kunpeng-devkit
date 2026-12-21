@@ -9,7 +9,7 @@ from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
     ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
     FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
-    integer_immediate, literal_immediate, unit,
+    integer_immediate, literal_immediate, preserves_vector_low, unit,
 )
 
 # 单个函数反查依赖时允许的节点访问次数。超过即撤回全部返回定义，并显式报告。
@@ -768,7 +768,8 @@ def _closure(code, block_of, reaching, control, entry, roots, budget=DEPENDENCY_
                 yield branch, flag
         if value is None:
             return
-        if value in ins["writes"]:
+        # 清高段只经下方同一单元的到达定义追溯低段，控制依赖不变。
+        if value in ins["writes"] and not preserves_vector_low(ins):
             for read in ins["reads"]:
                 if read != value:
                     yield ident, read

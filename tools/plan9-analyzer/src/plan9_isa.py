@@ -158,6 +158,14 @@ FRAME_POINTER = _ARCH.get("frame_pointer_register")
 if FRAME_POINTER != "BP" or FRAME_POINTER not in GPRS:
     raise ValueError("invalid AMD64 frame_pointer_register")
 VECTOR_UNITS = frozenset(unit(name) for name in _VECTORS)
+_LOW_VECTOR_UNITS = frozenset(_GROUPS["low-vectors"])
+
+
+def preserves_vector_low(op):
+    """CPG 和值层共用资产给出的隐式读写组。低段值未知不改变清零范围。"""
+    return (op.get("operation", op.get("kind")) == "zero-upper" and not op.get("operands")
+            and (not op.get("gaps") or op["gaps"] == ["depends-on-unknown-value"])
+            and _LOW_VECTOR_UNITS == set(op["reads"]) == set(op["writes"]))
 
 
 def _leaf_call(spec):
