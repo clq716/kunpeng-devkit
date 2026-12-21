@@ -17,9 +17,10 @@ from plan9_calls import (
     plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
+from plan9_vnni import verified_encoding
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import CONDITIONS, FLAGS, FRAME_POINTER, GPRS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import CONDITIONS, FLAGS, FRAME_POINTER, GPRS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, simple_load_address, unit
 
 
 def _load_rules(path):
@@ -1575,8 +1576,7 @@ def _address_origin(flow, ident, address, frame):
     """按操作数角色追踪基址。合流时区分另一条路径上的标量与同一路径上的加数。"""
     symbol = address.get("symbol") or {}
     if simple_address(address) and not address.get("base") and _global_symbol(symbol):
-        return None, {"kind": "global", "symbol": dict(symbol), "offset": address_offset(address),
-                      "candidates": [], "offsets": [], "indirect": False, "ambiguous": False}
+        return _global_origin(symbol, address_offset(address))
     origins, offsets, seen = set(), set(), set()
     pending = deque([(ident, flow.unit(address.get("base")), 0, False)])
     unresolved = field_base = False
@@ -1603,6 +1603,9 @@ def _address_origin(flow, ident, address, frame):
             op, source = _operation(ins), ins["operands"][0]
             slot = _frame_slot(frame, "params", source)
             if op == "address" and ins.get("write_width_bits", SIZE_BITS.get(ins["op"][-1])) == 64:
+                if not indirect and len(definitions) == 1 and _global_symbol(source.get("symbol") or {}):
+                    if origin := _global_alias(flow, ident, address):
+                        return origin
                 if source.get("base"):
                     indices.append((definition, source.get("index")))
                 pending.append((definition, source.get("base") or source.get("index"), hops + 1, indirect))
@@ -2372,32 +2375,85 @@ def _indexed_frame_slots(flow, loops, size):
     return slots
 
 
-def _returned_address(flow, ident):
-    """仅证明结果写点的 SB 地址来源，不由取址推断符号类型或目标 ABI。"""
+def _global_origin(symbol, offset):
+    return None, {"kind": "global", "symbol": dict(symbol), "offset": offset,
+                  "candidates": [], "offsets": [], "indirect": False, "ambiguous": False}
+
+
+def _symbol_address(flow, ident, register=None):
+    """沿唯一整字复制链回溯 SB 地址。结果写点从写指令开始，访存从其基址寄存器开始。"""
     if flow.arch != "amd64":
         return None
+    verify = register is not None
     for _ in range(_LIMITS["address_hops"]):
+        if register is not None:
+            definitions = flow.flow.defs(ident, register)
+            if len(definitions) != 1:
+                break
+            ident, = definitions
+            if ident not in flow.code or flow.single_register_write(ident) != register:
+                break
         ins = flow.code[ident]
         if ins["gaps"] or len(ins["operands"]) != 2 or ins.get("write_width_bits") != 64:
             break
-        source = ins["operands"][0]
+        source, dest = ins["operands"]
+        if verify:
+            from effects import check_direct_effects
+            if (not ident.startswith(flow.function["id"] + "/") or register not in GPRS or register == "SP"
+                    or dest.get("raw") != register or dest.get("register") != register
+                    or ins["flow"] not in ("", "next") or source["kind"] == "register" and (
+                        source.get("register") not in GPRS or source.get("raw") != source.get("register"))):
+                break
+            check_direct_effects(ins, ins["flow"])
         if _operation(ins) == "address":
             symbol = source.get("symbol") or {}
-            if (simple_address(source, allow_immediate=True) and not source.get("base")
-                    and _global_symbol(symbol)):
+            if (simple_address(source, allow_immediate=not verify) and not source.get("base")
+                    and _global_symbol(symbol) and (not verify or simple_load_address(source, sb=True))):
                 return {"instruction": flow.short(ident), "symbol": dict(symbol), "offset": address_offset(source)}
             break
         if (_operation(ins) != "copy" or ins["width_bits"] != 64 or ins.get("extension")
                 or source.get("kind") != "register" or _reads_destination(ins)):
             break
-        value = flow.unit(source["register"])
-        definitions = flow.flow.defs(ident, value)
-        if len(definitions) != 1:
-            break
-        ident = next(iter(definitions))
-        if ident not in flow.code or flow.single_register_write(ident) != value:
-            break
+        register = flow.unit(source["register"])
     return None
+
+
+def _global_alias(flow, ident, address):
+    """只有直线路径的 LEAQ、整字转存和定址读写可合并位移，不推断对象属性或容量。"""
+    from effects import _check_spelling
+
+    fn, ins = flow.function, flow.code[ident]
+    base = address.get("base")
+    if (flow.arch != "amd64" or base not in GPRS or base == "SP" or not plain_entry(fn)
+            or fn.get("possible_interior_entry") or ins["gaps"] or address.get("kind") != "memory"
+            or not simple_load_address(address) or len(ins["memory"]) != 1 or address not in ins["operands"]):
+        return
+    try:
+        _check_spelling(ins)
+        if "encoding_evidence" in ins and not verified_encoding(fn, ins):
+            return
+        root = _symbol_address(flow, ident, base)
+    except (KeyError, TypeError, ValueError, IndexError):
+        return
+    if not root:
+        return
+    start, end = flow.position.get(flow.long(root["instruction"])), flow.position[ident]
+    if start is None or not 0 < end - start <= _LIMITS["address_hops"]:
+        return
+    for pos in range(start, end + 1):
+        item = flow.code[flow.order[pos]]
+        if (item.get("flow") not in ("", "next") or item.get("call_effect") or item.get("macro_id")
+                or item.get("source_file") != fn.get("source_file") or not item["id"].startswith(fn["id"] + "/")):
+            return
+    offset = root["offset"] + address_offset(address)
+    if not -(1 << 31) <= offset < (1 << 31):
+        return
+    symbol = root["symbol"]
+    if offset:
+        symbol["offset"] = offset
+    else:
+        symbol.pop("offset", None)
+    return _global_origin(symbol, offset)
 
 
 def symbol_returns(fn, flow, frame):
@@ -2450,7 +2506,7 @@ def _sinks(flow, frame, loops=()):
                     store = {"instruction": flow.short(ident), "result": slot["name"],
                              "offset": start, "width_bits": bits, "slot_bits": slot["size"] * 8}
                     if start == 0 and store["slot_bits"] == store["width_bits"] == 64:
-                        if origin := _returned_address(flow, ident):
+                        if origin := _symbol_address(flow, ident):
                             store["symbol_address"] = origin
                     result["abi_returns"].append(store)
                 # 读改写只记一次，沿用参数写宽度未知时的保守处理。

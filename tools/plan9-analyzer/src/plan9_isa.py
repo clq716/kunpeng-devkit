@@ -1227,7 +1227,7 @@ def scalar_operand(arg):
     return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
 
 
-def _simple_load_address(arg):
+def simple_load_address(arg, *, sb=False):
     """对照提取器的十进制位移和非变址内存原文。其余表达式保持未证。"""
     offset = arg.get("offset", 0)
     if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
@@ -1237,12 +1237,23 @@ def _simple_load_address(arg):
             return False
         sym = arg["symbol"]
         name = sym.get("name") if isinstance(sym, dict) else None
-        if (not isinstance(name, str) or not name.isidentifier() or sym.get("pseudo") != "FP"
-                or sym.keys() - {"name", "pseudo", "offset"} or type(sym.get("offset", 0)) is not int
-                or sym.get("offset", 0) != offset):
+        base = "SB" if sb else "FP"
+        if (not isinstance(name, str) or not name.isidentifier() or sym.get("pseudo") != base
+                or type(sym.get("offset", 0)) is not int or sym.get("offset", 0) != offset):
             return False
-        base = "FP"
-        prefix = [name, "-" if offset < 0 else "+", str(abs(offset))]
+        if sb:
+            linkage, package = sym.get("linkage"), sym.get("package", "")
+            if (sym.keys() - {"name", "pseudo", "offset", "linkage", "package", "static"}
+                    or linkage not in ("bare", "package") or type(sym.get("static", False)) is not bool
+                    or "·" in name or not isinstance(package, str)
+                    or package and (not package.isidentifier() or "·" in package or linkage != "package")):
+                return False
+            if linkage == "package":
+                name = package + "·" + name
+        elif sym.keys() - {"name", "pseudo", "offset"}:
+            return False
+        prefix = [name] + (["<", ">"] if sym.get("static") else [])
+        prefix += ["-" if offset < 0 else "+", str(abs(offset))]
     else:
         base = arg.get("base")
         if arg.keys() - {"kind", "raw", "offset", "base"} or base not in GPRS:
@@ -1250,7 +1261,7 @@ def _simple_load_address(arg):
         prefix = ["-", str(-offset)] if offset < 0 else [str(offset)]
     forms = [prefix]
     if not offset:
-        forms.append(prefix[:1] if base == "FP" else [])
+        forms.append(prefix[:-2] if "symbol" in arg else [])
     return any(arg.get("raw") in ("".join(parts), " ".join(parts))
                for parts in (head + ["(", base, ")"] for head in forms))
 
@@ -1266,7 +1277,7 @@ def lookup(op, operands, encoding_evidence=None):
     if not rule:
         return None
     if rule.writes == X87_STATE and (
-            operands[1].get("raw") != _X87[0] or not _simple_load_address(operands[0])):
+            operands[1].get("raw") != _X87[0] or not simple_load_address(operands[0])):
         return None
     if rule.signed_imm32:
         arg = next(arg for arg in operands if arg["kind"] == "immediate")
