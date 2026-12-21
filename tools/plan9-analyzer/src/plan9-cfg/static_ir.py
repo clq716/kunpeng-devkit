@@ -343,6 +343,21 @@ def _input_outputs(effect, value):
     return outputs
 
 
+def _declared_write(oid, effect):
+    if any("write" in mode for mode in effect.get("memory_accesses") or ()):
+        return (oid, "writes") if "write_dependencies" in effect else oid
+
+
+def _memory_links(edges, dependents, *channel):
+    """按已有的可能别名边传递内存依赖。独立的写入通道不引入调用方的隐式内存状态。"""
+    for edge in edges:
+        if edge["kind"] != "may_alias" or edge["from"] == "entry":
+            continue
+        state, use = (edge["from"], "memory", *channel), edge["to"]
+        dependents[state].add((use, "memory", *channel))
+        yield state, use
+
+
 def _memory_inputs(by_id, calls, edges, dependents):
     """可能的别名只用于撤销依赖内存的证明，绝不用于认定两次访问同址。"""
     readers = {oid: outputs for oid, effect in calls.items() if (outputs := _memory_outputs(effect))
@@ -352,19 +367,13 @@ def _memory_inputs(by_id, calls, edges, dependents):
     if not readers and not rewriting:
         return
     for oid, op in by_id.items():
-        modes = calls.get(oid, {}).get("memory_accesses")
-        if modes is not None:
-            if any("write" in mode for mode in modes):
-                # 写入内容由被调方自己的地址、数据和控制输入决定；此前的未知内存也经调用传给后续读取。
-                source = (oid, "writes") if "write_dependencies" in calls[oid] else oid
+        effect = calls.get(oid, {})
+        if effect.get("memory_accesses") is not None:
+            if source := _declared_write(oid, effect):
                 dependents[source].add((oid, "memory"))
         elif unknown_memory(op) or any("write" in m["access"] for m in op.get("accesses", ())):
             dependents[oid].add((oid, "memory"))
-    for edge in edges:
-        if edge["kind"] != "may_alias" or edge["from"] == "entry":
-            continue
-        state, use = (edge["from"], "memory"), edge["to"]
-        dependents[state].add((use, "memory"))
+    for state, use in _memory_links(edges, dependents):
         for register in readers.get(use, ()):
             dependents[state].add((use, register))
         if use in rewriting:
@@ -422,7 +431,7 @@ def _memory_predecessors(by_id, edges):
             continue
         order[dest].add(src)
     if not memory:
-        return {}
+        return {}, set()
     schedule = TopologicalSorter(order)
     try:
         schedule.prepare()
@@ -434,7 +443,7 @@ def _memory_predecessors(by_id, edges):
         for block in ready:
             pred[block] = memory.get(block, ())
         schedule.done(*ready)
-    return pred
+    return pred, memory.keys() - pred.keys()
 
 
 def _incoming_memory_inputs(pred, reads, writes, dependents):
@@ -520,13 +529,18 @@ def _continue_merged_addresses(addresses, by_id, blocks, pred, load_cfg):
             addresses.forms[name] = addresses.form(prior[0], None, None, 0)
 
 
-def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg):
+def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg, calls):
     """先按本块最后写入连接每个字节，只有尚未覆盖的读才需要检查其他块。"""
     writers = {oid: (oid, "memory") if "memory" in unproven.get(oid, ()) else oid
-               for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")}
+               for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")
+               or op.get("gaps") and op["kind"] != "call" and unknown_memory(op)}
+    for oid, effect in calls.items():
+        if source := _declared_write(oid, effect):
+            writers[oid] = source
     if not writers or _propagate(seeds, dependents).isdisjoint(writers.values()):
         return
-    pred = _memory_predecessors(by_id, edges)
+    pred, blocked = _memory_predecessors(by_id, edges)
+    reloads = set()
     blocks, reads, writes = defaultdict(list), defaultdict(list), {}
     for oid, op in by_id.items():
         blocks[op["block"]].append(oid)
@@ -543,6 +557,12 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg)
             if oid not in writers and (mode != "read" or not (latest or pred.get(block))):
                 continue
             keys = access_bytes(op, addresses)
+            if not keys:
+                if oid in writers:
+                    blocked = blocks.keys()
+                elif _narrow_copy_register(op, "read"):
+                    reloads.add(oid)
+                continue
             if mode != "write":
                 for key in keys:
                     if key in latest:
@@ -554,6 +574,17 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg)
                     latest[key] = writers[oid]
     if reads:
         _incoming_memory_inputs(pred, reads, writes, dependents)
+    # 环及其后继不能排序，或某个写无法定位字节时，窄加载仍依赖此前可能传入的未知写。
+    for block in blocked:
+        reloads.update(oid for oid in blocks[block] if _narrow_copy_register(by_id[oid], "read"))
+    if reloads:
+        # 未决调用传递此前的写。只有显式写与带写入摘要的调用才是回读来源。
+        # 三元组只表示写入的传播路径，避免被条件结果处理当成 (调用点, 输出)。
+        for oid, source in writers.items():
+            dependents[source].add((oid, "memory", "explicit"))
+        for state, use in _memory_links(edges, dependents, "explicit"):
+            if use in reloads:
+                dependents[state].add(use)
 
 
 def _propagate(seeds, dependents):
@@ -583,28 +614,35 @@ def _uses_address_register(operand, register):
     return any(unit(operand.get(key)) == register for key in ("base", "index"))
 
 
-def _narrow_copy(op):
-    """只有低位的独立读写才能和原高位分开，AH 等别名保守处理。"""
-    return (op.get("kind") == "copy" and not op["gaps"] and op.get("width") in (8, 16)
-            and op.get("write_width") == op["width"] and len(op.get("operands", ())) == 2
-            and not uses_high_byte(op))
+def _narrow_copy_register(op, access):
+    """只拆分独立的窄传送。高字节加载会保留低位，地址使用同单元时也需要完整输入。"""
+    if (op.get("kind") != "copy" or op.get("memory") != access or op["gaps"]
+            or op.get("width") not in (8, 16) or op.get("write_width") != op["width"]
+            or op.get("roles") != ["read", "write"] or len(op.get("operands", ())) != 2):
+        return
+    if access == "read":
+        if uses_high_byte(op):
+            return
+        address, value = op["operands"]
+    else:
+        value, address = op["operands"]
+    register = unit(value.get("register"))
+    if register in GPRS and address.get("kind") == "memory" and not _uses_address_register(address, register):
+        return register
 
 
 def _reads_low_only(source, target, register):
-    """窄存储和整数比较只观察已写低位。同一寄存器还参与寻址时仍需全部位。"""
+    """比较和存储只消费已覆盖的位。高字节在 16 位加载后才有定义。"""
+    width = target.get("width")
+    if (width not in (8, 16) or width > source["write_width"]
+            or source["write_width"] == 8 and uses_high_byte(target, register)):
+        return False
     if target.get("kind") in ("compare", "test"):
         args = target["operands"]
-        return (target.get("width") in (8, 16) and target["width"] <= source["write_width"]
-                and target["roles"] == ["read", "read"]
-                and (source["write_width"] == 16 or not uses_high_byte(target, register))
+        return (target["roles"] == ["read", "read"]
                 and any(unit(arg.get("register")) == register for arg in args)
                 and not any(_uses_address_register(arg, register) for arg in args))
-    if (not _narrow_copy(target) or target["width"] > source["write_width"]
-            or target.get("memory") != "write"):
-        return False
-    value, address = target["operands"]
-    return (value.get("register") == register and address.get("kind") == "memory"
-            and not _uses_address_register(address, register))
+    return _narrow_copy_register(target, "write") == register
 
 
 def _preserved_inputs(by_id):
@@ -619,11 +657,9 @@ def _preserved_inputs(by_id):
             for reg, effect in vector_write_segments(op).items():
                 if effect == ("written", "preserve", "preserve"):
                     upper[oid, reg] = (oid, reg, "upper")
-        elif _narrow_copy(op) and op.get("memory") == "read":
-            address, dst = op["operands"]
-            reg = dst.get("register")
-            if (reg in GPRS and reg != "SP" and reg in op["writes"]
-                    and address.get("kind") == "memory" and not _uses_address_register(address, reg)):
+        elif op.get("memory") == "read":
+            reg = _narrow_copy_register(op, "read")
+            if reg and reg != "SP" and reg in op["writes"]:
                 upper[oid, reg] = (oid, reg, "upper")
     return upper, low
 
@@ -740,7 +776,7 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
     _memory_inputs(by_id, calls, edges, dependents)
     # 暂定的索引公式可能在最终核对时撤回，必须提前保留其写入和回读的传递边。
     if missing or conditional or provisional:
-        _explicit_memory_inputs(by_id, edges, missing | conditional | provisional, unproven, dependents, load_cfg)
+        _explicit_memory_inputs(by_id, edges, missing | conditional | provisional, unproven, dependents, load_cfg, calls)
     # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
     if conditional:
         reach = _propagate(conditional, dependents)
