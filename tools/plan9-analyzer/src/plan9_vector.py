@@ -22,7 +22,8 @@ def vector(arg):
 
 def ordinary_memory(arg):
     """判断操作数是否为不含向量变址寄存器（非 gather/scatter）的普通内存寻址。"""
-    return arg.get("kind") == "memory" and not re.fullmatch(r"[XYZ]\d+", arg.get("index", ""))
+    return (arg.get("kind") == "memory" and not isa.byte_address_register(arg)
+            and not re.fullmatch(r"[XYZ]\d+", arg.get("index", "")))
 
 
 def lane_effect(operation, lane_bits, lanes, inputs, output, **extra):

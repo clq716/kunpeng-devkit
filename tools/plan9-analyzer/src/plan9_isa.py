@@ -1174,6 +1174,11 @@ def zeroes_vector(operation, operands, lane):
     return bool(left) and left == right
 
 
+def byte_address_register(arg):
+    """只排除字节寄存器名，保留专用基址和符号寻址。"""
+    return arg.get("base") in BYTE_ALIASES or arg.get("index") in BYTE_ALIASES
+
+
 def _operand_class(arg):
     kind = arg.get("kind")
     if "float" in arg:
@@ -1185,8 +1190,8 @@ def _operand_class(arg):
         return "address-immediate"
     if kind == "register" and arg.get("shift"):
         return None  # 旧图中可能有尚未拆分的双寄存器，不能按单寄存器匹配。
-    if kind == "memory" and arg.get("index") in _VECTORS:
-        return None  # 向量变址交由 gather/scatter 通道模型解析
+    if kind == "memory" and (byte_address_register(arg) or arg.get("index") in _VECTORS):
+        return None  # 字节别名不能参与寻址。向量变址交由 gather/scatter 通道模型解析。
     if kind != "register":
         return kind if kind in {"memory", "immediate", "symbol"} else None
     name = arg.get("register")
