@@ -135,6 +135,73 @@ def direct_symbol(ins):
         return symbol
 
 
+def direct_predecessors(fn, blocks, *, conditional_only=True):
+    """复核有序块的唯一标签、顺序边和直接转移。CALL 仅记录正常返回的下一块。"""
+    if (not blocks or fn["entry"] != next(iter(blocks)) or len(blocks) != len(fn["blocks"])
+            or set(fn["reachable_blocks"]) != blocks.keys()):
+        return
+    labels = [label for b in blocks.values() for label in b["labels"]]
+    if len(labels) != len(set(labels)):
+        return
+    order = list(blocks)
+    following = dict(zip(order, order[1:]))
+    incoming, outgoing = {k: [] for k in order}, {k: {} for k in order}
+    for edge in fn["edges"]:
+        src, kind, dst = edge["from"], edge["kind"], edge.get("to")
+        if (edge.get("unresolved_reason") or edge.get("unresolved") or src not in outgoing
+                or kind in outgoing[src]):
+            return
+        outgoing[src][kind] = edge
+        if kind not in ("return", "call"):
+            if dst not in incoming:
+                return
+            incoming[dst].append(edge)
+        if kind in ("next", "fallthrough") and (
+                following.get(src) != dst or not blocks[dst]["instructions"]
+                or edge.get("target_line") != blocks[dst]["instructions"][0]["line"]):
+            return
+    for key, node in blocks.items():
+        edges = outgoing[key]
+        code = node["instructions"]
+        if not node["reachable"] or not code or any(
+                ins.get("flow") or "target" in ins["roles"] or ins["operation"] in ("return", "terminal-trap")
+                for ins in code[:-1]):
+            return
+        end = code[-1]
+        flow = end["flow"]
+        if flow == "return":
+            if end["operation"] != "return" or not resolved_exit(list(edges.values()), node, "return"):
+                return
+        elif flow in ("taken", "jump", "call"):
+            if (len(end["operands"]) != 1 or end["operation"] != ("branch" if flow == "taken" else flow)
+                    or any(e.get("opcode") != end["op"] or e["line"] != end["line"] for e in edges.values())):
+                return
+            if flow == "call":
+                if (conditional_only or edges.keys() != {"call", "next"} or not direct_symbol(end)
+                        or edges["call"].get("to") or edges["call"].get("target_kind") != "symbol"
+                        or edges["call"].get("target") != end["operands"][0].get("raw")):
+                    return
+                continue
+            if (flow == "jump" and conditional_only
+                    or edges.keys() != ({"taken", "fallthrough"} if flow == "taken" else {"jump"})):
+                return
+            jump = edges[flow]
+            label = jump.get("target")
+            target = blocks[jump["to"]]
+            # 连续标签可来自不同源文件。块只记录首标签行，其他标签由唯一归属定位。
+            labels, line = target["labels"], jump.get("target_line")
+            if (jump.get("target_kind") != "local-label" or not isinstance(label, str)
+                    or label not in labels or conditional_only and len(labels) != 1
+                    or type(line) is not int or line <= 0 or label == labels[0] and line != target["start_line"]
+                    or end["text"] != end["op"] + " " + label or end["operands"][0].get("raw") != label
+                    or end["args"] != [label] or end["operands"][0].get("symbol") != {"name": label}):
+                return
+        elif (flow != "next" or edges.keys() != {"next"} or "target" in end["roles"]
+              or end["operation"] in ("return", "terminal-trap")):
+            return
+    return incoming
+
+
 def matches_target(function, target):
     """候选已按架构、目录、符号名和 ABI 分组，再检查定义的包、偏移和链接范围。"""
     declared = function["symbol"]

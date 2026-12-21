@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from plan9_calls import (
-    eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
+    direct_predecessors, eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
     plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
@@ -2341,6 +2341,24 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, en
     return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp, entry_alignment)
 
 
+def _ascending_guard(flow, code):
+    """从比较和条件边取得继续迭代的边类型、寄存器与正上界。"""
+    if len(code) < 2:
+        return
+    compare, branch = code[-2:]
+    guard = _RULES["ascending_index_guards"].get(branch["op"])
+    if (not guard or _operation(branch) != "branch"
+            or _operation(compare) != "compare" or compare["width_bits"] != 64
+            or len(compare["operands"]) != 2 or not branch["reads"]
+            or any(flow.flow.defs(branch["id"], f) != {compare["id"]} for f in branch["reads"])):
+        return
+    index = compare["operands"][guard[1]].get("register")
+    limit = integer_immediate(compare["operands"][1 - guard[1]], compare)
+    if index not in GPRS or index == "SP" or limit is None or not 0 < limit <= 0x7fffffff:
+        return
+    return guard[0], index, limit, compare
+
+
 def _ascending_index(flow, loop, previous, back):
     """单块自循环中，比较指令使用本轮唯一递增后的值。出口必须恰好命中上界。"""
     block = loop["header"]
@@ -2350,17 +2368,10 @@ def _ascending_index(flow, loop, previous, back):
     code = flow.blocks[block]["instructions"]
     if len(code) < 3 or any(i["gaps"] or unknown_memory(i) for i in code):
         return
-    compare, branch = code[-2:]
-    guard = _RULES["ascending_index_guards"].get(branch["op"])
-    if (not guard or back != [guard[0]] or _operation(branch) != "branch"
-            or _operation(compare) != "compare" or compare["width_bits"] != 64
-            or len(compare["operands"]) != 2 or not branch["reads"]
-            or any(flow.flow.defs(branch["id"], f) != {compare["id"]} for f in branch["reads"])):
+    guard = _ascending_guard(flow, code)
+    if not guard or back != [guard[0]]:
         return
-    index = compare["operands"][guard[1]].get("register")
-    limit = integer_immediate(compare["operands"][1 - guard[1]], compare)
-    if index not in GPRS or index == "SP" or limit is None or not 0 < limit <= 0x7fffffff:
-        return
+    _, index, limit, compare = guard
     writers = [i for i in code if index in i["writes"]]
     if len(writers) != 1:
         return
@@ -2391,21 +2402,154 @@ def _ascending_index(flow, loop, previous, back):
     return index, start, limit - step, update, initial
 
 
+def _countdown_evidence(*instructions):
+    """核对计数、步长和地址计算中使用的字面量及位移。"""
+    for ins in instructions:
+        for arg in ins["operands"]:
+            if arg["kind"] == "immediate":
+                value = integer_immediate(arg)
+                if value is None or literal_immediate(arg.get("raw"), grouped=True) != value:
+                    return False
+            elif arg["kind"] == "memory":
+                if not simple_load_address(arg, sp=True):
+                    return False
+            elif arg["kind"] != "register":
+                return False
+    return True
+
+
+def _count_ceiling(flow, code, register, loops):
+    """正计数可由常量给出，也可来自遇到上界即退出的倍增循环。其他出口只会提前结束。"""
+    value = _loaded_multiplier(code, 64)
+    if value is not None:
+        return value
+    if (_operation(code) != "shr" or code["width_bits"] != 64 or len(code["operands"]) != 2 or not _reads_destination(code)
+            or (drop := _immediate(code, 0)) is None or not 0 < drop < 64):
+        return
+    defs = flow.flow.defs(code["id"], register)
+    if len(defs) != 2 or not defs <= flow.code.keys():
+        return
+    initial, grow = sorted((flow.code[d] for d in defs), key=lambda i: _operation(i) == "shl")
+    start = _loaded_multiplier(initial, 64)
+    if (not start or (start >> drop) == 0 or _operation(grow) != "shl" or grow["width_bits"] != 64
+            or len(grow["operands"]) != 2 or not _reads_destination(grow)
+            or (shift := _immediate(grow, 0)) is None or not 0 < shift < 64
+            or flow.flow.defs(grow["id"], register) != defs):
+        return
+    latch, dest = flow.block_of[grow["id"]], flow.block_of[code["id"]]
+    for loop in loops:
+        header = loop["header"]
+        if (header == latch or loop["back_edges"] != [{"from": latch, "to": header}]
+                or flow.successors(latch) != [(header, "jump")] or len(loop["entries"]) != 1
+                or loop["entries"][0]["from"] != flow.block_of[initial["id"]]
+                or loop["entries"][0]["to"] != header or dest in loop["blocks"]):
+            continue
+        body = set(loop["blocks"])
+        if (flow.blocks[loop["entries"][0]["from"]]["instructions"][-1]["flow"] == "call"
+                or flow.function["entry"] in body
+                or any(e["from"] not in body for e in flow.function["edges"] if e.get("to") == dest)
+                or any(i["gaps"] or i.get("call_effect") or register in i["writes"] and i["id"] != grow["id"]
+                       for b in body for i in flow.blocks[b]["instructions"])):
+            return
+        guard = _ascending_guard(flow, flow.blocks[header]["instructions"])
+        if not guard:
+            return
+        edge, index, cap, cmp = guard
+        if (index != register or flow.flow.defs(cmp["id"], register) != defs
+                or any((d in body) != (kind == edge) for d, kind in flow.successors(header))
+                or start >= cap or not _countdown_evidence(initial, grow, cmp)):
+            return
+        # 只接受恰能到达守卫的序列。每次严格增加且不回绕，等值退出和大小比较都成立。
+        while start < cap:
+            start <<= shift
+        if start == cap:
+            return cap >> drop
+
+
+def _countdown_slots(flow, loops, single, size):
+    """单块循环先写一个完整元素，再递增栈指针别名并递减计数。只证明地址范围，不推断写入值。"""
+    fn = flow.function
+    if (not plain_entry(fn) or "NOFRAME" in (fn.get("text_flags") or ()) or fn.get("unproven_frame_offsets")
+            or size % STACK_ALIGNMENT or not stack_depth_in_range(fn, 0)):
+        return {}
+    slots = {}
+    for block, loop in single.items():
+        code = flow.blocks[block]["instructions"]
+        if (len(code) != 4 or len(loop["entries"]) != 1 or len(loop["exits"]) != 1
+                or block == fn["entry"] or loop["exits"][0]["kind"] != "fallthrough"
+                or (block, "taken") not in flow.successors(block)
+                or any(i["gaps"] or i.get("call_effect") for i in code)):
+            continue
+        store, step, dec, branch = code
+        if (not _zero_test(branch, False) or flow.flow.defs(branch["id"], "ZF") != {dec["id"]}
+                or dec["width_bits"] != 64 or _stack_addend(dec) != -1 or step["width_bits"] != 64
+                or store["writes"] or len(store["memory"]) != 1 or _operation(store) not in ("copy", "move")):
+            continue
+        access, site = store["memory"][0], store["id"]
+        addr, bits = access["address"], access["width_bits"]
+        base, count = flow.single_register_write(step["id"]), flow.single_register_write(dec["id"])
+        if (access["access"] != "write" or access.get("lanes") or not simple_address(addr) or addr.get("symbol")
+                or address_offset(addr) or bits <= 0 or bits % 8 or _stack_addend(step) != bits // 8
+                or base == count or base not in GPRS or count not in GPRS or addr.get("base") != base):
+            continue
+        pred = loop["entries"][0]["from"]
+        before = flow.blocks[pred]["instructions"]
+        if any(i.get("call_effect") or i["gaps"] or "SP" in i["writes"] for i in before):
+            continue
+        pointers = flow.flow.defs(site, base)
+        seeds = flow.flow.defs(dec["id"], count)
+        if (len(pointers) != 2 or len(seeds) != 2 or pointers != flow.flow.defs(step["id"], base)
+                or step["id"] not in pointers or dec["id"] not in seeds):
+            continue
+        origin, = pointers - {step["id"]}
+        seed, = seeds - {dec["id"]}
+        if (flow.block_of.get(origin) != pred or flow.block_of.get(seed) != pred
+                or flow.flow.defs(origin, "SP") != {fn["id"]}):
+            continue
+        pointer = flow.code[origin]
+        if (_operation(pointer) != "address" or pointer["write_width_bits"] != 64
+                or bits != store["write_width_bits"] or not _countdown_evidence(flow.code[seed], pointer, store, step, dec)):
+            continue
+        limit = _count_ceiling(flow, flow.code[seed], count, loops)
+        if not limit or limit * bits > size * 8:
+            continue
+        span = {"address": pointer["operands"][0], "width_bits": limit * bits}
+        slot = _stack_local(flow, origin, span, size, set(), True, 1, None)
+        if slot and "offset" in slot:
+            low = slot["offset"]
+            slots[site] = {"offset_min": low, "offset_max": low + (limit - 1) * (bits // 8)}
+    if slots:
+        from cpg import reverse_postorder
+
+        # 完整复核转移后才判断哪些块不能到达写点。可返回写点的路径必须有唯一标签行。
+        incoming = direct_predecessors(fn, flow.blocks, conditional_only=False)
+        if not incoming or not _verified_accesses(fn, flow.code.values(), registers=True):
+            return {}
+        if any(len(b["labels"]) > 1 for b in flow.blocks.values()):
+            parents = {k: [e["from"] for e in edges] for k, edges in incoming.items()}
+            parents[None] = [flow.block_of[i] for i in slots]
+            if any(len(flow.blocks[k]["labels"]) > 1 for k in reverse_postorder(None, parents)[1:]):
+                return {}
+    return slots
+
+
 def _indexed_frame_slots(flow, loops, size):
-    """固定帧内的裸 SP 变址。按源顺序串接相邻循环，每处地址独立核对完整访问宽度。"""
+    """固定帧内的递增地址与裸 SP 变址。每处地址独立核对完整访问宽度。"""
     if not size or flow.arch != "amd64" or flow.function.get("possible_interior_entry"):
         return {}
     single = {row["header"]: row for row in loops if len(row["blocks"]) == 1}
-    if not single or not any("SP" in i["reads"] and i["memory"] for i in flow.code.values()):
+    if not single:
         return {}
-    if (any(i.get("call_effect") or "SP" in i["writes"] for i in flow.code.values())
+    slots = _countdown_slots(flow, loops, single, size)
+    if (not any("SP" in i["reads"] and i["memory"] for i in flow.code.values())
+            or any(i.get("call_effect") or "SP" in i["writes"] for i in flow.code.values())
             or any(e.get("unresolved_reason") and e["from"] in flow.reachable for e in flow.function["edges"])):
-        return {}
+        return slots
     back = defaultdict(list)
     for edge in flow.function["edges"]:
         if edge["from"] == edge.get("to"):
             back[edge["from"]].append(edge["kind"])
-    slots, previous = {}, {}
+    previous = {}
     for block in sorted(single, key=lambda k: flow.position[flow.blocks[k]["instructions"][0]["id"]]):
         bounds = _ascending_index(flow, single[block], previous, back[block])
         if not bounds:
@@ -2481,6 +2625,9 @@ def _verified_accesses(fn, instructions, *, registers=False):
     try:
         for ins in instructions:
             _check_spelling(ins, registers=registers)
+            # 反向核对原文寄存器，避免把改写目的寄存器伪装成一次内存访问。
+            if registers and any(a["kind"] != "register" and a["raw"].upper() in GPRS for a in ins["operands"]):
+                return False
             if "encoding_evidence" in ins:
                 encoded = True
                 if not verified_instruction(ins):
@@ -2677,7 +2824,7 @@ def _sinks(flow, frame, loops=()):
                         can_forward = _straight_frame(flow, frame)
                     if can_forward and (source := _saved_pointer(flow, frame, spills[off], ident)):
                         reloads[ident] = source
-            if stack is None and address.get("index"):
+            if stack is None and indexed:
                 stack = indexed.get(ident)
             if stack is None and not local_bytes and address.get("base") == "SP":
                 if saved is None:

@@ -1265,7 +1265,7 @@ def scalar_operand(arg):
     return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
 
 
-def simple_load_address(arg, *, sb=False):
+def simple_load_address(arg, *, sb=False, sp=False):
     """对照提取器的十进制位移和非变址内存原文。其余表达式保持未证。"""
     offset = arg.get("offset", 0)
     if type(offset) is not int or not -(1 << 31) <= offset < (1 << 31):
@@ -1275,7 +1275,7 @@ def simple_load_address(arg, *, sb=False):
             return False
         sym = arg["symbol"]
         name = sym.get("name") if isinstance(sym, dict) else None
-        base = "SB" if sb else "FP"
+        base = "SB" if sb else "SP" if sp else "FP"
         if (not isinstance(name, str) or not name.isidentifier() or sym.get("pseudo") != base
                 or type(sym.get("offset", 0)) is not int or sym.get("offset", 0) != offset):
             return False

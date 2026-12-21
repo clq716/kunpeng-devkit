@@ -1,7 +1,7 @@
 """核对处理器查询的输入、运行前提、返回槽和符号结果。"""
 
 import plan9_isa as isa
-from plan9_calls import eligible_frame, frame_bytes, matches_arg_size, plain_entry, resolved_exit
+from plan9_calls import direct_predecessors, eligible_frame, frame_bytes, matches_arg_size, plain_entry, resolved_exit
 from plan9_gc_safety import offset, simple_address
 from plan9_flow import edge_excludes
 from plan9_regions import applicable_frame
@@ -240,52 +240,11 @@ def _bind_register_read(query, contract, guard=None):
 def _guard_path(fn, block):
     """只沿查询块到入口的唯一前驱链取证。核对分支目标与顺序边，不跨调用或循环。"""
     blocks = {b["id"]: b for b in fn["blocks"]}
-    if (fn.get("build_active") is not True or not plain_entry(fn) or fn.get("caller_live_out")
-            or fn["entry"] != next(iter(blocks))
-            or len(blocks) != len(fn["blocks"]) or set(fn["reachable_blocks"]) != blocks.keys()):
+    if fn.get("build_active") is not True or not plain_entry(fn) or fn.get("caller_live_out"):
         return
-    labels = [label for b in blocks.values() for label in b["labels"]]
-    if len(labels) != len(set(labels)):
+    incoming = direct_predecessors(fn, blocks)
+    if not incoming:
         return
-    order = list(blocks)
-    following = dict(zip(order, order[1:]))
-    incoming, outgoing = {k: [] for k in order}, {k: {} for k in order}
-    for edge in fn["edges"]:
-        src, kind, dst = edge["from"], edge["kind"], edge.get("to")
-        if (edge.get("unresolved_reason") or edge.get("unresolved") or kind in outgoing[src]
-                or kind not in ("taken", "fallthrough", "next", "return")):
-            return
-        outgoing[src][kind] = edge
-        if kind != "return":
-            incoming[dst].append(edge)
-        if kind in ("next", "fallthrough") and (
-                following.get(src) != dst or edge.get("target_line") != blocks[dst]["instructions"][0]["line"]):
-            return
-    for key, node in blocks.items():
-        edges = outgoing[key]
-        code = node["instructions"]
-        end = code[-1]
-        if not node["reachable"] or any(ins.get("flow") or "target" in ins["roles"]
-                                         or ins["operation"] in ("return", "terminal-trap") for ins in code[:-1]):
-            return
-        if end["flow"] == "return":
-            if not resolved_exit(list(edges.values()), node, "return"):
-                return
-        elif end["flow"] == "taken":
-            if edges.keys() != {"taken", "fallthrough"}:
-                return
-            jump = edges["taken"]
-            label = jump.get("target")
-            target = blocks[jump["to"]]
-            if (end["operation"] != "branch" or jump.get("target_kind") != "local-label"
-                    or target["labels"] != [label] or jump["target_line"] != target["start_line"]
-                    or end["text"] != end["op"] + " " + label or end["operands"][0]["raw"] != label
-                    or end["args"] != [label] or end["operands"][0].get("symbol") != {"name": label}
-                    or any(e.get("opcode") != end["op"] or e["line"] != end["line"] for e in edges.values())):
-                return
-        elif (end["flow"] != "next" or edges.keys() != {"next"} or "target" in end["roles"]
-              or end["operation"] in ("return", "terminal-trap")):
-            return
     path = []
     while block != fn["entry"]:
         if len(incoming[block]) != 1 or len(path) >= len(blocks):

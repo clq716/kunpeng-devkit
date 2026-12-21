@@ -10,7 +10,7 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, track_mxcsr
+from plan9_isa import ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -401,15 +401,21 @@ def _decode_raw_blocks(function):
 
 
 def _raw_exclusions(functions, data_refs):
-    """TEXT 的 SB 偏移可能指向函数内部。DATA 只有符号名，无法排除内部引用。"""
+    """显式偏移、取得代码地址或 DATA 引用均不足以证明只从函数入口执行。"""
     offsets = set(data_refs)
     for fn in functions:
         for block in fn["blocks"]:
             for ins in block["instructions"]:
                 for arg in ins.get("operands") or []:
                     sym = arg.get("symbol") or {}
-                    if sym.get("pseudo") == "SB" and (arg.get("offset") or sym.get("offset")):
+                    if sym.get("pseudo") != "SB":
+                        continue
+                    if arg.get("offset") or sym.get("offset") or arg.get("kind") == "immediate":
                         offsets.add(sym.get("name"))
+                    elif fn.get("goarch") == "amd64" and len(ins["operands"]) > 1:
+                        rule = lookup(ins["op"], ins["operands"])
+                        if rule and rule.operation == "address":
+                            offsets.add(sym.get("name"))
     return {fn["id"] for fn in functions
             if ((fn.get("symbol") or {}).get("name") or fn["name"].lstrip("·")) in offsets}
 
@@ -514,7 +520,8 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
                     or FRAME_POINTER in ins["reads"] and any(
                         v["address"].get("base") == FRAME_POINTER for v in ins["memory"])
                     or "SP" in ins["writes"] and ins.get("operation") == "copy"
-                    or ins.get("operation") == "address" and (ins["operands"][0].get("symbol") or {}).get("pseudo") == "SB"
+                    or ins.get("operation") == "address" and (
+                        "SP" in ins["reads"] or (ins["operands"][0].get("symbol") or {}).get("pseudo") == "SB")
                     or "SP" in ins["reads"] and any(
                         v["address"].get("index") or (
                             v["address"].get("base") == "SP" and v["access"] == "read"
@@ -1010,7 +1017,12 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
                         return None
                     encoded.add(fn["id"])
                     _emit_encoding(fn, ins, nodes, edges)
-    excluded = _raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ()) if encoded else None
+    # 单函数报告可能裁掉取址方。保留已知的入口风险，并独立检查本图仍有的引用。
+    excluded = {fn["id"] for fn in graph["functions"] if fn.get("possible_interior_entry")}
+    if encoded or excluded:
+        excluded.update(_raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ()))
+    else:
+        excluded = None
     # 原始证据丢失时绝不能把 VEX 当成直接助记符的 EVEX 再分析。
     if (nodes != [n for n in graph.get("nodes", []) if n.get("kind") == "encoding"]
             or edges != [e for e in graph["edges"] if e.get("kind") == "encoded_by"]
