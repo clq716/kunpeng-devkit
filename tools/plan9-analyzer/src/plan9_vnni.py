@@ -230,18 +230,19 @@ def decode_raw(instructions):
             operands = _load_address(data, 2, data[0], allow_sib, allow_sib=allow_sib, gpr=True)
             if not operands or "index" in operands[0] or sib and operands[1]["register"] == "SP":
                 return
-        elif form.startswith("double-shift"):
-            # 寄存器双移位：立即数按 imm8 带符号规范化，与 Go 汇编器一致；内存与 CL 形态不登记。
-            if form != "double-shift-reg" and data[0] == 0x40:
-                return  # 只识别实际扩展了寄存器的前缀。
-            rex = 0 if form == "double-shift-reg" else data[0]
-            modrm = data[-2]
-            count = data[-1] - 256 if data[-1] >= 128 else data[-1]
-            operands = [
-                {"raw": f"${count}", "kind": "immediate", "value": count},
-                _reg(MODRM_REGISTERS[(modrm >> 3 & 7) | (rex & 4) << 1]),
-                _reg(MODRM_REGISTERS[(modrm & 7) | (rex & 1) << 3]),
-            ]
+        elif form.startswith(("double-shift", "gpr-imm32-multiply")):
+            # 双移位和三操作数乘法的 ModR/M 寄存器方向相反。字节计数保留符号，乘数按原始低 32 位记录。
+            rex = data[0] if form.endswith(("-rex", "-w")) else 0
+            if rex == 0x40:
+                return
+            shift = form.startswith("double-shift")
+            size = 1 if shift else 4
+            modrm = data[-size - 1]
+            value = int.from_bytes(data[-size:], "little", signed=shift)
+            reg = _reg(MODRM_REGISTERS[(modrm >> 3 & 7) | (rex & 4) << 1])
+            rm = _reg(MODRM_REGISTERS[(modrm & 7) | (rex & 1) << 3])
+            src, dst = (reg, rm) if shift else (rm, reg)
+            operands = [{"raw": f"${value}", "kind": "immediate", "value": value}, src, dst]
         elif form.startswith("vex-"):
             operands = _vex_operands(data, form)
             if not operands:

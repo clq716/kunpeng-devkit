@@ -751,6 +751,7 @@ _RAW_LAYOUTS = {
     ("gpr-rex-load",): (2, "fa ff 80"),
     ("double-shift-reg",): (3, "ff ff c0 00"),
     ("double-shift-reg-w",): (3, "fa ff ff c0 00"),
+    ("gpr-imm32-multiply-reg",): (3, "ff c0 00 00 00 00"),
     ("vex-load",): (2, "ff 1f ff ff 00"),
     ("vex-vector-load", "vex-vector-store"): (2, "ff 5f ff ff 00"),
     ("vex-update-memory",): (3, "ff 5f 87 ff 00"),
@@ -932,15 +933,23 @@ def _raw_encodings(entries, rules):
                     or rule.roles != ("read", "write") or rule.width_bits != 64
                     or rule.write_width_bits != 64):
                 raise ValueError(f"不支持的通用寄存器内存载入编码 {op}")
+        elif form == "gpr-imm32-multiply-reg":
+            # 三操作数整数乘法。目的在 ModR/M reg 字段，源在 rm 字段，立即数恒为低四字节。
+            if (pattern[:1] != b"\x69" or shape != ("immediate", "gpr", "gpr")
+                    or rule.roles != ("read", "read", "write") or rule.count_register
+                    or rule.extension or rule.lane_bits or rule.stack_delta
+                    or rule.write_width_bits != rule.width_bits or rule.width_bits != 32):
+                raise ValueError(f"非法乘法立即数编码 {op}")
         elif shape and pattern[-2 if form.startswith(("xmm-imm8", "double-shift")) else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:
-            if form not in ("xmm", "xmm-imm8-3a", "double-shift-reg", "gpr-f3-reg") or spec["rex"] != "RB":
+            if (form not in ("xmm", "xmm-imm8-3a", "double-shift-reg", "gpr-f3-reg", "gpr-imm32-multiply-reg")
+                    or spec["rex"] != "RB"):
                 raise ValueError(f"不支持的寄存器扩展 {op}")
             # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
-            if form == "double-shift-reg":
-                # 0F 表双移位没有传统前缀，REX 直接位于操作码表字节之前。
+            if form in ("double-shift-reg", "gpr-imm32-multiply-reg"):
+                # 没有传统前缀时，REX 直接位于操作码之前。
                 add(op, form + "-rex", b"\x40" + pattern, b"\xfa" + mask)
             else:
                 add(op, form + "-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
