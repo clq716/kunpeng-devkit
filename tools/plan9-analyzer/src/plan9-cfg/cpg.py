@@ -10,7 +10,7 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import ABI0_CALL, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
+from plan9_isa import ABI0_CALL, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -505,6 +505,8 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
                     or ins.get("operation") == "not" and ins["width_bits"] == 64
                     or ins["gaps"] and (ins["op"] in CPU_REGISTER_READS or ins["op"] in ORDERED_STRING_INDICES
                                         or THREAD_LOCAL_LOAD["register"] in ins["reads"])
+                    or FRAME_POINTER in ins["reads"] and any(
+                        v["address"].get("base") == FRAME_POINTER for v in ins["memory"])
                     or "SP" in ins["writes"] and ins.get("operation") == "copy"
                     or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
                 entry_sensitive[base] = function

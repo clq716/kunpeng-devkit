@@ -148,6 +148,9 @@ def unit(name):
 
 
 GPRS = frozenset(_GPRS)
+FRAME_POINTER = _ARCH.get("frame_pointer_register")
+if FRAME_POINTER != "BP" or FRAME_POINTER not in GPRS:
+    raise ValueError("invalid AMD64 frame_pointer_register")
 VECTOR_UNITS = frozenset(unit(name) for name in _VECTORS)
 
 
@@ -163,7 +166,7 @@ def _leaf_call(spec):
     clobbers = frozenset(spec["implicit_clobbers"])
     preserved = frozenset(spec["private_leaf_preserves_unwritten"])
     if (not required or required & optional or "SP" not in clobbers
-            or not preserved <= (clobbers & GPRS) - {"SP", "BP"}
+            or not preserved <= (clobbers & GPRS) - {"SP", FRAME_POINTER}
             or clobbers - GPRS - VECTOR_UNITS - {"flags", "MXCSR", "DF"}):
         raise ValueError("非法叶调用标志或隐式改写单元")
     expanded = (clobbers - {"flags"}) | (set(FLAGS) if "flags" in clobbers else set())

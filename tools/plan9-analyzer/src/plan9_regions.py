@@ -19,7 +19,7 @@ from plan9_calls import (
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import CONDITIONS, FLAGS, FRAME_POINTER, GPRS, OPERATIONS, RETURN_BYTES, STACK_ALIGNMENT, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -2249,6 +2249,17 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, en
         return _restored_slot(flow, ident, offset, restored_calls)
     low = address.get("offset", 0)
     base = address.get("base")
+    if base == FRAME_POINTER and stable_sp and flow.flow.defs(ident, base) == {flow.function["id"]}:
+        # 正帧序言先保存 BP 再分配局部区。只认入口定义，不由 CALL 后 SP 恢复推断 BP。
+        fn = flow.function
+        offset = local_bytes + low
+        if (not fn.get("possible_interior_entry") and plain_entry(fn)
+                and "NOFRAME" not in (fn.get("text_flags") or ())
+                and (fn.get("symbol") or {}).get("abi", "") in ("", "ABI0")
+                and local_bytes % STACK_ALIGNMENT == 0 and stack_depth_in_range(fn, 0)
+                and 0 <= offset and offset * 8 + bits <= local_bytes * 8):
+            return {"offset": offset}
+        return None
     if base == "SP":
         depth = _stack_depth(flow, ident)
         delta = access.get("stack_delta", 0)

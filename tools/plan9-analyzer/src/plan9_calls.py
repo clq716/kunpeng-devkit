@@ -8,7 +8,7 @@ from plan9_gc_safety import fp_address, offset as address_offset, simple_address
 from plan9_isa import (
     ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_MAX_ARRAY_STRUCT_PARTS,
     ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
-    FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
+    FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
 
@@ -493,7 +493,7 @@ def _forward_slots(fn, host, facts, call):
             expected = "_" if not returning and slot["offset"] == blank else slot["name"]
             if (any(type(x) is not int for x in (slot["offset"], slot["size"], copy["offset"], copy["bytes"]))
                     or (copy["offset"], copy["bytes"]) != (slot["offset"], slot["size"])
-                    or fp["symbol"]["name"] != expected or reg in ("SP", "BP")
+                    or fp["symbol"]["name"] != expected or reg in ("SP", FRAME_POINTER)
                     or load["writes"] != [reg] or store["writes"] or load["flow"] or store["flow"]
                     or load["operation"] != "copy" or store["operation"] != "copy"):
                 return None
@@ -683,7 +683,7 @@ def leaf_registers(function):
         i["gaps"] or i["operation"] in ("call", "opaque")
         for b in function["blocks"] if b["id"] not in reached for i in b["instructions"]
     ):
-        writes.discard("BP")  # 下方仍会合并可达指令的显式改写。
+        writes.discard(FRAME_POINTER)  # 下方仍会合并可达指令的显式改写。
     for block in function["blocks"]:
         if block["id"] not in reached:
             continue

@@ -13,6 +13,7 @@
     {"package": "syscall", "name": "Signal", "underlying": "int"}
   ],
   "stack_alignment_bytes": 8,
+  "frame_pointer_register": "BP",
   "abi0_zero_size_exempt_flag": "NOSPLIT",
   "implicit_call_pseudos": ["DUFFCOPY", "DUFFZERO"],
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
