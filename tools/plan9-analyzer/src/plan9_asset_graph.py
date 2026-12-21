@@ -86,6 +86,8 @@ def _instructions(g):
                        roles=list(rule.roles), lane_bits=rule.lane_bits) for shape, rule, _, _ in sorted(rows)]
         traps = isa.TERMINAL_TRAPS.get(op)
         template, ins = declare(op, form, shapes=shapes, **({"traps": list(traps)} if traps else {}))
+        if op in isa.ORDERED_STRING_INDICES:
+            g.link(ins, "operation:ordered-string-index", "models", controls=sorted(isa.ORDERED_STRING_INDICES[op]))
         for shape, rule, sizes, conditional in rows:
             g.link(ins, "operation:" + rule.operation, "models", **({"resolution": "runtime"} if traps else {}))
             if sizes:

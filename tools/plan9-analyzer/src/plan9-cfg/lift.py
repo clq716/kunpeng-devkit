@@ -350,7 +350,8 @@ class _Projector:
                 meaning = f"{left} <u {right}" if want_set else f"{left} >=u {right}"
             elif flag == "ZF" and definition["kind"] in _ZF_IS_RESULT and definition.get("result"):
                 meaning = f"{definition['result']} {equal} 0"
-        arguments = [self._qualified(definition, role) for role in ("src", "src2") if role in definition]
+        roles = ("src", "src2", "src3") if definition["kind"] == "ordered-string-index" else ("src", "src2")
+        arguments = [self._qualified(definition, role) for role in roles if role in definition]
         return (f"{origin} {definition['opcode']}" + (f"({','.join(arguments)})" if arguments else "")
                 + (f" => {meaning}" if meaning else ""))
 
@@ -540,6 +541,18 @@ class _Projector:
             extra = [f"events {', '.join(event['id'] for event in op.get('events', ()))}"] + extra
             return None, f"mem{bits}[{self._address(op)}] := ({rhs})", written, flag_reads, extra
         return lhs, rhs, written, flag_reads, extra
+
+    def _ordered_index(self, op):
+        """显式长度比较只在物理窗口内逐元素核对。空比较为真，空掩码返回容量。"""
+        spec = op["string_index"]
+        count, width = spec["count"], spec["element_bits"]
+        a, b = (self.v(spec[key]) for key in ("length_a", "length_b"))
+        first, second = self._qualified(op, "src3"), self._qualified(op, "src2")
+        return (f"ordered-string-index.{width}(A={first}, B={second}, "
+                f"a=min({count}, abs(s32({a}))), b=min({count}, abs(s32({b})))) "
+                f"M[j] := all(j+k<b && A[k]==B[j+k], 0<=k<min(a,{count}-j)), 0<=j<{count} ; "
+                f"{op['writes']['CX']} := zext32(M==0 ? {count} : {spec['select']}_set_index(M)) ; "
+                f"CF=M!=0, ZF=b<{count}, SF=a<{count}, OF=M[0], AF=PF=0")
 
     def _structural(self, op):
         """按原操作列出输入输出，不补公式。类别没有公式或结构未知时都走这里。"""
@@ -768,6 +781,9 @@ class _Projector:
                 if order := op.get("memory_ordering"):
                     notes.append(f"if executed: global visibility [{', '.join(order['before'])}] before "
                                  f"-> [{', '.join(order['after'])}] after")
+            elif kind == "ordered-string-index":
+                body = self._ordered_index(op)
+                shown.add("CX")
             elif kind in _COMPARE:
                 body = self._compare(
                     op, f"{kind}.{op['width']}({self._qualified(op, 'src')}, {self._qualified(op, 'src2')})", shown)

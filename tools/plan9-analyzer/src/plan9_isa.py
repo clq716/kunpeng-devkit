@@ -546,6 +546,35 @@ def _terminal_traps(spec, rules):
     return {op: tuple(reasons) for op, reasons in spec.items()}
 
 
+def _ordered_string_indices(entries, rules):
+    """只登记正极性等序比较。控制位互斥，字节、字、符号和选择方向由资产给出。"""
+    modes = {}
+    if not isinstance(entries, dict) or not entries:
+        raise ValueError("缺少有序字符串索引规则")
+    for opcode, spec in entries.items():
+        if (not isinstance(spec, dict) or set(spec) != {"equal_ordered", "word", "signed", "last"}
+                or any(type(x) is not int or not 0 < x < 128 for x in spec.values())):
+            raise ValueError(f"非法有序比较控制字段 {opcode}")
+        base = spec["equal_ordered"]
+        bits = [spec[key] for key in ("word", "signed", "last")]
+        if len(set(bits)) != 3 or any(x & (x - 1) or x & base for x in bits):
+            raise ValueError(f"有序比较控制位重叠 {opcode}")
+        for src in ("memory", "X"):
+            rule = rules.get((opcode, ("immediate", src, "X")))
+            if (not rule or rule.operation != FORMULA_UNKNOWN or not rule.legacy_vectors
+                    or rule.roles != ("read", "read", "read") or rule.reads != ("AX", "DX")
+                    or rule.writes != ("CX", *FLAGS) or rule.undefined or rule.width_bits != 128
+                    or rule.write_width_bits != 32 or (rule.imm_min, rule.imm_max) != (0, 255)):
+                raise ValueError(f"有序比较与指令读写不一致 {opcode}")
+        modes[opcode] = {}
+        for word, signed, last in product((0, 1), repeat=3):
+            control = base | word * bits[0] | signed * bits[1] | last * bits[2]
+            width = 16 if word else 8
+            modes[opcode][control] = dict(element_bits=width, count=128 // width, signed=bool(signed),
+                                          select="last" if last else "first")
+    return modes
+
+
 def _cpu_queries(names, rules, *, counter=False):
     """只归类无显式操作数的查询，沿用已有的寄存器约束和公式诊断。"""
     requires_input = not counter
@@ -826,6 +855,7 @@ try:
     MEMORY_ORDERING = _memory_ordering(_TABLE["memory_ordering"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
     TERMINAL_TRAPS = _terminal_traps(_TABLE["terminal_traps"], _RULES)
+    ORDERED_STRING_INDICES = _ordered_string_indices(_TABLE["ordered_string_indices"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
     CPU_REGISTER_READS = _TABLE["cpu_register_reads"]
     if not isinstance(CPU_REGISTER_READS, dict) or not CPU_REGISTER_READS:
@@ -845,7 +875,7 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "terminal-trap", "cpu-register-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
+    "ordered-string-index", "terminal-trap", "cpu-register-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])

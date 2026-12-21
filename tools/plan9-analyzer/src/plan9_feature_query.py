@@ -4,6 +4,7 @@ import plan9_isa as isa
 from plan9_calls import eligible_frame, frame_bytes, matches_arg_size, plain_entry, resolved_exit
 from plan9_gc_safety import offset, simple_address
 from plan9_regions import applicable_frame
+from effects import check_direct_effects
 
 
 def _query_slots(slots, stem):
@@ -159,7 +160,7 @@ def _pair_contract(fn, frame, ops, contract):
             or read["kind"] != isa.FORMULA_UNKNOWN or read["gaps"] != query["gaps"]):
         return False
     for ins, op in zip(code, ops):
-        _check_effects(ins, "return" if ins is ret else "", query=ins is query)
+        check_direct_effects(ins, "return" if ins is ret else "", formula_gap=ins is query)
         if (ins["id"] != fn["id"] + "/" + op["id"] or ins["op"] != op["opcode"]
                 or op.get("used_by_caller") or op.get("undefined_flag_inputs")):
             return False
@@ -218,25 +219,6 @@ def _result_name(fn, frame):
     return "ret"
 
 
-def _check_effects(ins, flow, *, query=False):
-    # 与调用方共用已有的 plan9-cfg 导入路径。只从操作码和操作数重新展开，拒绝额外效果。
-    from effects import effects
-
-    op, operands = ins["op"], ins["operands"]
-    args = [arg["raw"] for arg in operands]
-    if ins["args"] != args or ins["text"] != op + (" " + ", ".join(args) if args else ""):
-        raise ValueError(f"line {ins['line']}: operand evidence does not match {op}")
-    fresh = {"op": op, "operands": operands}
-    effects(fresh, "amd64", flow)
-    expected = ["unmodelled-instruction-formula:" + op] if query else []
-    if (ins.get("flow") != flow or fresh["gaps"] != expected or set(fresh["reads"]).intersection(isa.FLAGS)
-            or any(ins.get(k) != v for k, v in fresh.items())
-            or any(k in ins for k in ("encoding_evidence", "raw_prev_id", "extension", "constant_result",
-                                       "lane_effect", "repeat", "traps", "preserved_flags", "undefined_flag_inputs",
-                                       "stack_immediate", "result_requires_nonzero", "call_effect"))):
-        raise ValueError(f"line {ins['line']}: unexpected effects, flag input or encoded bytes for {op}")
-
-
 def _register(arg):
     name = arg.get("register")
     if (arg.get("kind") != "register" or arg.get("register_class") != "general-purpose"
@@ -272,7 +254,7 @@ def _check_store(ins, reg, result):
 def _feature(code, result):
     load, query, *shift, mask, store, ret = code
     for ins in code:
-        _check_effects(ins, "return" if ins is ret else "")
+        check_direct_effects(ins, "return" if ins is ret else "")
     selector, value = _constant_op(load, "copy")
     fields = isa.CPU_FEATURE_FIELDS.get((query["op"], selector, value))
     if not fields or query["operands"] or query["memory"]:

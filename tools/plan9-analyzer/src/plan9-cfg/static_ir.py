@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
-    condition_holds, integer_immediate, packed_compare, unit,
+    FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds, integer_immediate, literal_immediate, packed_compare, unit,
 )
 from plan9_gc_safety import offset, simple_address
 from plan9_provenance import uses_high_byte
@@ -851,14 +851,88 @@ def _scan_guards(function, operations, constants):
             op.pop("result_requires_nonzero")
 
 
+def _ordered_indices(by_id, edges, candidates):
+    """只提升控制字和读写均可复核的模式。保留动态长度，在未知输入传播前绑定。"""
+    from effects import check_direct_effects
+
+    previous = defaultdict(set)
+    for edge in edges:
+        if edge["kind"] == "may_alias":
+            previous[edge["to"]].add(edge["from"])
+
+    def clean_load(oid):
+        # 目前无法证明任意先行写与本次加载互不别名，沿内存前驱退回到入口。
+        seen, work = set(), [oid]
+        while work:
+            cur = work.pop()
+            if cur == "entry" or cur in seen:
+                continue
+            source = by_id.get(cur)
+            if (not source or unknown_memory(source) or source.get("kind") == "call"
+                    or any("write" in m["access"] for m in source.get("accesses", ()))):
+                return False
+            seen.add(cur)
+            work.extend(previous[cur])
+        return True
+
+    def full_input(value, bits):
+        if not value or ":" not in value:
+            return False
+        origin, reg = value.rsplit(":", 1)
+        if origin == "entry":
+            return True
+        source = by_id.get(origin)
+        return bool(source and source["writes"].get(reg) == value and source["kind"] != "call"
+                    and source["write_width"] >= bits and not source.get("result_requires_nonzero")
+                    and (not source.get("accesses") or clean_load(origin)))
+
+    for ins in candidates:
+        op = by_id[short(ins["id"])]
+        mode = ORDERED_STRING_INDICES[ins["op"]].get(op.get("constant"))
+        if not mode or op["kind"] != FORMULA_UNKNOWN or op.get("macro_id"):
+            continue
+        try:
+            check_direct_effects(ins, "", formula_gap=True)
+            control, second, _ = ins["operands"]
+            if literal_immediate(control["raw"], grouped=True) != op["constant"]:
+                continue
+            if second["kind"] == "memory":
+                base = second.get("base")
+                text = "".join(second["raw"].split())
+                suffix = f"({base})"
+                if index := second.get("index"):
+                    if not op.get("index"):
+                        continue
+                    suffix += f"({index}*{second['scale']})"
+                if (base not in GPRS or not op.get("base") or not text.endswith(suffix)
+                        or second.keys() - {"kind", "base", "offset", "raw", "index", "scale"}
+                        or literal_immediate("$" + (text[:-len(suffix)] or "0")) != second.get("offset", 0)
+                        or not clean_load(op["id"])):
+                    continue
+            elif not full_input(op.get("src2"), op["width"]):
+                continue
+            a, b = (_input(op, {"register": reg}) for reg in ("AX", "DX"))
+            if not (full_input(a, 32) and full_input(b, 32) and full_input(op.get("src3"), op["width"])):
+                continue
+        except (KeyError, TypeError, AttributeError, ValueError):
+            continue
+        op.update(kind="ordered-string-index", source_gaps=op["gaps"], gaps=[],
+                  string_index=dict(mode, length_a=a, length_b=b))
+
+
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
-    if any("roles" not in ins or "write_width_bits" not in ins
-           for b in function["blocks"] if b["reachable"] for ins in b["instructions"]):
-        raise ValueError(f"{entry}: missing typed roles; rebuild with run.py or replay with analyze.py --cpg")
-    operations = [_operation(ins, b["id"], entry, flow)
-                  for b in function["blocks"] if b["reachable"] for ins in b["instructions"]]
+    operations, candidates = [], []
+    for block in function["blocks"]:
+        if not block["reachable"]:
+            continue
+        for ins in block["instructions"]:
+            if "roles" not in ins or "write_width_bits" not in ins:
+                raise ValueError(f"{entry}: missing typed roles; rebuild with run.py or replay with analyze.py --cpg")
+            operations.append(_operation(ins, block["id"], entry, flow))
+            if ins["op"] in ORDERED_STRING_INDICES:
+                candidates.append(ins)
     by_id = {op["id"]: op for op in operations}
     if not operations or len(by_id) != len(operations):
         raise ValueError(f"{entry}: missing reachable instructions or duplicate ids")
@@ -866,6 +940,8 @@ def lower(function, flow, edges):
         for definition in definitions:
             op = by_id[short(definition)]
             op.setdefault("used_by_caller", []).append(op["writes"][reg])
+    if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
+        _ordered_indices(by_id, edges, candidates)
     _unknown_inputs(by_id, edges)
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
     addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")

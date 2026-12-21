@@ -16,6 +16,9 @@
     "store-fence": ["store"],
     "load-fence": null
   },
+  "ordered_string_indices": {
+    "PCMPESTRI": {"equal_ordered": 12, "word": 1, "signed": 2, "last": 64}
+  },
   "cpu_queries": ["CPUID", "XGETBV"],
   "terminal_traps": {"UD2": ["invalid-opcode"], "UNDEF": ["invalid-opcode"]},
   "cpu_register_reads": {

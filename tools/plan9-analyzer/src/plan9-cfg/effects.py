@@ -166,6 +166,23 @@ def _repeat(ins, prefix, read, write, memory):
     return "repeat-" + mode, bits
 
 
+def check_direct_effects(ins, flow, *, formula_gap=False):
+    """从原始操作数重算直接指令效果。仅在预期的缺口上允许进一步推导。"""
+    op, operands = ins["op"], ins["operands"]
+    args = [arg["raw"] for arg in operands]
+    if ins["args"] != args or ins["text"] != op + (" " + ", ".join(args) if args else ""):
+        raise ValueError(f"line {ins['line']}: operand evidence does not match {op}")
+    fresh = {"op": op, "operands": operands}
+    effects(fresh, "amd64", flow)
+    expected = ["unmodelled-instruction-formula:" + op] if formula_gap else []
+    if (ins.get("flow") != flow or fresh["gaps"] != expected or set(fresh["reads"]).intersection(isa.FLAGS)
+            or any(ins.get(k) != v for k, v in fresh.items())
+            or any(k in ins for k in ("encoding_evidence", "raw_prev_id", "extension", "constant_result",
+                                       "lane_effect", "repeat", "traps", "preserved_flags", "undefined_flag_inputs",
+                                       "stack_immediate", "result_requires_nonzero", "call_effect"))):
+        raise ValueError(f"line {ins['line']}: unexpected effects, flag input or encoded bytes for {op}")
+
+
 def effects(ins, arch, flow, pair=None):
     """展开指令的显式角色、隐式寄存器、标志位和访存效果，未知形态保留缺口。"""
     op, operands = ins["op"], ins["operands"]
