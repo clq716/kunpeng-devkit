@@ -433,6 +433,12 @@ def _check_initial_calls(project, graph, selected, context, extractor, package):
     for ident, reason in issues.items():
         host = calls[ident]
         del host["call_body"]
+        # 复数分量与结构体字段依赖同一次目标核验。仍保留不依赖转调的声明布局。
+        frame = host.get("frame") or {}
+        for group in ("params", "results"):
+            for slot in frame.get(group, ()):
+                slot.pop("complex_kind", None)
+                slot.pop("fields", None)
         groups.setdefault((Path(host["file"]).parent, reason), []).append(host)
     for (_, reason), affected in groups.items():
         first = affected[0]

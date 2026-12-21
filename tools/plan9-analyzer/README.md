@@ -69,6 +69,8 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 若参数中有一个空白整数形参，声明和被调方都必须以 `_` 忽略该位置。提取器用 `call_body.blank_param_offset` 记录该位置，转调分析逐槽复核。例如偏移为 8 时，`_+8(FP)` 仍须按原宽度复制到 `8(SP)`。`arg2+8(FP)` 不能代替空白名，重复空白名、指针、缺少复制或未核实的签名均保留缺口。
 
+对单层紧密排列的整数结构体，提取器将字段原名、绝对偏移和宽度写入 `frame` 中对应槽的 `fields`。分析器按 ABI0 资产生成 FP 字段名，核对每次搬运。例如 `x` 含两个 `uint32` 字段时，逐一搬运 `x_A+0(FP)` 和 `x_B+4(FP)`。整槽 `MOVQ x+0(FP), AX`、字段重名、含填充或指针时均不证明转调。
+
 `call_effect.abi0_forward` 记录按原状态调用 Go 目标的语义。调用仍可读写内存、改变寄存器和标志，只有正常返回时复制结果。原图保留通用缺口，报告用 `source_gaps` 追溯。该证据不能证明被调函数纯净或可省去调用。
 
 头文件先查汇编入口所在目录。内置头按 `architecture/amd64.json` 的 `assembler_headers` 从构建工具链 GOROOT 加载，路径相对 GOROOT，布尔值表示是否必需。可选头不存在时不嵌入，使用该头的文件保留诊断。`go_asm.h` 仍按包布局生成。

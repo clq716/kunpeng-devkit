@@ -85,6 +85,10 @@ def _complex_components(contract):
 
 ABI0_CALL, ABI0_STACK_MAPS = _abi0_forward(_ARCH.get("abi0_forward"))
 ABI0_COMPLEX_COMPONENTS = _complex_components(_ARCH["abi0_forward"])
+ABI0_FIELD_SEPARATOR = _ARCH["abi0_forward"].get("field_separator")
+if ABI0_FIELD_SEPARATOR != "_":
+    raise ValueError("invalid Go asmdecl field separator")
+ABI0_INTEGER_SIZES = frozenset(bits // 8 for bits in _ARCH["widths"].values())
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])

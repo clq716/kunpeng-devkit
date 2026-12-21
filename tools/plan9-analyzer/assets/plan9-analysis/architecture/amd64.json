@@ -20,6 +20,7 @@
   "vector_widths": {"X": 128, "Y": 256, "Z": 512},
   "abi0_forward": {
     "opcode": "CALL",
+    "field_separator": "_",
     "complex_components": {"real": "_real", "imaginary": "_imag"},
     "argument_map": {"index": 0, "symbol": "go_args_stackmap"},
     "local_map": {"index": 1, "symbol": "no_pointers_stackmap"}

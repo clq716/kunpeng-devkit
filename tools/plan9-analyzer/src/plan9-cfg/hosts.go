@@ -728,11 +728,19 @@ type goLocation struct {
 	Line    int    `json:"line"`
 	EndLine int    `json:"end_line"`
 }
+type goSlotField struct {
+	Name   string `json:"name"`
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+}
+
 type goSlot struct {
 	Name   string `json:"name"`
 	Type   string `json:"type"`
 	Offset int64  `json:"offset"`
 	Size   int64  `json:"size"`
+	// 仅在同包转调核实后写入成员原名与绝对 FP 偏移。需要补帧比较的未完成槽始终为 nil。
+	Fields *[]goSlotField `json:"fields,omitempty"`
 	// 仅为已匹配同包直接调用的具名复数槽标记真实底层类型。其他槽和旧图保持整槽处理。
 	ComplexKind string `json:"complex_kind,omitempty"`
 	// 匿名 bool 结果的 arg1 是布局占位，区别于显式命名为 arg1 的结果。
@@ -2619,8 +2627,8 @@ func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool)
 }
 
 // callSlotPointers 核对同一签名的 ABI0 槽。偏移相对于整个 FP 区，结果槽不重新归零。
-// 仅支持标量、普通指针、字符串和简单切片。具名结构体作为间接对象只核对类型身份。
-func callSlotPointers(tuple *types.Tuple, caller, callee []goSlot) ([]int64, bool) {
+// 按值结构体只允许单层紧凑整数成员。指针与切片的间接结构体仍只核对类型身份。
+func callSlotPointers(tuple *types.Tuple, caller, callee []goSlot, sizes types.Sizes) ([]int64, bool) {
 	offsets := []int64{}
 	if tuple.Len() != len(caller) || len(caller) != len(callee) {
 		return nil, false
@@ -2640,6 +2648,32 @@ func callSlotPointers(tuple *types.Tuple, caller, callee []goSlot) ([]int64, boo
 		}
 		t := tuple.At(i).Type()
 		switch kind := t.Underlying().(type) {
+		case *types.Struct:
+			if name := tuple.At(i).Name(); name == "" || name == "_" {
+				return nil, false
+			}
+			fields := knownPrefix(kind.NumFields(), kind.Field, sizes)
+			if len(fields) == 0 || len(fields) != kind.NumFields() {
+				return nil, false
+			}
+			parts := make([]goSlotField, len(fields))
+			var end int64
+			for j, off := range sizes.Offsetsof(fields) {
+				field := fields[j]
+				t, ok := field.Type().Underlying().(*types.Basic)
+				if !ok || t.Info()&types.IsInteger == 0 || off != end {
+					return nil, false
+				}
+				width := sizes.Sizeof(field.Type())
+				parts[j] = goSlotField{field.Name(), slot.Offset + off, width}
+				end += width
+			}
+			if end != slot.Size {
+				return nil, false
+			}
+			// 暂存于本次匹配的临时帧，两组槽和空白参数均核验后再发布。
+			callee[i].Fields = &parts
+			continue
 		case *types.Pointer:
 			if !valid(kind.Elem()) {
 				return nil, false
@@ -2671,6 +2705,18 @@ type callBindings struct {
 	checked map[*types.TypeName]bool
 }
 
+func (b callBindings) localTypeSpec(obj *types.TypeName) *ast.TypeSpec {
+	id := b.names[obj.Name()]
+	if id == nil || id.Obj == nil || b.info.Defs[id] != obj {
+		return nil
+	}
+	spec, ok := id.Obj.Decl.(*ast.TypeSpec)
+	if !ok || spec.TypeParams != nil {
+		return nil
+	}
+	return spec
+}
+
 func (b callBindings) uniqueType(obj *types.TypeName) bool {
 	if obj.Pkg() == nil || obj.Pkg() == types.Unsafe {
 		return true
@@ -2678,12 +2724,8 @@ func (b callBindings) uniqueType(obj *types.TypeName) bool {
 	if valid, seen := b.checked[obj]; seen {
 		return valid
 	}
-	id := b.names[obj.Name()]
-	if id == nil || id.Obj == nil || b.info.Defs[id] != obj {
-		return false
-	}
-	spec, ok := id.Obj.Decl.(*ast.TypeSpec)
-	if !ok || spec.TypeParams != nil {
+	spec := b.localTypeSpec(obj)
+	if spec == nil {
 		return false
 	}
 	b.checked[obj] = false
@@ -2701,6 +2743,53 @@ func (b callBindings) uniqueType(obj *types.TypeName) bool {
 	})
 	b.checked[obj] = valid
 	return valid
+}
+
+// 只对按值传递的结构体沿本包类型名和别名回溯。指针目标的身份核验无需遍历字段。
+// go/types 可丢弃重名成员后继续求布局，必须核对源码字段数量和每个成员的声明对象。
+func (b callBindings) localStruct(expr ast.Expr, typ *types.Struct) bool {
+	for {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		obj, ok := b.info.Uses[id].(*types.TypeName)
+		if !ok || obj.Pkg() == nil || obj.Type().Underlying() != typ {
+			return false
+		}
+		spec := b.localTypeSpec(obj)
+		if spec == nil {
+			return false
+		}
+		expr = ast.Unparen(spec.Type)
+		st, ok := expr.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		if st.Fields.NumFields() != typ.NumFields() {
+			return false
+		}
+		i := 0
+		for _, f := range st.Fields.List {
+			name, ok := ast.Unparen(f.Type).(*ast.Ident)
+			if !ok || len(f.Names) == 0 {
+				return false
+			}
+			fieldType, ok := b.info.Uses[name].(*types.TypeName)
+			if !ok || !b.uniqueType(fieldType) {
+				return false
+			}
+			for _, member := range f.Names {
+				field := typ.Field(i)
+				if member.Name == "_" || field.Embedded() || b.info.Defs[member] != field ||
+					!types.Identical(field.Type(), fieldType.Type()) {
+					return false
+				}
+				i++
+			}
+		}
+		return true
+	}
 }
 
 func (b callBindings) signature(f *ast.FuncDecl, frame *goFrame) *types.Signature {
@@ -2732,6 +2821,17 @@ func (b callBindings) signature(f *ast.FuncDecl, frame *goFrame) *types.Signatur
 	if !valid {
 		return nil
 	}
+	for _, group := range []struct {
+		tuple  *types.Tuple
+		fields *ast.FieldList
+	}{{sig.Params(), f.Type.Params}, {sig.Results(), f.Type.Results}} {
+		for i := 0; i < group.tuple.Len(); i++ {
+			if st, ok := group.tuple.At(i).Type().Underlying().(*types.Struct); ok &&
+				!b.localStruct(explicitSlotType(group.fields, i), st) {
+				return nil
+			}
+		}
+	}
 	return sig
 }
 
@@ -2748,26 +2848,14 @@ func (b callBindings) matchingCallBody(caller, body *goHost, location goJumpBody
 	if !frame.Complete {
 		return nil
 	}
-	params, ok := callSlotPointers(sig.Params(), caller.Frame.Params, frame.Params)
+	params, ok := callSlotPointers(decl.Params(), caller.Frame.Params, frame.Params, sizes)
 	if !ok {
 		return nil
 	}
-	results, ok := callSlotPointers(sig.Results(), caller.Frame.Results, frame.Results)
+	results, ok := callSlotPointers(decl.Results(), caller.Frame.Results, frame.Results, sizes)
 	if !ok {
 		return nil
 	}
-	// 匿名参数的内部占位名与 asmdecl 名称不同，不能据此拆成两个具名组件。
-	mark := func(tuple *types.Tuple, slots []goSlot) {
-		for i := range slots {
-			v := tuple.At(i)
-			t, ok := v.Type().Underlying().(*types.Basic)
-			if ok && (t.Kind() == types.Complex64 || t.Kind() == types.Complex128) && v.Name() != "" && v.Name() != "_" {
-				slots[i].ComplexKind = t.Name()
-			}
-		}
-	}
-	mark(decl.Params(), caller.Frame.Params)
-	mark(decl.Results(), caller.Frame.Results)
 	proof := &goCallBody{goJumpBody: location, PointerParams: params, PointerResults: results}
 	// 布局中的 argN 是占位名。汇编必须按声明中的 _ 和实际槽位搬运，不得省略写入。
 	for i := range caller.Frame.Params {
@@ -2786,6 +2874,19 @@ func (b callBindings) matchingCallBody(caller, body *goHost, location goJumpBody
 		}
 		proof.BlankParamOffset = &caller.Frame.Params[i].Offset
 	}
+	// 仅在所有槽都通过核验后发布拆分信息。匿名参数的布局占位名不能作为字段名。
+	mark := func(tuple *types.Tuple, slots, checked []goSlot) {
+		for i := range slots {
+			slots[i].Fields = checked[i].Fields
+			v := tuple.At(i)
+			t, ok := v.Type().Underlying().(*types.Basic)
+			if ok && (t.Kind() == types.Complex64 || t.Kind() == types.Complex128) && v.Name() != "" && v.Name() != "_" {
+				slots[i].ComplexKind = t.Name()
+			}
+		}
+	}
+	mark(decl.Params(), caller.Frame.Params, frame.Params)
+	mark(decl.Results(), caller.Frame.Results, frame.Results)
 	return proof
 }
 

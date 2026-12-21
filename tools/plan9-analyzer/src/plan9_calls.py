@@ -6,7 +6,8 @@ from pathlib import PurePosixPath
 from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
-    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_STACK_MAPS, MEMORY_ORDERING, STACK_ALIGNMENT,
+    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_FIELD_SEPARATOR, ABI0_INTEGER_SIZES, ABI0_STACK_MAPS,
+    MEMORY_ORDERING, STACK_ALIGNMENT,
     FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
@@ -329,19 +330,59 @@ def go_jump_target(function, host):
     return {**body, "jump_line": ins["line"]}
 
 
+def _struct_parts(slot):
+    """只展开逐字段紧密覆盖的整数结构体。偏移来自 go/types，不拆解汇编标识符。"""
+    fields = slot["fields"]
+    start, size = slot["offset"], slot["size"]
+    if (type(start) is not int or type(size) is not int or start < 0 or size <= 0
+            or not isinstance(fields, list) or not fields or slot.get("unnamed") or "complex_kind" in slot):
+        return None
+    parts = []
+    offset = start
+    for field in fields:
+        if not isinstance(field, dict):
+            return None
+        name, width = field.get("name"), field.get("size")
+        if (not isinstance(name, str) or not name.isidentifier() or name == "_"
+                or type(width) is not int or width not in ABI0_INTEGER_SIZES
+                or type(field.get("offset")) is not int or field["offset"] != offset or offset % width):
+            return None
+        parts.append({"name": slot["name"] + ABI0_FIELD_SEPARATOR + name,
+                      "offset": offset, "size": width, "struct_field": name})
+        offset += width
+    return parts if offset == start + size else None
+
+
+def _component(slot):
+    return "complex_kind" in slot or "struct_field" in slot
+
+
 def frame_copy_slots(frame, group, code):
-    """按实际传送宽度展开已由 go/types 核实的复数，保持 Go 签名的逻辑槽不变。"""
+    """展开已由 go/types 核实的结构体字段及复数分量，保留签名中的逻辑槽。"""
     slots = frame[group]
-    if not any("complex_kind" in slot for slot in slots):
+    if not any("complex_kind" in slot or "fields" in slot for slot in slots):
         return slots
     names = [s["name"] for g in ("params", "results") for s in frame[g]]
     if not all(isinstance(name, str) and name and name != "_" for name in names):
         return None
-    occupied = set(names)
-    if len(names) != len(occupied):
+    # asmdecl 的 FP 名称在参数区和结果区共享，原名和展开名均不得冲突。
+    structs = {}
+    for item in (*frame["params"], *frame["results"]):
+        if "fields" in item:
+            fields = _struct_parts(item)
+            if not fields:
+                return None
+            structs[item["name"]] = fields
+            names.extend(field["name"] for field in fields)
+        if "complex_kind" in item:
+            names.extend(item["name"] + suffix for suffix in ABI0_COMPLEX_COMPONENTS)
+    if len(names) != len(set(names)):
         return None
     parts = []
     for slot in slots:
+        if "fields" in slot:
+            parts.extend(structs[slot["name"]])
+            continue
         if "complex_kind" not in slot:
             parts.append(slot)
             continue
@@ -352,7 +393,7 @@ def frame_copy_slots(frame, group, code):
                 or offset < 0 or offset % (size // 2) or i >= len(code)
                 or slot["complex_kind"] != f"complex{size * 8}"
                 or (slot["type"] != slot["complex_kind"] and "." not in slot["type"])
-                or slot.get("unnamed") or occupied.intersection(component_names)):
+                or slot.get("unnamed")):
             return None
         # 单次等宽搬移仍用整槽。拆分时只接受按实部、虚部连续传送的两个半槽。
         if code[i].get("width_bits") == size * 8:
@@ -366,14 +407,14 @@ def frame_copy_slots(frame, group, code):
 
 
 def frame_copy_addresses(slot, src, dst, from_fp):
-    """只认可相同偏移的 FP 与 SP 简单地址。复数的槽名还须与对应分量一致。"""
+    """只认可相同偏移的 FP 与 SP 简单地址。组件的槽名还须与对应字段或分量一致。"""
     fp, sp = (src, dst) if from_fp else (dst, src)
     symbol = fp.get("symbol") or {}
     if not (simple_address(fp) and not fp.get("base") and symbol.get("pseudo") == "FP"
             and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
             and address_offset(fp) == slot["offset"] == address_offset(sp)):
         return False
-    return "complex_kind" not in slot or (
+    return not _component(slot) or (
         symbol.get("name") == slot["name"] and not (set(symbol) - {"name", "pseudo", "offset"})
         and symbol.get("offset", 0) == slot["offset"]
         and all(type(v) is int for v in (address_offset(fp), address_offset(sp), symbol.get("offset", 0)))
@@ -410,9 +451,9 @@ def _forward_slots(fn, host, facts, call):
         if not slots:
             continue
         fact = copies.pop(0)
-        # 复数没有 GC 指针，不能让拆开的字宽分量变成指针槽的替代证据。
-        complex_offsets = {s["offset"] for s in slots if "complex_kind" in s}
-        if complex_offsets and complex_offsets.intersection(host["call_body"]["pointer_" + group]):
+        # 只展开无指针的组件。不得让拆开的字段或分量代替指针槽的证据。
+        component_offsets = {s["offset"] for s in slots if _component(s)}
+        if component_offsets and component_offsets.intersection(body["pointer_" + group]):
             return None
         returning = group == "results"
         if (fact["certainty"] != "observed" or fact["after_normal_return"] is not returning
@@ -431,7 +472,7 @@ def _forward_slots(fn, host, facts, call):
                     or load["writes"] != [reg] or store["writes"] or load["flow"] or store["flow"]
                     or load["operation"] != "copy" or store["operation"] != "copy"):
                 return None
-            if "complex_kind" in slot and (
+            if _component(slot) and (
                     reg not in GPRS or store["operands"][0].get("register") != reg or load["op"] != store["op"]
                     or not frame_copy_addresses(slot, load["operands"][0], store["operands"][1], not returning)
                     or any(move["width_bits"] != slot["size"] * 8 or move["write_width_bits"] != slot["size"] * 8
