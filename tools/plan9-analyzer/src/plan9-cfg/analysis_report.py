@@ -17,7 +17,7 @@ from analyzer_common import ANALYSIS_ASSETS_DIR
 from plan9_calls import matches_arg_size, unknown_memory
 from plan9_flow import ValueFlow
 from plan9_isa import ABI0_ZERO_SIZE_EXEMPT_FLAG, MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
-from plan9_feature_query import refine_register_read
+from plan9_feature_query import refine_counter_read, refine_register_read
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
 from plan9_regions import applicable_frame, frame_extent, has_write_origin, proven_nonzero_source, symbol_returns
 
@@ -445,6 +445,7 @@ class Report:
         _forward_call(fn, row, by_id)
         _fence_ordering(fn, row, by_id)
         refine_register_read(fn, host.get("frame"), ops)
+        refine_counter_read(fn, host.get("frame"), ops)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         uncertain = {op["id"] for op in ops if op["gaps"]}

@@ -25,6 +25,7 @@
     "XGETBV": {"value": 0, "source": "XCR0", "requires": "OSXSAVE"}
   },
   "counter_reads": ["RDTSC", "RDTSCP"],
+  "counter_outputs": {"TSC": ["AX", "DX"], "TSC_AUX": ["CX"]},
   "cpu_feature_fields": [
     {
       "op": "CPUID", "selector": "AX", "value": 1, "unused_inputs": ["CX"],

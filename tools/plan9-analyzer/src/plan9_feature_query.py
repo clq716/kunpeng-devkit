@@ -146,7 +146,7 @@ def _single_return(fn):
 def check_register_read_effects(fn, ins):
     """复核只读寄存器查询本身。选择值和运行条件由使用方另证。"""
     prefix = fn["id"] + "/"
-    if (fn.get("goarch") != "amd64" or ins["op"] not in isa.CPU_REGISTER_READS
+    if (fn.get("goarch") != "amd64" or ins["op"] not in isa.CPU_REGISTER_READS and ins["op"] not in isa.COUNTER_READS
             or fn.get("possible_interior_entry") or fn.get("macro_incomplete") or ins.get("macro_id")
             or not ins["id"].startswith(prefix) or ins.get("source_file") != fn.get("source_file")):
         raise ValueError("unverified register read origin")
@@ -166,7 +166,8 @@ def check_register_read_effects(fn, ins):
     block, = (i for i, b in enumerate(blocks[:-1]) if b["instructions"][-1] == ins)
     edge, = (e for e in fn["edges"] if e["from"] == blocks[block]["id"])
     if (edge["kind"] != "next" or edge.get("to") != blocks[block + 1]["id"]
-            or edge.get("line") != ins["line"] or edge.get("unresolved_reason")):
+            or edge.get("line") != ins["line"] or edge.get("unresolved_reason")
+            or any(edge.get(k) for k in ("opcode", "target", "target_kind", "unresolved"))):
         raise ValueError("unverified register read continuation")
     direct = ins.copy()
     del direct["encoding_evidence"]
@@ -423,7 +424,7 @@ def _constant_op(ins, operation):
     return _register(dst), value
 
 
-def _check_store(ins, reg, result):
+def _check_store(ins, reg, result, bits=8):
     src, addr = ins["operands"]
     symbol = addr.get("symbol") or {}
     if (ins["operation"] != "copy" or _register(src) != reg or not simple_address(addr)
@@ -431,9 +432,85 @@ def _check_store(ins, reg, result):
             or symbol.keys() - {"name", "pseudo", "offset"} or type(symbol.get("offset", 0)) is not int
             or symbol.get("offset", 0) != 0
             or symbol.get("name") != result or symbol.get("pseudo") != "FP"
-            or ins["reads"] != [reg] or ins["writes"] or ins["write_width_bits"] != 8
-            or ins["memory"] != [{"operand": 1, "address": addr, "access": "write", "width_bits": 8}]):
-        raise ValueError(f"line {ins['line']}: expected the extracted byte in {result}+0(FP)")
+            or ins["reads"] != [reg] or ins["writes"] or ins["write_width_bits"] != bits
+            or ins["memory"] != [{"operand": 1, "address": addr, "access": "write", "width_bits": bits}]):
+        raise ValueError(f"line {ins['line']}: expected a {bits}-bit result in {result}+0(FP)")
+
+
+def _counter_leaf(fn, frame, ops, index):
+    """仅核对一次采样、寄存器计算、单槽写回的直线函数。CPUID 可位于两端。"""
+    frame = applicable_frame(fn, frame) or {}
+    blocks = fn["blocks"]
+    if (eligible_frame(fn) != 0 or fn["symbol"].get("linkage") != "package"
+            or not matches_arg_size(fn, 8) or frame.get("complete") is not True or frame.get("params") != []
+            or _guard_path(fn, blocks[-1]["id"]) is None
+            or any(e["kind"] not in ("next", "return") for e in fn["edges"])):
+        return
+    slot, = frame["results"]
+    result, = _query_slots([slot], "ret")
+    if (type(slot["offset"]) is not int or slot["offset"] != 0 or type(slot["size"]) is not int
+            or slot["size"] != 8 or slot["type"] not in ("int", "uint", "int64", "uint64")):
+        return
+    code = [i for b in blocks for i in b["instructions"]]
+    ins, query = code[index], ops[index]
+    check_register_read_effects(fn, ins)
+    if (query["kind"] != isa.FORMULA_UNKNOWN or query["gaps"] != ins["gaps"]
+            or code[-1]["op"] != "RET" or len(code) != len(ops)):
+        return
+    values = dict(query["writes"])
+    stored = False
+    for pos, (item, op) in enumerate(zip(code, ops)):
+        if (item["id"] != fn["id"] + "/" + op["id"] or item["op"] != op["opcode"]
+                or item.get("macro_id") or item.get("source_file") != ins.get("source_file")
+                or op.get("used_by_caller") or op.get("undefined_flag_inputs")):
+            return
+        if item is ins:
+            continue
+        check_direct_effects(item, "return" if item is code[-1] else "")
+        if op["gaps"] != (["depends-on-unknown-value"] if index < pos < len(code) - 1 else []):
+            return
+        if item is code[-1]:
+            return stored
+        if op["kind"] == "cpuid" and pos in (0, len(code) - 2):
+            continue
+        if (pos < index or stored or not op["reads"]
+                or any(refs != [values[reg]] for reg, refs in op["reads"].items())):
+            return
+        if item["memory"]:
+            reg = _register(item["operands"][0])
+            _check_store(item, reg, result, 64)
+            addr = item["operands"][1]["raw"].replace(" ", "")
+            if addr not in (result + "+0(FP)", result + "(FP)") or op["store"] != values[reg]:
+                return
+            stored = True
+        else:
+            for operand in item["operands"]:
+                if operand["kind"] == "immediate":
+                    value = isa.integer_immediate(operand)
+                    if value is None or isa.literal_immediate(operand["raw"], grouped=True) != value:
+                        return
+                elif _register(operand) == "SP":
+                    return
+            values.update((reg, value) for reg, value in op["writes"].items() if reg in isa.GPRS)
+
+
+def refine_counter_read(fn, frame, ops):
+    """保留运行条件。来源指向单次动态采样，绝不在不同指令间复用计数器值。"""
+    index = int(bool(ops) and ops[0]["kind"] == "cpuid")
+    if len(ops) < index + 3 or not (parts := isa.COUNTER_OUTPUTS.get(ops[index]["opcode"])):
+        return
+    try:
+        if not _counter_leaf(fn, frame, ops, index):
+            return
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return
+    query = ops[index]
+    query.update(kind="counter-read", runtime_read={
+        "requires": query["opcode"] + "-enabled",
+        "parts": [dict(p, value=query["writes"][p["register"]]) for p in parts],
+    })
+    for op in ops[index:-1]:
+        op["source_gaps"], op["gaps"] = op["gaps"], []
 
 
 def _feature(code, result):

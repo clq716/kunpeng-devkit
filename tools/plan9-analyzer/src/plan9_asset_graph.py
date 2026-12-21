@@ -129,6 +129,8 @@ def _instructions(g):
     for op, spec in isa._raw_specs(isa._TABLE["raw_encodings"]):
         g.link("raw-form:" + spec["form"], "opcode:" + op, "decodes",
                **{k: v for k, v in spec.items() if k != "form"})
+    for opcode, parts in isa.COUNTER_OUTPUTS.items():
+        g.link("opcode:" + opcode, "operation:counter-read", "models", resolution="runtime", parts=parts)
     for opcode, detail in isa.CPU_REGISTER_READS.items():
         probe, selector, leaf, register, bit = isa.CPU_READ_GUARDS[opcode]
         g.link("opcode:" + probe, "opcode:" + opcode, "guard", selector=selector, value=leaf,

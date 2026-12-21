@@ -622,6 +622,30 @@ def _cpu_queries(names, rules, *, counter=False):
     return queries
 
 
+def _counter_outputs(layout, queries):
+    """每个来源按从低到高的 32 位分片登记，指令必须完整写出所取的来源。"""
+    if not isinstance(layout, dict) or not layout:
+        raise ValueError("缺少计数器输出布局")
+    fields = {}
+    for source, registers in layout.items():
+        if (not isinstance(source, str) or not source.isidentifier()
+                or not isinstance(registers, list) or len(registers) not in (1, 2)):
+            raise ValueError("无效的计数器输出布局")
+        for i, reg in enumerate(registers):
+            if not isinstance(reg, str) or reg not in GPRS or reg in fields:
+                raise ValueError(f"无效或重复的计数器寄存器 {reg}")
+            fields[reg] = {"source": source, "register": reg, "lsb": 32 * i, "width": 32}
+    if fields.keys() != {reg for q in queries.values() for reg in q["writes"]}:
+        raise ValueError("计数器布局与隐式输出不一致")
+    outputs = {}
+    for opcode, query in queries.items():
+        regs = query["writes"]
+        if any(not set(layout[fields[r]["source"]]) <= set(regs) for r in regs):
+            raise ValueError(f"计数器来源不完整 {opcode}")
+        outputs[opcode] = [fields[r] for r in regs]
+    return outputs
+
+
 def _feature_fields(entries, queries, rules):
     """按常量选择值索引可单独查询的特性位，不改变指令的通用输入与输出。"""
     if not isinstance(entries, list) or not entries:
@@ -919,7 +943,9 @@ try:
                 or any(not isinstance(contract[k], str) or not contract[k].isidentifier()
                        for k in ("source", "requires"))):
             raise ValueError(f"无效的处理器寄存器读取规则 {opcode}")
-    COUNTER_READS = frozenset(_cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
+    COUNTER_OUTPUTS = _counter_outputs(
+        _TABLE["counter_outputs"], _cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
+    COUNTER_READS = frozenset(COUNTER_OUTPUTS)
     CPU_FEATURE_FIELDS, CPU_READ_GUARDS = _read_guards(
         _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES), CPU_REGISTER_READS)
     REPEAT = _TABLE["repeat"]
@@ -927,7 +953,7 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "ordered-string-index", "terminal-trap", "cpu-register-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
+    "ordered-string-index", "terminal-trap", "cpu-register-read", "counter-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])

@@ -374,6 +374,11 @@ class _Projector:
             lane = op.get("lane_bits") or 0
             suffix = f" {{i{lane} x{op['write_width'] // lane}}}" if lane and op["write_width"] % lane == 0 else ""
             return lhs, f"#{op['constant_result']}{suffix}", data, flag_reads, []
+        if kind == "counter-read":
+            env = op["runtime_read"]
+            parts = ", ".join(f"{p['register']} := zext64({p['source']}[{p['lsb']}:{p['lsb'] + p['width']}])"
+                              for p in env["parts"])
+            return None, f"sample({op['opcode']}) {{ {parts} }}", data, flag_reads, ["requires " + env["requires"]]
         if kind == "cpu-register-read":
             env = op["runtime_read"]
             low, high = (part["register"] for part in env["parts"])
