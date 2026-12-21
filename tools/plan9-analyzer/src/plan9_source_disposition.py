@@ -23,7 +23,7 @@ if not __package__:
 
     ensure_import_paths()
 
-from run import run as cfg_run  # noqa: E402
+from run import package_assembly, run as cfg_run  # noqa: E402
 from plan9_feature_query import asm_leaf_evidence as _asm_leaf_evidence, feature_query_evidence  # noqa: E402
 from prepare import PreparationError, classify_constraints, prepare  # noqa: E402
 
@@ -344,7 +344,7 @@ def _package_inputs(project_root, work_dir, asm_files, *, build_go=None, project
             raise VerificationError(f"asm input escapes the project: {supplied}")
         if resolved.suffix != ".s":
             raise VerificationError(f"asm input is not a .s file: {supplied}")
-        directory = str(resolved.parent)
+        directory = resolved.parent
         if package_dir is None:
             package_dir = directory
         elif directory != package_dir:
@@ -355,23 +355,22 @@ def _package_inputs(project_root, work_dir, asm_files, *, build_go=None, project
         raise VerificationError("no asm input given")
     # 按包合并查证：先按真实 go/build 上下文分类包内全部 .s，只把 amd64 侧生效的文件交给
     # 提取器，避免对每个 TEXT 重编译，也让守卫分派能解析到本包任意 amd64 汇编 TEXT。
-    package_asm = sorted(
-        (p for p in Path(package_dir).glob("*.s") if p.is_file() and not p.name.endswith("_test.s")),
-        key=lambda p: p.name,
-    )
-    if not package_asm:
+    try:
+        package_rels = list(package_assembly(project_root, package_dir.relative_to(project_root)))
+    except (OSError, ValueError) as exc:
+        raise VerificationError(f"cannot enumerate package assembly in {package_dir}: {exc}") from exc
+    if not package_rels:
         raise VerificationError(f"package directory holds no assembly files: {package_dir}")
-    package_rels = {_rel(p, project_root) for p in package_asm}
     # launcher 一次解析并全程复用：prepare 命中缓存时不回带 go_launcher，上下文必须稳定。
     launcher = build_go or project_go or shutil.which("go") or "go"
     built = prepare(project_root, work_dir, launcher, scratch=scratch)
     asm_classification = classify_constraints(
-        project_root, work_dir, launcher, sorted(package_rels),
+        project_root, work_dir, launcher, package_rels,
         tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo), scratch=scratch,
     )
     extract_rels = []
     activity = {}
-    for rel in sorted(package_rels):
+    for rel in package_rels:
         verdict = asm_classification["verdicts"].get(rel)
         active = asm_classification["active"].get(rel)
         if verdict == "unknown" or active is None:

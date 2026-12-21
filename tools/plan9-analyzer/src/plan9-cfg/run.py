@@ -203,8 +203,8 @@ def verify_replay_build(cpg, requested):
                          + "; ".join(differences) + "); extract the CPG again")
 
 
-def _package_assembly(project, parent):
-    """只读当前包的普通 .s 文件。目录读取异常不能降级成没有输入。"""
+def package_assembly(project, parent):
+    """枚举包内普通 .s 文件，含 _test.s。目录读取异常不能降级成没有输入。"""
     if parent.is_absolute() or ".." in parent.parts:
         raise ValueError(f"expected a project-relative package directory: {parent}")
     directory = project / parent
@@ -221,7 +221,7 @@ def _package_selection(project, work, args, extractor, version):
     from prepare import classify_constraints
 
     package = args.package_dir
-    names = list(_package_assembly(project, package))
+    names = list(package_assembly(project, package))
     outcome = classify_constraints(project, work, None, names, tags=args.tags, go_version=version,
                                    amd64_level=args.amd64_level, cgo=args.cgo, extractor=extractor)
     inputs = argparse.Namespace(**vars(args))
@@ -248,7 +248,7 @@ def _package_selection(project, work, args, extractor, version):
 
 
 def _package_digests(project, parent):
-    return digest_inputs({("asm", name): project / name for name in _package_assembly(project, parent)})
+    return digest_inputs({("asm", name): project / name for name in package_assembly(project, parent)})
 
 
 def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None, build_go=None):
@@ -257,7 +257,7 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None, build
 
     missing = []
     for parent in sorted(directories):
-        missing.extend(rel for rel in _package_assembly(project, parent) if rel not in cpg["source_sha256"])
+        missing.extend(rel for rel in package_assembly(project, parent) if rel not in cpg["source_sha256"])
     if not missing:
         return []
     context = build_context(cpg)
@@ -354,7 +354,7 @@ def _proof_inputs(project, graph, context, owners, extractor, package):
 
     names = {name for name in graph.get("files", ()) if Path(name).parent in owners}
     checksums = {name: digest for name, digest in graph["source_sha256"].items() if Path(name).parent in owners}
-    present = {name for owner in owners for name in _package_assembly(project, owner)}
+    present = {name for owner in owners for name in package_assembly(project, owner)}
     if not names or names != checksums.keys() or not names <= present:
         raise ValueError("invalid assembly input for SDK or CALL layout proof")
     # 多架构图的 files 只保存路径。单架构图只需分类原选择范围外的汇编。
