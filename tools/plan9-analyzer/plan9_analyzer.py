@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -625,36 +626,6 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             return 1
 
     results: List[Dict[str, Any]] = []
-    if args.jobs <= 1:
-        for target in targets:
-            results.append(_analyze_corpus_repo(
-                target,
-                has_asm=asm_flags[target.project_id],
-                analysis_root=analysis_root,
-                work_dir=work_dir,
-                args=args,
-                built=built,
-            ))
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = {
-                pool.submit(
-                    _analyze_corpus_repo,
-                    target,
-                    has_asm=asm_flags[target.project_id],
-                    analysis_root=analysis_root,
-                    work_dir=work_dir,
-                    args=args,
-                    built=built,
-                ): target.project_id
-                for target in targets
-            }
-            by_id: Dict[str, Dict[str, Any]] = {}
-            for fut in concurrent.futures.as_completed(futures):
-                rec = fut.result()
-                by_id[rec["project"]] = rec
-            results = [by_id[target.project_id] for target in targets]
-
     opcode_gaps: Counter = Counter()
     opcode_functions: Dict[str, set] = {}
     opcode_projects: Dict[str, set] = {}
@@ -662,29 +633,45 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     root_projects: Dict[str, set] = {}
     gap_reasons: Counter = Counter()
 
-    audit = None
-    audit_graph = None
-    if args.audit:
-        asset_gaps.load_policy()
-        audit_graph = plan9_asset_graph.build_graph()
-        errors = [d for d in audit_graph["diagnostics"] if d["severity"] == "error"]
-        if errors:
-            _emit_json({"error": {"type": "AssetGraphError", "message": f"asset graph errors: {errors[:3]}"}})
-            return 1
-        audit = asset_gaps.Audit(audit_graph, examples=True)
+    def analyze_target(target):
+        return _analyze_corpus_repo(
+            target, has_asm=asm_flags[target.project_id], analysis_root=analysis_root,
+            work_dir=work_dir, args=args, built=built,
+        )
 
-    for entry in results:
-        if entry["status"] in ("complete", "partial") and entry["function_count"] > 0:
-            _aggregate_project_metrics(
-                entry,
-                opcode_gaps=opcode_gaps,
-                opcode_functions=opcode_functions,
-                opcode_projects=opcode_projects,
-                propagated_roots=propagated_roots,
-                root_projects=root_projects,
-                gap_reasons=gap_reasons,
-                audit=audit,
-            )
+    # 并发时先提交全部分析，主线程按输入顺序核验已发布的项目。首个缺口样例和同频排序依赖这个顺序。
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) if args.jobs > 1 else nullcontext()
+    with executor as pool:
+        entries = pool.map(analyze_target, targets) if pool else [analyze_target(t) for t in targets]
+        audit = None
+        if args.audit:
+            asset_gaps.load_policy()
+            audit_graph = plan9_asset_graph.build_graph()
+            errors = [d for d in audit_graph["diagnostics"] if d["severity"] == "error"]
+            if errors:
+                _emit_json({"error": {"type": "AssetGraphError", "message": f"asset graph errors: {errors[:3]}"}})
+                return 1
+            audit = asset_gaps.Audit(audit_graph, examples=True)
+
+        for entry in entries:
+            results.append(entry)
+            if entry["status"] in ("complete", "partial") and entry["function_count"] > 0:
+                _aggregate_project_metrics(
+                    entry,
+                    opcode_gaps=opcode_gaps,
+                    opcode_functions=opcode_functions,
+                    opcode_projects=opcode_projects,
+                    propagated_roots=propagated_roots,
+                    root_projects=root_projects,
+                    gap_reasons=gap_reasons,
+                    audit=audit,
+                )
+
+    # 审计开始后工具或资产可能发生变化。发布前重读，不能把旧审计结论绑定到新版本。
+    assets_sha256 = analysis_report.assets_digest()
+    engine_sha256 = analysis_report.engine_digest()
+    if audit is not None and (audit.source_digest != assets_sha256 or audit.engine != engine_sha256):
+        raise ValueError("analysis assets or engine changed during batch audit")
 
     csv_path = out_dir / "projects.csv"
     fieldnames = [
@@ -717,8 +704,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         "include_auxiliary": args.include_auxiliary,
         "out_dir": str(out_dir),
         "mode": "L0-L3",
-        "assets_sha256": analysis_report.assets_digest(),
-        "engine_sha256": analysis_report.engine_digest(),
+        "assets_sha256": assets_sha256,
+        "engine_sha256": engine_sha256,
         "counts": {
             "total": len(results),
             "complete": status_counts.get("complete", 0),
