@@ -1194,7 +1194,8 @@ def integer_immediate(arg, instruction=None):
     value = arg.get("value")
     # 允许裸控制字的向量比较可同时带等值 offset。带基址、符号的操作数不适用。
     if (arg.get("kind") == "immediate" and type(value) is int
-            and arg.keys() <= {"kind", "raw", "value", "offset"} and arg.get("offset", value) == value):
+            and arg.keys() <= {"kind", "raw", "value", "offset"} and arg.get("offset", value) == value
+            and not _has_index_suffix(arg)):
         if instruction:
             op = instruction.get("op") or instruction.get("opcode")
             rule = _RULES.get((op, tuple(map(_operand_class, instruction["operands"]))))
@@ -1272,13 +1273,22 @@ def address_scale(value):
     return type(value) is int and value in SIB_SCALES
 
 
+def _has_index_suffix(arg):
+    """检查末尾的寄存器变址组，位移常量中的乘法不代表变址。"""
+    raw = arg.get("raw")
+    if not isinstance(raw, str) or "*" not in raw:
+        return False
+    _, group, last = raw.rpartition("(")
+    register, times, _ = last.partition("*")
+    return bool(group and times and register.strip().isidentifier())
+
+
 def _scalar_index(arg):
-    if "index" not in arg:
-        return "scale" not in arg
-    index, scale = arg["index"], arg.get("scale")
+    index, scale = arg.get("index", ""), arg.get("scale")
     if index == "":
-        # 旧图显式保存空索引和零比例，新图省略这两个零值字段。
-        return type(scale) is int and scale == 0
+        # 两种空字段写法均不得丢弃原文中的索引读取。
+        empty = ("scale" not in arg if "index" not in arg else type(scale) is int and scale == 0)
+        return empty and not _has_index_suffix(arg)
     if (not isinstance(index, str) or index not in GPRS or index == "SP" or not address_scale(scale)
             or (arg.get("symbol") or {}).get("pseudo") == "SB"):
         return False
@@ -1361,6 +1371,8 @@ def _operand_class(arg):
                 or not _scalar_index(arg) or not valid_displacement(arg)):
             return None
         return "address-immediate"
+    if kind == "immediate" and _has_index_suffix(arg):
+        return None
     if kind == "register" and arg.get("shift"):
         return None  # 旧图中可能有尚未拆分的双寄存器，不能按单寄存器匹配。
     if kind == "memory":
