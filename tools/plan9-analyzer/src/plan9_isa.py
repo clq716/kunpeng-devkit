@@ -1083,16 +1083,22 @@ def lookup(op, operands, encoding_evidence=None):
         raw = operands[-1].get("raw")
         if raw and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
             return None
-    if op in RAW_OPS:
+    # 解码证据和仅知读写的指令都依赖原始操作数，不能根据有冲突的字段缩小未知影响范围。
+    if op in RAW_OPS or rule.operation == FORMULA_UNKNOWN:
         for arg in operands:
             if arg["kind"] == "register":
                 if (arg.keys() - {"kind", "register", "register_class", "raw"}
                         or arg.get("raw", arg["register"]) != arg["register"]):
                     return None
             elif arg["kind"] == "immediate":
-                literal = literal_immediate(arg.get("raw"))
+                raw = arg.get("raw")
+                if rule.operation == FORMULA_UNKNOWN and (not isinstance(raw, str) or not raw.lstrip().startswith("$")):
+                    return None
+                literal = literal_immediate(raw, grouped=rule.operation == FORMULA_UNKNOWN)
                 if literal is not None and literal != integer_immediate(arg):
                     return None
+            elif arg["kind"] == "memory" and rule.operation == FORMULA_UNKNOWN and not scalar_operand(arg):
+                return None
     if encoding_evidence is not None:
         from plan9_vnni import decode_raw
 
