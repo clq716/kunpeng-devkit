@@ -745,6 +745,8 @@ type goSlot struct {
 	ComplexKind string `json:"complex_kind,omitempty"`
 	// 匿名 bool 结果的 arg1 是布局占位，区别于显式命名为 arg1 的结果。
 	Unnamed bool `json:"unnamed,omitempty"`
+	// 显示名 argN 可能来自声明、匿名槽或空白槽。单独保留 asmdecl 使用的 FP 名称。
+	FPName string `json:"fp_name,omitempty"`
 	// Array 记录指针形参指向的同包定长无符号整型数组，供核对汇编访问的完整对象长度。
 	Array *arrayParam `json:"array,omitempty"`
 	// Word 记录双端核实的具名无符号 64 位整型布局：形参或结果按值传入 T 或 []T。
@@ -1678,6 +1680,25 @@ func explicitSlotType(fields *ast.FieldList, index int) ast.Expr {
 	return nil
 }
 
+// 保持原始布局与 GC 报告的显示名。只有可能与占位名冲突时才补 FP 名称。
+func slotNames(declared string, index int, result bool) (string, string) {
+	display := "arg" + strconv.Itoa(index+1)
+	if declared != "" {
+		if declared == "_" || declared == display {
+			return display, declared
+		}
+		return declared, ""
+	}
+	name := "arg"
+	if result {
+		name = "ret"
+	}
+	if index > 0 {
+		name += strconv.Itoa(index)
+	}
+	return display, name
+}
+
 // ABI0 参数区结束后按机器字对齐。结果区内部仍按各返回类型自身的对齐规则排列。
 func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, set *token.FileSet) *goFrame {
 	frame := &goFrame{Params: []goSlot{}, Results: []goSlot{}}
@@ -1719,12 +1740,9 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 			if offset > (1<<63-1)-size {
 				return frame
 			}
-			name := v.Name()
-			if name == "" || name == "_" {
-				name = fmt.Sprintf("arg%d", i+1)
-			}
+			name, fpName := slotNames(v.Name(), i, g == 1)
 			*group.slots = append(*group.slots, goSlot{
-				Name: name, Type: label, Offset: offset, Size: size,
+				Name: name, Type: label, Offset: offset, Size: size, FPName: fpName,
 				Unnamed: g == 1 && v.Name() == "" && types.Identical(v.Type(), types.Typ[types.Bool]),
 			})
 			offset += size
@@ -1813,10 +1831,7 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 			continue
 		}
 		// 无名指针参数与宿主帧一致按 argN 命名，避免漏发槽位；匹配仍按 FP 偏移进行。
-		name := param.Name()
-		if name == "" || name == "_" {
-			name = fmt.Sprintf("arg%d", i+1)
-		}
+		name, _ := slotNames(param.Name(), i, false)
 		visitFrameWords(ptr.Elem(), param.Pos(), sizes, func(pos token.Pos, field string, offset int64) {
 			position := set.Position(pos)
 			slots = append(slots, gcPointerSlot{

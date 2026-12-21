@@ -59,6 +59,8 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 `--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。带 `--project-root` 重放时复核构建条件、源码和图中已用的内置头摘要，必要时传原提取器对应的 `--build-go`。省略项目根时仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
 
+Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2` 等重名，这时 `fp_name` 记录汇编实际槽名。无名的两个结果分别用 `ret`、`ret1`，显式声明为 `arg1` 和 `arg2` 的结果仍用原名。处理器查询须同时核对名称、方向和偏移。空白槽、名称冲突或旧图无法区分占位名时，保留未证结论。重新提取可补全槽名证据。
+
 标准库具名标量返回槽的候选由 `architecture/amd64.json` 的 `stdlib_scalar_returns` 登记。补帧要求 AMD64、关闭 cgo、构建版本与 SDK 相同。工具逐项复核当前 SDK 的生效声明、宿主导入、原始槽位与 GC 布局，同名本地定义不能代替导入证明。
 
 带源码重放含 `frame.stdlib` 的结果时，必须能用对应 Go 工具链重建布局。可沿用原 `--work-dir`，工具重新核对构建指纹后复用提取器。SDK 摘要、槽位或宿主绑定不符时停止重放，核实输入后重新提取。

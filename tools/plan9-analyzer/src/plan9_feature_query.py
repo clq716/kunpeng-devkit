@@ -6,6 +6,29 @@ from plan9_gc_safety import offset, simple_address
 from plan9_regions import applicable_frame
 
 
+def _query_slots(slots, stem):
+    """核对 asmdecl 名称。旧图只给出的 argN 可能是占位名，不能据此证明 FP 访问。"""
+    names = []
+    anonymous = 0
+    for i, slot in enumerate(slots):
+        display = slot.get("name")
+        name = slot.get("fp_name", display)
+        if not isinstance(name, str) or not name or name == "_":
+            return
+        if display == f"arg{i + 1}":
+            if "fp_name" not in slot:
+                return
+            if name != display:
+                if name != (stem + str(i) if i else stem):
+                    return
+                anonymous += 1
+        elif "fp_name" in slot:
+            return
+        names.append(name)
+    if anonymous in (0, len(slots)):
+        return names
+
+
 def asm_leaf_evidence(fn, frame, *, empty=False):
     """核对单块 ABI0 查询，指令次序限定为装入输入、查询、输出到结果槽、RET。"""
     blocks = fn.get("blocks") or []
@@ -30,6 +53,13 @@ def asm_leaf_evidence(fn, frame, *, empty=False):
             and fn.get("args_size") == results[-1]["offset"] + results[-1]["size"]
             and all(s["type"] == "uint32" and s["size"] == 4 for s in params + results)):
         reasons.append("TEXT requires a zero local frame and the exact declared uint32 ABI0 layout")
+    param_names = _query_slots(params, "arg")
+    result_names = _query_slots(results, "ret")
+    if param_names is None or result_names is None:
+        return evidence, reasons + ["missing or ambiguous FP slot name"]
+    names = param_names + result_names
+    if len(set(names)) != len(names):
+        return evidence, reasons + ["ambiguous FP slot name"]
     instructions = blocks[0].get("instructions") or []
     if empty and (len(instructions) != 2 or instructions[0]["op"] not in isa.CPU_QUERIES):
         return evidence, ["expected one CPU query followed by RET, with no computation or memory access"]
@@ -78,13 +108,14 @@ def asm_leaf_evidence(fn, frame, *, empty=False):
                 continue
             slots = params if loading else results
             symbol = src.get("symbol") or {}
-            slot = next((s for s in slots if s["offset"] == offset(src) and s["name"] == symbol.get("name")), None)
-            if (not slot or not simple_address(src) or symbol.get("pseudo") != "FP"
+            fp_names = param_names if loading else result_names
+            if (symbol.get("name") not in fp_names or not simple_address(src) or symbol.get("pseudo") != "FP"
+                    or slots[fp_names.index(symbol["name"])]["offset"] != offset(src)
                     or len(memory) != 1 or memory[0]["access"] != ("read" if loading else "write")
                     or memory[0]["width_bits"] != 32):
                 reasons.append(where + "access outside declared FP slots for this direction")
                 continue
-            (inputs if loading else outputs).append((name, slot["name"]))
+            (inputs if loading else outputs).append((name, symbol["name"]))
     if empty:
         return evidence, reasons
     if not evidence["query"]:
@@ -92,10 +123,10 @@ def asm_leaf_evidence(fn, frame, *, empty=False):
     else:
         spec = isa.CPU_QUERIES[evidence["query"]["op"]]
         if ([reg for reg, _ in inputs] != list(spec["reads"])
-                or [slot for _, slot in inputs if slot is not None] != [s["name"] for s in params]):
+                or [slot for _, slot in inputs if slot is not None] != param_names):
             reasons.append("query inputs must load each parameter and each input register exactly once in order")
         if ([reg for reg, _ in outputs] != list(spec["writes"])
-                or [slot for _, slot in outputs] != [s["name"] for s in results]):
+                or [slot for _, slot in outputs] != result_names):
             reasons.append("expected each result in its ABI slot once in order; clobbering the return value is forbidden")
     return evidence, reasons
 
@@ -179,8 +210,10 @@ def _result_name(fn, frame):
         raise ValueError("expected one bool result at FP offset zero")
     # 无名结果才使用 Go 的 ret 槽名。不能从自动分配的 arg1 字符串倒推匿名。
     if slot.get("unnamed", False) is False:
+        if slot.get("fp_name", name) != name or (name == "arg1" and "fp_name" not in slot):
+            raise ValueError("ambiguous bool result name")
         return name
-    if slot["unnamed"] is not True or name != "arg1":
+    if slot["unnamed"] is not True or name != "arg1" or slot.get("fp_name", "ret") != "ret":
         raise ValueError("invalid anonymous result evidence")
     return "ret"
 
