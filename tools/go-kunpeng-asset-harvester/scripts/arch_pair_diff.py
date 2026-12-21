@@ -225,6 +225,7 @@ def _summarize_cpg_function(fn: Dict[str, Any], magic_map: Dict[int, str]) -> Di
     pkg_rel = str(Path(file_rel).parent).replace("\\", "/") if file_rel else "."
 
     return {
+        "function_id": fn["id"],
         "symbol": sym,
         "goarch": goarch,
         "file": file_rel,
@@ -369,6 +370,7 @@ def _score_and_classify_family(
     repo_fallback_pkg: str,
     registry: Dict[str, Any],
     asset_registry_mod: Any,
+    match_inputs: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     amd_list = fam.get("amd64") or []
     arm_list = fam.get("arm64") or []
@@ -403,7 +405,17 @@ def _score_and_classify_family(
         "has_calls": any(f.get("has_calls", False) for f in amd_list + arm_list),
         "pure_go_fallback": fam.get("pure_go_fallback"),
     }
-    match_res = asset_registry_mod.match_function(fn_info, registry)
+    # Never combine one variant's operation sites with another variant's signature or exits.
+    profiles = [match_inputs.get(fn.get("function_id")) for fn in amd_list]
+    if profiles and all(profiles):
+        results = [asset_registry_mod.match_function(profile, registry) for profile in profiles]
+        if len({item.get("matched_operator") for item in results}) == 1:
+            match_res = results[0]
+        else:
+            match_res = {"matched_operator": None, "reason": "different AMD64 variant decisions"}
+    else:
+        # ARM64-only families and historical caches supply discovery hints only.
+        match_res = asset_registry_mod.match_function(fn_info, registry)
     bucket, bucket_reason = _classify_four_bucket(match_res, amd_list, arm_list, registry)
 
     idiom_pairs = [
@@ -430,6 +442,20 @@ def _score_and_classify_family(
     return fam_out
 
 
+def _migration_inputs(scan_dir: Path, slug: str, asset_registry_mod: Any) -> Dict[str, Dict[str, Any]]:
+    """Use the Skill's own function profile conversion, including verified sites and exits."""
+    target = scan_dir / "matching" / slug
+    path = target / "migration-briefs.json"
+    index = json.loads((target / "index.json").read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    source = scan_dir / "analysis" / slug / "index.json"
+    if (hashlib.sha256(raw).hexdigest() != index["briefs_sha256"]
+            or hashlib.sha256(source.read_bytes()).hexdigest() != index["analysis_index_sha256"]):
+        raise ValueError(f"Migration evidence changed for {slug}, rerun the scan and pair analysis")
+    return {row["function_id"]: asset_registry_mod.fn_info_from_brief_row(row)
+            for row in json.loads(raw)["briefs"]}
+
+
 def _refresh_repo_from_cached_pair_diff(
     repo_entry: Dict[str, Any],
     work_dir: Path,
@@ -443,8 +469,9 @@ def _refresh_repo_from_cached_pair_diff(
         return None
     cached = json.loads(pd_path.read_text(encoding="utf-8"))
     repo_name = repo_entry.get("name", slug)
+    inputs = _migration_inputs(pd_path.parent, slug, asset_registry_mod) if cached.get("migration_inputs") else {}
     updated_families = [
-        _score_and_classify_family(fam, repo_name, registry, asset_registry_mod)
+        _score_and_classify_family(fam, repo_name, registry, asset_registry_mod, inputs)
         for fam in (cached.get("families") or [])
     ]
     cached["family_count"] = len(updated_families)
@@ -470,13 +497,21 @@ def analyze_repo(
     if summary.get("mode") == "no-asm":
         return None
     cfg_info = summary.get("plan9_cfg") or {}
-    cpg_path_str = cfg_info.get("cpg") or cfg_info.get("json")
+    cpg_path_str = cfg_info.get("cpg")
     if not cpg_path_str or not Path(cpg_path_str).is_file():
         return None
 
+    repo_dir = Path(repo_entry["path"]).resolve()
+    inputs = {}
+    if cfg_info.get("analysis_dir"):
+        # The Skill validates the source index, CPG, input files and evidence before binding.
+        matcher = target_bridge.load_python_module(
+            "_kp_target_plan9_match", Path(asset_registry_mod.__file__).with_name("plan9_match.py")
+        )
+        matcher.match(scan_dir, Path("analysis") / slug, repo_dir)
+        inputs = _migration_inputs(scan_dir, slug, asset_registry_mod)
     cpg = json.loads(Path(cpg_path_str).read_text(encoding="utf-8"))
     magic_map = asset_registry_mod.collect_magic_constants(registry)
-    repo_dir = Path(repo_entry["path"]).resolve()
 
     funcs_raw = cpg.get("functions") or []
     summarized = [_summarize_cpg_function(fn, magic_map) for fn in funcs_raw]
@@ -519,12 +554,13 @@ def analyze_repo(
 
     repo_name = repo_entry.get("name", slug)
     families = [
-        _score_and_classify_family(fam, repo_name, registry, asset_registry_mod)
+        _score_and_classify_family(fam, repo_name, registry, asset_registry_mod, inputs)
         for fam in grouped.values()
     ]
 
     pair_diff = {
         "schema_version": 1,
+        "migration_inputs": bool(inputs),
         "slug": slug,
         "repo_name": repo_name,
         "go_module": repo_entry.get("go_module", ""),
@@ -541,7 +577,10 @@ def analyze_repo(
 
 
 def _maybe_prune_cpg_file(work_dir: Path, slug: str, min_bytes: int) -> int:
-    cpg_path = work_dir / "scans" / slug / "cpg" / "cpg.json"
+    scan_dir = work_dir / "scans" / slug
+    source = json.loads((scan_dir / "scan_summary.json").read_text(encoding="utf-8"))
+    directory = "cpg" if source["mode"] == "arm64-only" else "analysis"
+    cpg_path = scan_dir / directory / slug / "cpg.json"
     if not cpg_path.is_file():
         return 0
     sz = cpg_path.stat().st_size
@@ -698,7 +737,7 @@ def main() -> int:
     parser.add_argument(
         "--refresh-coverage",
         action="store_true",
-        help="Re-match existing cached pair_diff.json against latest target skill registry without reloading cpg.json",
+        help="Re-match cached pairs and verified migration briefs against the current registry without loading the CPG",
     )
     parser.add_argument(
         "--prune-cpg",

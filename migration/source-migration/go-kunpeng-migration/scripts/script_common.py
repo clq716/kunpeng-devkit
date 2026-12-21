@@ -24,7 +24,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 KILL_GRACE_SEC = 5
 
 PLAN9_ANALYZER_ENV = "PLAN9_ANALYZER_HOME"
-_PLAN9_ANALYZER_MARKER = Path("src") / "analyzer_common.py"
+_ANALYZER_FILES = (
+    "src/plan9_api.py", "plan9_analyzer.py", "src/analyzer_common.py", "src/plan9-cfg/analysis_report.py",
+    "src/plan9-cfg/go.mod", "assets/plan9-analysis/instructions/amd64.json",
+)
 
 ROUTE_TOOLS_DEFAULT = (
     Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
@@ -52,28 +55,27 @@ def plan9_analyzer_root() -> Path:
     override = os.environ.get(PLAN9_ANALYZER_ENV, "").strip()
     if override:
         root = Path(override).expanduser().resolve()
-        if not (root / _PLAN9_ANALYZER_MARKER).is_file():
-            raise FileNotFoundError(f"{PLAN9_ANALYZER_ENV} 指向的目录缺少 {_PLAN9_ANALYZER_MARKER}: {root}")
-        return root
-    for base in Path(__file__).resolve().parents:
-        candidate = base / "tools" / "plan9-analyzer"
-        if (candidate / _PLAN9_ANALYZER_MARKER).is_file():
-            return candidate
-    raise FileNotFoundError(
-        f"未找到 tools/plan9-analyzer；请确认 Skill 与工具位于同一仓库，或用 {PLAN9_ANALYZER_ENV} 指向工具根目录"
-    )
+    else:
+        candidates = (base / "tools" / "plan9-analyzer" for base in Path(__file__).resolve().parents)
+        root = next((p for p in candidates if p.is_dir()), None)
+        if not root:
+            raise FileNotFoundError(f"未找到 tools/plan9-analyzer，请用 {PLAN9_ANALYZER_ENV} 指向工具根目录")
+    for name in _ANALYZER_FILES:
+        if not (root / name).is_file():
+            raise FileNotFoundError(f"{PLAN9_ANALYZER_ENV} 对应的本地分析器缺少 {name}: {root}")
+    return root
 
 
 def ensure_plan9_analyzer() -> Path:
-    """把工具的 `src/` 与 `src/plan9-cfg/` 追加到 `sys.path`，返回工具根目录。
-
-    追加而非前置，Skill 自身脚本目录保持优先。工具模块被导入时仍会自行前置注入其路径，
-    因此 Skill 侧不得再保留与工具同名的模块（如 `asset_registry`）。
-    """
+    """加载指定目录的公开接口。同一进程不得混用两个版本的分析器。"""
     root = plan9_analyzer_root()
-    for entry in (root / "src", root / "src" / "plan9-cfg"):
-        if str(entry) not in sys.path:
-            sys.path.append(str(entry))
+    src = root / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    import plan9_api
+
+    if Path(plan9_api.__file__).resolve() != src / "plan9_api.py" or getattr(plan9_api, "API_VERSION", None) != 2:
+        raise RuntimeError(f"需要 plan9-analyzer API v2，请检查 {PLAN9_ANALYZER_ENV} 并重新启动当前命令: {root}")
     return root
 
 
@@ -168,6 +170,18 @@ def confirmed_asm_context(state: Dict[str, Any], preflight: Path) -> Dict[str, A
     if not isinstance(context, dict) or not context.get("classified") or context != plan9.get("constraint_context"):
         raise ValueError("missing or changed preflight constraint_context; rerun preflight and confirm")
     return context
+
+
+def confirmed_build_go(work_dir: Path) -> Optional[str]:
+    """复核迁移状态登记的启动器，未进入确认阶段的独立调用沿用宿主工具链。"""
+    reports = Path(work_dir) / "reports"
+    state = load_json_dict(reports / "migration_state.json")
+    if not (state.get("asm_judgment_context") or {}).get("classified"):
+        return None
+    launcher = confirmed_asm_context(state, reports / "preflight.json").get("go_bin")
+    if not launcher:
+        raise ValueError("missing confirmed go_bin; rerun preflight and confirm")
+    return launcher
 
 
 def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:

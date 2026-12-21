@@ -221,16 +221,17 @@ def _run_routing_collision_gate(
                 }
             )
 
+    manifest_path = staging_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    custom_cases = manifest.get("routing_test_cases") or []
+    negatives = [case["probe"] for case in custom_cases if "expected_operator" in case and case["expected_operator"] is None]
     neg_failures: List[Dict[str, Any]] = []
-    for np in NEGATIVE_ROUTING_PROBES:
+    for np in [*NEGATIVE_ROUTING_PROBES, *negatives]:
         res = asset_reg_mod.match_function(np, shadow_reg)
         if res.get("fast_path") is True or res.get("matched_standard_kernel") is not None:
             neg_failures.append({"probe": np, "matched": res.get("matched_operator")})
 
     new_op_failures: List[Dict[str, Any]] = []
-    manifest_path = staging_dir / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-    custom_cases = manifest.get("routing_test_cases") or []
 
     for oid in sorted(modified_op_ids):
         odoc = shadow_reg["operators"].get(oid)

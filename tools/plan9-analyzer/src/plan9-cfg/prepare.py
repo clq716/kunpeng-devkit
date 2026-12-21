@@ -1,7 +1,6 @@
 """独立构建锁版本的 Plan 9 CFG/CPG Go 提取器二进制，与目标迁移项目完全隔离。
 
-离线模式下直接使用随 Skill 打包的 `vendor/` 目录（`gasm-sdk`）并由 `--build-go` 或登记表
-提供 Go >= 1.23 工具链，全程不访问外网、不污染项目目录。
+离线模式使用随工具分发的 vendor/ 目录，由 --build-go 或本机 PATH 提供 Go >= 1.23。
 """
 
 import argparse
@@ -127,9 +126,11 @@ def version_key(version_string):
 
 def resolve_launcher(build_go, work_dir, sanitized_path):
     """按显式 `--build-go` 或宿主机 PATH 解析 Go 构建启动器。"""
-    launcher = build_go or shutil.which("go", path=sanitized_path)
+    launcher = os.fspath(build_go or "go")
+    if not os.path.dirname(launcher):
+        launcher = shutil.which(launcher, path=sanitized_path)
     if not launcher:
-        raise PreparationError("Go launcher unavailable; provide --build-go or ensure Go >= 1.23 is on PATH")
+        raise PreparationError(f"Go launcher unavailable: {build_go or 'go'}; provide --build-go or ensure Go >= 1.23 is on PATH")
     try:
         resolved = Path(launcher).expanduser().resolve(strict=True)
     except OSError as exc:
@@ -137,6 +138,17 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
     if not resolved.is_file() or not os.access(resolved, os.X_OK):
         raise PreparationError(f"Cannot use Go launcher {launcher}: not an executable file")
     return resolved, "explicit" if build_go else "PATH"
+
+
+def digest_extractor(inputs, source):
+    """编译缓存与已导出的分析证据共享同一份 Go 提取器输入清单。"""
+    vendor = source / "vendor"
+    files = [source / name for name in MODULE_FILES]
+    if vendor.is_dir():
+        files.extend(sorted(item for item in vendor.rglob("*") if item.is_file()))
+    for path in files:
+        inputs.update(path.relative_to(source).as_posix().encode() + b"\0")
+        inputs.update(sha256(path.read_bytes()).digest())
 
 
 def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False, *, scratch=None):
@@ -213,12 +225,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         inputs = sha256(json.dumps(go_info, sort_keys=True).encode())
         inputs.update((temporary / "headers.go").read_bytes())
         vendor = source / "vendor"
-        files = [source / name for name in MODULE_FILES]
-        if vendor.is_dir():
-            files.extend(sorted(item for item in vendor.rglob("*") if item.is_file()))
-        for path in files:
-            inputs.update(path.relative_to(source).as_posix().encode() + b"\0")
-            inputs.update(sha256(path.read_bytes()).digest())
+        digest_extractor(inputs, source)
         fingerprint = inputs.hexdigest()
         result = {
             "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],

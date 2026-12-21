@@ -9,22 +9,17 @@ import json
 from pathlib import Path
 import re
 import sys
-import os as _os
-import sys as _sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-if str(Path(__file__).resolve().parent) not in _sys.path:
-    _sys.path.insert(0, str(Path(__file__).resolve().parent))
-from analyzer_common import (  # noqa: E402
-    ANALYSIS_ASSETS_DIR,
-    C_SLICE_MODES,
-    ensure_import_paths,
-    strip_c_style_comments,
-    word_abi_types,
-)
-from plan9_isa import COUNTER_READS, CPU_QUERIES  # noqa: E402
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from script_common import ensure_plan9_analyzer, C_SLICE_MODES, strip_c_style_comments, word_abi_types
 
-ensure_import_paths()
+ensure_plan9_analyzer()
+
+from plan9_api import ANALYSIS_ASSETS_DIR
+from plan9_api import is_identifier, compare_go_signatures, parse_go_signature
+from plan9_api import COUNTER_READS, CPU_QUERIES
 
 PLATFORM_REVIEW = "review-platform"
 CONTROL_FLOW_REVIEW = "review-control-flow"
@@ -62,43 +57,68 @@ _VECTOR_STATES = ("written", "preserve", "zero", "unknown")
 _VECTOR_REASONS = {"preserve": "upper-bits-live", "zero": "zeroed-upper-live", "unknown": "vector-write-unknown"}
 
 
-def default_assets_dir() -> Optional[Path]:
-    """返回可选 L4 目标映射资产根目录；未设置 `PLAN9_TARGET_ASSETS` 且默认位置不存在时返回 `None`。"""
-    env = _os.environ.get("PLAN9_TARGET_ASSETS", "").strip()
-    if env:
-        return Path(env).expanduser().resolve()
-    candidate = ANALYSIS_ASSETS_DIR.parent / "plan9-arm64"
-    return candidate.resolve() if candidate.is_dir() else None
+def default_assets_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64"
 
 
-def resolve_target_assets(target_assets: Optional[Path] = None) -> Optional[Path]:
-    """解析可选 L4 目标映射资产目录。显式传参优先，其次 `PLAN9_TARGET_ASSETS`，均未提供返回 `None`。"""
-    if target_assets is not None:
-        path = Path(target_assets).expanduser().resolve()
-        if not path.is_dir():
-            raise FileNotFoundError(f"目标映射资产目录不存在: {path}")
-        return path
-    return default_assets_dir()
+def _check_binding(key, spec, fields):
+    """单一结果直接返回值 ID。结构体按同名成员绑定，字段均须是可区分的值。"""
+    if not isinstance(spec, dict) or set(spec) - {"site_parameters", "input_load_bits"} != {"pattern", "parameters", "result"}:
+        raise ValueError(f"invalid analysis_binding: {key}")
+    result = spec["result"]
+    outputs = [result] if isinstance(result, str) else result
+    params, kind = spec["parameters"], spec["pattern"]
+    if (not isinstance(params, list) or not params or not isinstance(outputs, list)
+            or isinstance(result, list) and not 2 <= len(result) <= 8
+            or not all(isinstance(x, str) for x in [*params, *outputs, kind])
+            or len(set(params + outputs)) != len(params) + len(outputs)
+            or any(fields.get(kind, {}).get(p) != "value" for p in outputs)
+            or any(fields[kind].get(p) not in ("value", "number") for p in params)):
+        raise ValueError(f"invalid analysis_binding or unknown pattern output: {key}")
 
 
-def empty_registry() -> Dict[str, Any]:
-    """返回空的 L4 目标映射资产表，供无 `--target-assets` 的纯分析模式使用。"""
-    return {
-        "base_dir": "",
-        "atoms": {
-            "isa_mapping_csv": None,
-            "isa_mapping_rows": 0,
-            "primitives": {},
-            "abi_patterns": {},
-        },
-        "operators": {},
-        "optimizations": {
-            "kernels": {},
-            "skeletons": {},
-            "playbooks": {},
-            "backlog_md": None,
-        },
-    }
+def analysis_bindings(program, registry):
+    """校验算子引用和原语参数与模式输出的对应关系。"""
+    fields = {rule.kind: dict(rule.types) for rule in program}
+    bindings = {}
+    for name, op in registry["operators"].items():
+        missing = set((op.get("applicability") or {}).get("requires_patterns", [])) - fields.keys()
+        if missing:
+            raise ValueError(f"{name}: unknown behavioral patterns {sorted(missing)}")
+    for name, header in registry["atoms"]["primitives"].items():
+        for entry in header["functions"]:
+            if "analysis_binding" not in entry:
+                continue
+            key = name + "." + entry["name"]
+            spec = entry["analysis_binding"]
+            _check_binding(key, spec, fields)
+            site_parameters = spec.get("site_parameters", {})
+            numbers = {p for p in spec["parameters"] if fields[spec["pattern"]][p] == "number"}
+            if (not isinstance(site_parameters, dict) or not site_parameters.keys() <= set(spec["parameters"])
+                    or (spec["pattern"] not in entry.get("operations", ()) and numbers != site_parameters.keys())
+                    or any(not isinstance(field, str) or field not in entry.get("requires", {}) for field in site_parameters.values())):
+                raise ValueError(f"invalid analysis_binding site_parameters: {key}")
+            loads = spec.get("input_load_bits", {})
+            if (not isinstance(loads, dict) or not loads.keys() <= set(spec["parameters"])
+                    or any(fields[spec["pattern"]][p] != "value" or type(bits) is not int
+                           or bits not in (8, 16, 32, 64, 128, 256, 512) for p, bits in loads.items())):
+                raise ValueError(f"invalid analysis_binding input_load_bits: {key}")
+            bindings[key] = spec
+    return bindings
+
+
+def declared_sites(registry):
+    """显式将模式声明为操作类别的资产可直接消费 JSON 事实，无需区域识别器。"""
+    kinds = set()
+    for op in registry["operators"].values():
+        spec = op.get("applicability") or {}
+        kinds.update(set(spec.get("requires_operations") or []) & set(spec.get("requires_patterns") or []))
+    for header in registry["atoms"]["primitives"].values():
+        for entry in header["functions"]:
+            kind = (entry.get("analysis_binding") or {}).get("pattern")
+            if kind and kind in (entry.get("operations") or []):
+                kinds.add(kind)
+    return kinds
 
 
 def _load_json(path: Path) -> Any:
@@ -164,11 +184,12 @@ def _load_json_entries(
 
 
 def load_registry(assets_dir: Optional[Path] = None, tolerate_errors: bool = False) -> Dict[str, Any]:
-    """加载三库全部元数据（原子、算子与优化项）；未指定目标资产库时返回空注册表。"""
-    resolved = resolve_target_assets(assets_dir)
-    if resolved is None:
-        return empty_registry()
-    base = resolved
+    """加载 Skill 自带或显式选择的三库。"""
+    base = Path(assets_dir or default_assets_dir()).resolve()
+    if not tolerate_errors:
+        for name in ("operators", "atoms", "optimizations"):
+            if not (base / name).is_dir():
+                raise FileNotFoundError(f"缺少目标资产目录 {base / name}")
     atoms_dir = base / "atoms"
     ops_dir = base / "operators"
     opt_dir = base / "optimizations"
@@ -313,243 +334,6 @@ def alias_in_words(alias: str, words: _Words) -> bool:
     parts = _alias_parts(alias)
     return bool(parts) and all(token_in_words(part, words) for part in parts)
 
-
-# ---------------------------------------------------------------------------
-# Go 签名：按类型语法解析并比较参数、返回值，供整核适用性检查使用。
-# ---------------------------------------------------------------------------
-
-class _SignatureError(ValueError):
-    """Go 签名文本不符合类型语法。"""
-
-
-_TYPE_TOKEN = re.compile(r"\s*(<-|\.\.\.|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|\d+|[()\[\]{},*])")
-_TYPE_KEYWORDS = frozenset({"func", "map", "chan", "interface", "struct"})
-_TYPE_ALIASES = {"byte": "uint8", "rune": "int32"}
-_DELIMITERS = frozenset({")", "]", "}", "{", ",", ";"})
-
-
-class _TypeReader:
-    """按 Go 类型语法读取记号，产出与书写方式无关的规范化类型文本。"""
-
-    def __init__(self, text: str = "", tokens: Optional[List[str]] = None):
-        self.tokens = list(tokens or [])
-        position = 0
-        while tokens is None and text[position:].strip():
-            match = _TYPE_TOKEN.match(text, position)
-            if not match or not match.group(1):
-                raise _SignatureError(f"unexpected {text[position:position + 12]!r}")
-            self.tokens.append(match.group(1))
-            position = match.end()
-        self.index = 0
-
-    def peek(self) -> Optional[str]:
-        return self.tokens[self.index] if self.index < len(self.tokens) else None
-
-    def peek_at(self, offset: int) -> Optional[str]:
-        index = self.index + offset
-        return self.tokens[index] if 0 <= index < len(self.tokens) else None
-
-    def take(self, expected: Optional[str] = None) -> str:
-        token = self.peek()
-        if token is None or (expected is not None and token != expected):
-            raise _SignatureError(f"expected {expected!r}, found {token!r}")
-        self.index += 1
-        return token
-
-    def type(self, variadic: bool = True) -> str:
-        token = self.peek()
-        if token is None:
-            raise _SignatureError("missing type")
-        if token == "...":
-            if not variadic:
-                raise _SignatureError("... outside a parameter list")
-            self.take()
-            return "..." + self.type(variadic=False)
-        if token == "*":
-            self.take()
-            return "*" + self.type(variadic=False)
-        if token == "[":
-            self.take()
-            if self.peek() == "]":
-                self.take()
-                return "[]" + self.type(variadic=False)
-            length = self.take()
-            self.take("]")
-            return f"[{length}]" + self.type(variadic=False)
-        if token == "map":
-            self.take()
-            self.take("[")
-            key = self.type(variadic=False)
-            self.take("]")
-            return f"map[{key}]{self.type(variadic=False)}"
-        if token == "<-":
-            self.take()
-            self.take("chan")
-            return "<-chan " + self.type(variadic=False)
-        if token == "chan":
-            self.take()
-            if self.peek() == "<-":
-                self.take()
-                return "chan<- " + self.type(variadic=False)
-            return "chan " + self.type(variadic=False)
-        if token == "func":
-            self.take()
-            self.take("(")
-            params = self.list(")")
-            results = ""
-            if self.peek() == "(":
-                self.take()
-                results = "(" + self.list(")") + ")"
-            elif self.peek() is not None and self.peek() not in _DELIMITERS:
-                results = self.type(variadic=False)
-            return f"func({params}){results}"
-        if token in ("interface", "struct"):
-            self.take()
-            self.take("{")
-            depth, body = 1, []
-            while depth:
-                inner = self.take()
-                if inner == "{":
-                    depth += 1
-                elif inner == "}":
-                    depth -= 1
-                    if not depth:
-                        break
-                body.append(inner)
-            return token + "{" + ",".join(body) + "}"
-        if token in _TYPE_KEYWORDS or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", token):
-            raise _SignatureError(f"unexpected {token!r}")
-        self.take()
-        return _TYPE_ALIASES.get(token, token)
-
-    def list(self, closer: str) -> str:
-        """读取逗号分隔的参数或结果列表，返回只含类型的规范化文本。
-
-        Go 规定同一列表要么全部带名字要么全部不带：先判断是否带名字，再让单独出现的名字沿用其后第一个类型。
-        """
-        items: List[List[str]] = [[]]
-        depth = 0
-        while True:
-            token = self.peek()
-            if token is None:
-                raise _SignatureError("unterminated list")
-            if depth == 0 and token == closer:
-                break
-            self.take()
-            if token in ("(", "[", "{"):
-                depth += 1
-            elif token in (")", "]", "}"):
-                depth -= 1
-            if depth == 0 and token == ",":
-                items.append([])
-            else:
-                items[-1].append(token)
-        self.take(closer)
-        items = [item for item in items if item]
-        # 整体能解析成一个类型的条目是不带名字的参数；其余条目以名字开头，其类型取后续记号。
-        named = any(not _is_whole_type(item) for item in items)
-        types: List[str] = []
-        pending = 0
-        for item in items:
-            if named and len(item) == 1:
-                pending += 1
-                continue
-            typ = _whole_type(item[1:] if named else item)
-            types.extend([typ] * (pending + 1))
-            pending = 0
-        if pending:
-            raise _SignatureError("parameter without type")
-        return ",".join(types)
-
-
-def _whole_type(tokens: List[str]) -> str:
-    """把一段记号整体解析为类型，剩余记号或语法不符时抛 `_SignatureError`。"""
-    reader = _TypeReader(tokens=tokens)
-    typ = reader.type(variadic=True)
-    if reader.index != len(reader.tokens):
-        raise _SignatureError("trailing tokens after type")
-    return typ
-
-
-def _is_whole_type(tokens: List[str]) -> bool:
-    try:
-        _whole_type(tokens)
-    except _SignatureError:
-        return False
-    return True
-
-
-_NAME_KEYWORDS = _TYPE_KEYWORDS | {"select", "interface"}
-
-
-def _is_identifier(token: Optional[str]) -> bool:
-    """判断记号是否为可作函数名的标识符；类型关键字不算。"""
-    return token is not None and token not in _NAME_KEYWORDS and bool(re.fullmatch(r"[A-Za-z_]\w*", token))
-
-
-def parse_go_signature(text: Any) -> Optional[Dict[str, Any]]:
-    """解析 `func Name(params) results` 文本，返回函数名与规范化参数、返回类型列表；无法唯一解析时返回 None。"""
-    if not isinstance(text, str) or not text.strip().startswith("func"):
-        return None
-    try:
-        reader = _TypeReader(text)
-        reader.take("func")
-        name, params, group = "", [], ""
-        if reader.peek() == "(":
-            reader.take()
-            group = reader.list(")")
-            # 第一个括号组之后紧跟"标识符 + 左括号"时它是接收者；否则它就是省略函数名签名的参数表。
-            if _is_identifier(reader.peek()) and reader.peek_at(1) == "(":
-                name = reader.take()
-                reader.take("(")
-                params = reader.list(")")
-            else:
-                params = group
-        elif _is_identifier(reader.peek()):
-            name = reader.take()
-            if reader.peek() != "(":
-                return None
-            reader.take("(")
-            params = reader.list(")")
-        results = ""
-        if reader.peek() == "(":
-            reader.take()
-            results = reader.list(")")
-        elif reader.peek() is not None:
-            results = reader.type(variadic=False)
-        if reader.peek() not in (None, ";"):
-            return None
-        split = lambda types: types.split(",") if types else []
-        return {"name": name, "params": split(params), "results": split(results)}
-    except _SignatureError:
-        return None
-
-
-def compare_go_signatures(actual: Any, declared: Any) -> Dict[str, Any]:
-    """比较两个 Go 签名的参数与返回值类型序列，给出 compatible / incompatible / unknown 及差异说明。"""
-    mine, theirs = parse_go_signature(actual), parse_go_signature(declared)
-    if not mine or not theirs:
-        return {"verdict": "unknown", "differences": [], "detail": "signature missing or not a single Go signature"}
-    differences = []
-    for label, want, got in (
-        ("parameter", theirs["params"], mine["params"]),
-        ("result", theirs["results"], mine["results"]),
-    ):
-        if len(want) != len(got):
-            differences.append(f"{label} count {len(got)} vs asset {len(want)}")
-        for index, (expected, actual_type) in enumerate(zip(want, got)):
-            if expected != actual_type:
-                differences.append(f"{label} {index + 1} type {actual_type} vs asset {expected}")
-    return {
-        "verdict": "incompatible" if differences else "compatible",
-        "differences": differences,
-        "detail": "; ".join(differences) or "parameters and results match",
-    }
-
-
-# ---------------------------------------------------------------------------
-# 声明式规则召回
-# ---------------------------------------------------------------------------
 
 def _collect_rule_reasons(
     rules: Dict[str, Any],
@@ -1168,13 +952,13 @@ def _named_array_parameters(actual, declared, sites):
     site = sites[0]
     name = site.get("array_name")
     count = len(expected["params"])
-    return (isinstance(name, str) and _is_identifier(name) and site.get("array_params") == count
+    return (isinstance(name, str) and is_identifier(name) and site.get("array_params") == count
             and mine["params"] == ["*" + name] * count
             and expected["params"][0] == "*" + str(site.get("array_type")))
 
 
 def _terminal_call_covered(op, fn_info, facts, meta):
-    from plan9_calls import abi0_move_effect
+    from plan9_api import abi0_move_effect
 
     effect = (fn_info.get("observable") or {}).get("terminal_call")
     if (not fn_info.get("has_calls") or not isinstance(effect, dict) or not entry_review(meta or {})
@@ -1465,7 +1249,7 @@ def _vector_check(fact, ids, writes, live, width):
         return "pass" if "vector" not in fact else "invalid"
     if fact.get("vector") is None:
         return {"reason": "vector-unproven", "values": values}
-    from plan9_isa import VECTOR_SEGMENTS
+    from plan9_api import VECTOR_SEGMENTS
     proof, rows = fact["vector"], fact.get("outputs") or {}
     remaining = set(values)
     if (not isinstance(proof, list) or not proof or not isinstance(rows, dict) or set(rows) != set(live)
@@ -2418,10 +2202,7 @@ def _scan_banned_tokens(base: Path, errors: List[str]) -> None:
 
 def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -> Tuple[bool, List[str], Dict[str, Any]]:
     """校验三库资产的结构完整性、ID 双向一致性与交叉引用，返回 `(是否通过, 错误列表, 统计)`。"""
-    resolved = resolve_target_assets(assets_dir)
-    if resolved is None:
-        raise FileNotFoundError("未提供 --assets-dir 且未设置 PLAN9_TARGET_ASSETS")
-    base = resolved
+    base = Path(assets_dir or default_assets_dir()).resolve()
     errors: List[str] = []
 
     def _check_json_file(p: Path) -> Optional[Any]:
@@ -2445,9 +2226,9 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
     reg = load_registry(base, tolerate_errors=True)
     if strict and not errors:
         try:
-            import plan9_patterns
+            from plan9_api import plan9_patterns
             program = plan9_patterns.load_patterns(ANALYSIS_ASSETS_DIR)
-            plan9_patterns.analysis_bindings(program, reg)
+            analysis_bindings(program, reg)
         except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
             errors.append(f"Invalid analysis assets: {exc}")
     stats = {
@@ -2589,7 +2370,7 @@ def _validate_applicability(operator_id: str, spec: Any, errors: List[str]) -> N
 def main() -> int:
     """命令行入口：解析参数并分发到 validate / catalog / match 子命令。"""
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--assets-dir", type=Path, default=default_assets_dir(), help="Path to external target assets directory (or set PLAN9_TARGET_ASSETS)")
+    ap.add_argument("--assets-dir", type=Path, default=default_assets_dir(), help="Override Skill ARM64 asset directory")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_val = sub.add_parser("validate", help="Validate 3-library schema, files, and cross-references")
@@ -2619,8 +2400,6 @@ def main() -> int:
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output")
 
     args = ap.parse_args()
-    if args.assets_dir is None:
-        ap.error("--assets-dir is required unless PLAN9_TARGET_ASSETS is set")
     assets_dir = args.assets_dir.resolve()
     if args.cmd == "validate":
         return _cmd_validate(assets_dir, args)

@@ -2,8 +2,8 @@
 """Read-only dual-architecture scanner for local Go repositories.
 
 Discovers *_amd64.s, *_arm64.s, pure-Go fallbacks, test files, avo generators,
-and upstream C hints, then invokes go-kunpeng-migration's plan9-cfg extractor
-on both architectures in a single pass. Never writes inside target repos.
+and upstream C hints, then runs the standalone plan9-analyzer's public analyze
+subcommand on both architectures in a single pass. Never writes inside target repos.
 """
 
 from __future__ import annotations
@@ -134,11 +134,11 @@ def _select_asm_quota(
     arm64_s: List[str],
     max_asm_files: int,
 ) -> Tuple[List[str], List[str], int]:
-    """Cap total .s files passed to plan9-cfg while keeping balanced dual-arch coverage."""
+    """Cap total .s files passed to the analyzer while keeping balanced dual-arch coverage."""
     total = len(amd64_s) + len(arm64_s)
     if max_asm_files <= 0 or total <= max_asm_files:
         return list(amd64_s), list(arm64_s), 0
-    half = max_asm_files // 2
+    half = max(1, max_asm_files // 2)
     if amd64_s and arm64_s:
         n_amd = min(len(amd64_s), max(half, max_asm_files - len(arm64_s)))
         n_arm = min(len(arm64_s), max_asm_files - n_amd)
@@ -151,9 +151,10 @@ def _select_asm_quota(
     return sel_amd, sel_arm, total - (len(sel_amd) + len(sel_arm))
 
 
-def _run_plan9_cfg(
+def _run_analyzer_analysis(
     target_skill: Path,
     extractor: Path,
+    slug: str,
     repo_dir: Path,
     scan_dir: Path,
     amd64_files: List[str],
@@ -163,46 +164,58 @@ def _run_plan9_cfg(
     go_bin: Optional[str],
     timeout_sec: int = 300,
 ) -> Dict[str, Any]:
-    run_script = target_bridge.target_scripts_dir(target_skill) / "plan9-cfg" / "run.py"
+    """Analyze AMD64 inputs and peers, or extract a graph for an ARM64-only source."""
+    if amd64_files:
+        entry = [str(target_bridge.analyzer_cli(target_skill)), "analyze", "--save-cpg"]
+    else:
+        entry = [str(target_bridge.graph_cli(target_skill))]
     cmd = [
         sys.executable,
         "-B",
-        str(run_script),
-        "--extractor",
-        str(extractor.resolve()),
+        *entry,
         "--project-root",
         str(repo_dir.resolve()),
         "--work-dir",
         str(scan_dir.resolve()),
+        "--tag",
+        slug,
+        "--extractor",
+        str(extractor.resolve()),
     ]
+    for rel in amd64_files:
+        cmd.extend(["--amd64", rel])
+    for rel in arm64_files:
+        cmd.extend(["--arm64", rel])
     if module_name:
         cmd.extend(["--module", module_name])
     if git_rev:
         cmd.extend(["--revision", git_rev])
     if go_bin:
         cmd.extend(["--project-go", go_bin])
-    for rel in amd64_files:
-        cmd.extend(["--amd64", rel])
-    for rel in arm64_files:
-        cmd.extend(["--arm64", rel])
 
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, check=False, timeout=max(10, timeout_sec)
         )
     except subprocess.TimeoutExpired:
-        return {"status": "timeout", "stderr": f"plan9-cfg timed out after {timeout_sec}s"}
+        return {"status": "timeout", "stderr": f"analyzer analysis timed out after {timeout_sec}s"}
     if proc.returncode != 0:
+        try:
+            payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        except ValueError:
+            payload = {}
+        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
         return {
-            "status": "error",
+            "status": err.get("type") or "error",
             "returncode": proc.returncode,
-            "stderr": proc.stderr.strip()[-800:],
+            "stderr": (err.get("message") if isinstance(err, dict) else None)
+            or proc.stderr.strip()[-800:],
             "stdout": proc.stdout.strip()[-400:],
         }
     try:
         return json.loads(proc.stdout)
     except ValueError:
-        return {"status": "error", "stderr": f"Invalid JSON from plan9-cfg: {proc.stdout[-400:]}"}
+        return {"status": "error", "stderr": f"Invalid JSON from analyzer: {proc.stdout[-400:]}"}
 
 
 def scan_one_repo(
@@ -245,10 +258,11 @@ def scan_one_repo(
         cfg_result: Dict[str, Any] = {"status": "not_applicable"}
         if mode != "no-asm":
             if extractor is None:
-                return slug, "failed", "plan9-cfg extractor unavailable (check go toolchain)", {"mode": mode}
-            cfg_result = _run_plan9_cfg(
+                return slug, "failed", "analyzer extractor unavailable (check go toolchain)", {"mode": mode}
+            cfg_result = _run_analyzer_analysis(
                 target_skill=target_skill,
                 extractor=extractor,
+                slug=slug,
                 repo_dir=repo_dir,
                 scan_dir=scan_dir,
                 amd64_files=sel_amd64,
@@ -280,18 +294,17 @@ def scan_one_repo(
         if mode == "no-asm":
             return slug, "skipped", None, {"mode": mode, "asm_functions": 0}
         if cfg_result.get("status") not in ("complete", "partial"):
-            return slug, "failed", cfg_result.get("stderr") or f"plan9-cfg status={cfg_result.get('status')}", {"mode": mode}
+            return slug, "failed", cfg_result.get("stderr") or f"analyzer status={cfg_result.get('status')}", {"mode": mode}
         return (
             slug,
             "scanned",
             None,
             {
                 "mode": mode,
-                "asm_functions": cfg_result.get("functions", 0),
+                "asm_functions": cfg_result.get("function_count", cfg_result.get("functions", 0)),
                 "asm_files_truncated": truncated_cnt > 0,
                 "truncated_asm_files": truncated_cnt,
                 "cpg_path": cfg_result.get("cpg"),
-                "cfg_path": cfg_result.get("json"),
             },
         )
     except Exception as exc:
@@ -305,7 +318,7 @@ def main() -> int:
     parser.add_argument("--slug", help="Optional: scan only a single repo slug from batch_manifest.json")
     parser.add_argument("--resume", action="store_true", help="Skip repos already scanned/merged/skipped")
     parser.add_argument("--workers", type=int, default=4, help="Concurrent repo scan workers")
-    parser.add_argument("--per-repo-timeout", type=int, default=300, help="Seconds allowed per repo plan9-cfg run")
+    parser.add_argument("--per-repo-timeout", type=int, default=300, help="Seconds allowed per repo analyzer analysis")
     parser.add_argument("--max-asm-files", type=int, default=250, help="Cap total .s files analyzed per repo")
     parser.add_argument("--deadline-epoch", type=float, help="Optional Unix epoch stop deadline for new submissions")
     parser.add_argument("--go-bin", help="Explicit Go executable path")
@@ -329,14 +342,14 @@ def main() -> int:
         )
         extractor: Optional[Path] = None
         if need_extractor and targets:
-            extractor, prep_info = target_bridge.ensure_plan9_cfg_extractor(
+            extractor, prep_info = target_bridge.ensure_plan9_extractor(
                 target_skill=target_skill,
                 work_dir=work_dir,
                 project_root=Path(targets[0]["path"]).resolve(),
                 go_bin=go_bin,
             )
             if extractor is None:
-                raise RuntimeError(f"Failed to prepare plan9-cfg extractor: {prep_info}")
+                raise RuntimeError(f"Failed to prepare analyzer extractor: {prep_info}")
 
         results: List[Dict[str, Any]] = []
         stopped_by_deadline = False

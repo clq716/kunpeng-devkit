@@ -2,7 +2,7 @@
 """驱动 `plan9-cfg` 提取器从选定 Plan 9 汇编生成控制流图（CFG）与代码属性图（CPG）。
 
 对输入文件做防软链与前后 SHA-256 一致性校验，并使用目录文件描述符与 `flock`
-发布 `cfg.json`、`cfg.md` 与 `cpg.json`。--for-plan 在 analysis/<tag> 暂存并发布计划所需的图和摘要。
+发布 `cfg.json`、`cfg.md` 与 `cpg.json`。按包分析由 analyze 复用同一提取流程并发布摘要。
 """
 
 import argparse
@@ -144,7 +144,7 @@ def build_differences(actual, requested):
             if (key != "go_version" or requested[key]) and actual[key] != requested[key]]
 
 
-def _recorded_digests(package):
+def recorded_digests(package):
     """取出一个包记录里带内容摘要的 Go 文件，键为相对项目根的路径。"""
     name = package.get("directory")
     return {f"{name}/{source}": entry["sha256"] for source, entry in package["sources"].items()
@@ -165,7 +165,7 @@ def _package_directory(project, package):
     return name, directory, recorded
 
 
-def _verify_package_files(project, package):
+def verify_package_files(project, package):
     """核对一个含生效汇编的包目录当前的非测试 Go 文件集与提取时一致，只比较文件名。"""
     name, directory, recorded = _package_directory(project, package)
     with os.scandir(directory) as entries:
@@ -183,7 +183,7 @@ def _verify_package_digests(project, package):
     提取时读取失败的文件没有摘要，重放无法核实其内容，返回 False 让调用方保持未核实状态。
     """
     name, _, recorded = _package_directory(project, package)
-    digests = _recorded_digests(package)
+    digests = recorded_digests(package)
     complete = bool(recorded) and all(isinstance(entry, dict) and entry.get("sha256") for entry in recorded.values())
     if digest_inputs({("go", key): project / key for key in digests}) != digests:
         raise ValueError(f"Go source of package {name} changed; extract the CPG again")
@@ -246,7 +246,7 @@ def _package_digests(project, parent):
     return digest_inputs({("asm", name): project / name for name in _package_assembly(project, parent)})
 
 
-def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
+def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None, build_go=None):
     """依赖同包目标唯一性时，按提取上下文复核图外 .s。无遗漏时不启动额外进程。"""
     from prepare import classify_constraints
 
@@ -257,7 +257,7 @@ def verify_asm_peers(project, work_dir, cpg, directories, *, scratch=None):
         return []
     context = build_context(cpg)
     selected = classify_constraints(
-        project, work_dir, None, missing, tags=",".join(context["tags"]), go_version=context["go_version"],
+        project, work_dir, build_go, missing, tags=",".join(context["tags"]), go_version=context["go_version"],
         amd64_level=context["amd64_level"], cgo=context["cgo"], scratch=scratch,
     )
     for rel in missing:
@@ -335,7 +335,7 @@ def _verify_layout_modules(project, graph, *, files_checked):
             if not pkg or not all(row.get("sha256") for row in pkg["sources"].values()):
                 raise ValueError(f"incomplete layout package {name}; extract the CPG again")
             if not files_checked:
-                _verify_package_files(project, pkg)
+                verify_package_files(project, pkg)
             for parent in (Path(name), *Path(name).parents):
                 if parent.parts and os.path.lexists(project / parent / "go.mod"):
                     raise ValueError(f"nested go.mod under {parent}; extract the CPG again")
@@ -359,7 +359,7 @@ def verify_replay_sources(project, cpg):
                              "or replay without --project-root to display only its recorded evidence")
     else:
         for package in packages:
-            _verify_package_files(project, package)
+            verify_package_files(project, package)
     _verify_layout_modules(project, cpg, files_checked=True)
     verify_headers(project, cpg)
     for field in ("source_sha256", "go_source_sha256"):
@@ -495,6 +495,26 @@ def publish(work, data, tag=None):
                     pass
 
 
+def checked_extractor(project, path):
+    """分类和提取必须使用同一份已核验的项目外可执行文件。"""
+    if ".." in path.parts:
+        raise ValueError(f"parent traversal in extractor path: {path}")
+    extractor = path.absolute()
+    reject_symlinks(extractor)
+    if extractor.is_relative_to(project) or not extractor.is_file() or not os.access(extractor, os.X_OK):
+        raise ValueError("extractor must be an existing executable outside the project")
+    return extractor
+
+
+def project_go_version(project, launcher):
+    """显式指定项目 Go 时按项目的实际 GOVERSION 解析构建条件。"""
+    version = subprocess.run([launcher or "go", "env", "GOVERSION"], cwd=project,
+                             check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    if not version:
+        raise ValueError("project Go returned an empty GOVERSION")
+    return version
+
+
 def run(args, *, graph_only=False, syntax_nodes=True):
     """执行一次完整的 CFG 提取、校验、Mermaid 渲染、CPG 构建与原子发布，返回摘要字典。"""
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
@@ -513,26 +533,14 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     for path in destinations.values():
         reject_symlinks(path)
 
-    for_plan = getattr(args, "for_plan", False)
     package_dir = getattr(args, "package_dir", None)
-    if package_dir is not None and (not for_plan or args.amd64 or args.arm64):
-        raise ValueError("--package-dir requires --for-plan without explicit --amd64 or --arm64 files")
-    if for_plan and (graph_only or not tag or (package_dir is None and not args.amd64)):
-        raise ValueError("--for-plan requires --tag and at least one --amd64 input or --package-dir")
+    if package_dir is not None and (args.amd64 or args.arm64):
+        raise ValueError("--package-dir cannot be combined with explicit --amd64 or --arm64 files")
     if package_dir is None and not args.amd64 and not args.arm64:
         return {"status": "not_applicable", "reason": "no_files_selected", "selected_files": 0}
 
-    if ".." in args.extractor.parts:
-        raise ValueError(f"parent traversal in extractor path: {args.extractor}")
-    extractor = args.extractor.absolute()
-    reject_symlinks(extractor)
-    if extractor.is_relative_to(project) or not extractor.is_file() or not os.access(extractor, os.X_OK):
-        raise ValueError("extractor must be an existing executable outside the project")
-    if args.go_version:
-        goversion = args.go_version
-    else:
-        goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
-                                   check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+    extractor = checked_extractor(project, args.extractor)
+    goversion = args.go_version or project_go_version(project, args.project_go)
     if package_dir is not None:
         args, before = _package_selection(project, work, args, extractor, goversion)
     selected = selected_files(project, args)
@@ -541,9 +549,9 @@ def run(args, *, graph_only=False, syntax_nodes=True):
                  else digest_inputs(selected))
     command = [str(extractor), "-root", str(project), "-tags", args.tags,
                "-amd64-level", str(args.amd64_level)]
-    # 起草计划时一次提取两端的 Go 声明。只读布局目录仍使用原有单架构路径。
+    # 成对采集两端的 Go 声明。额外的只读布局目录仍使用单架构路径。
     paired = (graph_only and getattr(args, "paired_go_hosts", False)) or (
-        for_plan and not getattr(args, "layout_dir", None))
+        package_dir is not None and not getattr(args, "layout_dir", None))
     if paired:
         command.append("-paired-go-hosts")
     for directory in sorted(set(getattr(args, "layout_dir", None) or ())):
@@ -579,13 +587,13 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     expected = requested_build(args)
     expected["go_version"] = _go_version(goversion)
     unresolved_count = validate_result(graph, selected, checksums, expected)
-    if not graph_only and not for_plan:
+    if not graph_only:
         markdown = render(graph)
         cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
         cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     # cpg.py 只转发生效汇编的宿主记录并在建图时取走 go_host_facts；包内 Go 文件集另行带出，供带源码重放核对。
     packages = (graph.get("go_host_facts") or {}).get("packages") or []
-    cpg = build_cpg(graph, syntax_nodes=not for_plan and (not graph_only or syntax_nodes))
+    cpg = build_cpg(graph, syntax_nodes=not graph_only or syntax_nodes)
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
     _verify_layout_modules(project, cpg, files_checked=paired)
@@ -595,8 +603,8 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         raise ValueError("a Go host source changed during extraction")
     for package in cpg["go_host_packages"]:
         if paired:
-            _verify_package_files(project, package)
-        digests = _recorded_digests(package)
+            verify_package_files(project, package)
+        digests = recorded_digests(package)
         if digest_inputs({("go", key): project / key for key in digests}) != digests:
             raise ValueError("a Go host source changed during extraction")
     if package_dir is not None:
@@ -616,15 +624,6 @@ def run(args, *, graph_only=False, syntax_nodes=True):
         "unresolved_transfers": unresolved_count,
         "cpg_status": cpg["cpg_status"],
     }
-    if for_plan:
-        import brief
-        from analysis_report import export
-
-        dest = work / "analysis" / tag
-        export(cpg, project, dest, brief.build_briefs, brief.render_markdown,
-               consume=True, save_cpg=True, target_assets=getattr(args, "target_assets", None))
-        return dict(summary, cpg=str(dest / "cpg.json"), briefs=str(dest / "briefs.json"),
-                    markdown=str(dest / "briefs.md"), index=str(dest / "index.json"))
 
     publish(work, {
         "cfg.json": cfg_bytes,
@@ -644,7 +643,7 @@ def main():
     parser.add_argument("--module")
     parser.add_argument("--revision")
     parser.add_argument("--package-dir", type=Path,
-                        help="Select active AMD64 sources and ARM64 peers in this project-relative package for --for-plan")
+                        help="Select active AMD64 sources and ARM64 peers in this project-relative package")
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
     parser.add_argument("--layout-dir", type=Path, action="append", default=[],
@@ -658,15 +657,11 @@ def main():
     parser.add_argument("--baseline-tag", default=DEFAULT_BASELINE_TAG,
                         help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
-    parser.add_argument("--for-plan", action="store_true",
-                        help="Build replayable CPG, briefs and evidence under analysis/<tag> without rendering CFG; "
-                             "requires --tag and either --package-dir or at least one --amd64 file")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
-    parser.add_argument("--target-assets", type=Path, default=None,
-                        help="Optional external target-mapping assets directory for L4 matching")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args), ensure_ascii=False))
+        result = run(args)
+        print(json.dumps(result, ensure_ascii=False))
     except (AttributeError, KeyError, OSError, TypeError, ValueError,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")

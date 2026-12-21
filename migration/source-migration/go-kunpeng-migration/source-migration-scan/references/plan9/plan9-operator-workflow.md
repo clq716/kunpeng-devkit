@@ -2,36 +2,51 @@
 
 [avo](../avo-generation.md)、[Sonic Native](../native-loader-migration.md)、[差分清单与故障处理](plan9-failure-handling.md)。
 
-ARM64 汇编、逐包串行、单档直出和验证次数须遵守 `SKILL.md` 原则 3、5、7。
+须遵守主 Skill 原则 3、5、7。
 
 ## 1. 提取 CPG 与函数摘要
 
-从阶段 1 已确认的 `asm_judgment_context` 恢复 `ASM_CONTEXT`。项目 Go ≥ 1.23 时优先给 prepare 传 `--build-go "$PROJECT_GO"` 匹配完整版本，否则可用宿主提取器。实验标签无法核实时须补齐工具链重扫并确认。严禁改报告或升级掩盖错误。
+按[构建条件](plan9-layout-inputs.md)恢复 `ASM_CONTEXT`。用阶段 3 确认的 `asm_judgment_context.go_bin` 构建一次提取器。
 
 ```bash
 S="$SKILL_DIR/scripts"
-python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
-python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" for-plan \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --package-dir "$PACKAGE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
+BUILD_GO="$(cd "$S" && python3 -B -c '
+import sys
+from script_common import confirmed_build_go
+print(confirmed_build_go(sys.argv[1]) or "")
+' "$WORK_DIR")" || exit 1
+test -x "$BUILD_GO" || exit 1
+python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare --build-go "$BUILD_GO" \
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" || exit 1
+EXTRACTOR="$WORK_DIR/build/plan9-cfg/plan9-cfg"
 ```
 
-`PACKAGE` 为项目相对包目录，根包用 `.`。按包设标签，自动选择两端汇编。[显式输入、共享文件与布局](plan9-layout-inputs.md)。读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。`for-plan` 复用 `prepare` 缓存的提取器，无需再传 `--extractor`。完整 CFG 改用显式输入跑 `plan9_analyzer.py analyze --amd64 <文件> --save-cpg`，再由 `render-cfg` 渲染。
+每包独立设置 `TARGET_SLUG`。`PACKAGE` 为项目相对目录，根包用 `.`。失败停本包，禁用旧结果。
 
-多区域回查用 `plan9_analyzer.py query --cpg <图> --function <ID>`，重复传 `--region`。
+```bash
+python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" analyze \
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --project-go "$PROJECT_GO" \
+  --package-dir "$PACKAGE" --tag "$TARGET_SLUG" --extractor "$EXTRACTOR" \
+  "${ASM_CONTEXT[@]}" --save-cpg || exit 1
+python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
+  --work-dir "$WORK_DIR" --analysis-dir "analysis/$TARGET_SLUG" || exit 1
+```
+
+读 `matching/<tag>/migration-briefs.md`。按需[查图与布局](plan9-layout-inputs.md)。
 
 禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
 - `Go References`、`Caller`、`Dispatch` 区分续写、互补分支、调用方基线和分发变量。`Entry baseline` 仅供差分，缺失原因见括号。
-- 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`，核对 `bindings`，保留 `residuals.json` 的计算。
-- `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
+- 按[两份索引](plan9-plan-records.md)对照事实与绑定，必须保留 `residuals.json` 中的剩余计算。
+- `Key regions` 列出循环入口、退出条件、携带值和写入点。区分 ABI 返回槽与状态写入。
 - `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
-- `Migration Route`、`C seed`、绑定、候选、无调用方及补证见[摘要读法](plan9-brief-routes.md)。
+- [摘要读法](plan9-brief-routes.md)涵盖路线、C 参考、绑定和补证。
 - [整函数与逐位差分](whole-kernel-shapes.md)、[双切片读写顺序](plan9-fp-pair.md)、[标量广播适配](plan9-fp-map.md)。定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
 
 ## 2. 实现计划与编译
 
 1. 先[核对目标声明、TEXT 与负向构建](plan9-suggest.md)（`target_review`）。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
-2. 运行 `plan9_plan.py materialize`，内部先完整校验。失败或有 `pending` 须停止并按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断可用 `validate`。见[生成记录](plan9-plan-records.md)。
+2. `plan9_plan.py materialize` 先完整校验。失败或有 `pending` 须停下按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断用 `validate`。
 3. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。
 
 | 内核类型 | `-march` 选型 | 说明 |
@@ -65,5 +80,6 @@ python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" for-plan \
      --metric "size=<输出中压缩后字节数的正则>" --max-regression-pct 0.5
    ```
    回执默认写 `$WORK_DIR/reports/dual_build_diff.json`，退出码 2 表示未通过。
-3. 按 [登记命令](plan9-plan-records.md) 逐入口登记并提交工作副本。必须提供生成器溯源、`--operator-id`（无匹配填 `none`）、`--abi0-verified`、`--dual-tags-ok`。`fixes` 为空时须加 `--fix-note`。按源符号登记还须传 `--source-symbol`、同一份 `--build-record` 和 `--gate-receipt "$PKG_RECEIPT"`。阶段 5 复核。
+3. 按[登记命令](plan9-plan-records.md)逐入口登记并提交工作副本。必须提供生成器溯源、`--operator-id`（无匹配填 `none`）、`--abi0-verified`、`--dual-tags-ok`。`fixes` 为空时须加 `--fix-note`。
+   按源符号登记还须传 `--source-symbol`、同一份 `--build-record` 和 `--gate-receipt "$PKG_RECEIPT"`。阶段 5 复核。
    `c2plan9.py` 的[双返回](plan9-pair-results.md)须验证 C 布局，禁止用两个字段代替 slice。`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型，须排除命名标量。

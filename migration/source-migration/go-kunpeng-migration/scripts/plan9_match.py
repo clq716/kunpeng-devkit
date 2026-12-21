@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""读取已发布的 L0–L3 源端事实，按当前 Skill 三库生成可复核的迁移摘要。"""
+
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from script_common import ensure_plan9_analyzer
+
+ensure_plan9_analyzer()
+from plan9_api import brief, evidence, graph_for_analysis, plan9_patterns, run
+import plan9_routes
+from asset_registry import load_registry
+from plan9_binding import Matcher, MatchingReport, registry_digest
+
+
+class _Replay(MatchingReport):
+    def summary_entry(self, row):
+        """逐函数保留最终摘要字段。变体归组只影响迁移路线，不改变站点绑定或候选。"""
+        primitives = {c["id"]: c for c in row["candidates"] if c["kind"] == "primitive"}
+        return {
+            **super().summary_entry(row),
+            "selected_kernel": row["matched_standard_kernel"] if not row["observable"]["analysis_gap_count"] else None,
+            "bindable": [
+                {"id": name, "bindings": [
+                    {"site_id": b["site_id"], "operations": b["operations"]}
+                    for b in primitives[name]["bindings"]]}
+                for name in row["bindable"]
+            ],
+            "matched_skeletons": [
+                {"id": c["id"], "applicability": c["applicability"]}
+                for c in row["candidates"] if c["kind"] == "skeleton"
+            ],
+        }
+
+
+def build_briefs(cpg, project_root, *, consume=False, summary_only=False):
+    """直接重放已有 CPG，统一复用文件匹配的证据判定与路线选择。"""
+    graph = graph_for_analysis(cpg, consume=consume, syntax_nodes=False)
+    if graph is None:
+        raise ValueError("complete CPG required for target matching")
+    report = _Replay(graph, load_registry(), project=project_root, consume=consume)
+    doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only)
+    if not summary_only:
+        plan9_routes.finish(doc)
+    doc.update(analysis_assets_sha256=report.digest, assets_sha256=registry_digest(),
+               engine_sha256=report.engine)
+    return doc
+
+
+def _read(path, expected=None, *, lines=False):
+    run.reject_symlinks(path)
+    if expected is not None and evidence.file_digest(path) != expected:
+        raise ValueError(f"analysis input changed: {path}")
+    with path.open(encoding="utf-8") as stream:
+        return [json.loads(line) for line in stream] if lines else json.load(stream)
+
+
+def _map_function(matcher, directory, dest, item, row, digest):
+    fid = row["function_id"]
+    key = sha256(fid.encode()).hexdigest()[:20]
+    if (item["directory"] != key or item["function_id"] != fid
+            or item["file"] != row["file"] or row["static_analysis"]["directory"] != key):
+        raise ValueError(f"inconsistent analysis identity: {fid}")
+    source = directory / key
+    hashes = item["evidence_sha256"]
+
+    def read(name):
+        if not hashes.get(name):
+            raise ValueError(f"missing analysis digest: {name}")
+        return _read(source / name, hashes[name], lines=name.endswith(".jsonl"))
+
+    fn = read("function.json")
+    if fn["function_id"] != fid or fn["file"] != item["file"]:
+        raise ValueError(f"function does not match index: {fid}")
+    fn["edges"] = fn["cfg"]
+    ops = read("semantics.jsonl")
+    facts = read("facts.jsonl")
+    gaps = read("gaps.json")
+    if (len(ops) != item["coverage"]["reachable"] or len(gaps) != item["gaps"]
+            or Counter(f["kind"] for f in facts) != item["facts"]):
+        raise ValueError(f"inconsistent analysis totals: {fid}")
+    result, matches, remaining = matcher.match(fn, row, ops, facts, gaps)
+    summary = dict(item, **result, assets_sha256=digest, analysis_assets_sha256=item["assets_sha256"])
+    output = dest / key
+    output.mkdir()
+    for name, value in (("matches", matches), ("residuals", remaining),
+                        ("bindings", row["binding_facts"]), ("coverage", summary["coverage"]),
+                        ("summary", summary)):
+        evidence.write_json(output / (name + ".json"), value, stream=False)
+    return summary
+
+
+def _check_source(directory, index, project):
+    if (index.get("schema_version") != evidence.SCHEMA_VERSION
+            or index.get("engine_sha256") != evidence.engine_digest()
+            or index.get("assets_sha256") != evidence.assets_digest()
+            or not index.get("briefs_sha256")):
+        raise ValueError("missing or outdated source evidence; rerun analyze")
+    doc = _read(directory / "briefs.json", index["briefs_sha256"])
+    if (doc.get("schema_version") != 7 or doc["analysis"]["build_context"] != (index["build_context"] or {})
+            or not doc["briefs"] or len(doc["briefs"]) != index["function_count"]
+            or len(index["functions"]) != index["function_count"]
+            or len({r["function_id"] for r in doc["briefs"]}) != index["function_count"]):
+        raise ValueError("incompatible analysis report or function list")
+    if index.get("cpg_sha256") and evidence.file_digest(directory / "cpg.json") != index["cpg_sha256"]:
+        raise ValueError("CPG has changed; regenerate the analysis")
+    if project is not None and not run.verify_replay_sources(project, index):
+        raise ValueError("unverified source inputs; regenerate the analysis")
+    return doc
+
+
+def match(work_dir, analysis_dir, project_root=None):
+    work = run.absolute_directory(work_dir.absolute(), "--work-dir", True)
+    source = run.absolute_directory((work / analysis_dir).absolute(), "--analysis-dir", True)
+    rel = source.relative_to(work / "analysis")
+    if len(rel.parts) > 1:
+        raise ValueError("expected analysis/<tag> under --work-dir")
+    dest = work / "matching" / rel
+    run.reject_symlinks(dest)
+    project = run.absolute_directory(project_root.absolute(), "--project-root", True) if project_root else None
+    if project and (work.is_relative_to(project) or project.is_relative_to(dest) or project.is_relative_to(source)):
+        raise ValueError("analysis and matching directories must be disjoint from project")
+    index_path = source / "index.json"
+    original = evidence.file_digest(index_path)
+    index = _read(index_path, original)
+    doc = _check_source(source, index, project)
+    digest = registry_digest()
+    matcher = Matcher(load_registry(), plan9_patterns.load_patterns(evidence.ROOT), project)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".matching-") as temp:
+        stage = Path(temp)
+        functions = []
+        for item, row in zip(index["functions"], doc["briefs"]):
+            if (item["source_sha256"] != index["source_sha256"][item["file"]]
+                    or item["assets_sha256"] != index["assets_sha256"]
+                    or item["build_context"] != index["build_context"]):
+                raise ValueError(f"inconsistent source fingerprint: {item['function_id']}")
+            functions.append(_map_function(matcher, source, stage, item, row, digest))
+        plan9_routes.finish(doc)
+        info = dict(analysis_dir=str(source), analysis_index_sha256=original,
+                    analysis_assets_sha256=index["assets_sha256"], assets_sha256=digest,
+                    engine_sha256=index["engine_sha256"], cpg_sha256=index.get("cpg_sha256"))
+        doc.update(info)
+        evidence.write_json(stage / "migration-briefs.json", doc)
+        (stage / "migration-briefs.md").write_text(plan9_routes.render_markdown(doc), encoding="utf-8")
+        result = dict(index, **info, functions=functions,
+                      briefs_sha256=evidence.file_digest(stage / "migration-briefs.json"))
+        evidence.write_json(stage / "index.json", result)
+        if (registry_digest() != digest or evidence.file_digest(index_path) != original
+                or evidence.engine_digest() != info["engine_sha256"]
+                or evidence.assets_digest() != info["analysis_assets_sha256"]):
+            raise ValueError("inputs changed during matching")
+        evidence.publish(stage, dest)
+    return {"status": result["status"], "function_count": len(functions), "index": str(dest / "index.json"),
+            "briefs": str(dest / "migration-briefs.json"), "markdown": str(dest / "migration-briefs.md")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--analysis-dir", type=Path, required=True, help="analysis/<tag> relative to work-dir")
+    parser.add_argument("--project-root", type=Path, help="Verify current sources and find upstream C")
+    args = parser.parse_args()
+    try:
+        result = match(args.work_dir, args.analysis_dir, args.project_root)
+    except (OSError, RuntimeError, TypeError, KeyError, ValueError, AttributeError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

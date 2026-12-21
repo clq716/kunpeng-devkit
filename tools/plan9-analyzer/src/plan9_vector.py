@@ -115,6 +115,21 @@ def vector_operation(op, args):
     inputs = [args[i] for i in sources]
     if mask_index is not None and base in isa.REGISTER_WRITEMASKS:
         return masked_registers(base, inputs, dest, bool(modifier))
+    if mask_index is not None and mask(dest):
+        # EVEX 比较写入 K 时，未选通的结果位固定清零。显式 .Z 只适用于可合并写入的形式。
+        operands = [*inputs, dest]
+        rule = isa.lookup(base, operands)
+        if rule and rule.operation == "packed-compare" and rule.predicate:
+            if modifier:
+                return
+            info = isa.lanes(rule, operands)
+            if info:
+                info["output"] = output
+                info["mask"] = dict(operand=mask_index, mode="bit", inactive="zero",
+                                    lane_bits=info["lane_bits"], lanes=info["lanes"])
+                if info.get("memory_operand") is not None:
+                    info["memory_lane_bits"] = info["source_lane_bits"]
+                return ["read"] * output + ["write"], info.get("access_bits", rule.width_bits), info
     width = vector(dest) or next((v for a in inputs if (v := vector(a))), 0)
     if not width:
         return

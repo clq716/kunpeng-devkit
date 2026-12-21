@@ -129,7 +129,7 @@ class View:
 
 
 class _Projector:
-    def __init__(self, function, ops, edges, regions, gaps, facts, bound):
+    def __init__(self, function, ops, edges, regions, gaps, facts):
         self.fn = function
         self.ops = ops
         self.by_id = {op["id"]: op for op in ops}
@@ -137,7 +137,6 @@ class _Projector:
         for op in ops:
             self.in_block[op["block"]].append(op)
         self.last = {block: items[-1] for block, items in self.in_block.items()}
-        self.bound = bound
         self.gaps = gaps
         self.lines = []
         self.stats = {"dead_flags_omitted": 0, "flag_writes_shown": 0, "normalized_copies": 0,
@@ -662,7 +661,7 @@ class _Projector:
         return expression + ("; " + "; ".join(notes) if notes else "  [no flag is read]")
 
     def _notes(self, op, shown, flag_reads, lane_shown):
-        """正文之后用分号分开的说明：缺口、陷阱、标志、通道、绑定、写点和跨界使用。"""
+        """正文之后用分号分开的说明：缺口、陷阱、标志、通道、站点、写点和跨界使用。"""
         notes = ["gap " + reason for reason in dict.fromkeys([*op["gaps"], *self.op_gaps.get(op["id"], ())])]
         if op.get("traps"):
             notes.append("may trap " + ", ".join(op["traps"]))
@@ -692,8 +691,6 @@ class _Projector:
                              + (" " + _json(extra) if extra else ""))
         notes += [f"also writes {unit}={self.v(op['writes'][unit])}"
                   for unit in sorted(op["writes"]) if unit not in FLAGS and unit not in shown]
-        if self.bound.get(op["id"]):
-            notes.append("bound " + ",".join(self.bound[op["id"]]))
         sites = list(dict.fromkeys(f"{fact['id']}[{fact['level']}]" for fact in self.sites.get(op["id"], ())))
         if sites:
             notes.append("site " + _list(sites))
@@ -984,8 +981,7 @@ class _Projector:
         if self.templates or self.calls:
             self.line(f"macros {len(self.templates)} templates, {len(self.calls)} calls"
                       + ("  incomplete" if fn.get("macro_incomplete") else ""), "function", region)
-        bound = sum(1 for op in self.ops if self.bound.get(op["id"]))
-        self.line(f"ops {len(self.ops)}  blocks {len(self.reach)}  loops {len(self.direct)}  bound {bound}"
+        self.line(f"ops {len(self.ops)}  blocks {len(self.reach)}  loops {len(self.direct)}"
                   f"  gaps {len(self.gaps)}  status {'partial' if self.gaps else 'complete'}", "function", region)
         self.line("flag writes without a reader are omitted" if self.trusted else
                   "every flag write is shown: unresolved control flow or tail jump in " + ",".join(self.unchecked),
@@ -1017,6 +1013,6 @@ class _Projector:
         return View("\n".join(line["text"] for line in self.lines) + "\n", self.lines, dict(self.stats))
 
 
-def project(function, ops, edges, regions, gaps, facts=(), bound=None):
-    """把一个函数已算出的事实投影成行为视图。`bound` 把操作 ID 映射到占用它的资产 ID 列表。"""
-    return _Projector(function, list(ops), list(edges), list(regions), list(gaps), list(facts), bound or {}).run()
+def project(function, ops, edges, regions, gaps, facts=()):
+    """根据源端事实生成一个函数的行为视图。"""
+    return _Projector(function, list(ops), list(edges), list(regions), list(gaps), list(facts)).run()

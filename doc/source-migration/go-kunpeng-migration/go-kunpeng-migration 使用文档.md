@@ -1,6 +1,15 @@
 # `go-kunpeng-migration` 使用文档
 
-把仓库下的 `migration/source-migration/go-kunpeng-migration` 整个目录复制到用户级或项目级 skills 目录即可使用（目录内已包含 `environment-prepare`、`dependency-analysis`、`source-migration-scan`、`sourcecode-build-verify`、`migration-summary` 5 个子 Skill）。
+使用完整仓库中的 `migration/source-migration/go-kunpeng-migration` 与 `tools/plan9-analyzer`。Skill 包含环境准备、依赖分析、源码适配、构建验证和迁移总结 5 个子 Skill。分析工具须在预检前就绪，当前不会自动下载。
+
+若将 Skill 复制到用户级或项目级 skills 目录，还须在启动 Agent 的环境中导出 `PLAN9_ANALYZER_HOME`，指向同版本的本地分析工具根目录。以下示例从完整仓库根目录执行。
+
+```bash
+export PLAN9_ANALYZER_HOME="$PWD/tools/plan9-analyzer"
+python3 -B "$PLAN9_ANALYZER_HOME/plan9_analyzer.py" version
+```
+
+确认返回 `mode=L0-L3` 和 `schema_version=2`。完整仓库可省略该变量，显式设置时优先使用指定目录。工具路径错误或版本不符时，应先修复本地安装再启动迁移。
 
 如果待迁移的 Go 项目还包含独立的 `.c`/`.cpp` 源码（非 Go 内嵌 CGO），需把同级的 `cpp-kunpeng-migration` 一并放到同一 skills 目录下。
 
@@ -9,7 +18,7 @@
 | 项目 | 要求 |
 | :--- | :--- |
 | 服务器 | 鲲鹏 Linux（aarch64）服务器。支持 SVE 的机型（如实测向量长度为 256 位的服务器）会额外编译并实测 SVE 候选；不支持 SVE 的机型使用标量与 NEON |
-| 工具链 | 资产验证覆盖 Go 1.16.15 到 1.27.4、GCC 10.3.1、Clang 12.0.1 至 21.1.8；内置 `plan9-cfg` 提取器需要 Go 1.23+ |
+| 工具链 | 资产验证覆盖 Go 1.16.15 到 1.27.4、GCC 10.3.1、Clang 12.0.1 至 21.1.8；独立分析工具的 `plan9-cfg` 提取器需要 Go 1.23+ |
 | 网络 | 能访问国内镜像（`goproxy.cn`、`mirrors.aliyun.com/golang/`、Kunpeng AI Migration Tool 直链），或提前备好离线包 |
 | 磁盘 | 预留项目代码体积 5 倍以上空间，最低 1 GB |
 | 权限 | 阶段 1 自动安装写 `/opt/kunpeng-migration/tools` 与系统包，需要 `sudo` 或可写目录；`--no-sudo` 可改为手动安装 |
@@ -27,7 +36,7 @@
 
 | 软件 | 用途 | 检查命令 |
 | :--- | :--- | :--- |
-| Go（项目要求版本，且含 Go 1.23+ 用于内置 `plan9-cfg`） | 编译项目并构建分析提取器 | `go version` |
+| Go（项目要求版本，另需 Go 1.23+ 构建 `plan9-cfg`） | 编译项目并构建分析提取器 | `go version` |
 | Python 3.9+ | 运行 Skill 内置编排与校验脚本（仅用标准库） | `python3 --version` |
 | git | 初始化工作副本基线、包级检查点及导出补丁 | `git --version` |
 
@@ -35,7 +44,7 @@
 
 | 软件 | 何时需要 | 说明 |
 | :--- | :--- | :--- |
-| Clang + objdump | 项目含 Plan 9 `.s` 汇编迁移 | 使用系统标准 `clang`（支持 `--target=aarch64-linux-gnu`）与 `objdump` / `llvm-objdump`；普通 Plan 9 迁移由 `plan9-cfg/run.py --for-plan`、`plan9_plan.py` 与 `c2plan9.py` 完成，生成 Go 1.16+ Plan 9 `.s`，不依赖定制编译器 |
+| Clang + objdump | 项目含 Plan 9 `.s` 汇编迁移 | 使用系统标准 `clang`（支持 `--target=aarch64-linux-gnu`）与 `objdump` / `llvm-objdump`；普通 Plan 9 迁移由 `plan9_analyzer.py analyze --save-cpg`、`plan9_match.py`、`plan9_plan.py` 与 `c2plan9.py` 完成，生成 Go 1.16+ Plan 9 `.s`，不依赖定制编译器 |
 | 定制 LLVM19 与 `asm2arm_tool`（仅 Sonic Native） | 项目含 Sonic Native JIT/SL Loader 专有配置 | 常规 Go Plan 9 迁移不依赖定制编译器或外部反编译器；仅当项目采用 Sonic Native 原路径时按需安装 |
 | GCC / `aarch64-linux-gnu-gcc` | CGO 项目原生编译或 x86 交叉编译 | 鲲鹏原生编译使用系统 `gcc` 即可 |
 | AI Migration Tool（`ai-migration`，aarch64 版） | 阶段 4 按 `ai_migration_required == true` 扫描 CGO、内联汇编或 C/C++ | 纯 Go 或纯 Plan 9 汇编项目自动跳过；阶段 3 如明确选择 `env_ai_migration=skip_ai_migration`，阶段 4 跳过扫描改为手工核对并记录影响 |
@@ -64,15 +73,17 @@
 | 阶段 1 环境检测与准备 | 探测 CPU ISA、工具链、构建系统与磁盘，由 `tool_installer.py` 按涉及路线自动补齐并登记，复检后读取 `PROJECT_GO` 及实际 `GOVERSION`/`CGO_ENABLED` 按 `ASM_CONTEXT` 重扫预检 | `preflight.json`、`tool_install_report.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
 | 阶段 2 依赖分析与静态兼容性评估 | 复用 `preflight.json` 静态盘点外部模块、CGO、vendor 二进制、Plan 9 汇编、构建标签、生成器、测试用例与 `testdata` 缺失（`dep_testdata_missing`/`dep_test_network`，支持 `--testdata-dir` 重跑），登记免检命中与待确认项 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md`、`stage_2_analysis.json` |
 | 阶段 3 汇总待确认项与条件确认 | 合并两份待确认项一次问清；决策改变路线时重跑 `tool_installer.py` 与预检（仅 `--stage-reports 1`）；逐项确认后通过 `state_manager.py switch` 完成依赖替换或版本升级（`--kind version`）、校验与回滚；调用 `state_manager.py confirm` 校验全部阻断项并锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
-| 阶段 4 源码适配与按包优化 | 按条件运行 AI Migration Tool 扫描（显式选 `env_ai_migration=skip_ai_migration` 时改为手工核对）；修复 CGO、构建配置、`accel-tag`（经 `state_manager.py accel-tag` 逐项登记 `done`/`skipped`）与负向标签互斥（复杂标签通过 Go 1.17+ `gofmt` 转换双兼容头）使 arm64 基线构建通过；`perf-kernel` 路径先 `prioritize` 静态排序（跨包筛查可选用 `plan9-cfg/analyze.py --summary-only`），再由单 Agent 按包串行运行 `plan9-cfg/prepare.py`、`plan9-cfg/run.py --for-plan`，按需用 `plan9_plan.py suggest` 起草建议，编写 `build/csrc/<包>/plan.json`，执行 `plan9_plan.py materialize`（含完整计划校验与 Clang AST 引用核对）和 `c2plan9.py --batch --build-record` 直出单档位 `*_arm64.s`，配合 `render-diff`/`render-float-diff`、1 次 `go_verify_gate.py pkg --stage quick --build-record ... --diff-manifest ...` 及必要的 `go_dual_build_diff.py`，最后用 `state_manager.py entry --source-symbol ... --build-record ... --gate-receipt ...` 登记（混合文件中的私有平台查询经核实后逐个以 `entry --route na` 登记） | `analysis/<slug>/`（`briefs.md`、`lifted.txt`、`matches.json`、`residuals.json`、`gaps.json`）、`build/csrc/<包>/plan.json`、`*_arm64.s`、`reports/plan9/<包>/*.build.json`、`entry` 登记 |
+| 阶段 4 源码适配与按包优化 | 按条件运行 AI Migration Tool 扫描（显式选 `env_ai_migration=skip_ai_migration` 时改为手工核对）；修复 CGO、构建配置、`accel-tag`（经 `state_manager.py accel-tag` 逐项登记 `done`/`skipped`）与负向标签互斥（复杂标签通过 Go 1.17+ `gofmt` 转换双兼容头）使 arm64 基线构建通过；`perf-kernel` 路径先 `prioritize` 静态排序（跨包筛查可选用 `plan9_analyzer.py analyze --summary-only`），用已确认的 `BUILD_GO` 运行一次 `plan9_analyzer.py prepare`，再由单 Agent 按包串行运行 `analyze --save-cpg` 和 `plan9_match.py`，按需用 `plan9_plan.py suggest` 起草建议，编写 `build/csrc/<包>/plan.json`，执行 `plan9_plan.py materialize`（含完整计划校验与 Clang AST 引用核对）和 `c2plan9.py --batch --build-record` 直出单档位 `*_arm64.s`，配合 `render-diff`/`render-float-diff`、1 次 `go_verify_gate.py pkg --stage quick --build-record ... --diff-manifest ...` 及必要的 `go_dual_build_diff.py`，最后用 `state_manager.py entry --source-symbol ... --build-record ... --gate-receipt ...` 登记（混合文件中的私有平台查询经核实后逐个以 `entry --route na` 登记） | `analysis/<tag>/`（源端图、摘要和缺口）、`matching/<tag>/`（迁移摘要、匹配、绑定和剩余计算）、`build/csrc/<包>/plan.json`、`*_arm64.s`、`reports/plan9/<包>/*.build.json`、`entry` 登记 |
 | 阶段 5 全仓回归与验收 | 清理临时探针，执行 1 次全仓 `go_verify_gate.py repo`（双架构编译/vet、全仓非竞态、`-short -race`、负向标签回归与旧版 `compat_go` 构建；支持 `--compare-baseline-vet` 区分原有与新增 vet 诊断、`--race-subbuilds` 覆盖插件测试）与 1 次轻量 `plan9_verify_entries.py quick-verify` ABBA（支持 `--entry-tests`/`--entry-benchmarks`/`--baseline-tags` 及 `merge`），再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、`migration_state.json` |
 | 阶段 6 报告、补丁与交付 | `state_manager.py render` 生成三份报告，`migration_workspace.py patch` 校验原码未变并导出补丁、`reports/csrc/` 与 `reports/csrc_manifest.json`（闭合前完成空目录隔离重建核对），闭合阶段 6 后执行 `render --allow-late-render` 刷新最终耗时并按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch`、`csrc_manifest.json`（按需）、`binary_files.txt`（按需） |
 
 差分驱动须由 `render-diff` 或 `render-float-diff` 通过 `--entry` 声明符号，每次调用候选入口前执行 `hitCount(t, hits, "<符号>")`，运行时指定独立的 `KP_DIFF_MANIFEST`，确保 `pkg --stage quick` 能校验每个 `--expect-symbol` 均有正整数命中。
 
-三条执行路径在阶段 3 锁定后严禁擅自切换：
-- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选 `skill-builtin`），阶段 4 通过双资产库、`plan9_plan.py` 与 `c2plan9.py` 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，严禁回退纯 Go。
-- `generator`：含 `avo` 或 Sonic Native 生成器且用户选择沿用原生成器路线，生成器产物由 `avo` 或 `asm2arm_build.py` 生成，同仓其余手写 `.s` 统一走双资产库、`plan9_plan.py` 与 `c2plan9.py`。
+阶段 4 按[逐包操作说明](../../../migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-operator-workflow.md)执行。`BUILD_GO` 取阶段 3 确认的 `asm_judgment_context.go_bin`，与项目的 `PROJECT_GO` 分开传入。源端分析保留 CPG，Skill 读取同一标签的证据并匹配 ARM64 三库。匹配失败或证据过期必须停下核对，禁止沿用旧结果。
+
+三条执行路径在阶段 3 锁定后严禁擅自切换。
+- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选 `skill-builtin`），阶段 4 通过 `plan9_match.py` 匹配三库资产，再用 `plan9_plan.py` 与 `c2plan9.py` 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，严禁回退纯 Go。
+- `generator`：含 `avo` 或 Sonic Native 生成器且用户选择沿用原生成器路线，生成器产物由 `avo` 或 `asm2arm_build.py` 生成，同仓其余手写 `.s` 统一由 `plan9_match.py` 匹配三库资产，再用 `plan9_plan.py` 与 `c2plan9.py` 生成。
 - `lightweight`：仅适用于纯 Go 项目，或整文件均为无参无返回空探测且 ARM64 已有唯一同名空实现的 `hw-probe` 项目；混合文件不得整文件跳过，其中的计算入口必须实际交付。
 
 ## 5. 工作目录、产物与续跑

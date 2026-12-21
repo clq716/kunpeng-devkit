@@ -32,7 +32,7 @@
 | 工具 | 依次查找 |
 | :--- | :--- |
 | Go | `PATH` → `go` → `go_cpg` → `go_extra` → `/usr/local`、`/opt`、`/opt/kunpeng-migration`、`/opt/kunpeng-migration/tools` 下的 `go*` → 已找到 Go 的同级 `go*` |
-| 构建 `plan9-cfg` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH` |
+| 构建 `plan9-cfg` 的 Go | 预检优先采用登记的 `go_cpg`，其次选满足版本的 Go。阶段 4 必须把已确认的 `asm_judgment_context.go_bin` 传给 `prepare --build-go`，项目版本单独指定 |
 | 系统 `clang` | 登记表 `clang` → `PATH` → `/usr/bin/clang` → `/opt/kunpeng-migration/tools/clang/bin/clang` → `/opt/kunpeng-migration/llvm-19/bin/clang` |
 | `objdump`、`benchstat` | 登记表 → `PATH`（含 `llvm-objdump` / `/opt/kunpeng-migration/tools/benchstat/benchstat`） |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld`（仅 Sonic Native） | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → `/opt/kunpeng-migration/tools` → `/opt/kunpeng-migration` → `PATH` |

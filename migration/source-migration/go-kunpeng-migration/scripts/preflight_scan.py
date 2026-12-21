@@ -51,8 +51,8 @@ from host_tool_discovery import (  # noqa: E402
     discover_objdump as _discover_objdump,
 )
 from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
-from plan9_isa import CPU_QUERIES  # noqa: E402
-from prepare import PreparationError, classify_constraints  # noqa: E402
+from plan9_api import CPU_QUERIES  # noqa: E402
+from plan9_api import PreparationError, classify_constraints  # noqa: E402
 from script_common import (  # noqa: E402
     amd64_target_state,
     arch_filename_component,
@@ -156,7 +156,7 @@ def _check_probe_candidates(rows, project_root, work_dir, context):
                   and amd64_target_state(row) != "unverified" and row["arm64_active"] is False}
     if not candidates:
         return
-    from plan9_source_disposition import verify_file_probes
+    from plan9_api import verify_file_probes
 
     results = verify_file_probes(project_root, work_dir, candidates, context)
     for row in rows:

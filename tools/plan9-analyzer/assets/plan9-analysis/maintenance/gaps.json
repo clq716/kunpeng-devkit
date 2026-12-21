@@ -5,7 +5,7 @@
     "G2": "已有资产缺少合法形态，核实操作数、编码及输入条件",
     "G3": "缺少上游事实，先定位产生缺口的定义",
     "G4": "通用求证能力不足，须用独立反例确认再扩展引擎",
-    "G5": "实现契约或绑定条件不满足，保留原计算",
+    "G5": "输入、结果或副作用约束不满足，保留原计算",
     "G6": "证据不足，保留未决条件",
     "G7": "已明确无需覆盖，保留原计算及范围说明"
   },
@@ -19,14 +19,12 @@
     {"source": "gap", "reasons": ["result-requires-nonzero-source", "possible-arithmetic-trap", "dynamic-string-access-range", "non-temporal-store-requires-ordering", "memory-ordering-barrier"], "layer": "L1", "category": "G6", "priority": "P1"},
     {"source": "gap", "reasons": ["incomplete-exit-result"], "layer": "L0", "category": "G5", "priority": "P0"},
     {"source": "gap", "reasons": ["abi-slot-overflow"], "layer": "L0", "category": "G5", "priority": "P1"},
-    {"source": "gap", "reasons": ["global-write-requires-contract"], "layer": "L4", "category": "G5", "priority": "P1"},
+    {"source": "gap", "reasons": ["global-write-requires-contract"], "layer": "L3", "category": "G5", "priority": "P1"},
     {"source": "gap", "reasons": ["budget-exhausted"], "layer": "query", "category": "G6", "priority": "P0"},
-    {"source": "pending", "reasons": ["shared-output", "overlap", "unavailable-input"], "layer": "L4", "category": "G5", "priority": "P1"},
     {"source": "project", "reasons": ["unsupported", "error"], "layer": "frontend", "category": "G3", "priority": "P0"}
   ],
   "fallback": {
     "gap": {"layer": "review", "category": "G6", "priority": "P1"},
-    "pending": {"layer": "L4", "category": "G6", "priority": "P1"},
     "diagnostic": {"layer": "frontend", "category": "G3", "priority": "P0"},
     "project": {"layer": "frontend", "category": "G6", "priority": "P1"},
     "relation": {"layer": "query", "category": "G6", "priority": "P1"}

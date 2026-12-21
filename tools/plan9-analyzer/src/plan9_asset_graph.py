@@ -1,25 +1,17 @@
-"""从阶段 4 已编译的声明构造依赖图。边指向使用者或实现，不表示运行时已匹配。"""
+"""从 AMD64 指令、行为和模式声明构造依赖图。边指向使用者，不表示运行时已匹配。"""
 
 from collections import defaultdict
 import json
 from pathlib import Path
-import sys
 
-import asset_registry
+from analyzer_common import ANALYSIS_ASSETS_DIR, ensure_import_paths
 import plan9_isa as isa
-import plan9_patterns
 import plan9_query
 import plan9_regions
 
-_CFG = Path(__file__).resolve().parent / "plan9-cfg"
-if str(_CFG) not in sys.path:
-    sys.path.insert(0, str(_CFG))
-
-from analysis_report import _declared_sites
+ensure_import_paths()
 import brief
 
-
-from analyzer_common import ANALYSIS_ASSETS_DIR
 
 _ROOT = ANALYSIS_ASSETS_DIR
 
@@ -175,121 +167,7 @@ def _recognition(g, root):
                     g.link("opcode:" + opcode, key, "signal", resolution="hint")
 
 
-def _recall(g, target, rules):
-    for field, kind in (("isa_tags_any", "isa"), ("exclude_isa_tags", "isa"),
-                        ("amd64_signals_any", "signal"), ("opcodes_any", "opcode")):
-        for name in rules.get(field, ()):
-            name = name.upper() if kind == "opcode" else name
-            g.link(g.runtime(kind, name, "recall"), target, field, resolution="hint")
-
-
-def _registry(g, registry, specs):
-    if not registry.get("base_dir"):
-        return
-    base = Path(registry["base_dir"]).resolve()
-    sites = _declared_sites(registry)
-    opts = registry["optimizations"]
-
-    def site(name, target, relation):
-        if name in sites:
-            g.link("fact:" + name, target, relation)
-        else:
-            # 区域事实由函数内分析产生。仅凭同名不能推断某个 JSON 规则提供了该站点。
-            g.link(g.runtime("region", name, "recognition"), target, relation, resolution="runtime")
-
-    def file(target, path, relation, **details):
-        path = Path(path)
-        if path.is_absolute() or ".." in path.parts or not (base / path).resolve().is_relative_to(base):
-            raise ValueError(f"invalid implementation path for {target}: {path}")
-        key = g.node("implementation", path.as_posix(), "implementation")
-        g.link(target, key, relation, **details)
-        if not (base / path).is_file():
-            g.issue(key, "missing-file", f"缺少 {target} 引用的文件 {path}")
-
-    def references(target, entry):
-        for path in entry.get("uses_atoms", ()):
-            file(target, path, "uses_atoms")
-        _recall(g, target, entry.get("match_rules", {}))
-
-    def optimization(target, kind, name):
-        key = f"{kind}:{name}"
-        if key not in g.nodes:
-            g.issue(target, "missing-optimization", f"未注册 {key}")
-        else:
-            g.link(target, key, "optimization_ref" if target.startswith("operator:") else "skeleton_ids")
-
-    for header, manifest in registry["atoms"]["primitives"].items():
-        for f in manifest["functions"]:
-            name = header + "." + f["name"]
-            target = g.node("primitive", name, "L4", source=manifest["_path"], tier=f.get("tier"))
-            file(target, Path(manifest["_path"]).parent / manifest["header"], "implementation")
-            for hint in manifest.get("replaces_x86", ()):
-                # 注册表只按完整操作码或 ISA 标签召回，不把助记符片段扩成指令族。
-                keys = [key for key in ("opcode:" + hint.upper(), "isa:" + hint.upper()) if key in g.nodes]
-                for key in keys or [g.runtime("hint", hint, "recall")]:
-                    g.link(key, target, "replaces_x86", resolution="hint")
-            for op in f.get("operations", ()):
-                site(op, target, "operations")
-            if name in specs:
-                spec = specs[name]
-                g.link("fact:" + spec["pattern"], target, "analysis_binding", contract=spec)
-    for kind in ("kernel", "skeleton"):
-        for name, meta in opts[kind + "s"].items():
-            directory = Path(meta["_dir"])
-            key = g.node(kind, name, "L4", source=(directory / "meta.json").as_posix())
-            references(key, meta)
-            if meta["operator_id"] not in registry["operators"]:
-                g.issue(key, "missing-operator", f"缺少算子 {meta['operator_id']}")
-            if kind == "kernel":
-                for tier, entry in meta["tiers"].items():
-                    file(key, directory / entry["src"], "tier", tier=tier)
-            else:
-                file(key, directory / meta["header"], "implementation")
-    playbooks = {}
-    for name, meta in opts["playbooks"].items():
-        key = g.node("playbook", name, "recall", source="optimizations/playbooks/index.json")
-        playbooks[meta["_path"]] = key
-        file(key, meta["_path"], "playbook")
-        references(key, meta)
-        for skeleton in meta["match_rules"].get("skeleton_ids", ()):
-            optimization(key, "skeleton", skeleton)
-    for name, op in registry["operators"].items():
-        status, family = op["optimization_status"], op["family"]
-        target = g.node("operator", name, "L4", source=op["_path"], family=family, status=status)
-        if status not in {"implemented", "backlog"} or family not in {"contract-only", "skeleton", "kernel"}:
-            g.issue(target, "invalid-operator", f"未知的算子类别或实现状态: {family}/{status}")
-        references(target, op)
-        spec = op.get("applicability") or {}
-        for pattern in spec.get("requires_patterns", ()):
-            g.link("fact:" + pattern, target, "requires_patterns")
-        for field in ("requires_operations", "operations", "conflict_operations"):
-            for kind in spec.get(field, ()):
-                site(kind, target, field)
-        # 合同名称只表示期望识别的算法，不能由此推断区域分析器一定能产生该类站点。
-        explicit = set(spec.get("operations", ())) | set(spec.get("requires_operations", ()))
-        for kind in asset_registry._covered_operations(op) - explicit:
-            if kind in sites:
-                site(kind, target, "semantic_contract")
-            else:
-                contract = g.node("contract", kind, "recognition", resolution="runtime")
-                g.link(contract, target, "semantic_contract", resolution="runtime")
-        for tag in spec.get("requires_isa", ()):
-            g.link(g.runtime("isa", tag, "recall"), target, "requires_isa")
-        ref = op.get("playbook_ref")
-        if ref in playbooks:
-            g.link(target, playbooks[ref], "playbook_ref")
-        elif ref:
-            file(target, ref, "playbook_ref")
-        if status == "backlog" and not op.get("optimization_ref"):
-            continue
-        meta = opts.get(family + "s", {}).get(name)
-        if not meta or meta["operator_id"] != name or meta["_dir"] != op.get("optimization_ref"):
-            g.issue(target, "missing-optimization", f"实现目录或算子引用不一致: {op.get('optimization_ref')}")
-        else:
-            optimization(target, family, name)
-
-
-def build_graph(*, analysis_root=None, registry=None, program=None, target_assets=None):
+def build_declarations(*, analysis_root=None, program=None):
     """可单独指定 L2/L3 查询根目录。架构、指令和识别表必须与当前引擎加载的版本一致。"""
     root = Path(analysis_root) if analysis_root is not None else _ROOT
     try:
@@ -300,17 +178,19 @@ def build_graph(*, analysis_root=None, registry=None, program=None, target_asset
                 for path in (root / folder).glob("*.json"):
                     if path.read_bytes() != (_ROOT / path.relative_to(root)).read_bytes():
                         raise ValueError(f"声明与当前加载的引擎资产不一致: {path}")
-        if registry is None:
-            registry = asset_registry.load_registry(target_assets)
-        specs = plan9_patterns.analysis_bindings(program, registry)
         graph = _Graph()
         _instructions(graph)
         _patterns(graph, program)
         _recognition(graph, _ROOT)
-        _registry(graph, registry, specs)
-        return graph.export()
+        return graph, program
     except (OSError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"无法构造资产依赖图: {exc}") from exc
+
+
+def build_graph(*, analysis_root=None, program=None):
+    """导出源端依赖图。下游可在 build_declarations 的返回值上追加声明后统一导出。"""
+    graph, _ = build_declarations(analysis_root=analysis_root, program=program)
+    return graph.export()
 
 
 def unconsumed(graph):

@@ -6,8 +6,8 @@
 
 | 机制 | 对应脚本与产物 | 作用 |
 | --- | --- | --- |
-| 仓库流式扫描与异常隔离 | `repo_harvester_scan.py` | `as_completed` 逐仓实时落盘，单仓 `plan9-cfg` 超时或截断文件上限均隔离记录，不中止整批 |
-| 秒级缓存刷新与磁盘回收 | `arch_pair_diff.py --refresh-coverage --prune-cpg` | 基于缓存 `pair_diff.json` 重算覆盖率（秒级完成），并在入库缓存后清理超大 `cpg.json` |
+| 仓库流式扫描与异常隔离 | `repo_harvester_scan.py` | `as_completed` 逐仓实时落盘，单仓分析器超时或截断文件上限均隔离记录，不中止整批 |
+| 覆盖率刷新与磁盘回收 | `arch_pair_diff.py --refresh-coverage --prune-cpg` | 用 `pair_diff.json` 与已核验的迁移摘要重新匹配三库，缓存完成后可回收超大 `cpg.json`。若摘要或对应分析索引已变化，先重新扫描和配对 |
 | 簇级状态机与失败熔断 | `cluster_queue.py sync` / `claim` / `complete` | 维护 `corpus/cluster_state.json`，单簇失败达到上限（默认 2 次）自动熔断为 `rejected`，超时遗留的 `in_progress` 自动回收 |
 | 12 小时软硬预算 | `cluster_queue.py budget-init` / `budget-check` | 默认上限 12h，提前 20 分钟触达软截止线停止拉起新批次，仅收尾在途资产并刷新看板 |
 | 裁剪数据包导出 | `cluster_queue.py export-bundle` | 为每个被认领的簇裁剪出 15–30 KB 的 `bundles/<cid>.json`，只含母本汇编片段、纯 Go 回退与邻近算子清单 |

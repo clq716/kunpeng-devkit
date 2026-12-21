@@ -6,20 +6,23 @@
 
 | 数据 | 位置 | 写入方 |
 | :--- | :--- | :--- |
-| 图与摘要 | `analysis/<slug>/` | `run.py --for-plan` |
+| 源端图与摘要 | `analysis/<tag>/` | `plan9_analyzer.py analyze --save-cpg` |
+| 迁移摘要与绑定 | `matching/<tag>/` | `plan9_match.py` |
 | 实现计划 | `build/csrc/<包>/plan.json` | 模型 |
 | 批次清单 | `build/csrc/<包>/<包名>__<输出名>_batch.json`、`materialize.json` | `plan9_plan.py materialize` |
 | 生成记录 | `reports/plan9/<包>/<输出名>.build.json` | `c2plan9.py --build-record` |
 | 入口映射 | `reports/migration_state.json` 的 `required_targets[].symbol_map` | `state_manager.py entry --source-symbol` |
 | 归档 | `reports/csrc/`、`reports/csrc_manifest.json` | `migration_workspace.py patch` |
 
+按两份 `index.json` 的 `function_id`、`directory` 对照[逐函数证据](plan9-layout-inputs.md#检查)。
+
 ## 2. plan.json
 
-每个 C 入口可认领多源。标记用原语 `id`。
+每个 C 入口可认领多源，标记用原语 `id`。`briefs` 和 `cpg` 须指向同标签的迁移摘要和源端图。禁止使用源端摘要代替迁移摘要。
 
 ```json
 {
-  "schema_version": 2, "package": "<包>", "briefs": "analysis/<slug>/briefs.json", "cpg": "analysis/<slug>/cpg.json",
+  "schema_version": 2, "package": "<包>", "briefs": "matching/<tag>/migration-briefs.json", "cpg": "analysis/<tag>/cpg.json",
   "include_dirs": ["build/layout"],
   "entries": [{
     "target": {"symbol": "hash", "asm_file": "<包>/x_arm64.s", "go_sig": "func hash(v uint32) uint32", "march": "armv8-a+crc+simd"},

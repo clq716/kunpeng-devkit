@@ -9,57 +9,11 @@ import operator
 
 from plan9_isa import COMPARE_PREDICATES, OPERATIONS
 from plan9_provenance import Provenance
-from plan9_query import COMPARISONS, FIELDS, load_patterns  # re-export for asset_registry
+from plan9_query import COMPARISONS, FIELDS, load_patterns
 from plan9_relations import Relations, memory_events
 
 _COMPARE = {name: getattr(operator, name) for name in COMPARISONS if name != "in"}
 _COMPARE["in"] = lambda value, options: value in options
-
-
-def _check_binding(key, spec, fields):
-    """单一结果直接返回值 ID。结构体按同名成员绑定，字段均须是可区分的值。"""
-    if not isinstance(spec, dict) or set(spec) - {"site_parameters", "input_load_bits"} != {"pattern", "parameters", "result"}:
-        raise ValueError(f"invalid analysis_binding: {key}")
-    result = spec["result"]
-    outputs = [result] if isinstance(result, str) else result
-    params, kind = spec["parameters"], spec["pattern"]
-    if (not isinstance(params, list) or not params or not isinstance(outputs, list)
-            or isinstance(result, list) and not 2 <= len(result) <= 8
-            or not all(isinstance(x, str) for x in [*params, *outputs, kind])
-            or len(set(params + outputs)) != len(params) + len(outputs)
-            or any(fields.get(kind, {}).get(p) != "value" for p in outputs)
-            or any(fields[kind].get(p) not in ("value", "number") for p in params)):
-        raise ValueError(f"invalid analysis_binding or unknown pattern output: {key}")
-
-
-def analysis_bindings(program, registry):
-    """校验算子引用和原语参数与模式输出的对应关系。"""
-    fields = {rule.kind: dict(rule.types) for rule in program}
-    bindings = {}
-    for name, op in registry["operators"].items():
-        missing = set((op.get("applicability") or {}).get("requires_patterns", [])) - fields.keys()
-        if missing:
-            raise ValueError(f"{name}: unknown behavioral patterns {sorted(missing)}")
-    for name, header in registry["atoms"]["primitives"].items():
-        for entry in header["functions"]:
-            if "analysis_binding" not in entry:
-                continue
-            key = name + "." + entry["name"]
-            spec = entry["analysis_binding"]
-            _check_binding(key, spec, fields)
-            site_parameters = spec.get("site_parameters", {})
-            numbers = {p for p in spec["parameters"] if fields[spec["pattern"]][p] == "number"}
-            if (not isinstance(site_parameters, dict) or not site_parameters.keys() <= set(spec["parameters"])
-                    or (spec["pattern"] not in entry.get("operations", ()) and numbers != site_parameters.keys())
-                    or any(not isinstance(field, str) or field not in entry.get("requires", {}) for field in site_parameters.values())):
-                raise ValueError(f"invalid analysis_binding site_parameters: {key}")
-            loads = spec.get("input_load_bits", {})
-            if (not isinstance(loads, dict) or not loads.keys() <= set(spec["parameters"])
-                    or any(fields[spec["pattern"]][p] != "value" or type(bits) is not int
-                           or bits not in (8, 16, 32, 64, 128, 256, 512) for p, bits in loads.items())):
-                raise ValueError(f"invalid analysis_binding input_load_bits: {key}")
-            bindings[key] = spec
-    return bindings
 
 
 @dataclass(frozen=True)

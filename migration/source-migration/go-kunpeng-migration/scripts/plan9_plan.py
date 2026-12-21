@@ -39,7 +39,7 @@ from script_common import ensure_plan9_analyzer  # noqa: E402
 
 ensure_plan9_analyzer()
 
-# 三库资产随 Skill 发布；工具侧的默认解析允许为空，因此这里显式传目录。
+# 三库资产由 Skill 独立加载。
 ASSETS_DIR = _SCRIPT_DIR.parent / "assets" / "plan9-arm64"
 
 from asset_registry import (  # noqa: E402
@@ -58,10 +58,10 @@ from asset_registry import (  # noqa: E402
     skeleton_functions,
     strip_c_comments,
 )
+from plan9_binding import registry_digest
+from plan9_api import evidence, plan9_calls, plan9_regions, plan9_whole
+from script_common import confirmed_build_go
 import clang_ast  # noqa: E402
-import plan9_calls  # noqa: E402
-import plan9_regions  # noqa: E402
-import plan9_whole  # noqa: E402
 from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
 
 SCHEMA_VERSION = 2
@@ -78,7 +78,6 @@ TIER_FEATURES = {
     "neon": {"simd"}, "sve": {"sve"}, "hw_crc32": {"crc"}, "hw_crc32_3way": {"crc", "crypto"},
     "crypto": {"crypto"}, "pmull": {"crypto"}, "dotprod": {"dotprod"},
 }
-ASSET_SUFFIXES = (".json", ".h", ".c")
 # 适配 C 里的受控调用标记：脚本按计划中同 ID 的原语区域生成带类型的调用。
 MARKER = re.compile(r"^([ \t]*)/\*[ \t]*@kp-call[ \t]+([A-Za-z0-9_.-]+)[ \t]*\*/[ \t]*\r?\n", re.M)
 # 整个函数的区域与其余直线代码的区域。
@@ -102,17 +101,6 @@ def _read_json(path: Path, digests: Dict[Path, str]) -> Dict[str, Any]:
     if not isinstance(doc, dict):
         raise PlanError(f"expected a JSON object: {path}")
     return doc
-
-
-def registry_digest(base: Optional[Path] = None) -> str:
-    """对三库资产文件的内容取摘要；资产变化后旧计划与旧生成记录即失效。"""
-    root = Path(base or ASSETS_DIR)
-    hasher = hashlib.sha256()
-    for suffix in ASSET_SUFFIXES:
-        for path in sorted(root.rglob(f"*{suffix}")):
-            hasher.update(path.relative_to(root).as_posix().encode("utf-8"))
-            hasher.update(hashlib.sha256(path.read_bytes()).digest())
-    return hasher.hexdigest()
 
 
 def digest_of(value: Any) -> str:
@@ -1166,6 +1154,17 @@ class _Validator:
         represented = {fn.get("file") for fn in functions.values()}
         self.amd64_inputs.update(Path(name) for name in cpg.get("source_sha256") or () if name not in represented)
         registry_sha256 = registry_digest()
+        if (briefs.get("schema_version") != 6 or briefs.get("assets_sha256") != registry_sha256
+                or briefs.get("analysis_assets_sha256") != evidence.assets_digest()
+                or briefs.get("engine_sha256") != evidence.engine_digest()):
+            raise PlanError("unversioned or stale matching evidence; regenerate analysis and matching")
+        if "analysis_index_sha256" in briefs:
+            if self.digests[cpg_path] != briefs.get("cpg_sha256"):
+                raise PlanError("migration briefs and CPG refer to different inputs")
+            source_index = _read_json(cpg_path.parent / "index.json", self.digests)
+            if (self.digests[cpg_path.parent / "index.json"] != briefs["analysis_index_sha256"]
+                    or source_index["build_context"] != cpg["build_context"]):
+                raise PlanError("matching evidence refers to a different analysis")
         self.registry = load_registry(ASSETS_DIR)
         # 带 C 入口契约的整核和原语、骨架一起复算。即便站点被删除，也不能沿用旧候选。
         self.direct_kernels = {key for key, meta in self.registry["optimizations"]["kernels"].items()
@@ -1196,8 +1195,8 @@ class _Validator:
 
     def _rebuild_graph(self, cpg, rows):
         # 仅用摘要重算原语会漏掉被删掉的间接消费者。在放行前从原始指令图独立核对。
-        from analysis_report import binding_mismatches
-        from cpg import graph_for_analysis
+        from plan9_binding import binding_mismatches
+        from plan9_api import graph_for_analysis
         # CPG 只属于本次校验。入口检查已读过原图，后续只需源文件清单和重建后的函数。
         current = graph_for_analysis(cpg, consume=True, syntax_nodes=False)
         hosts = {}
@@ -1224,7 +1223,7 @@ class _Validator:
             raise PlanError(f"ARM64 output would overwrite AMD64 input: {asm_file}")
 
     def _verify_inputs(self, cpg, *, scratch=None):
-        from run import verify_asm_peers, verify_replay_sources
+        from plan9_api import verify_asm_peers, verify_replay_sources
 
         if not verify_replay_sources(self.project_root, cpg):
             raise ValueError("source file set or source digest missing")
@@ -1232,13 +1231,14 @@ class _Validator:
         if not any(item.get("goarch") == "amd64" and item.get("sources")
                    and Path(item["directory"]) == package for item in cpg.get("go_host_packages") or ()):
             raise ValueError(f"missing AMD64 Go package file set for {package}")
-        peers = verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch)
+        peers = verify_asm_peers(self.project_root, self.work_dir, cpg, {package}, scratch=scratch,
+                                 build_go=confirmed_build_go(self.work_dir))
         if any({"word_view", "slice_result"}.intersection(e.get("target") or {}) for e in self.plan["entries"]):
-            from run import _recorded_digests
+            from plan9_api import recorded_digests
 
             for item in cpg["go_host_packages"]:
                 if Path(item["directory"]) == package:
-                    for relative, digest in _recorded_digests(item).items():
+                    for relative, digest in recorded_digests(item).items():
                         path = self.project_root / relative
                         self.digests[path] = digest
                         self.layout_inputs["layout:" + relative] = {"path": str(path), "sha256": digest}
@@ -1276,10 +1276,10 @@ class _Validator:
             elif self.project_root is None:
                 self.defer("-", "-", "query_sources", "current source dispatch evidence", "missing --project-root")
             else:
-                from plan9_source_disposition import verify_query_sources
+                from plan9_api import verify_query_sources
                 try:
                     verify_query_sources(self.project_root, self.work_dir, cpg, self.plan["package"],
-                                         queries, self.plan["entries"])
+                                         queries, self.plan["entries"], build_go=confirmed_build_go(self.work_dir))
                 except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as error:
                     self.fail("-", "-", "query_sources", "verified source-only dispatch", str(error))
         for function_id, row in rows.items():
@@ -1955,7 +1955,7 @@ def verify_layout_inputs(sources, declaration=None):
     paths = [Path(row["path"]) for k, row in sources.items() if k.startswith("layout:")]
     if not paths:
         return
-    from run import _verify_package_files
+    from plan9_api import verify_package_files
 
     directory = paths[0].parent
     files = {p.name: {} for p in paths}
@@ -1966,7 +1966,7 @@ def verify_layout_inputs(sources, declaration=None):
             raise PlanError("generated Go declaration changed after generation")
         if path.resolve().parent == directory.resolve():
             files[path.name] = {}
-    _verify_package_files(directory, {"directory": ".", "sources": files})
+    verify_package_files(directory, {"directory": ".", "sources": files})
 
 
 def verify_direct_entries(manifest, record, *, locate=Path):
@@ -2461,8 +2461,8 @@ def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
     """仅移出已复算且受控计算均被认领的私有查询，整组证据不全时保留原缺口。"""
     if not proposals or not reasons:
         return []
-    from plan9_feature_query import feature_query_evidence
-    from plan9_source_disposition import VerificationError, verify_query_sources
+    from plan9_api import feature_query_evidence
+    from plan9_api import VerificationError, verify_query_sources
 
     entries = [entry for _, entry in proposals.values()]
     claimed = {source for spec, _ in proposals.values()
@@ -2491,7 +2491,8 @@ def _suggest_query_sources(project_root, work_dir, cpg, package, fresh, current,
     if not candidates:
         return []
     try:
-        verify_query_sources(project_root, work_dir, cpg, package, candidates, entries, scratch=scratch)
+        verify_query_sources(project_root, work_dir, cpg, package, candidates, entries, scratch=scratch,
+                             build_go=confirmed_build_go(work_dir))
     except VerificationError:
         return []
     for fid in candidates:
@@ -2542,7 +2543,7 @@ def _text_pairs(directory, fresh, hosts):
 
 def _target_review(cpg, package, proposals, fresh, hosts, arm64_peers, project, asm_file):
     """列出放回原包前需核对的同名定义，不把名字相同当作 ABI 或实现等价。"""
-    from run import build_context
+    from plan9_api import build_context
 
     # 转发也会生成独立入口。处置为源端查询的函数不在这里认领。
     sources = {fresh[fid]["name"]: fid for spec, _ in proposals.values()
@@ -2616,8 +2617,13 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
         raise PlanError("expected a relative package, a .s file directly inside it and a non-empty march")
     analysis = (work_dir / analysis_dir).resolve()
     plan = {"schema_version": SCHEMA_VERSION, "package": package, "entries": []}
-    for key in ("briefs", "cpg"):
-        plan[key] = (analysis / f"{key}.json").resolve().relative_to(work_dir).as_posix()
+    relative = analysis.relative_to(work_dir)
+    if relative.parts[:1] == ("analysis",):
+        target = work_dir / "matching" / relative.relative_to("analysis") / "migration-briefs.json"
+    else:
+        target = analysis / "briefs.json"
+    plan["briefs"] = target.relative_to(work_dir).as_posix()
+    plan["cpg"] = (relative / "cpg.json").as_posix()
     check = _Validator(work_dir, plan, project_root)
     cpg, rows, functions, inactive, inputs = check._read_analysis()
     check._check_output(asm_file)
@@ -2708,7 +2714,7 @@ def _main() -> int:
     p_sug = sub.add_parser("suggest", help="Suggest direct entries for review without writing a plan")
     p_sug.add_argument("--work-dir", required=True, type=Path)
     p_sug.add_argument("--project-root", required=True, type=Path)
-    p_sug.add_argument("--analysis-dir", required=True, type=Path, help="Analysis under work-dir with briefs.json and cpg.json")
+    p_sug.add_argument("--analysis-dir", required=True, type=Path, help="Source analysis/<tag> with matching/<tag>/migration-briefs.json")
     p_sug.add_argument("--package", required=True, help="Project-relative package directory")
     p_sug.add_argument("--asm-file", required=True, help="Project-relative target .s file in this package")
     p_sug.add_argument("--march", required=True, help="Target ISA for the proposed entries")

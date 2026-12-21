@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""独立分析 Go Plan 9 amd64 函数，或从阶段 4 CPG 提取语义、资产绑定及剩余区域。"""
+"""从 Go 项目、包、指定汇编或已有 CPG 提取 AMD64 指令语义、数据流及结构模式。"""
 
 import argparse
 import gc
@@ -19,7 +19,7 @@ import brief
 import cpg
 import prepare
 import run
-from analysis_report import Report, export
+from analysis_report import Report, SCHEMA_VERSION, export
 
 
 def _walk_asm_candidates(project):
@@ -60,7 +60,7 @@ def _finish_discover(project, args, candidates):
     outcome = prepare.classify_constraints(
         project, args.work_dir, args.build_go, [str(path) for path in candidates],
         tags=args.tags, go_version=args.go_version or "",
-        amd64_level=args.amd64_level, cgo=args.cgo,
+        amd64_level=args.amd64_level, cgo=args.cgo, extractor=getattr(args, "extractor", None),
     )
     args.constraint_context = dict(outcome["context"], classified=True)
     active = outcome["active"]
@@ -87,29 +87,38 @@ def _constraint_discover(project, args):
     return admitted, unresolved
 
 
-def _resolve_go_version(args, built):
-    """提取器构建回显的 Go 版本优先；缺失时向启动器查询。"""
-    return built.get("go_version") or subprocess.run(
-        [args.build_go or "go", "env", "GOVERSION"], cwd=args.work_dir,
-        env={**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off"},
-        check=True, capture_output=True, text=True, timeout=60,
-    ).stdout.strip()
+def _prepare_extraction(args):
+    """分类与提取共用提取器、项目 Go 版本，显式的提取器无需重新构建。"""
+    built = {}
+    if args.extractor is None:
+        built = prepare.prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb)
+        args.extractor = Path(built["binary"])
+        args.build_go = built["go_launcher"]
+    args.extractor = run.checked_extractor(args.project_root, args.extractor)
+    if not args.go_version:
+        if args.project_go or not built:
+            args.go_version = run.project_go_version(args.project_root, args.project_go or args.build_go)
+        else:
+            args.go_version = built["go_version"]
 
 
 def _extract(args):
     project = args.project_root
     diagnostic_only = False
-    if not args.amd64:
-        # 先清点候选：无任何候选时直接报错，不为空项目构建提取器。
+    explicit = bool(args.amd64)
+    discover = args.package_dir is None and not explicit
+    if discover:
         candidates = _list_asm_candidates(project)
         if not candidates:
-            raise ValueError("no amd64 assembly found; select a .s file with --amd64")
-        # 判定与提取复用同一离线缓存；显式文件清单不走默认发现。
-        built = prepare.prepare(project, args.work_dir, args.build_go)
-        args.extractor = Path(built["binary"])
+            raise brief.QueryError("no-asm", "no amd64 assembly found; select a .s file with --amd64",
+                                   next="check the project path or select a file with --amd64")
+    elif explicit:
+        run.selected_files(project, args)
+    # 包选择与显式文件分析都要核对两端 Go 声明。批量发现仍按源端逐文件提取。
+    args.paired_go_hosts = not discover and not args.layout_dir
+    _prepare_extraction(args)
+    if discover:
         args.amd64, unresolved, inactive = _finish_discover(project, args, candidates)
-        if not args.go_version:
-            args.go_version = _resolve_go_version(args, built)
         args.constraint_unresolved = unresolved
         if not args.amd64 and inactive:
             # 文件已由两端实际判定排除。只在无迁移目标时提取诊断，不将其当成迁移入口。
@@ -121,16 +130,11 @@ def _extract(args):
             judged = (f" (judged under go {context.get('go_version', '')} tags='{context.get('tags', '')}'"
                       f" amd64-level={context.get('amd64_level', 1)} cgo={bool(context.get('cgo'))})"
                       if context.get("classified") else "")
-            raise ValueError("no amd64 assembly found; select a .s file with --amd64"
-                             + (f" (constraint unresolved{detail})" if unresolved else "")
-                             + judged)
-    # 参数检查优先于构建，复用与阶段 4 相同的 Go 前端和文件校验。
-    run.selected_files(project, args)
-    if getattr(args, "extractor", None) is None:
-        built = prepare.prepare(project, args.work_dir, args.build_go)
-        args.extractor = Path(built["binary"])
-        if not args.go_version:
-            args.go_version = _resolve_go_version(args, built)
+            raise brief.QueryError(
+                "unsupported" if unresolved else "no-asm",
+                "no amd64 assembly found; select a .s file with --amd64"
+                + (f" (constraint unresolved{detail})" if unresolved else "") + judged,
+                constraint_diagnostics=unresolved, next="check assembly files and build constraints")
     graph = run.run(args, graph_only=True, syntax_nodes=False)
     if diagnostic_only and any(fn.get("build_active") for fn in graph["functions"]):
         raise ValueError("an assembly file became active after classification; re-run discovery")
@@ -149,23 +153,45 @@ def _read_cpg(args):
     return current
 
 
-def analyze(args):
-    work = run.absolute_directory(args.work_dir.absolute(), "--work-dir", False)
-    args.work_dir = work
+def _analysis_paths(args):
+    """在构建或发布前核对参数组合和输出边界。"""
+    if not args.project_root and not args.cpg:
+        raise ValueError("provide --project-root or --cpg")
+    if args.cpg and (args.amd64 or args.arm64 or args.layout_dir or args.package_dir is not None or args.extractor):
+        raise ValueError("--cpg cannot be combined with source selection or --extractor")
+    if args.package_dir is not None and (args.amd64 or args.arm64):
+        raise ValueError("--package-dir cannot be combined with --amd64 or --arm64")
+    if args.package_dir is None and not args.amd64 and (args.arm64 or args.layout_dir):
+        raise ValueError("--arm64 or --layout-dir requires an explicit --amd64 input")
+    if args.summary_only and args.save_cpg:
+        raise ValueError("--summary-only cannot be combined with --save-cpg")
+    tag = run._validate_tag(args.tag)
+    if args.package_dir is not None and not (tag or args.out_dir or args.summary_only):
+        raise ValueError("--package-dir requires --tag or --out-dir for published analysis")
+    out = run.absolute_directory(args.out_dir.absolute(), "--out-dir", False) if args.out_dir else None
+    if args.work_dir:
+        args.work_dir = run.absolute_directory(args.work_dir.absolute(), "--work-dir", False)
+    elif out:
+        args.work_dir = run.absolute_directory(out.parent / (".plan9-work-" + out.name), "--work-dir", False)
+    elif not (args.cpg and args.summary_only):
+        raise ValueError("provide --work-dir or --out-dir")
+    dest = out
+    if not args.summary_only and dest is None:
+        dest = args.work_dir / "analysis" / (tag or "")
+        run.reject_symlinks(dest)
     if args.project_root:
         project = run.absolute_directory(args.project_root.absolute(), "--project-root", True)
         args.project_root = project
-    elif args.cpg:
-        project = None
-    else:
-        raise ValueError("provide --project-root or --cpg")
-    if args.cpg and args.amd64:
-        raise ValueError("--amd64 selects source files; cannot combine it with --cpg")
-    tag = run._validate_tag(args.tag)
-    dest = work / "analysis" / (tag or "")
-    run.reject_symlinks(dest)
-    if project and (work.is_relative_to(project) or prepare.overlaps(project, dest)):
-        raise ValueError("analysis output must be outside the project")
+        if args.work_dir and args.work_dir.is_relative_to(project):
+            raise ValueError("work directory must be outside the project")
+        if dest and prepare.overlaps(project, dest):
+            raise ValueError("analysis output must be outside the project")
+    return dest
+
+
+def analyze(args):
+    dest = _analysis_paths(args)
+    project = args.project_root
     graph = _read_cpg(args) if args.cpg else _extract(args)
     active = [fn for fn in graph["functions"] if fn["goarch"] == "amd64" and fn["build_active"]]
     if not active:
@@ -183,16 +209,21 @@ def analyze(args):
         selected = brief._resolve_function({"functions": active}, args.function)
         graph["functions"] = [selected]
     del active
-    target_assets = getattr(args, "target_assets", None)
-    if getattr(args, "summary_only", False):
-        report = Report(None, graph, per_function=True, target_assets=target_assets)
-        result = brief.build_briefs(graph, project, report=report, consume=True,
-                                    summary_only=True, target_assets=target_assets)
+    if args.summary_only:
+        report = Report(None, graph, per_function=True)
+        result = brief.build_briefs(graph, project, report=report, consume=True, summary_only=True)
     else:
         _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown,
-                          consume=True, target_assets=target_assets)
-        result = {"status": index["status"], "function_count": index["function_count"],
-                  "index": str(dest / "index.json"), "briefs": str(dest / "briefs.md")}
+                          consume=True, save_cpg=args.save_cpg)
+        result = {
+            "schema_version": SCHEMA_VERSION, "mode": "L0-L3",
+            "status": index["status"], "function_count": index["function_count"],
+            "assets_sha256": index["assets_sha256"], "engine_sha256": index["engine_sha256"],
+            "analysis_dir": str(dest), "index": str(dest / "index.json"),
+            "briefs": str(dest / "briefs.md"), "briefs_json": str(dest / "briefs.json"),
+        }
+        if args.save_cpg:
+            result["cpg"] = str(dest / "cpg.json")
     unresolved = getattr(args, "constraint_unresolved", None) or []
     if unresolved:
         # 默认发现中判定失败的候选显式带文件与原因输出，不静默丢失。
@@ -205,16 +236,29 @@ def analyze(args):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-root", type=Path, help="Go 项目目录，按两端构建约束筛选待迁移汇编")
-    parser.add_argument("--amd64", type=Path, action="append", default=[], help="显式选择 .s，可重复，路径相对项目根")
+def add_arguments(parser):
+    """独立入口和包内命令共享参数定义与分析实现。"""
+    parser.add_argument("--project-root", type=Path, help="Go 项目根目录，未指定输入时按构建约束发现汇编")
+    parser.add_argument("--package-dir", type=Path, help="项目相对包目录，根包用 .，选择生效的 AMD64 源及 ARM64 对端")
+    for arch in run.ARCHITECTURES:
+        parser.add_argument("--" + arch, type=Path, action="append", default=[],
+                            help="显式选择 .s，可重复，路径相对项目根，与 --package-dir 互斥")
+    parser.add_argument("--layout-dir", type=Path, action="append", default=[],
+                        help="补充只读 Go 布局目录，不选择额外汇编，可重复")
+    parser.add_argument("--module", help="源码模块标识")
+    parser.add_argument("--revision", help="源码修订标识")
     parser.add_argument("--cpg", type=Path, help="从已有 cpg.json 重放，省略 --project-root 时无需源码和 Go")
-    parser.add_argument("--work-dir", type=Path, required=True, help="项目外的工作目录")
+    parser.add_argument("--work-dir", type=Path, help="项目外工作目录，已传 --out-dir 或只重放摘要时可省略")
+    parser.add_argument("--out-dir", type=Path, help="指定分析输出目录，覆盖 <work-dir>/analysis/<tag>/")
+    parser.add_argument("--save-cpg", action="store_true", help="在分析输出目录一并保存可重放的 cpg.json")
+    parser.add_argument("--extractor", type=Path, help="使用已准备的项目外提取器，跳过构建")
+    parser.add_argument("--project-go", help="查询项目 GOVERSION 的 Go 启动器，--go-version 优先")
+    parser.add_argument("--goproxy", default="off", help="构建提取器的 GOPROXY，默认 off")
+    parser.add_argument("--gosumdb", default="off", help="构建提取器的 GOSUMDB，默认 off")
     parser.add_argument("--function", help="仅输出一个生效的函数名或完整 ID，重名时报错并列出 ID")
     parser.add_argument("--tag", help="隔离输出到 analysis/<tag>/")
     parser.add_argument("--summary-only", action="store_true",
-                        help="批量筛查时只向 stdout 输出逐函数摘要，不写 analysis 明细，不可用于计划生成或验收")
+                        help="批量筛查时只向 stdout 输出逐函数摘要，不写分析明细或 CPG")
     parser.add_argument("--build-go", help="离线构建提取器的 Go >= 1.23")
     parser.add_argument("--go-version", help="源码构建约束使用的版本，如 go1.23")
     parser.add_argument("--tags", default="", help="逗号分隔的项目构建标签")
@@ -223,10 +267,9 @@ def main():
     parser.add_argument("--baseline-tag", default=run.DEFAULT_BASELINE_TAG,
                         help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
-    parser.add_argument("--target-assets", type=Path, default=None,
-                        help="optional external target-mapping assets directory for L4 matching")
-    parser.set_defaults(arm64=[], module=None, revision=None)
-    args = parser.parse_args()
+
+
+def run_analysis(args):
     # 明细和摘要都按函数释放查询索引，减少循环回收时对整包长寿命图的反复遍历。
     thresholds = gc.get_threshold()
     batch = gc.isenabled() and 0 < thresholds[0] < 10_000
@@ -236,11 +279,19 @@ def main():
         result = analyze(args)
     except brief.QueryError as exc:
         result = exc.document()
-    except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        result = {"error": {"message": str(exc)}}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        result = {"error": {"type": type(exc).__name__, "message": str(exc)}}
     finally:
         if batch:
             gc.set_threshold(*thresholds)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_arguments(parser)
+    args = parser.parse_args()
+    result = run_analysis(args)
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":") if args.summary_only else None))
     return int("error" in result)
 

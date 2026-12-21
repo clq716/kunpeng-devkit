@@ -1,152 +1,73 @@
-# `plan9-analyzer`
+# plan9-analyzer
 
-面向 AMD64 Plan 9 汇编的独立静态分析工具。工具只使用 Python 标准库与离线 vendor 化的 Go 提取器（`plan9-cfg`），不依赖大模型、不发起网络请求、也不引用任何 Skill 目录或状态文件。
+独立分析 Go 项目中的 AMD64 Plan 9 汇编。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存及区域模式。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
 
-## 分层能力与运行模式
+需要 Python 3.9+。本机首次构建提取器需要 Go 1.23+。提取器源码及依赖位于 `src/plan9-cfg/`，默认离线构建。只重放已有 CPG 无须安装 Go。
 
-工具将源码与汇编分析分为两类运行模式：
+## 准备与判定
 
-1. **独立 L0-L3 模式（默认）**：无需外部映射库，执行 Go/Plan 9 CPG 提取、控制流与数据流重建、L0/L1 指令语义与副作用建模、L2 行为特征识别（67 条）、L3 访存与循环结构模式识别（60 条）、区域划分与无栈叶函数全函数核对（`recognition/`），输出逐函数 `summary.json`、`gaps.json`、`residuals.json`、`coverage.json`、`relations.json`、`lifted.txt`、`briefs.json` 与 `briefs.md`。
-2. **可选 L0-L4 模式**：通过 `--target-assets <DIR>` 或环境变量 `PLAN9_TARGET_ASSETS` 传入外部目标映射资产目录（需包含 `atoms/`、`operators/`、`optimizations/`），在 L0-L3 结果之上额外执行原子/算子/内核匹配与绑定覆盖率统计。
-
-## 目录结构
-
-```text
-tools/plan9-analyzer/
-├── plan9_analyzer.py          # 统一 CLI 入口
-├── README.md
-├── assets/
-│   └── plan9-analysis/        # L0-L3 静态分析规则与知识资产
-│       ├── architecture/      # amd64 寄存器/字长/立即数规范
-│       ├── instructions/      # ISA 语义与操作副作用表
-│       ├── behaviors/         # L2 行为识别规则
-│       ├── patterns/          # L3 算法与循环结构模式
-│       ├── recognition/       # 信号、区域、全函数与外部调用规范
-│       └── maintenance/       # gaps 归因与传播分类策略
-└── src/
-    ├── analyzer_common.py     # 路径注入与通用工具函数
-    ├── asset_registry.py      # 可选外部 L4 资产加载与匹配
-    ├── plan9_*.py             # L0-L3 ISA/数据流/区域/模式分析模块
-    └── plan9-cfg/             # vendored Go 提取器（gasm-sdk）与报告管线
-```
-
-## 环境要求
-
-- Python >= 3.9（仅标准库）
-- Go >= 1.23（用于编译本地 vendored `plan9-cfg` 提取器；仅回放已有 `cpg.json` 时不需要 Go）
-
-## 子命令说明
-
-建议以 `python3 -B tools/plan9-analyzer/plan9_analyzer.py ...` 调用，避免在工具目录生成 `__pycache__`。
-
-### 1. `version`：查看资产数量、摘要与运行环境
+以下命令从工具目录执行。把项目路径、项目 Go 和构建 Go 换成本机路径。工作目录必须位于项目外。
 
 ```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py version
-python3 -B tools/plan9-analyzer/plan9_analyzer.py version \
-  --target-assets migration/source-migration/go-kunpeng-migration/assets/plan9-arm64
+PROJECT=/path/to/go-repo
+WORK=/tmp/plan9-work
+BUILD_GO="$(command -v go)"
+PROJECT_GO="$BUILD_GO"
+python3 -B plan9_analyzer.py version
+python3 -B plan9_analyzer.py prepare --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
+python3 -B plan9_analyzer.py classify --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
 ```
 
-### 2. `prepare`：预编译并缓存离线 `plan9-cfg` 提取器
+`version` 返回分析规则数量、`assets_sha256`、`engine_sha256` 和运行环境。`prepare` 校验构建输入后返回提取器的 `binary` 路径。`classify` 按构建条件判定两端的生效文件，可重复传 `--file` 缩小范围。判定失败的文件列在 `reasons`，不得视为未生效。
+
+## 分析单包或显式输入
 
 ```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py prepare \
-  --project-root /path/to/go-repo \
-  --work-dir /tmp/plan9-work
+EXTRACTOR="$WORK/build/plan9-cfg/plan9-cfg"
+python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+  --project-go "$PROJECT_GO" --extractor "$EXTRACTOR" --package-dir . --tag root --save-cpg
 ```
 
-### 3. `classify`：按 Go 构建约束判定 `.s` 架构归属
+`--package-dir` 使用相对项目根的目录，根包为 `.`。只选该包内当前生效的 AMD64 源及 ARM64 对端。共享汇编、构建条件不明、缺少有效 AMD64 源或提取期间文件变化都会中止。不要读取失败前留下的旧索引。
+
+显式模式可重复传 `--amd64` 和 `--arm64`，不得同时传 `--package-dir`。需要补充其他包的帧或头文件布局时，可重复传 `--layout-dir`，仅补充布局，不选择额外汇编。
 
 ```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py classify \
-  --project-root /path/to/go-repo \
-  --work-dir /tmp/plan9-work \
-  --tags "" --amd64-level 1
+python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+  --project-go "$PROJECT_GO" --build-go "$BUILD_GO" --tag explicit --save-cpg \
+  --amd64 pkg/func_amd64.s --arm64 pkg/func_arm64.s
 ```
 
-### 4. `for-plan`：按包发布可重放 CPG、摘要与证据
+`--extractor` 指向已准备好的程序，跳过构建。省略时用 `--build-go` 指定构建启动器，默认从 PATH 查找。项目约束版本以 `--go-version` 为准，其次按 `--project-go` 查询。两者都省略时，自动构建使用构建版本，预构建提取器则查询 Go 启动器。跨版本分析应显式指定项目版本。
 
-面向按包串行迁移：自动选择包内生效的 amd64 源与 arm64 对端，在 `<work-dir>/analysis/<tag>/` 发布 `cpg.json`、`briefs.json`、`briefs.md` 与 `index.json`，不渲染 CFG。必须传 `--tag`，且 `--package-dir` 与 `--amd64` 至少给一个（两者互斥）。省略 `--extractor` 时自动构建或复用 `prepare` 缓存的提取器。
+`--tags`、`--amd64-level` 和 `--cgo` 必须与实际项目构建一致。`--baseline-tag` 默认 `noasmtest`，传空串关闭基线标签。
+
+## 输出与重放
+
+默认在 `<work-dir>/analysis/<tag>/` 发布 `index.json`、`briefs.json` 和 `briefs.md`。指定 `--save-cpg` 时同时发布 `cpg.json`。使用 `--out-dir` 可直接指定输出目录。未选择包或显式文件时，按构建约束从项目发现 AMD64 源。
 
 ```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py prepare \
-  --project-root /path/to/go-repo \
-  --work-dir /tmp/plan9-work
-
-python3 -B tools/plan9-analyzer/plan9_analyzer.py for-plan \
-  --project-root /path/to/go-repo \
-  --work-dir /tmp/plan9-work \
-  --package-dir internal/foo \
-  --tag foo \
-  --tags "" --amd64-level 1
+python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+  --out-dir "$WORK/all" --save-cpg
+OUT="$WORK/analysis/root"
+python3 -B plan9_analyzer.py analyze --cpg "$OUT/cpg.json" --summary-only
+python3 -B plan9_analyzer.py query --cpg "$OUT/cpg.json" --function pkg.Fn --region body --json
+python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/cfg.md"
 ```
 
-多区域回查用 `query`；完整 CFG 用 `analyze --save-cpg` 加 `render-cfg`。
+索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。按当前索引核对摘要及 CPG 的校验值。
 
-### 5. `analyze`：单项目分析或 `cpg.json` 重放
+`--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。重放时传 `--project-root` 会复核构建条件和源码，省略则仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
+
+## 批量分析及规则审查
 
 ```bash
-# 默认独立 L0-L3 模式，保留 cpg.json 供后续 query / render-cfg 使用
-python3 -B tools/plan9-analyzer/plan9_analyzer.py analyze \
-  --project-root /path/to/go-repo \
-  --out-dir /tmp/plan9-out/repo \
-  --work-dir /tmp/plan9-work \
-  --save-cpg
-
-# 传入外部目标资产启用 L4 匹配
-python3 -B tools/plan9-analyzer/plan9_analyzer.py analyze \
-  --project-root /path/to/go-repo \
-  --out-dir /tmp/plan9-out/repo-l4 \
-  --work-dir /tmp/plan9-work \
-  --target-assets migration/source-migration/go-kunpeng-migration/assets/plan9-arm64
+python3 -B plan9_analyzer.py batch --corpus-root /path/to/corpus --out-dir "$WORK/batch" --jobs 4 --audit
+python3 -B plan9_analyzer.py audit graph
+python3 -B plan9_analyzer.py audit impact --node rule:indexed-read-before-write
+python3 -B plan9_analyzer.py audit gaps --analysis-dir "$OUT"
 ```
 
-### 6. `batch`：对本地开源项目语料只读批量扫描与缺口聚合
+`--corpus-root` 支持平铺项目和 `owner/repo` 目录。`--project-list` 可读取每行一个项目的清单，相对路径要求同时指定 `--corpus-root`。可用 `--project` 或 `--projects` 筛选项目，重名时需指定完整项目标识。
 
-只读扫描 `--corpus-root` 下的各 Go 仓库（兼容平铺单层目录与 `<owner>/<repo>` 双层目录，自动按 `owner__repo` 命名输出子目录避免同名仓库覆盖），或通过 `--project-list` 读取项目清单文件（忽略空行与 `#` 注释，支持绝对路径或相对 `--corpus-root` 的路径，按顺序去重）。可用 `--project` / `--projects` 按 `owner/repo`、`owner__repo` 或唯一目录名筛选（重名时报错）。
-
-输出 `projects.csv`（末尾附 `path` 列记录仓库绝对路径）、`summary.json`（含 `top_direct_gap_opcodes`、`top_propagated_roots`、`top_gap_reasons`、`top_residual_clusters`），加 `--audit` 时额外输出 `audit.json`。
-
-```bash
-# 扫描目录（平铺或 <owner>/<repo> 布局）
-python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
-  --corpus-root /path/to/go-corpus \
-  --out-dir /tmp/plan9-corpus-report \
-  --work-dir /tmp/plan9-work \
-  --jobs 4 \
-  --audit
-
-# 按绝对路径清单跨多个根目录扫描（可省略 --corpus-root）
-python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
-  --project-list /path/to/projects.txt \
-  --out-dir /tmp/plan9-list-report \
-  --work-dir /tmp/plan9-work \
-  --jobs 4 \
-  --audit
-```
-
-### 7. `query`：查询函数与区域的数据流切片证据
-
-```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py query \
-  --cpg /tmp/plan9-out/repo/cpg.json \
-  --function pkg.Fn \
-  --region body \
-  --json
-```
-
-### 8. `audit`：查看规则依赖图、节点影响范围与缺口归因
-
-```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py audit graph
-python3 -B tools/plan9-analyzer/plan9_analyzer.py audit impact --node rule:indexed-read-before-write
-python3 -B tools/plan9-analyzer/plan9_analyzer.py audit gaps --analysis-dir /tmp/plan9-out/repo
-```
-
-### 9. `render-cfg`：渲染控制流 Mermaid Markdown
-
-```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py render-cfg \
-  --input /tmp/plan9-out/repo/cpg.json \
-  --output /tmp/plan9-out/repo/cfg.md
-```
+`projects.csv` 和 `summary.json` 汇总逐项目状态、可达操作、直接缺口、传播根因及未知关系。每个可达操作只计入一个最高层级，`L1`、`L2`、`L3` 与 `unknown` 之和等于 `reachable_ops`。指定 `--audit` 时，另写规则归因报告 `audit.json`。

@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -18,17 +17,6 @@ SRC_DIR = Path(__file__).resolve().parent
 PLAN9_CFG_DIR = SRC_DIR / "plan9-cfg"
 ANALYSIS_ASSETS_DIR = TOOL_ROOT / "assets" / "plan9-analysis"
 KILL_GRACE_SEC = 5
-
-_C_STYLE_TOKEN_RE = re.compile(
-    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)'
-)
-
-# 切片传给 C 的各分量，依次为 Go 帧名称后缀、C 槽名称和相对 Go 偏移。
-C_SLICE_MODES = {
-    "ptr-len": (("base", "ptr", 0), ("len", "len", 8)),
-    "ptr-len-cap": (("base", "ptr", 0), ("len", "len", 8), ("cap", "cap", 16)),
-    "ptr-only": (("base", "ptr", 0),),
-}
 
 # Go ABI0 标量/组合类型规格：(大小, 对齐, 类别, 装载操作码, 回存操作码)
 GO_SCALAR_TYPES = {
@@ -125,35 +113,6 @@ def go_abi_slot(typ: str) -> Optional[Tuple[int, int]]:
     return None
 
 
-def word_abi_types(view: Any, params: Any, results: Any) -> Optional[Tuple[Any, Any]]:
-    """按已证明的整字布局逐槽核对 Go 声明。"""
-    if (
-        not isinstance(view, dict)
-        or set(view) != {"name", "underlying", "package", "parameters", "abi_params", "results"}
-        or any(
-            not isinstance(view[k], str) or not view[k].isidentifier() or view[k] == "_"
-            for k in ("name", "package")
-        )
-        or view["underlying"] not in ("uint", "uint64")
-        or type(view["parameters"]) is not int
-        or view["parameters"] != len(params)
-        or not params
-        or type(view["results"]) is not int
-        or view["results"] not in (1, 2)
-        or not isinstance(view["abi_params"], list)
-        or len(view["abi_params"]) != len(params)
-    ):
-        return None
-    name, abi = view["name"], view["abi_params"]
-    declared = {"uint64": name, "[]uint64": "[]" + name, "uint": "uint"}
-    if (
-        results != [name] * view["results"]
-        or any(not isinstance(t, str) or declared.get(t) != p for t, p in zip(abi, params))
-    ):
-        return None
-    return abi, ["uint64"] * len(results)
-
-
 def _decode_stream(data: Union[str, bytes, None]) -> str:
     """将子进程输出统一转为字符串，兼容超时异常中可能携带的 bytes。"""
     if data is None:
@@ -202,17 +161,6 @@ def run_process_group(
                 out, err = exc.output, exc.stderr
             rc = -9
     return rc, _decode_stream(out), _decode_stream(err), timed_out
-
-
-def strip_c_style_comments(text: str, *, mask_literals: bool = False) -> str:
-    """处理 C 与 Plan 9 共用的注释、字符串和字符字面量，保留行号及词法间隔。"""
-    def replace(match: re.Match) -> str:
-        token = match.group(0)
-        if mask_literals or token.startswith(("//", "/*")):
-            return " " + "\n" * token.count("\n")
-        return token
-
-    return _C_STYLE_TOKEN_RE.sub(replace, text)
 
 
 def tree_sha256(root: Path, suffixes: Iterable[str] = (".py", ".go", ".json")) -> str:

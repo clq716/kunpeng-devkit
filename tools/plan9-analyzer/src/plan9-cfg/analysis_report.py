@@ -1,20 +1,19 @@
-"""将函数值流、声明式匹配与三库适用性关联，保留未能绑定的计算和证据。"""
+"""按函数发布指令、值流、模式和源端语义缺口。"""
 
 from collections import Counter, defaultdict
 import fcntl
 from hashlib import sha256
-from itertools import groupby
 import json
 import os
 from pathlib import Path
 import tempfile
 
 import lift
+import prepare
 import run
 import static_ir
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
-from asset_registry import OBSERVED_BY_CALLER, _covered_operations, resolve_target_assets
 from plan9_flow import ValueFlow
 from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
@@ -22,6 +21,8 @@ from plan9_regions import applicable_frame, has_write_origin, proven_nonzero_sou
 
 
 ROOT = ANALYSIS_ASSETS_DIR
+SCHEMA_VERSION = 2
+OBSERVED_BY_CALLER = "@caller"
 # 调用、返回、转移和没有操作数的隐式读取没有逐位使用范围，按整个物理寄存器观察。
 WHOLE_REGISTER = len(SEGMENT_BITS)
 
@@ -73,47 +74,57 @@ def _write_object(data, out, *, sort_keys):
     out.write("}")
 
 
-def assets_digest(target_assets=None):
-    """将分析知识及可选算子/原语声明纳入版本，避免仅以资产名判断两次分析等价。"""
+def assets_digest():
+    """仅对源端规则取摘要，工具代码另行记录。"""
     digest = sha256()
     for path in sorted(ROOT.rglob("*.json")):
         digest.update(path.relative_to(ROOT.parent).as_posix().encode())
         digest.update(sha256(path.read_bytes()).digest())
-    resolved_target = resolve_target_assets(target_assets)
-    if resolved_target is not None:
-        digest.update(b"target-assets-v1")
-        for path in sorted(resolved_target.rglob("*.json")):
-            digest.update(f"target/{path.relative_to(resolved_target).as_posix()}".encode())
-            digest.update(sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
-def _declared_sites(registry):
-    """显式将模式声明为操作类别的资产可直接消费 JSON 事实，无需区域识别器。"""
-    kinds = set()
-    for op in registry["operators"].values():
-        spec = op.get("applicability") or {}
-        kinds.update(set(spec.get("requires_operations") or []) & set(spec.get("requires_patterns") or []))
-    for header in registry["atoms"]["primitives"].values():
-        for entry in header["functions"]:
-            kind = (entry.get("analysis_binding") or {}).get("pattern")
-            if kind and kind in (entry.get("operations") or []):
-                kinds.add(kind)
-    return kinds
+def engine_digest():
+    """独立工具以源码分发，每次发布或复用结果前核对实际分析代码。"""
+    root = ROOT.parents[1]
+    digest = sha256()
+    for path in [root / "plan9_analyzer.py", *sorted((root / "src").rglob("*.py"))]:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    prepare.digest_extractor(digest, Path(__file__).parent)
+    return digest.hexdigest()
 
 
-def _pattern_site(fact, by_id):
-    """显式元数据优先，禁止同名输出伪造站点标识、证据或确定性。"""
-    # 直接附上参与指令的访存事件。位移缺失不补零，也不改变原模式的匹配条件。
-    events = [event for oid in fact["operations"] for event in by_id[oid].get("events", ())]
-    return {
-        **fact["bindings"], "memory_events": events, "site_id": fact["id"], "operation": fact["kind"],
-        "anchor": fact["operations"][0], "evidence": fact["operations"], "certainty": fact["certainty"],
-        "patterns": [fact["kind"]], "pattern_ids": [fact["id"]],
-    }
+def file_digest(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(262144), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _boundary(items, ids, written, uses):
+def operation_levels(ops, facts):
+    levels = {op["id"]: "unknown" if op["gaps"] else "L1" for op in ops}
+    for fact in facts:
+        if fact.get("certainty") == "unknown":
+            continue
+        for oid in fact["operations"]:
+            if levels[oid] != "unknown":
+                levels[oid] = max(levels[oid], fact["level"])
+    return levels
+
+
+def value_consumers(ops):
+    uses = defaultdict(set)
+    for op in ops:
+        for value in op.get("used_by_caller", ()):
+            uses[value].add(OBSERVED_BY_CALLER)
+        for choices in op["reads"].values():
+            for value in choices:
+                uses[value].add(op["id"])
+    return uses
+
+
+def boundary(items, ids, written, uses):
     """回边上的中间值也跨越替换边界，即使下一轮的使用者仍是同一操作。"""
     carried = {v for op in items for choices in op["reads"].values() for v in choices
                if (len(choices) > 1 or v in op["writes"].values()) and v in written}
@@ -136,7 +147,7 @@ def _vector_reads(op, returned, transfers):
     return reads, boundary
 
 
-def _vector_liveness(fn, by_id):
+def vector_liveness(fn, by_id):
     """按（物理寄存器, 位段）计算每个写向量的操作之后仍被观察的位段及其读者。每个函数只算一次。
 
     从空集开始，逆序沿边传播各段最近的读者。先计入写后边界观察，再记录结果，
@@ -213,7 +224,7 @@ def _vector_liveness(fn, by_id):
     return {"writes": writes, "after": after, "reads": reads, "widths": widths}
 
 
-def _external_uses(value, ids, uses, widths):
+def external_uses(value, ids, uses, widths):
     """切片之外使用某个值的消费者及其读取的位宽；调用方观察记为 @caller，标量值没有位宽。"""
     unit = value.rpartition(":")[2]
     consumers = {}
@@ -223,7 +234,7 @@ def _external_uses(value, ids, uses, widths):
     return consumers
 
 
-def _vector_proof(items, liveness):
+def vector_proof(items, liveness):
     """站点内每个写向量单元的操作：确定写入的位宽、三个位段的状态、读宽和仍被观察的位段及读者。"""
     proof = []
     for op in items:
@@ -237,128 +248,6 @@ def _vector_proof(items, liveness):
                              for i, state in enumerate(status) if state != "written" and (unit, i) in live],
             })
     return proof
-
-
-def _binding_facts(fn, facts, specs, by_id, uses, liveness=None):
-    """只保留有原语契约的计算。摘要复算也需核对输入、结果和切片之外仍活跃的值。
-
-    向量写入不再按全函数最大宽度拦截。位段活性每个函数只算一次，站点带位段证明，
-    由注册表按同一契约核对后决定放行还是挂起。
-    """
-    kinds = {spec["pattern"] for spec in specs.values()}
-    evidence = {}
-    for fact in facts:
-        if fact["kind"] not in kinds or fact["certainty"] != "observed":
-            continue
-        ids = fact["operations"]
-        items = [by_id[i] for i in ids]
-        # 修改机器栈指针的副作用不能作为普通整数结果交给局部原语。
-        if any("SP" in op["writes"] or op.get("traps") or op.get("result_requires_nonzero") for op in items):
-            continue
-        written = {v for op in items for v in op["writes"].values()}
-        carried, outputs = _boundary(items, set(ids), written, uses)
-        accesses = [op for op in items if op.get("accesses")]
-        if any(op.get("memory") != "read" or not op.get("loaded") for op in accesses):
-            continue
-        if liveness is None:
-            liveness = _vector_liveness(fn, by_id)
-        inputs = {choices[0] for op in items for choices in op["reads"].values() if len(choices) == 1}
-        inputs.update(value for op in items for value in op.get("merged", ()))
-        entry = {
-            "kind": fact["kind"], "operations": ids, "bindings": fact["bindings"],
-            "inputs": sorted(inputs - written), "writes": sorted(written), "live_out": outputs,
-            "loads": {op["loaded"]: op["accesses"][0]["width_bits"] for op in accesses},
-        }
-        # 切片之外仍活跃的值列出消费者和跨界原因；回边携带的值即使下一轮仍由同一操作使用也列出。
-        if outputs:
-            entry["outputs"] = {
-                value: {"consumers": _external_uses(value, set(ids), uses, liveness["widths"]),
-                        "carried": value in carried}
-                for value in outputs}
-        proof = _vector_proof(items, liveness)
-        if proof:
-            entry["vector"] = proof
-        evidence[fact["id"]] = entry
-    return evidence
-
-
-def _matches(row, facts, registry, by_id, gaps):
-    """路线、明细与覆盖复用同一批已核对的站点绑定。"""
-    sites = {site["site_id"]: site for site in [*row["operations"], *row["pattern_sites"]]}
-    matches, assignments = [], defaultdict(list)
-    for item in row["candidates"]:
-        key = item["id"]
-        operator = registry["operators"].get(key, {})
-        match = dict(item, optimization_ref=operator.get("optimization_ref") or item.get("header"))
-        if item["kind"] == "primitive":
-            matching = {site["site_id"] for site in item["sites"]}
-        else:
-            kinds = _covered_operations(operator)
-            matching = {sid for sid, site in sites.items() if site["operation"] in kinds}
-        match["evidence_sites"] = sorted(matching)
-        required = (operator.get("applicability") or {}).get("requires_patterns")
-        if required:
-            ids = {fid for sid in matching if set(required) <= set(sites[sid]["patterns"])
-                   for fid in sites[sid]["pattern_ids"]}
-            match["pattern_sites"] = [fact["id"] for fact in facts if fact["id"] in ids and fact["kind"] in required]
-        match.setdefault("bindings", [])
-        if item["kind"] == "kernel" and item["applicability"] == "full" and not gaps:
-            match["scope"] = "function"
-            if key == row["matched_standard_kernel"]:
-                match["implementation"] = row["selected_kernel"]
-                for operation in by_id:
-                    assignments[operation].append(key)
-        elif item["kind"] == "primitive":
-            # 可选站点随候选写入 matches.json 供查阅，不占用操作；覆盖只来自受管绑定。
-            match.setdefault("advisory_sites", [])
-            for binding in match["bindings"]:
-                for oid in binding["operations"]:
-                    assignments[oid].append(key)
-        matches.append(match)
-    return matches, assignments
-
-
-def _coverage(ops, facts, assignments, conflicts):
-    levels = {op["id"]: "unknown" if op["gaps"] else "L1" for op in ops}
-    for fact in facts:
-        if fact.get("certainty") == "unknown":
-            continue
-        for oid in fact["operations"]:
-            if levels[oid] != "unknown":
-                levels[oid] = max(levels[oid], fact["level"])
-    for oid in assignments:
-        levels[oid] = "L4"
-    # 候选如有争议，整条绑定都已在选路前撤回。
-    bound = set(assignments)
-    counts = Counter(levels.values())
-    coverage = {
-        "reachable": len(ops), "highest_level": {k: counts[k] for k in ("L1", "L2", "L3", "L4", "unknown")},
-        "bound": len(bound), "residual": len(ops) - len(bound), "overlaps": conflicts,
-    }
-    return coverage, levels, bound
-
-
-def _residuals(ops, uses, levels, bound):
-    """在块边界与已绑定操作处断开。输入输出取切片跨界的值，副作用独立保留。"""
-    remaining = []
-    for (block, covered), group in groupby(ops, key=lambda op: (op["block"], op["id"] in bound)):
-        if covered:
-            continue
-        items = list(group)
-        ids = {op["id"] for op in items}
-        written = {v for op in items for v in op["writes"].values()}
-        inputs = {v for op in items for vals in op["reads"].values() for v in vals}
-        carried, outputs = _boundary(items, ids, written, uses)
-        remaining.append({
-            "id": f"residual-{len(remaining) + 1}", "block": block,
-            "operations": [op["id"] for op in items],
-            "levels": sorted({levels[i] for i in ids}),
-            "inputs": sorted((inputs - written) | carried),
-            "outputs": outputs,
-            "accesses": [op["id"] for op in items if op.get("accesses")],
-            "reason": "unknown-effects" if any(op["gaps"] for op in items) else "no-unique-binding",
-        })
-    return remaining
 
 
 def _terminal_copy(fn, row, by_id):
@@ -410,46 +299,6 @@ def _gaps(fn, host, row, ops):
     return gaps
 
 
-def binding_mismatches(current, rows, registry, hosts=None, kernels=None):
-    """从按当前指令语义重建的图核对绑定输入。"""
-    pending = {fid for fid, row in rows.items() if row.get("binding_facts") or row.get("pattern_sites")
-               or any(s.get("symbol_address") for s in (row.get("sinks") or {}).get("abi_returns", []))}
-    pending.update(kernels or {})
-    if current is not None:
-        report = Report(None, current, per_function=True)
-        for fn in current["functions"]:
-            if fn.get("goarch") != "amd64" or fn.get("build_active") is False:
-                continue
-            fid = fn["id"]
-            if fid not in rows:
-                yield fid, "missing function"
-                continue
-            pending.discard(fid)
-            fresh = {}
-            flow = report.take_flow(fn)
-            if kernels and fid in kernels:
-                # 整核替换还需从当前图复核出口和全部效果，不能只信摘要列出的站点。
-                from brief import _build_single_brief
-                fresh = _build_single_brief(fn, (hosts or {}).get(fid) or {}, {}, registry, None, None,
-                                            flow, {}, {}, report)
-                if (fresh["matched_standard_kernel"] != kernels[fid] or fresh["migration_route"] != "standard-kernel"
-                        or fresh["operations"] != rows[fid].get("operations")
-                        or any(fresh["sinks"][key] != (rows[fid].get("sinks") or {}).get(key)
-                               for key in ("abi_returns", "state_writes"))):
-                    yield fid, "whole kernel"
-            else:
-                report.match_sites(fn, fresh, flow, registry)
-            if hosts is not None:
-                recorded = [s for s in (rows[fid].get("sinks") or {}).get("abi_returns", []) if s.get("symbol_address")]
-                if recorded != symbol_returns(fn, flow, (hosts.get(fid) or {}).get("frame")):
-                    yield fid, "symbol_address"
-            for key, empty in (("pattern_sites", []), ("binding_facts", {})):
-                if rows[fid].get(key, empty) != fresh[key]:
-                    yield fid, key
-    for fid in sorted(pending):
-        yield fid, "missing or incomplete graph"
-
-
 def _group_edges(graph):
     """全包调用、GC 和诊断均已完成。仅分组原始边引用，跨函数边保留在两端。"""
     owner = {}
@@ -476,16 +325,15 @@ def _group_edges(graph):
 class Report:
     """每次提取只编译一次规则；每个函数独立输出，内存中仅保留索引。"""
 
-    def __init__(self, path, graph, *, per_function=False, target_assets=None):
+    def __init__(self, path, graph, *, per_function=False):
         self.path = path
         self.graph = graph
         self.program = plan9_patterns.load_patterns(ROOT)
         self.pending = _group_edges(graph) if per_function else None
         self.edges = None if per_function else static_ir.edge_index(graph)
-        self.specs = None
         self.entries = []
-        self.target_assets = target_assets
-        self.digest = assets_digest(target_assets)
+        self.digest = assets_digest()
+        self.engine = engine_digest()
 
     def take_flow(self, fn):
         """独占的摘要图按函数构造两套索引，保留长 ID 值流及短 ID 局部证据。"""
@@ -493,11 +341,8 @@ class Report:
         self.edges = static_ir.edge_index(local)
         return ValueFlow(local)
 
-    def match_sites(self, fn, row, flow, registry):
-        """从指令图生成站点和跨边界证据，导出与计划复算共用。"""
-        if self.specs is None:
-            self.specs = plan9_patterns.analysis_bindings(self.program, registry)
-            self.declared_sites = _declared_sites(registry)
+    def match_sites(self, fn, row, flow):
+        """从指令图提取完整的模式事实，供导出与独立重放使用。"""
         ops, edges = static_ir.lower(fn, flow, self.edges[fn["id"]])
         if self.pending is not None:
             self.edges = None
@@ -505,19 +350,10 @@ class Report:
         facts, diagnostics = plan9_patterns.match(self.program, ops, function=fn, trace=trace)
         row["pattern_kinds"] = sorted({f["kind"] for f in facts})
         by_id = {op["id"]: op for op in ops}
-        row["pattern_sites"] = [_pattern_site(f, by_id) for f in facts if f["kind"] in self.declared_sites]
-        uses = defaultdict(set)
-        for op in ops:
-            for value in op.get("used_by_caller", ()):
-                uses[value].add(OBSERVED_BY_CALLER)
-            for choices in op["reads"].values():
-                for value in choices:
-                    uses[value].add(op["id"])
-        row["binding_facts"] = _binding_facts(fn, facts, self.specs, by_id, uses)
-        return ops, edges, facts, diagnostics, trace, by_id, uses
+        return ops, edges, facts, diagnostics, trace, by_id
 
-    def analyze(self, fn, host, row, flow, registry):
-        ops, edges, facts, diagnostics, trace, by_id, uses = self.match_sites(fn, row, flow, registry)
+    def analyze(self, fn, host, row, flow):
+        ops, edges, facts, diagnostics, trace, by_id = self.match_sites(fn, row, flow)
         _terminal_copy(fn, row, by_id)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
@@ -538,20 +374,19 @@ class Report:
             if site["anchor"] in uncertain or any(op_id in uncertain for op_id in evidence):
                 site["certainty"] = "unknown"
         row["observable"]["analysis_gap_count"] = len(gaps)
-        return ops, edges, facts, gaps, trace, by_id, uses
+        return ops, edges, facts, gaps, trace, by_id
 
     @staticmethod
     def _decision(row):
-        """快速摘要和明细索引使用同一缺口计数和整核选择。"""
+        """快速摘要和明细索引使用同一缺口计数。"""
         gaps = row["observable"]["analysis_gap_count"]
         return {
             "function_id": row["function_id"], "symbol": row["symbol"], "file": row["file"],
             "status": "partial" if gaps else "complete", "gaps": gaps,
-            "selected_kernel": row["matched_standard_kernel"] if not gaps else None,
         }
 
-    def write(self, fn, host, row, registry, detail, sinks):
-        ops, edges, facts, gaps, trace, by_id, uses = detail
+    def write(self, fn, host, row, detail, sinks):
+        ops, edges, facts, gaps, trace, by_id = detail
         for site in row["operations"]:
             ids = list(dict.fromkeys([site["anchor"], *site["evidence"]]))
             facts.append({
@@ -560,23 +395,18 @@ class Report:
                 "certainty": "unknown" if any(by_id[i]["gaps"] for i in ids) else "observed",
                 "attributes": {k: v for k, v in site.items() if k not in ("slice", "site_id", "evidence", "operation")},
             })
-        matches, assignments = _matches(row, facts, registry, by_id, gaps)
-        coverage, levels, bound = _coverage(ops, facts, assignments, row["binding_conflicts"])
-        remaining = _residuals(ops, uses, levels, bound)
+        counts = Counter(operation_levels(ops, facts).values())
+        coverage = {"reachable": len(ops),
+                    "highest_level": {k: counts[k] for k in ("L1", "L2", "L3", "unknown")}}
         output = self.path / sha256(fn["id"].encode()).hexdigest()[:20]
         output.mkdir()
         summary = {
-            "schema_version": 1, **self._decision(row), "directory": output.name,
+            "schema_version": SCHEMA_VERSION, **self._decision(row), "directory": output.name,
             "source_sha256": self.graph["source_sha256"][fn["file"]], "assets_sha256": self.digest,
             "build_context": self.graph.get("build_context"), "coverage": coverage,
             "facts": dict(Counter(item["kind"] for item in facts)),
-            "bound_assets": sorted({asset for oid in bound for asset in assignments[oid]}),
-            "manual_candidates": row["manual_candidates"],
-            "applicability": dict(Counter(m["applicability"] for m in matches)),
-            "recognition": dict(Counter(m["recognition"] for m in matches if "recognition" in m)),
             "relation_work": trace["spent"],
             "relation_unknown": sum(r.get("unknown", 0) for r in trace["verdicts"].values()),
-            "residuals": len(remaining),
         }
         function = {k: row[k] for k in ("function_id", "symbol", "file", "line", "go_host", "fingerprints",
                                         "gc_pointer_writes", "sinks", "observable", "call_status")}
@@ -589,14 +419,15 @@ class Report:
         for key in ("macro_templates", "macro_calls", "macro_incomplete"):
             if key in fn:
                 function[key] = fn[key]
-        chosen = registry["operators"].get(summary["selected_kernel"], {})
+        for key in ("caller_live_out", "transfer_live_in"):
+            if key in fn:
+                function[key] = fn[key]
         function["semantics"] = {
-            "contract": chosen.get("semantic_contract"), "domain": chosen.get("domain"),
             "operations": sorted({f["kind"] for f in facts if f["certainty"] != "unknown"}),
         }
-        # 行为视图只读取上面已算出的事实。选择、覆盖、缺口和绑定都在它之前定下，它不回写任何一项。
+        # 行为视图只读取上面已算出的事实。识别、覆盖和缺口都在它之前定下，它不回写任何一项。
         regions = list(static_ir.regions(fn))
-        view = lift.project(function, ops, edges, regions, gaps, facts, assignments)
+        view = lift.project(function, ops, edges, regions, gaps, facts)
         summary["lifted"] = {
             "file": "lifted.txt", "lines": len(view.lines), "bytes": len(view.text.encode("utf-8")),
             "flags_omitted": view.stats["dead_flags_omitted"],
@@ -606,42 +437,33 @@ class Report:
         _lines(output / "dataflow.jsonl", edges)
         _lines(output / "facts.jsonl", facts)
         for name, value in (
-            ("function", function), ("regions", regions), ("matches", matches),
+            ("function", function), ("regions", regions),
             ("relations", trace),
-            ("residuals", remaining), ("coverage", coverage), ("gaps", gaps), ("summary", summary),
+            ("coverage", coverage), ("gaps", gaps),
         ):
             write_json(output / (name + ".json"), value, stream=False)
         with (output / "lifted.txt").open("w", encoding="utf-8", newline="\n") as out:
             out.write(view.text)
+        summary["evidence_sha256"] = {
+            name: file_digest(output / name) for name in
+            ("function.json", "semantics.jsonl", "facts.jsonl", "gaps.json")
+        }
+        write_json(output / "summary.json", summary, stream=False)
         self.entries.append(summary)
         # 摘要的 static_analysis 带上行为视图的文件名，briefs.md 据此给出入口；旧导出的摘要没有这一项。
-        row["static_analysis"] = {**{k: summary[k] for k in ("directory", "status", "residuals", "gaps")},
+        row["static_analysis"] = {**{k: summary[k] for k in ("directory", "status", "gaps")},
                                   "lifted": summary["lifted"]["file"]}
 
     def _overview(self, entries):
         partial = (any(i["status"] != "complete" for i in entries)
                    or self.graph.get("diagnostics") or self.graph.get("host_diagnostics"))
         return {
-            "schema_version": 1, "status": "partial" if partial else "complete",
+            "schema_version": SCHEMA_VERSION, "engine_sha256": self.engine, "status": "partial" if partial else "complete",
             "function_count": len(entries), "functions": entries,
         }
 
     def summary_entry(self, row):
-        """逐函数保留最终摘要字段。变体归组只影响迁移路线，不改变站点绑定或候选。"""
-        primitives = {c["id"]: c for c in row["candidates"] if c["kind"] == "primitive"}
-        return {
-            **self._decision(row),
-            "bindable": [
-                {"id": name, "bindings": [
-                    {"site_id": b["site_id"], "operations": b["operations"]}
-                    for b in primitives[name]["bindings"]]}
-                for name in row["bindable"]
-            ],
-            "matched_skeletons": [
-                {"id": c["id"], "applicability": c["applicability"]}
-                for c in row["candidates"] if c["kind"] == "skeleton"
-            ],
-        }
+        return self._decision(row)
 
     def summary(self, entries, inactive_count):
         return {
@@ -655,6 +477,11 @@ class Report:
             **self._overview(self.entries), "inactive": doc["inactive"],
             "assets_sha256": self.digest, "source_sha256": self.graph["source_sha256"],
             "go_source_sha256": self.graph.get("go_source_sha256", {}),
+            "go_host_packages": self.graph.get("go_host_packages"),
+            "header_layouts": self.graph.get("header_layouts", []),
+            "module": self.graph.get("module"),
+            "go_hosts": [{k: host[k] for k in ("file", "goarch", "package", "imports", "frame") if k in host}
+                         for host in self.graph.get("go_hosts", ()) if (host.get("frame") or {}).get("complete")],
             "include_sha256": self.graph.get("include_sha256", {}),
             "builtin_include_sha256": self.graph.get("builtin_include_sha256", {}),
             "generated_include_sha256": self.graph.get("generated_include_sha256", {}),
@@ -677,7 +504,7 @@ def _publish_item(source, target):
         os.replace(source, target)
 
 
-def _publish(staged, dest):
+def publish(staged, dest):
     """持有目标目录锁，明细发布成功后才更新索引。"""
     dest.mkdir(parents=True, exist_ok=True)
     lock = os.open(dest, run.OPEN_DIRECTORY)
@@ -689,7 +516,7 @@ def _publish(staged, dest):
         os.close(lock)
 
 
-def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False, target_assets=None):
+def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False):
     """阶段 4 与独立入口共用一次摘要分析，并在全部明细生成后发布索引。"""
     dest = run.absolute_directory(dest.absolute(), "--analysis-dir", False)
     if project and (dest.is_relative_to(project) or project.is_relative_to(dest)):
@@ -706,12 +533,15 @@ def export(graph, project, dest, builder, renderer=None, *, consume=False, save_
                 raise ValueError("no graph edges for plan replay")
             with (stage / "cpg.json").open("w", encoding="utf-8") as out:
                 _write_graph(graph, out)
-        report = Report(stage, graph, per_function=consume, target_assets=target_assets)
-        doc = builder(graph, project, report=report, consume=consume, target_assets=target_assets)
+        report = Report(stage, graph, per_function=consume)
+        doc = builder(graph, project, report=report, consume=consume)
         index = report.index(doc)
-        write_json(stage / "index.json", index)
+        write_json(stage / "briefs.json", doc)
+        index["briefs_sha256"] = file_digest(stage / "briefs.json")
+        if save_cpg:
+            index["cpg_sha256"] = file_digest(stage / "cpg.json")
         if renderer:
-            write_json(stage / "briefs.json", doc)
             (stage / "briefs.md").write_text(renderer(doc), encoding="utf-8")
-        _publish(stage, dest)
+        write_json(stage / "index.json", index)
+        publish(stage, dest)
     return doc, index

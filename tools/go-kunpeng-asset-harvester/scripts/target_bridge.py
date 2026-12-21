@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Bridge to go-kunpeng-migration tools without duplicating validators or compilers.
+"""Bridge to go-kunpeng-migration and the standalone plan9-analyzer tool.
+
+Asset registry, c2plan9 and upstream_c_sniff are reused from go-kunpeng-migration;
+plan9-cfg extraction runs through the standalone tools/plan9-analyzer public CLI
+(`prepare` / `analyze`), located via the Skill's script_common.plan9_analyzer_root().
 
 Python 3.9+ stdlib only. Non-interactive, JSON stdout, diagnostic errors.
 """
@@ -43,10 +47,10 @@ def resolve_target_skill(target_skill: Optional[str | Path] = None) -> Path:
             base = repo_root_from() / "migration" / "source-migration" / "go-kunpeng-migration"
 
     required = [
+        base / "scripts" / "script_common.py",
+        base / "scripts" / "plan9_match.py",
         base / "scripts" / "asset_registry.py",
         base / "scripts" / "c2plan9.py",
-        base / "scripts" / "plan9-cfg" / "prepare.py",
-        base / "scripts" / "plan9-cfg" / "run.py",
         base / "assets" / "plan9-arm64" / "atoms",
         base / "assets" / "plan9-arm64" / "operators",
         base / "assets" / "plan9-arm64" / "optimizations",
@@ -57,6 +61,32 @@ def resolve_target_skill(target_skill: Optional[str | Path] = None) -> Path:
             f"Invalid --target-skill ({base}); missing required paths: {', '.join(missing)}"
         )
     return base
+
+
+def analyzer_home(target_skill: Path) -> Path:
+    """Resolve the standalone plan9-analyzer root via the Skill's script_common.
+
+    Honors PLAN9_ANALYZER_HOME and same-repo lookup; raises FileNotFoundError
+    with a diagnostic message when the tool is absent. No silent fallback.
+    """
+    script_common = load_python_module(
+        "_kp_target_script_common",
+        target_scripts_dir(target_skill) / "script_common.py",
+    )
+    return script_common.plan9_analyzer_root()
+
+
+def analyzer_cli(target_skill: Path) -> Path:
+    return analyzer_home(target_skill) / "plan9_analyzer.py"
+
+
+def graph_cli(target_skill: Path) -> Path:
+    """ARM64-only repositories need the graph entry point without AMD64 analysis."""
+    common = load_python_module("_kp_target_script_common", target_scripts_dir(target_skill) / "script_common.py")
+    common.ensure_plan9_analyzer()
+    from plan9_api import run
+
+    return Path(run.__file__)
 
 
 def target_assets_dir(target_skill: Path) -> Path:
@@ -141,23 +171,24 @@ def import_upstream_c_sniff(target_skill: Path) -> Optional[Any]:
         return None
 
 
-def ensure_plan9_cfg_extractor(
+def ensure_plan9_extractor(
     target_skill: Path,
     work_dir: Path,
     project_root: Path,
     go_bin: Optional[str] = None,
 ) -> Tuple[Optional[Path], Dict[str, Any]]:
-    """Build or reuse the standalone plan9-cfg extractor binary under work_dir."""
-    prep_script = target_scripts_dir(target_skill) / "plan9-cfg" / "prepare.py"
+    """Build or reuse the plan9-cfg extractor through the analyzer's public prepare subcommand."""
+    cli = analyzer_cli(target_skill)
     go_exe = find_go_binary(go_bin)
     if not go_exe:
         return None, {"status": "unavailable", "message": "go toolchain not found"}
-    prep_work = (work_dir / "plan9_cfg_build").resolve()
+    prep_work = (work_dir / "plan9_analyzer_build").resolve()
     prep_work.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
         "-B",
-        str(prep_script),
+        str(cli),
+        "prepare",
         "--project-root",
         str(project_root.resolve()),
         "--work-dir",
@@ -270,6 +301,7 @@ def run_c2plan9(
 
 def check_environment(target_skill: Optional[str | Path] = None) -> Dict[str, Any]:
     target = resolve_target_skill(target_skill)
+    analyzer = analyzer_home(target)
     go_exe = find_go_binary()
     clang_exe = find_clang_binary()
     obj_exe = find_objdump_binary()
@@ -277,6 +309,8 @@ def check_environment(target_skill: Optional[str | Path] = None) -> Dict[str, An
     return {
         "ok": bool(val.get("ok") and go_exe and clang_exe),
         "target_skill": str(target),
+        "analyzer_home": str(analyzer),
+        "analyzer_cli": str(analyzer / "plan9_analyzer.py"),
         "assets_dir": str(target_assets_dir(target)),
         "provenance_dir": str(default_provenance_dir(target)),
         "tools": {

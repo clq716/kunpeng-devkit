@@ -1,6 +1,6 @@
 # 从当前分析生成入口建议
 
-完成[当前包提取](plan9-operator-workflow.md)后，确认输出位置和全包允许的指令集。下例为基础档，`PACKAGE` 是项目相对包目录，根包用 `.`。
+[提取与匹配](plan9-operator-workflow.md)后核对输出和全包允许的指令集。`--analysis-dir` 传源端目录，自动读取 `matching/<tag>/migration-briefs.json`。下例为基础档，根包用 `.`。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
@@ -9,7 +9,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
   --asm-file "$PACKAGE/unit_arm64.s" --march armv8-a
 ```
 
-命令只向标准输出写 JSON，不改工程或已有计划。工具重算候选并核对图、帧、指令、当前源码及同包生效汇编。分析缺失、证据冲突或输入过期时，退出码非零，必须查明原因并重新提取，严禁沿用旧建议。
+命令只输出 JSON，不改工程或计划。重算候选时核对图、帧、指令、源码及同包生效汇编。缺证、冲突或过期会非零退出，必须查明原因并重新提取、匹配，严禁沿用旧建议。
 
 目标包活动汇编或 Go 宿主存在提取诊断，或诊断无法定位到已记录的其他包时，建议、校验与物化均须停止。先补齐源文件、头文件或声明证据，再重新提取。不得覆盖已选中但不含 TEXT 的输入文件。
 
@@ -26,13 +26,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 
 ### 接回原包
 
-`--for-plan` 同时读取同包 ARM64 Go 文件。`symbols` 列出每个建议入口的同名定义、行号、默认和基线选用情况。`unavailable` 表示缺少 Go 定义清单（如旧图或显式 `--layout-dir`），必须补查。
+`analyze --package-dir` 默认读取同包 ARM64 Go 文件。`symbols` 列出每个建议入口的同名定义、行号、默认和基线选用情况。`unavailable` 表示缺少 Go 定义清单（如旧图或显式 `--layout-dir`），必须补查。
 
 同名函数的 `source_signature` 比较参数和返回类型序列。`go_files` 按文件列出命中的函数和其余非导入顶层声明组数。非零或未知时严禁整文件排除。即使为零也须查导入、初始化和其他构建条件。
 
 查看预检 `arm64_text_candidates`，用 `--package-dir` 复查异名、拆分与重复的同包 TEXT。候选不算覆盖。
 
-核查 `asm_files`。若 `uninspected_asm_files` 非空，显式提取时为各待查文件追加 `--arm64 路径`，再运行建议。图外文件仍可能有同名 TEXT。
+核查 `asm_files`。若 `uninspected_asm_files` 非空，显式提取时逐个追加 `--arm64 路径`，重新匹配并生成建议。图外文件仍可能有同名 TEXT。
 
 `text_pairs` 按同包唯一同名的活动 TEXT 给出两端 ID，包含尚未生成建议的函数。`signature` 比较 Go 签名类型序列，`layout` 对照 ABI0 槽类型、偏移和宽度。`different` 要先解释差异，`unknown` 要补证据。两者均为 `same` 时仍须逐项核对实际计算、访存范围和调用条件。空列表不能排除异名实现。
 
@@ -44,7 +44,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_plan.py" suggest \
 
 ### 形成计划
 
-将确认过的 `entries` 写入[版本 2 计划](plan9-plan-records.md)，保留本轮 `package`、`briefs`、`cpg`，`query_sources` 原样并入计划顶层。生成前必须运行 `materialize`，仍有失败或待补项就停止。建议不计入编译、正确性或性能验收。
+将已确认的 `entries` 写入[计划](plan9-plan-records.md)，保留本轮 `package`、`briefs`、`cpg`，`query_sources` 原样并入计划顶层。生成前必须运行 `materialize`，仍有失败或待补项就停止。建议不计入编译、正确性或性能验收。
 
 混合文件里未被条目认领的剩余源，只有同包已存在已证实的计算条目、且候选的查询证据与同包直接初始化分派全部核实时，才会进入 `query_sources`。核实被拒或证据不足时保留 `unresolved`、原因和 `partial`，不得为查询引入豁免，也不得把查询源写进 `entries` 抵扣覆盖。
 

@@ -388,7 +388,7 @@ def _shared_dispatch(name, init, refs, paired, binding, baseline_tag, *, source_
             "compute_sources": sorted(targets), "target_entries": {} if source_only else targets}
 
 
-def verify_query_sources(project_root, work_dir, cpg, package, queries, entries, *, scratch=None):
+def verify_query_sources(project_root, work_dir, cpg, package, queries, entries, *, scratch=None, build_go=None):
     """按当前源码确认计划列出的私有查询。此处没有目标端证据，不能登记或抵扣交付。
 
     传入 scratch 时，重取证的工具链产物只写入该已有目录，工作目录保持只读。"""
@@ -405,7 +405,7 @@ def verify_query_sources(project_root, work_dir, cpg, package, queries, entries,
     context = build_context(cpg)
     context["tags"] = ",".join(context["tags"])
     evidence = _verify_dispositions(project_root, work_dir, sorted({selected[k]["file"] for k in queries}),
-                                    symbols, source_only=True, scratch=scratch, **context)
+                                    symbols, source_only=True, scratch=scratch, build_go=build_go, **context)
     for key, name in zip(queries, symbols):
         item = evidence["symbols"][name]
         filename = item["asm"].get("file")

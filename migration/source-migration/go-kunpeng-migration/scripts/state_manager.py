@@ -49,7 +49,6 @@ from script_common import (
     required_go_version,
 )
 
-ensure_plan9_analyzer()
 
 
 def _in_excluded_dir(rel: str) -> bool:
@@ -1023,7 +1022,8 @@ def _probe_failures(probes, project_root, work_dir, context):
     """按确认时的构建配置重读源码，拒绝空证明、部分匹配及旧的整文件标记。"""
     if not probes:
         return []
-    from plan9_source_disposition import verify_file_probes
+    ensure_plan9_analyzer()
+    from plan9_api import verify_file_probes
 
     symbols = {path: row.get("text_symbols", row.get("symbols")) or [] for path, row in probes.items()}
     fresh = verify_file_probes(project_root, work_dir, symbols, context)
@@ -1872,7 +1872,8 @@ def _verify_dispositions_evidence(
 ) -> Dict[str, Any]:
     """按包复用一次提取。构建参数取自本次确认与最新预检，不从旧处置复原。"""
     from go_verify_gate import detect_negative_tags
-    from plan9_source_disposition import verify_dispositions
+    ensure_plan9_analyzer()
+    from plan9_api import verify_dispositions
 
     preflight = work_dir / "reports" / "preflight.json"
     ctx = confirmed_asm_context(doc, preflight)
@@ -2891,7 +2892,8 @@ def _check_accel_tags(
     if not decided:
         return
     try:
-        from prepare import PreparationError, classify_constraints  # type: ignore
+        ensure_plan9_analyzer()
+        from plan9_api import PreparationError, classify_constraints  # type: ignore
 
         outcome = classify_constraints(
             proj, work_dir, go_bin, [str(a["path"]) for a in decided],
@@ -3056,7 +3058,8 @@ def _review_dispositions(
     if not packages:
         return packages
     from go_verify_gate import package_source_digest
-    from plan9_source_disposition import compare_evidence, evidence_for_symbol
+    ensure_plan9_analyzer()
+    from plan9_api import compare_evidence, evidence_for_symbol
 
     grouped: Dict[str, List[Dict[str, Any]]] = {pkg: [] for pkg in packages}
     for t in targets:

@@ -1,8 +1,14 @@
 # 选择汇编和布局输入
 
+## 构建条件
+
+从 `reports/migration_state.json` 的 `asm_judgment_context` 恢复 `ASM_CONTEXT` 数组。`go_version`、`amd64_level` 和 `tags` 分别对应 `--go-version`、`--amd64-level` 和 `--tags`。仅在 `cgo` 为真时加 `--cgo`。项目启动器沿用阶段 1 的 `PROJECT_GO`。
+
+构建条件变更或实验标签无法核实时，补齐工具链、重扫并确认。严禁改报告或升级掩盖错误。
+
 ## 选择包内汇编
 
-`--for-plan --package-dir "$PACKAGE"` 只检查指定包，不递归。沿用提取器、项目 Go 版本、标签、AMD64 等级和 CGO 配置。按实际生效条件选取 AMD64 独有源和 ARM64 对照。正例是用标签选出无架构后缀的汇编。严禁只收集文件名含架构的源。
+`plan9_analyzer.py analyze --package-dir "$PACKAGE"` 只检查指定包，不递归。沿用提取器、项目 Go 版本、标签、AMD64 等级和 CGO 配置。按实际生效条件选取 AMD64 独有源和 ARM64 对照。正例是用标签选出无架构后缀的汇编。严禁只收集文件名含架构的源。
 
 显式模式用一个或多个 `--amd64 "$ASM_FILE"` 指定生效的来源，配对时逐个传 `--arm64`。两种模式不得混用。目录模式遇到两端共用文件、条件不明、文件变化或缺 AMD64 来源时停止。先核对真实构建和来源范围，禁止删除共享文件后重跑。
 
@@ -22,11 +28,15 @@
 - 无返回值声明的单层指针指向本模块另一包的定长整数数组时，按完整导入路径定位数组所在目录。
 - 形参或结果直接按值使用本模块另一包的具名整数或结构体时，按声明中的别名定位依赖并核对实际类型、字段及嵌套布局。重算后继参数对齐和返回区。按值字段不能当作指针参数所指的 GC 写入槽位。帧完整只说明布局已知，不能据此直接生成按值结构体调用。
 - 本包常量直接计算 `unsafe.Offsetof(依赖包.变量.字段)` 时，选择定义该变量的目录。字段必须直接属于该结构体，不得通过指针或嵌入字段推断。
-- 在同一次 `run.py --for-plan` 后追加 `--layout-dir "$DEP_DIR"`，依赖目录相对项目根，每个目录各传一次。只读取依赖的 Go 源码，不得借此认领其他包的汇编。保留 `--package-dir` 或显式 `--amd64`，不得与 `--paired-go-hosts` 混用。
+- 在同一次 `plan9_analyzer.py analyze` 中追加 `--layout-dir "$DEP_DIR"`，依赖目录相对项目根，每个目录各传一次。只读取依赖的 Go 源码，不得借此认领其他包的汇编。保留 `--package-dir` 或显式 `--amd64`。布局模式自动关闭双端宿主配对，提取后必须重跑 `plan9_match.py`。
 - 两端根据各自生效的 Go 文件计算生成头偏移。该模式不生成完整目标定义清单，仍须对照实际目标包复核同名声明及基线。
 - 必须使用同一模块和实际构建条件。生成头跨包求值要求关闭 cgo，模块 Go 版本不高于目标和提取器。依赖声明不得另需外部包，内置 `unsafe` 除外。已核实为标准库源码时，项目根必须是含 `module std` 的 `src`，同时传 `--module std`。
 
 ## 检查
+
+逐函数读取 `analysis/<tag>/` 下的 `facts.jsonl`、`gaps.json`，并在 `matching/<tag>/` 的同名函数目录核对 `summary.json`、`matches.json`、`bindings.json`、`coverage.json` 和 `residuals.json`。
+
+按[提取命令](plan9-operator-workflow.md#1-提取-cpg-与函数摘要)保存 `analysis/<tag>/cpg.json` 后，可用 `plan9_analyzer.py query --cpg <图> --function <ID>` 回查证据，多区域重复传 `--region`。渲染控制流图用 `plan9_analyzer.py render-cfg --input <图> --output <文件>`。
 
 1. 跨包参数和结果核对 `frame.module`。生成头按 `header_layouts[].goarch` 和 `owner` 核对 `header_sha256`、`generated_include_sha256` 和 `go_host_packages`。旧记录没有架构和头摘要，只能证明 AMD64。核对完整导入路径、根模块摘要、依赖目录和生效文件。
 2. 依赖未选、导入不符、存在工作区、模块替换、嵌套模块或布局未证时保留缺口。新增、删除 Go 文件，改变模块、源码、标签或版本后必须重新提取并带项目根重放。重放失败不得沿用旧偏移。

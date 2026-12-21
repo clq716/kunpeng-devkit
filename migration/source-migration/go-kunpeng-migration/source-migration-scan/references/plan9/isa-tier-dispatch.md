@@ -2,7 +2,7 @@
 
 > 适用场景：宿主包按 `GOAMD64`/`ArchLevel`、`avx2/bmi2/avx512` 多变体分发或重构硬件特性探针时查阅。
 > 阶段 4 仍按算子先验直出单一档位；本篇的多档位与多候选对比只在阶段 5 ABBA 出现退化后进行。
-> 同族变体去重由 `plan9_analyzer.py` 的摘要构建自动完成，指令等价写法可用 `scripts/isa_lookup.py` 查询。
+> 同族变体由 `plan9_match.py` 归组，指令等价写法可用 `scripts/isa_lookup.py` 查询。
 
 ## 1. AArch64 ISA 事实与安全降档链
 - ARMv8-A 强制包含 NEON（ASIMD），SVE 是叠加在 NEON 之上的可选扩展，不存在“有 SVE 无 NEON”的硬件；分派链 `纯 Go (L0) → NEON (L1) → SVE VLA (L2)` 单调安全。
@@ -10,7 +10,7 @@
 - SVE 探测回退：部分容器或沙箱会屏蔽 `AT_HWCAP` 导致 `cpu.ARM64.HasSVE` 误报 `false`，回退探测实现见 [go116-word-encoding.md](go116-word-encoding.md) §4。
 
 ## 2. 源侧多档位识别与去重（不逐档通读）
-- CPG 自动归组（`brief.py`）：剥离 `_amd64`/`_bmi2`/`_avx2`/`_avx512`/`_archv*` 聚成 `variant_family`，选清晰度最高变体为 `primary`，将纯 x86 指令集后缀标为 `redundant-x86-tier`。
+- `plan9_match.py` 按源端证据归组。剥离 `_amd64`/`_bmi2`/`_avx2`/`_avx512`/`_archv*` 聚成 `variant_family`，选清晰度最高变体为 `primary`，将纯 x86 指令集后缀标为 `redundant-x86-tier`。
 - ARM64 只需迁移 `primary` 并在 Go 侧合流分派。
 - 未接线死变体与函数变量盲区：未从任何 Go 宿主可达的变体默认标为非活跃；若宿主通过 `init()` 赋值或 `switch` 分派（CPG 未追踪函数指针），需人工核对实际调用入口，防止漏迁或误迁。
 

@@ -1,9 +1,9 @@
-"""从分析产物提取维护线索。只做归因和独立计数，不回写指令、事实、绑定或选择。"""
+"""从源端分析产物提取维护线索。只做归因和独立计数，不回写指令或事实。"""
 
 from collections import Counter, defaultdict, deque
 import json
 
-from analysis_report import ROOT, assets_digest
+from analysis_report import ROOT, SCHEMA_VERSION, assets_digest, engine_digest, file_digest
 from plan9_query import _unique
 from static_ir import uncertainty_graph
 
@@ -20,15 +20,24 @@ def rows(path):
 def load_policy(path=ROOT / "maintenance/gaps.json"):
     """理由名只匹配完整代码。未知理由保留原值并单列，不按日志文字猜测。"""
     doc = read(path)
-    names, fallback = doc["categories"], doc["fallback"]
-    if (doc["schema_version"] != 1 or set(names) != {f"G{i}" for i in range(1, 8)}
-            or not all(isinstance(v, str) and v for v in names.values())
-            or set(fallback) != {"gap", "pending", "diagnostic", "project", "relation"}):
+    names = doc["categories"]
+    if (set(names) != {f"G{i}" for i in range(1, 8)}
+            or not all(isinstance(v, str) and v for v in names.values())):
         raise ValueError(f"{path}: invalid policy or missing categories")
+    rules, fallback = policy_entries(doc, path, names, sources={"gap", "diagnostic", "project", "relation"},
+                                     layers={"L0", "L1", "L2", "L3", "query", "frontend", "review"})
+    return names, rules, fallback
+
+
+def policy_entries(doc, path, names, *, sources, layers):
+    """校验归因规则的层级、默认项和理由代码，拒绝重复声明。"""
+    fallback = doc["fallback"]
+    if doc["schema_version"] != 1 or set(fallback) != sources:
+        raise ValueError(f"{path}: invalid policy or missing defaults")
     lookup = {}
     for item in [*fallback.values(), *doc["rules"]]:
         if (item["category"] not in names or item.get("if_declared", item["category"]) not in names
-                or item["layer"] not in {"L0", "L1", "L2", "L3", "L4", "query", "frontend", "review"}
+                or item["layer"] not in layers
                 or item["priority"] not in ("P0", "P1", "P2", "P3")):
             raise ValueError(f"{path}: invalid disposition {item}")
     for item in doc["rules"]:
@@ -39,7 +48,7 @@ def load_policy(path=ROOT / "maintenance/gaps.json"):
             if not isinstance(reason, str) or not reason or key in lookup:
                 raise ValueError(f"{path}: duplicate or invalid policy key {key}")
             lookup[key] = item
-    return names, lookup, fallback
+    return lookup, fallback
 
 
 def propagated_origins(ops, edges):
@@ -70,16 +79,18 @@ def propagated_origins(ops, edges):
 class Audit:
     """按函数流式汇总，独立层允许交叠。项目诊断与代表函数缺口各自计数。"""
 
-    def __init__(self, graph, *, examples=False, target_assets=None):
+    checked_reasons = {"gap"}
+
+    def __init__(self, graph, *, examples=False):
         self.categories, self.policy, self.fallback = load_policy()
-        self.digest = assets_digest(target_assets)
+        self.digest = self.source_digest = assets_digest()
+        self.engine = engine_digest()
         self.nodes = {n["id"]: n for n in graph["nodes"]}
         self.examples = examples
         self.groups = {}
-        self.levels = {k: Counter(operations=0, functions=0) for k in ("L1", "L2", "L3", "regions", "L4")}
+        self.levels = {k: Counter(operations=0, functions=0) for k in ("L1", "L2", "L3", "regions")}
         self.totals = Counter(functions=0, reachable=0, gaps=0, region_without_rule=0,
                               unproven_facts=0, inactive_diagnostics=0)
-        self.activity = Counter()
         self.seen_rules = set()
         self.origins = Counter(unique=0, multiple=0, unresolved=0)
         self.roots = Counter()
@@ -89,7 +100,7 @@ class Audit:
         policy = self.policy.get((source, reason))
         if policy is None:
             policy = self.fallback[source]
-            if source in ("gap", "pending"):
+            if source in self.checked_reasons:
                 self.missing.add((source, reason))
         declared = asset in self.nodes and self.nodes[asset].get("resolution") != "runtime"
         category = policy["if_declared"] if "if_declared" in policy and declared else policy["category"]
@@ -114,36 +125,42 @@ class Audit:
         if status in ("unsupported", "error"):
             self._record(project, None, "project", status)
         if doc is not None:
-            if doc["assets_sha256"] != self.digest:
+            if doc["assets_sha256"] != self.source_digest:
                 raise ValueError("资产摘要不一致，请使用对应版本的分析产物")
+            if doc["schema_version"] != SCHEMA_VERSION or doc["engine_sha256"] != self.engine:
+                raise ValueError("分析版本或脚本摘要不一致，请重新分析")
             for name in ("diagnostics", "host_diagnostics"):
                 for issue in doc[name]:
                     self._record(project, None, "diagnostic", issue.get("kind") or "unknown")
             self.totals["inactive_diagnostics"] += len(doc.get("inactive_diagnostics", ()))
 
     def inspect(self, project, folder, item):
+        for name in ("function.json", "semantics.jsonl", "facts.jsonl", "gaps.json"):
+            if item["evidence_sha256"].get(name) != file_digest(folder / name):
+                raise ValueError(f"{folder / name}: 分析证据摘要不一致")
         ops = list(rows(folder / "semantics.jsonl"))
         facts = list(rows(folder / "facts.jsonl"))
-        matches, gaps = read(folder / "matches.json"), read(folder / "gaps.json")
-        self.function(project, folder, item, ops, facts, matches, gaps)
-        return ops, facts, matches, gaps
+        gaps = read(folder / "gaps.json")
+        self.function(project, folder, item, ops, facts, gaps)
+        return ops, facts, gaps
 
-    def function(self, project, folder, item, ops, facts, matches, gaps):
+    def function(self, project, folder, item, ops, facts, gaps):
         """检查事实、操作与覆盖之间的引用，避免跨函数合并相同的局部 ID。"""
         fn = item["function_id"]
         by_id = {op["id"]: op for op in ops}
         cov = item["coverage"]
-        if (item["assets_sha256"] != self.digest or len(by_id) != len(ops)
+        if (item["assets_sha256"] != self.source_digest or len(by_id) != len(ops)
                 or len(by_id) != cov["reachable"] or len(gaps) != item["gaps"]
                 or item != read(folder / "summary.json")):
             raise ValueError(f"{fn}: 摘要、资产或操作数不一致")
         valid = {oid for oid, op in by_id.items() if not op["gaps"]}
         if len(by_id) - len(valid) != cov["highest_level"]["unknown"]:
             raise ValueError(f"{fn}: 未知操作数不一致")
-        at = dict(L1=valid, L2=set(), L3=set(), regions=set(), L4=set())
+        at = dict(L1=valid, L2=set(), L3=set(), regions=set())
         for fact in facts:
             ids = set(fact["operations"])
-            if not ids or not ids <= by_id.keys() or fact["certainty"] not in ("unknown", "observed"):
+            if (not ids or not ids <= by_id.keys() or fact["certainty"] not in ("unknown", "observed")
+                    or fact["level"] not in ("L2", "L3")):
                 raise ValueError(f"{fn}: 无效事实证据")
             if fact["certainty"] == "unknown":
                 self.totals["unproven_facts"] += 1
@@ -158,23 +175,11 @@ class Audit:
                     raise ValueError(f"{fn}: 未声明的规则 {key}")
                 self.seen_rules.add(key)
             at[level].update(ids)
-        for match in matches:
-            self.activity["/".join([match["kind"], match.get("recognition", "-"), match["applicability"]])] += 1
-            for pending in match.get("pending_bindings", ()):
-                self._record(project, fn, "pending", pending["reason"], asset="primitive:" + match["id"],
-                             example={"site": pending["site_id"], "operations": pending["operations"]})
-            for binding in match["bindings"]:
-                ids = set(binding["operations"])
-                if not ids or len(ids) != len(binding["operations"]) or at["L4"] & ids:
-                    raise ValueError(f"{fn}: 重复或空绑定")
-                at["L4"].update(ids)
-        if item["selected_kernel"]:
-            if gaps or at["L4"] or not any(m["id"] == item["selected_kernel"] and m["kind"] == "kernel"
-                                           and m["applicability"] == "full" for m in matches):
-                raise ValueError(f"{fn}: 完整内核缺少适用证据")
-            at["L4"] = valid
-        if len(at["L4"]) != cov["bound"] or not at["L4"] <= valid:
-            raise ValueError(f"{fn}: 绑定覆盖不一致")
+        third = at["L3"] | at["regions"]
+        highest = dict(L1=len(valid - third - at["L2"]), L2=len(at["L2"] - third),
+                       L3=len(third), unknown=len(by_id) - len(valid))
+        if highest != cov["highest_level"]:
+            raise ValueError(f"{fn}: 分层覆盖与事实不一致")
         for name, ids in at.items():
             self.levels[name].update(operations=len(ids), functions=int(bool(ids)))
         self.totals.update(functions=1, reachable=len(ops), gaps=len(gaps),
@@ -230,9 +235,10 @@ class Audit:
                   for group in self.groups.values()]
         groups.sort(key=lambda g: (g["priority"], -g["projects"], -g["functions"], -g["count"],
                                    g["source"], g["reason"], g["asset"] or ""))
-        return {"schema_version": 1, "assets_sha256": self.digest, "categories": self.categories,
+        return {"schema_version": 1, "assets_sha256": self.digest, "engine_sha256": self.engine,
+                "categories": self.categories,
                 "review_required": True,
-                "totals": self.totals, "independent_coverage": self.levels, "candidates": self.activity,
+                "totals": self.totals, "independent_coverage": self.levels,
                 "propagation": dict(self.origins, unique_by_root=self.roots),
                 "unobserved_rules": sorted(k for k in self.nodes if k.startswith("rule:") and k not in self.seen_rules),
                 "unclassified": sorted(self.missing), "findings": groups}

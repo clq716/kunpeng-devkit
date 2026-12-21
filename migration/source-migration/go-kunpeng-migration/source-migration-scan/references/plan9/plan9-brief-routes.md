@@ -1,6 +1,6 @@
 # Plan 9 路线与候选
 
-`migration_route` 选实施路线，`c_seed_route` 选 C 参考。见第 2 节、[算子库](operator-libraries.md)第 2 节及[操作说明](plan9-operator-workflow.md)。
+在 `matching/<tag>/migration-briefs.md` 中，`migration_route` 选实施路线，`c_seed_route` 选 C 参考。见第 2 节、[算子库](operator-libraries.md)第 2 节及[操作说明](plan9-operator-workflow.md)。
 
 ## 1. 实施路线与参考
 
@@ -30,7 +30,7 @@
 | `go-pure-fallback` | `pure_go_fallback` 非空且 `fallback_status.verdict` 为 `located` |
 | `c2plan9-isa-synthesize` | 以上都没有，`c_seed_reason` 以 `No algorithm reference` 开头 |
 
-`go-pure-fallback` 要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `briefs.json` 与分析目录中的操作、区域和出口实现。局部绑定不改变整函数参考。
+`go-pure-fallback` 要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `migration-briefs.json` 与源端的操作、区域和出口实现。局部绑定不改变整函数参考。
 
 `Call path: no caller in this build context` 只说明本构建无调用方。须查更高 GOAMD64 档位和其他标签，不得放弃迁移。
 
@@ -52,24 +52,24 @@
 
 四者按资产汇总站点数与操作数，逐站点记录在 `candidates` 的同名字段里。只有受管绑定产生 `primitive:` 建议路线，可选原语不产生。`Local coverage` 行给出绑定替换了多少操作、多少操作在等待或只有提示，其余操作都由入口自己实现。
 
-缺口影响的结论不得靠猜测放行，先查分析目录的 `gaps.json` 与 `facts.jsonl` 补证。
+缺口影响的结论不得靠猜测放行，先在 `analysis/<tag>/` 下按函数查 `gaps.json`、`facts.jsonl` 补证。
 
-需要逐条操作的计算过程时，读函数小节 `Behavior view` 行指向的 `lifted.txt`。
+逐条计算过程见源端的 `lifted.txt`。
 
 ## 3. 默认列表与隐藏的候选
 
-Markdown 各列前 10 行冲突与候选，详见 `briefs.json` 的 `candidates` 和分析目录的 `matches.json`。
+Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `candidates` 和匹配目录的 `matches.json`。
 
 - `Key conflicts`：语义召回且判为 `incompatible` 的候选，不得使用。
 - `Candidates`：先列可执行绑定，再列可用站点与可补证的候选，同级按适用性、分数、ID 排序，与输入顺序无关。
 - 只凭被替换的 x86 指令（`atom:`）或通用信号（`isa:`、`opcode:`、`signal:`）召回、又没有证明局部条件的候选是弱提示，不进入默认列表。
 - `Candidate display` 行写出显示数、召回总数、隐藏原因与明细位置，没有候选时不输出。弱提示不会挤掉可用项和冲突。
 
-- 正例（Good）：`Candidate display: 14 of 18 shown, 7 under Key conflicts; hidden: 4 by replaced x86 instruction only; all in `<目录>/matches.json`。
+- 正例。召回 18 项且展示 14 项，其中冲突 7 项。另 4 项只有被替换的指令证据，查函数目录的 `matches.json`。
 - 反例（Bad）：用召回总数回答展示了多少；为了凑满 10 行把 `atom:` 召回的原语放回默认列表。
 
 ## 4. 同族变体
 
-`plan9_analyzer.py` 的摘要构建与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
+`plan9_match.py` 与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
 
 `redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组。单行或缺成员时不增加跳过结论，也不沿用旧角色。

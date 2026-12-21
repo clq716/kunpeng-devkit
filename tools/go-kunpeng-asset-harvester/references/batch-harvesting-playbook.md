@@ -30,7 +30,7 @@ python3 -B scripts/batch_queue.py init --work-dir <WORK_DIR> --repo-dir /path/to
 1. 每批调用 `cluster_queue.py claim` 认领 5 个高价值簇并运行 `export-bundle --all-in-progress`，生成轻量 `bundles/<cid>.json` 交由子 Agent 独立合成。
 2. 对本批全部 `staging/` 执行 `asset_verify_gate.py --batch-work-dir <WORK_DIR>`（通过 Gates 1–4 的 kernel 自动合包一次上传 920B）。
 3. 使用 `asset_promoter.py promote --auto-promote`（或人工审阅后 `--apply`）合入通过门禁的资产，并调用 `cluster_queue.py complete` 更新成功或失败熔断状态。
-4. 运行 `arch_pair_diff.py --refresh-coverage`（直接读取 `pair_diff.json` 缓存秒级重算）、`cluster_queue.py sync` 与 `progress` 刷新 `reports/PROGRESS.md`。
+4. 运行 `arch_pair_diff.py --refresh-coverage`（读取 `pair_diff.json` 和对应迁移摘要，核验索引后重算）、`cluster_queue.py sync` 与 `progress` 刷新 `reports/PROGRESS.md`。
 
 ## 3. 断点续跑与容错隔离
 

@@ -548,11 +548,19 @@ def proven_nonzero_source(fn, ops, op):
     nonzero_target = fall[0] if hold_zero else taken[0]
     if zero_target not in blocks or nonzero_target not in blocks or zero_target == nonzero_target:
         return False
+
     pending, visited = [zero_target], {zero_target}
     while pending:
         cur = pending.pop()
         killed = False
         for item in blocks[cur]:
+            # 回边可能把旧值折叠为合流值。重入扫描块时按寄存器核对，直至覆盖或再次扫描。
+            if cur == block:
+                if dest_reg in item["reads"]:
+                    return False
+                if item["id"] == op["id"]:
+                    killed = True
+                    break
             if (item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
                     or dest_val in item.get("used_by_caller", ())
                     or any(dest_val in vals for vals in item["reads"].values())):
@@ -570,11 +578,6 @@ def proven_nonzero_source(fn, ops, op):
             nxt = edge.get("to")
             if not nxt or nxt not in blocks:
                 return False
-            if nxt == block:
-                if any(item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
-                       for item in block_ops[:op_idx]):
-                    return False
-                continue
             if nxt not in visited:
                 visited.add(nxt)
                 pending.append(nxt)

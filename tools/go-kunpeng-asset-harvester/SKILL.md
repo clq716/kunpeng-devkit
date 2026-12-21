@@ -20,7 +20,8 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 ## 硬约束
 
 - 只读采集：严禁修改任何被扫描的本地开源仓库源码。
-- 单一真相源：通过 `scripts/target_bridge.py` 复用 `go-kunpeng-migration` 的 `plan9-cfg`、`asset_registry.py`、`c2plan9.py` 与 `upstream_c_sniff.py`，不得复制这些脚本。
+- `scripts/target_bridge.py` 通过迁移 Skill 定位独立工具 `tools/plan9-analyzer`，可用 `PLAN9_ANALYZER_HOME` 指定本地目录。使用 `prepare` 和 `analyze --save-cpg` 获取 AMD64 的 L0–L3 证据与双架构 CPG。仅有 ARM64 时通过 `plan9_api.run` 取图。
+- 三库匹配、C 转汇编和上游 C 探测复用迁移 Skill 的 `plan9_match.py`、`asset_registry.py`、`c2plan9.py` 与 `upstream_c_sniff.py`，不得复制脚本。
 - 资产与溯源分离：合入 `assets/plan9-arm64/` 的文件严禁出现开源项目名、仓库组织名、私有结构体偏移或 libc 依赖；“基于哪些项目沉淀了哪些资产”的台账统一写入 `doc/source-migration/go-kunpeng-migration/`。
 - 先聚类后提炼：批量处理多仓时先全量执行纯脚本扫描与跨仓语义指纹聚类，每个簇只选 1–2 个母本交由模型提炼，并按 10% 局部差异四分流规则避免算子膨胀。
 - 门禁阻断：候选资产未通过本地四道门禁（以及配置远程主机时的 920B 第五道真机门禁）前，严禁写入目标三库。
@@ -36,7 +37,8 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 
 1. 若执行大批量或 12 小时级长程任务，先执行 `python3 -B scripts/cluster_queue.py budget-init --work-dir <WORK_DIR> --max-hours 12 --soft-margin-minutes 20 --resume`，记录时间预算与断点状态。
 2. 调用 `python3 -B scripts/repo_harvester_scan.py --work-dir <WORK_DIR> --target-skill <TARGET> --resume --workers 8`，并发扫描本地仓 `*_amd64.s`、`*_arm64.s`、纯 Go 回退、测试与上游 C/`avo` 线索，支持 `--per-repo-timeout`、`--max-asm-files` 与 `--deadline-epoch`。
-3. 调用 `python3 -B scripts/arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET> [--prune-cpg]`，聚类 `FunctionFamily`、标定四分桶与簇内 10% 差异分流标签，生成 `corpus/global_corpus_index.json`；再执行 `cluster_queue.py sync` 同步持久化簇状态。
+3. 调用 `python3 -B scripts/arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET> [--prune-cpg]`，按函数匹配三库，再做家族聚类、四类分桶和簇内 10% 差异分流。结果写入 `corpus/global_corpus_index.json`。再执行 `cluster_queue.py sync` 同步持久化簇状态。
+4. `scans/<slug>/analysis/<slug>/` 保存源端证据，`matching/<slug>/` 保存迁移摘要，两者位于同一仓库扫描目录下。仅含 ARM64 时只生成图，CPG 位于 `cpg/<slug>/cpg.json`。刷新覆盖前保留 `pair_diff.json`、分析索引和迁移摘要及其索引。
 
 ### 3. 高价值簇裁剪包导出与子 Agent 合成
 
@@ -64,7 +66,7 @@ python3 -B scripts/asset_verify_gate.py \
 1. Shadow Registry 叠加校验（`asset_registry.py validate --strict`）与动态仓名脱敏审计（`sanitize_audit.py`）。
 2. 全档位 `c2plan9.py` 编译 + `go tool asm` 校验；对 `optimizations/skeletons/` 与 `atoms/primitives/` 头文件同时执行 Clang aarch64 双档（`armv8-a` 与 `armv8-a+crc+crypto+dotprod+sve`）freestanding 编译及原语函数清单一致性校验。
 3. 宿主机 `scalar.c` 差分测试与 `PROT_NONE` 边界保护页校验（可配合 `oracle_extractor.py`）。
-4. Shadow Registry 全量路由矩阵防劫持回归（既有算子 0 抢占、新算子 100% 命中）。
+4. Shadow Registry 路由回归必须保持既有算子零抢占，新算子正例全部命中。整核正例须提供签名、站点、内存效果和出口证据，名称只供召回。清单 `routing_test_cases` 中 `expected_operator` 为 `null` 的反例不得触发整核直用。
 5. 配置 `--arm64-host` 时，由 `remote_arm64_verify.py` 在宿主机交叉编译静态 ARM64 测试包（`CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c`），上传至远程 920B 执行全档位差分、`PROT_NONE` 保护页与轻量 ABBA（升级候选额外跑新旧版本 ABBA 对拍）；仅含头文件/骨架/范式而不含独立 kernel 的包在 Gate 5 标为不适用，通过前四道门禁后即可自动合入。
 
 对既有全部存量 kernel 做远程 920B 验收时运行：
@@ -84,7 +86,7 @@ python3 -B scripts/remote_arm64_verify.py \
 
 ## 异常降级规则
 
-- 单个本地仓库目录损坏、缺少 `.s` 文件或 `plan9-cfg` 报 `partial` 时，记录诊断并标记该仓为 `skipped` 或 `failed`，继续处理队列中的其余仓库。
+- 单个本地仓库目录损坏、缺少 `.s` 文件或分析器结果报 `partial` 时，记录诊断并标记该仓为 `skipped` 或 `failed`，继续处理队列中的其余仓库。
 - 缺少 `clang` 或 `go` 工具链时立即中止门禁并输出缺失路径，不得跳过编译验证伪造通过结论。
 - 远程 920B SSH 不可达时，阻断 `--auto-promote` 自动合入，并降级输出本地四门禁结果至 `staging/`，标明 `arm64_runtime_verified: false`。
 - 路由防劫持门禁检出既有算子被抢占时，列出冲突算子与触发词，要求补充 `exclude_*` 或收窄规则，严禁强行合入。
