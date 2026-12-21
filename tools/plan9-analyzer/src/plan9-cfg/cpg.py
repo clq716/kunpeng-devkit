@@ -7,10 +7,10 @@ from pathlib import PurePosixPath
 
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
-    direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, memory_barrier, return_definitions, return_dependencies, unknown_clobber,
+    check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
+    matches_target, memory_barrier, private_call_scope, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import FLAGS, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
+from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, verified_encoding
 from effects import effects, repeat_pairs
 
@@ -569,6 +569,7 @@ def _prepare_function(function, graph, inactive, syntax_nodes, divisions):
                 edges.append({"kind": "cfg_instruction", "from": src, "to": dst, "transfer": e["kind"]})
     if function["goarch"] == "amd64":
         track_mxcsr(i for b in order for i in blocks[b]["instructions"])
+    check_stack_offsets(function, blocks, succ, reached)
     mark_normal_returns(function, blocks, by_source, reached)
     return partial(_dataflow, function, blocks, order, succ, pred, incoming, by_source, edges)
 
@@ -652,6 +653,13 @@ def connect_calls(graph):
     resolved = list(_resolved_transfers(graph))
     forwards = {f["id"]: target for f, ins, target, after in resolved
                 if after is None and forwards_call(f, ins)}
+    # 每个函数只检查一次。转发、非私有重定位和不完整证据均不收窄改写集合。
+    scopes = {}
+    def scope(fn):
+        if fn["id"] not in scopes:
+            scopes[fn["id"]] = private_call_scope(fn)
+        return scopes[fn["id"]]
+
     linked, leaves, exits = [], {}, {}
     for caller, ins, target, after in resolved:
         callee = target
@@ -663,6 +671,8 @@ def connect_calls(graph):
                 if end is not caller and leaves[end["id"]] is not None:
                     callee = end
                     clobbers, reads = leaves[callee["id"]]
+                    if target is end and scope(caller) is not None and (written := scope(end)) is not None:
+                        clobbers = sorted(set(clobbers) - (LEAF_PRESERVED - written))
                     ins["reads"] = sorted(reads.union(ins["reads"]))
                     ins["call_effect"].update(callee=callee["id"], may_write=clobbers)
                     if target is not end:

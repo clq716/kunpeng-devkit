@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
   "architecture": "amd64",
+  "assembler_headers": {
+    "pkg/include/textflag.h": true,
+    "pkg/include/funcdata.h": true,
+    "pkg/include/asm_amd64.h": true,
+    "src/runtime/go_tls.h": false
+  },
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
@@ -8,6 +14,7 @@
   "leaf_call": {
     "required_text_flags": ["NOSPLIT"],
     "optional_text_flags": ["NOFRAME"],
+    "private_leaf_preserves_unwritten": ["R14", "R15"],
     "implicit_clobbers": ["SP", "BP", "R14", "R15", "flags", "MXCSR", "DF"]
   },
   "vector_operations": {

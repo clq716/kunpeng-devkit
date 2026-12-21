@@ -22,10 +22,17 @@ import run
 from analysis_report import Report, SCHEMA_VERSION, export
 
 
-def _walk_asm_candidates(project):
+def add_discovery_argument(parser):
+    parser.add_argument("--include-auxiliary", action="store_true",
+                        help="Include vendor, testdata and underscore directories during automatic assembly discovery")
+
+
+def _walk_asm_candidates(project, include_auxiliary=False):
     """单次遍历 .s 候选，使用与旧清单相同的目录边界。"""
     for directory, dirs, files in os.walk(project):
-        dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")) and d not in ("vendor", "testdata"))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and (
+            include_auxiliary or not d.startswith("_") and d not in ("vendor", "testdata")
+        ))
         for name in sorted(files):
             if name.endswith(".s") and not name.startswith((".", "_")):
                 yield Path(directory) / name
@@ -38,9 +45,9 @@ def _discover(project):
             yield path.relative_to(project)
 
 
-def _iter_asm_candidates(project):
+def _iter_asm_candidates(project, include_auxiliary=False):
     """按构建发现边界迭代普通汇编文件，忽略软链接和特殊文件。"""
-    for path in _walk_asm_candidates(project):
+    for path in _walk_asm_candidates(project, include_auxiliary):
         try:
             if stat.S_ISREG(path.lstat().st_mode):
                 yield path.relative_to(project)
@@ -48,9 +55,9 @@ def _iter_asm_candidates(project):
             continue
 
 
-def _list_asm_candidates(project):
+def _list_asm_candidates(project, include_auxiliary=False):
     """收集待判定的普通汇编文件，忽略软链接和特殊文件。"""
-    return list(_iter_asm_candidates(project))
+    return list(_iter_asm_candidates(project, include_auxiliary))
 
 
 def _finish_discover(project, args, candidates):
@@ -83,7 +90,7 @@ def _finish_discover(project, args, candidates):
 
 def _constraint_discover(project, args):
     """实时发现由同一批构建判定筛选所有文件。"""
-    admitted, unresolved, _ = _finish_discover(project, args, _list_asm_candidates(project))
+    admitted, unresolved, _ = _finish_discover(project, args, _list_asm_candidates(project, getattr(args, "include_auxiliary", False)))
     return admitted, unresolved
 
 
@@ -108,7 +115,7 @@ def _extract(args):
     explicit = bool(args.amd64)
     discover = args.package_dir is None and not explicit
     if discover:
-        candidates = _list_asm_candidates(project)
+        candidates = _list_asm_candidates(project, getattr(args, "include_auxiliary", False))
         if not candidates:
             raise brief.QueryError("no-asm", "no amd64 assembly found; select a .s file with --amd64",
                                    next="check the project path or select a file with --amd64")
@@ -147,6 +154,7 @@ def _read_cpg(args):
     if project:
         # 带源码重放先核对构建配置；源码摘要与候选文件集在读取片段前由 brief.build_briefs 统一核对。
         run.verify_replay_build(graph, run.requested_build(args))
+        prepare.verify_builtin_headers(project, graph, args.build_go)
     current = cpg.graph_for_analysis(graph, consume=True, syntax_nodes=False)
     if current is None:
         raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
@@ -155,6 +163,8 @@ def _read_cpg(args):
 
 def _analysis_paths(args):
     """在构建或发布前核对参数组合和输出边界。"""
+    if getattr(args, "include_auxiliary", False) and (args.cpg or args.package_dir is not None or args.amd64 or args.arm64):
+        raise ValueError("--include-auxiliary requires automatic assembly discovery")
     if not args.project_root and not args.cpg:
         raise ValueError("provide --project-root or --cpg")
     if args.cpg and (args.amd64 or args.arm64 or args.layout_dir or args.package_dir is not None or args.extractor):
@@ -238,6 +248,7 @@ def analyze(args):
 
 def add_arguments(parser):
     """独立入口和包内命令共享参数定义与分析实现。"""
+    add_discovery_argument(parser)
     parser.add_argument("--project-root", type=Path, help="Go 项目根目录，未指定输入时按构建约束发现汇编")
     parser.add_argument("--package-dir", type=Path, help="项目相对包目录，根包用 .，选择生效的 AMD64 源及 ARM64 对端")
     for arch in run.ARCHITECTURES:

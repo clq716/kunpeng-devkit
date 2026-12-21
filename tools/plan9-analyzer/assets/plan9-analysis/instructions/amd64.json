@@ -34,6 +34,8 @@
     "PABSD": {"form": "xmm", "rex": "RB", "pattern": "66 0f 38 1e c0"},
     "PMINUD": {"form": "xmm", "rex": "RB", "pattern": "66 0f 38 3b c0"},
     "PSRLL": {"form": "xmm-imm8", "pattern": "66 0f 72 d0 00"},
+    "PALIGNR": {"form": "xmm-imm8-3a", "rex": "RB", "pattern": "66 0f 3a 0f c0 00"},
+    "VBROADCASTI128": {"form": "vex-load", "pattern": "c4 02 7d 5a 00"},
     "PREFETCHW": {"form": "prefetch-disp32", "pattern": "0f 0d 88 00 00 00 00"},
     "RDTSCP": {"form": "implicit", "pattern": "0f 01 f9"},
     "XGETBV": {"form": "implicit", "pattern": "0f 01 d0"}
@@ -178,7 +180,8 @@
     "shift": {"shapes": [["reg-imm", "reg-mem"]], "roles": ["read", "read-write"], "count_register": "CX"},
     "bmi": {"shapes": [["reg", "reg-mem", "reg"]], "roles": ["read", "read", "write"]},
     "bit-set-register": {"shapes": [["reg-imm", "reg"]], "roles": ["read", "read-write"]},
-    "bit-set-memory-immediate": {"shapes": [["imm", "mem"]], "roles": ["read", "read-write"], "imm8_min": 0, "imm8_max": 63},
+    "bit-set-memory-immediate": {"shapes": [["imm", "mem"]], "roles": ["read", "read-write"], "memory_bit_index": true},
+    "bit-test-memory-immediate": {"shapes": [["imm", "mem"]], "roles": ["read", "read"], "memory_bit_index": true},
     "bit-update-immediate": {"shapes": [["imm", "native-reg"]], "roles": ["read", "read-write"], "imm8_min": -128, "imm8_max": 127},
     "bit-update-register": {"shapes": [["native-reg", "native-reg"]], "roles": ["read", "read-write"]},
     "bit-extract-register": {"shapes": [["reg", "reg", "reg"]], "roles": ["read", "read", "write"]},
@@ -252,7 +255,7 @@
     "broadcast": {"shapes": [["xmm-mem", "vector"]], "roles": ["read", "write"]},
     "broadcast-integer": {"shapes": [["xmm-mem", "vector"], ["native-reg", "vector"]], "roles": ["read", "write"]},
     "broadcast-sd": {"shapes": [["xmm-mem", "yz"]], "roles": ["read", "write"]},
-    "broadcast-128": {"shapes": [["mem", "ymm"]], "roles": ["read", "write"]}
+    "broadcast-128": {"legacy_vectors": true, "shapes": [["mem", "ymm"]], "roles": ["read", "write"]}
   },
   "families": [
     {"operations": {"J": "branch"}, "conditional": true, "form": "branch"},
@@ -491,6 +494,7 @@
     {"operations": {"CMPXCHG": "compare-exchange"}, "form": "compare-exchange-memory", "sizes": ["L", "Q"], "reads": ["AX"], "writes": ["AX", "flags"]},
     {"operations": {"CMPXCHG16B": "compare-exchange-16b"}, "form": "compare-exchange-16b", "width_bits": 128, "write_width_bits": 64, "reads": ["AX", "DX", "BX", "CX"], "writes": ["AX", "DX", "ZF"]},
     {"operations": {"BT": "bit-test"}, "form": "bit-test-register", "sizes": ["W", "L", "Q"], "writes": ["CF", "OF", "SF", "AF", "PF"], "undefined": ["OF", "SF", "AF", "PF"]},
+    {"operations": {"BT": "bit-test"}, "form": "bit-test-memory-immediate", "sizes": ["W", "L", "Q"], "writes": ["CF", "OF", "SF", "AF", "PF"], "undefined": ["OF", "SF", "AF", "PF"]},
     {"operations": {"SHL": "shld", "SHR": "shrd"}, "form": "double-shift", "sizes": ["L", "Q"], "reads": ["flags"], "writes": ["flags"]},
     {"operations": {"MOVD": "low-move"}, "form": "low-move", "width_bits": 64},
     {"operations": {"MOVD": "copy"}, "form": "native-move", "width_bits": 64},

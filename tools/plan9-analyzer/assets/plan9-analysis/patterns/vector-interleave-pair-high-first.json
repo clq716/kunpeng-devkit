@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "vector-interleave-pair-high-first",
+  "emits": "vector-interleave-pair",
+  "match": {"high": "vector-interleave-high", "low": "vector-interleave-low"},
+  "where": [
+    ["ne", "$low.lhs", "$low.rhs"],
+    ["eq", "$low.lhs", "$high.lhs"],
+    ["eq", "$low.rhs", "$high.rhs"],
+    ["eq", "$low.width", "$high.width"],
+    ["eq", "$low.lane_bits", "$high.lane_bits"],
+    ["precedes", "$high.event", "$low.event", "adjacent"]
+  ],
+  "emit": {
+    "lhs": "$low.lhs",
+    "rhs": "$low.rhs",
+    "width": "$low.width",
+    "lane_bits": "$low.lane_bits",
+    "low": "$low.result",
+    "high": "$high.result",
+    "event": "$low.event"
+  }
+}

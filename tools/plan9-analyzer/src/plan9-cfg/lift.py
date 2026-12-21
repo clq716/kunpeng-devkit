@@ -10,6 +10,7 @@ from collections import defaultdict
 import json
 import re
 
+from plan9_calls import stack_change
 from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, VECTOR_WIDTHS
 
 
@@ -449,8 +450,12 @@ class _Projector:
             return None, f"CF := ~{self._flag_in(op, 'CF')}", written, flag_reads | {"CF"}, []
         elif kind in ("set-direction", "clear-direction"):
             return None, f"DF := {int(kind == 'set-direction')}", written | {"DF"}, flag_reads, []
-        elif kind in ("push", "pop"):
-            delta = next((a.get("stack_delta", 0) for a in op["accesses"]), 0)
+        elif kind in ("adjust-stack", "push", "pop"):
+            delta = stack_change(op)
+            if delta is None:
+                return None
+            if kind == "adjust-stack":
+                return None, f"SP := SP {delta:+d}", data, flag_reads, []
             if kind == "push":
                 written |= data
                 return None, f"store{bits}[{self._address(op)}] := {src}; SP := SP {delta:+d}", written, flag_reads, []

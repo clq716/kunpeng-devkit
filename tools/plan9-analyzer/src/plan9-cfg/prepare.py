@@ -140,6 +140,52 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
     return resolved, "explicit" if build_go else "PATH"
 
 
+def _toolchain_headers(root, architecture):
+    """只嵌入登记的 GOROOT 头。键与 cmd/asm 的 -I $GOROOT/pkg/include 相对查找一致。"""
+    root = root.resolve(strict=True)
+    paths = architecture.get("assembler_headers")
+    if not isinstance(paths, dict) or not paths:
+        raise PreparationError("Invalid assembler_headers")
+    for name, required in paths.items():
+        path = Path(name)
+        if (type(required) is not bool or path.is_absolute() or ".." in path.parts
+                or path.as_posix() != name or path.suffix != ".h" or "\\" in name):
+            raise PreparationError(f"Invalid toolchain header: {name}")
+        source = root / path
+        if not source.resolve().is_relative_to(root):
+            raise PreparationError(f"Header outside GOROOT: {name}")
+        try:
+            data = source.read_bytes()
+        except FileNotFoundError:
+            if required:
+                raise
+            continue
+        yield Path(os.path.relpath(path, "pkg/include")).as_posix(), data
+
+
+def verify_builtin_headers(project, graph, build_go):
+    """带源码重放时，用当前构建工具链复核图里实际用到的内置头。"""
+    expected = graph.get("builtin_include_sha256", {})
+    if not isinstance(expected, dict):
+        raise PreparationError("invalid builtin_include_sha256")
+    if not expected:
+        return
+    arch = load_json_dict(ANALYSIS_ASSETS_DIR / "architecture" / "amd64.json")
+    with tempfile.TemporaryDirectory(prefix="plan9-replay-") as temp:
+        directory = Path(temp)
+        env = build_environment(project, directory, directory)
+        launcher, _ = resolve_launcher(build_go, directory, env["PATH"])
+        if launcher.is_relative_to(project):
+            raise PreparationError("The Go launcher must be outside the migration project")
+        root = run_go(launcher, ["env", "GOROOT"], directory, env, time.monotonic() + BUILD_TIMEOUT).strip()
+        if not Path(root).is_absolute():
+            raise PreparationError("expected an absolute GOROOT")
+        actual = {name: sha256(data).hexdigest() for name, data in _toolchain_headers(Path(root), arch)
+                  if name in expected}
+    if expected != actual:
+        raise PreparationError("builtin_include_sha256 changed; use the matching --build-go or extract the CPG again")
+
+
 def digest_extractor(inputs, source):
     """编译缓存与已导出的分析证据共享同一份 Go 提取器输入清单。"""
     vendor = source / "vendor"
@@ -206,14 +252,14 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
             raise PreparationError("CFG helper must be built for the Go host platform")
 
         # 内置头仅取自隔离构建所用的 Go 工具链。go_asm.h 的布局由目标包生成，不提供占位定义。
-        include = Path(go_info["GOROOT"]) / "pkg/include"
-        headers = ["package main", "func init() {"]
-        for name in ("textflag.h", "funcdata.h", "asm_amd64.h"):
-            content = (include / name).read_bytes().decode("utf-8")
-            headers.append(f'builtinHeaders["{name}"] = {json.dumps(content, ensure_ascii=False)}')
-        # Go 工具链把少数向量比较的末位裸常量改成立即数。与内置头一起计入缓存摘要。
         arch = ANALYSIS_ASSETS_DIR / "architecture" / "amd64.json"
-        bare = load_json_dict(arch).get("bare_tail_immediate")
+        architecture = load_json_dict(arch)
+        headers = ["package main", "func init() {"]
+        for name, data in _toolchain_headers(Path(go_info["GOROOT"]), architecture):
+            content = json.dumps(data.decode("utf-8"), ensure_ascii=False)
+            headers.append(f'builtinHeaders[{json.dumps(name)}] = {content}')
+        # Go 工具链把少数向量比较的末位裸常量改成立即数。与内置头一起计入缓存摘要。
+        bare = architecture.get("bare_tail_immediate")
         if (not isinstance(bare, list) or not bare
                 or not all(isinstance(op, str) and re.fullmatch(r"[A-Z][A-Z0-9]*", op) for op in bare)
                 or len(set(bare)) != len(bare)):

@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "vector-madd-even-u32-high",
+  "emits": "vector-madd-even-u32-high",
+  "match": {"sum": "vector-madd-even-u32", "shift": "packed-shift-right"},
+  "where": [
+    ["eq", "$sum.result", "$shift.lhs"],
+    ["eq", "$sum.width", "$shift.width"],
+    ["eq", "$shift.write_width", "$shift.width"],
+    ["eq", "$sum.lane_bits", "$shift.lane_bits"],
+    ["eq", "$shift.constant", 32],
+    ["precedes", "$sum.event", "$shift.event", "block"]
+  ],
+  "emit": {
+    "a": "$sum.a",
+    "b": "$sum.b",
+    "acc": "$sum.acc",
+    "width": "$sum.width",
+    "lane_bits": "$sum.lane_bits",
+    "sum": "$sum.result",
+    "result": "$shift.result",
+    "event": "$shift.event"
+  }
+}

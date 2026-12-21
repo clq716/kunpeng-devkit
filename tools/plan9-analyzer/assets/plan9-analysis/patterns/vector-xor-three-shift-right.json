@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "vector-xor-three-shift-right",
+  "emits": "vector-xor-three-shift-right",
+  "match": {"mix": "vector-xor-three", "shift": "packed-shift-right"},
+  "where": [
+    ["eq", "$mix.result", "$shift.lhs"],
+    ["eq", "$mix.width", "$shift.width"],
+    ["eq", "$shift.width", "$shift.write_width"],
+    ["in", "$shift.lane_bits", [16, 32, 64]],
+    ["gt", "$shift.constant", 0],
+    ["lt", "$shift.constant", "$shift.lane_bits"],
+    ["precedes", "$mix.event", "$shift.event", "block"]
+  ],
+  "emit": {
+    "a": "$mix.a",
+    "b": "$mix.b",
+    "c": "$mix.c",
+    "width": "$mix.width",
+    "lane_bits": "$shift.lane_bits",
+    "distance": "$shift.constant",
+    "mixed": "$mix.result",
+    "result": "$shift.result",
+    "event": "$shift.event"
+  }
+}

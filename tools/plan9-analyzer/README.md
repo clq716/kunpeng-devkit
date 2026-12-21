@@ -57,7 +57,9 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。按当前索引核对摘要及 CPG 的校验值。
 
-`--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。重放时传 `--project-root` 会复核构建条件和源码，省略则仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
+`--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。带 `--project-root` 重放时复核构建条件、源码和图中已用的内置头摘要，必要时传原提取器对应的 `--build-go`。省略项目根时仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
+
+头文件先查汇编入口所在目录。内置头按 `architecture/amd64.json` 的 `assembler_headers` 从构建工具链 GOROOT 加载，路径相对 GOROOT，布尔值表示是否必需。可选头不存在时不嵌入，使用该头的文件保留诊断。`go_asm.h` 仍按包布局生成。
 
 ## 批量分析及规则审查
 
@@ -68,6 +70,12 @@ python3 -B plan9_analyzer.py audit impact --node rule:indexed-read-before-write
 python3 -B plan9_analyzer.py audit gaps --analysis-dir "$OUT"
 ```
 
-`--corpus-root` 支持平铺项目和 `owner/repo` 目录。`--project-list` 可读取每行一个项目的清单，相对路径要求同时指定 `--corpus-root`。可用 `--project` 或 `--projects` 筛选项目，重名时需指定完整项目标识。
+`--corpus-root` 支持平铺项目和 `owner/repo` 目录。若根目录同时含 `index.json`、`packages.jsonl` 与 `projects/`，则按 `index.json` 的 `projects[].project_id` 选择 `projects/<owner>/<repo>/src`。重复标识、越界路径和缺失源码会终止本批。提取属性只说明入选范围，实际生效文件仍按构建条件判定。
 
-`projects.csv` 和 `summary.json` 汇总逐项目状态、可达操作、直接缺口、传播根因及未知关系。每个可达操作只计入一个最高层级，`L1`、`L2`、`L3` 与 `unknown` 之和等于 `reachable_ops`。指定 `--audit` 时，另写规则归因报告 `audit.json`。
+`--project-list` 可读取每行一个项目的清单，相对路径要求同时指定 `--corpus-root`。可用 `--project` 或 `--projects` 筛选项目，重名时需指定完整项目标识。
+
+`projects.csv` 和 `summary.json` 汇总逐项目状态、可达操作、直接缺口、传播根因及未知关系。每个可达操作只计入一个最高层级，`L1`、`L2`、`L3` 与 `unknown` 之和等于 `reachable_ops`。指定 `--audit` 时，另写规则归因报告 `audit.json`，其中独立层覆盖允许重叠。
+
+`complete` 要求所有生效函数无缺口且无未决诊断。`skipped` 表示扫描范围无汇编候选，`no-asm` 表示未选出 AMD64 汇编，`no-active` 表示没有生效函数，三者单列。汇总键将连字符替换为下划线。默认发现跳过隐藏目录、下划线目录、`vendor` 和 `testdata`。需要检查特定文件时使用 `analyze --amd64`。
+
+静态语料审查可对 `classify`、`analyze` 或 `batch` 传 `--include-auxiliary`，将下划线目录、`vendor` 和 `testdata` 纳入自动发现。仍忽略点目录及以点或下划线开头的文件，并核对实际构建条件。扩展范围可能包括依赖副本和测试夹具，必须与默认结果分开比较。

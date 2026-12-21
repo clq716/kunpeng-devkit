@@ -12,7 +12,7 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
@@ -1763,7 +1763,7 @@ def _alignment_mask(flow, ident, source):
 
 
 def _stack_depth(flow, ident):
-    """只沿唯一的入栈和出栈定义追到入口。弹出未分配的槽时拒绝沿用入口帧。"""
+    """沿唯一的已知 SP 调整追到入口。释放未分配的槽或累计超出 Go 的有符号栈偏移时停止。"""
     deltas = []
     for _ in range(_LIMITS["address_hops"]):
         defs = flow.flow.defs(ident, "SP")
@@ -1774,17 +1774,13 @@ def _stack_depth(flow, ident):
             depth = 0
             for delta in reversed(deltas):
                 depth -= delta
-                if depth < 0:
+                if not stack_depth_in_range(flow.function, depth):
                     return None
             return depth
         ins = flow.code.get(ident)
-        if not ins or ins["gaps"]:
+        if not ins or (change := stack_change(ins)) is None:
             break
-        changes = [access["stack_delta"] for access in ins["memory"]
-                   if "stack_delta" in access and access.get("operand") is None]
-        if len(changes) != 1:
-            break
-        deltas.append(changes[0])
+        deltas.append(change)
     return None
 
 
@@ -1921,6 +1917,8 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp):
         return None
     if symbol:
         # 具名 SP 相对局部帧上界寻址，裸 SP 相对当前栈顶寻址。
+        if "inconsistent-stack-offset" in flow.code[ident]["gaps"]:
+            return None
         if symbol.get("pseudo") != "SP" or not symbol.get("name") or address.get("base"):
             return None
         offset = local_bytes + address_offset(address)
@@ -2286,7 +2284,7 @@ def applicable_frame(function, frame):
 
     消费宿主帧的入口统一经过这里，避免非 ABI0 入口把 ABI0 布局当作槽位证据。
     """
-    if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
+    if function.get("unproven_frame_offsets") or function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
         return None
     return frame
 

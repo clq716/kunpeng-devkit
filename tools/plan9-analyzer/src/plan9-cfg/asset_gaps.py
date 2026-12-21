@@ -135,14 +135,18 @@ class Audit:
             self.totals["inactive_diagnostics"] += len(doc.get("inactive_diagnostics", ()))
 
     def inspect(self, project, folder, item):
+        return self.inspect_with_origins(project, folder, item)[:3]
+
+    def inspect_with_origins(self, project, folder, item):
+        """批处理复用本轮已核对的证据和传播来源，避免二次读取和求解。"""
         for name in ("function.json", "semantics.jsonl", "facts.jsonl", "gaps.json"):
             if item["evidence_sha256"].get(name) != file_digest(folder / name):
                 raise ValueError(f"{folder / name}: 分析证据摘要不一致")
         ops = list(rows(folder / "semantics.jsonl"))
         facts = list(rows(folder / "facts.jsonl"))
         gaps = read(folder / "gaps.json")
-        self.function(project, folder, item, ops, facts, gaps)
-        return ops, facts, gaps
+        origins = self.function(project, folder, item, ops, facts, gaps)
+        return ops, facts, gaps, origins
 
     def function(self, project, folder, item, ops, facts, gaps):
         """检查事实、操作与覆盖之间的引用，避免跨函数合并相同的局部 ID。"""
@@ -184,10 +188,10 @@ class Audit:
             self.levels[name].update(operations=len(ids), functions=int(bool(ids)))
         self.totals.update(functions=1, reachable=len(ops), gaps=len(gaps),
                            region_without_rule=int(bool(at["regions"]) and not at["L3"]))
-        if gaps:
-            self._gaps(project, fn, folder, by_id, gaps)
+        origins = self._gaps(project, fn, folder, by_id, gaps) if gaps else {}
         if item["relation_unknown"]:
             self._relations(project, fn, folder, item)
+        return origins
 
     def _gaps(self, project, fn, folder, ops, gaps):
         origins = propagated_origins(ops, rows(folder / "dataflow.jsonl"))
@@ -209,6 +213,7 @@ class Audit:
             if reason == "budget-exhausted" and "rule:" + gap["kind"] in self.nodes:
                 asset = "rule:" + gap["kind"]
             self._record(project, fn, "gap", reason, asset=asset, example=example, sole=len(reasons) == 1)
+        return origins
 
     def _relations(self, project, fn, folder, item):
         trace = read(folder / "relations.json")

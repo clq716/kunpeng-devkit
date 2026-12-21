@@ -118,10 +118,12 @@ def _cmd_classify(args: argparse.Namespace) -> int:
     try:
         if not project.is_dir():
             raise cfg_prepare.PreparationError(f"project root is not a directory: {project}")
+        if args.include_auxiliary and args.file:
+            raise ValueError("--include-auxiliary cannot be combined with --file")
         files = (
             [str(f) for f in args.file]
             if args.file
-            else [p.as_posix() if isinstance(p, Path) else str(p) for p in cfg_analyze._list_asm_candidates(project)]
+            else [p.as_posix() for p in cfg_analyze._list_asm_candidates(project, args.include_auxiliary)]
         )
         if not files:
             _emit_json({
@@ -169,8 +171,8 @@ class _BatchTarget(NamedTuple):
     path: Path
 
 
-def _has_asm_sources(repo_dir: Path) -> bool:
-    return next(cfg_analyze._iter_asm_candidates(repo_dir), None) is not None
+def _has_asm_sources(repo_dir: Path, include_auxiliary: bool = False) -> bool:
+    return next(cfg_analyze._iter_asm_candidates(repo_dir, include_auxiliary), None) is not None
 
 
 def _has_repo_marker(directory: Path) -> bool:
@@ -222,7 +224,7 @@ def _assign_project_ids(entries: List[Tuple[str, Path]]) -> List[_BatchTarget]:
     return targets
 
 
-def _scan_corpus_entries(corpus_root: Path) -> List[Tuple[str, Path]]:
+def _scan_corpus_entries(corpus_root: Path, include_auxiliary: bool = False) -> List[Tuple[str, Path]]:
     entries: List[Tuple[str, Path]] = []
     top_dirs = sorted(
         entry for entry in corpus_root.iterdir()
@@ -243,7 +245,7 @@ def _scan_corpus_entries(corpus_root: Path) -> List[Tuple[str, Path]]:
         )
         if any(_has_repo_marker(child) for child in children):
             for child in children:
-                if _has_repo_marker(child) or _has_asm_sources(child):
+                if _has_repo_marker(child) or _has_asm_sources(child, include_auxiliary):
                     entries.append((f"{entry.name}/{child.name}", child.resolve()))
         else:
             entries.append((entry.name, entry.resolve()))
@@ -279,17 +281,74 @@ def _load_project_list(project_list: Path, corpus_root: Optional[Path]) -> List[
     return entries
 
 
+def _is_extraction_root(corpus_root: Path) -> bool:
+    """提取语料根同时具备 index.json、projects/ 与 packages.jsonl 三个标记。"""
+    return ((corpus_root / "index.json").is_file()
+            and (corpus_root / "projects").is_dir()
+            and (corpus_root / "packages.jsonl").is_file())
+
+
+def _validate_extraction_project_id(project_id: Any) -> Tuple[str, str]:
+    """提取索引的 project_id 必须是规范非空的 <owner>/<repo>；返回目录名两段。"""
+    if not isinstance(project_id, str) or project_id.count("/") != 1 or project_id != project_id.strip():
+        raise ValueError(f"extraction index project_id must be '<owner>/<repo>': {project_id!r}")
+    owner, repo = project_id.split("/")
+    if any(not part or part in (".", "..") or "\\" in part or part != part.strip() for part in (owner, repo)):
+        raise ValueError(f"extraction index project_id must be '<owner>/<repo>': {project_id!r}")
+    return owner, repo
+
+
+def _load_extraction_entries(corpus_root: Path) -> List[Tuple[str, Path]]:
+    """从提取根 index.json 读取项目清单并校验真实 src 目录、越界与重复。
+
+    只信 project_id 与根内 projects/<owner>/<repo>/src；不读 source_repo_path，
+    不用 arch_summary 决定构建判定。
+    """
+    if (corpus_root / "index.json").is_symlink():
+        raise ValueError("extraction index must be a regular file inside the corpus root")
+    index = asset_gaps.read(corpus_root / "index.json")
+    projects = index.get("projects") if isinstance(index, dict) else None
+    if not isinstance(projects, list) or not projects:
+        raise ValueError(f"extraction index lists no projects: {corpus_root / 'index.json'}")
+    entries: List[Tuple[str, Path]] = []
+    seen_ids: set = set()
+    seen_paths: set = set()
+    for item in projects:
+        project_id = item.get("project_id") if isinstance(item, dict) else None
+        owner, repo = _validate_extraction_project_id(project_id)
+        if project_id in seen_ids:
+            raise ValueError(f"duplicate project_id in extraction index: {project_id}")
+        seen_ids.add(project_id)
+        src = corpus_root / "projects" / owner / repo / "src"
+        if not src.is_dir():
+            raise FileNotFoundError(f"extraction project source directory missing: {src}")
+        resolved = src.resolve()
+        if not resolved.is_relative_to(corpus_root):
+            raise ValueError(f"extraction project source escapes corpus root: {src} -> {resolved}")
+        if resolved in seen_paths:
+            raise ValueError(f"extraction project shares a source directory: {project_id} -> {resolved}")
+        if resolved != src:
+            raise ValueError(f"extraction project source must not be a symlink: {src}")
+        seen_paths.add(resolved)
+        entries.append((project_id, resolved))
+    return entries
+
+
 def _discover_batch_targets(
     corpus_root: Optional[Path],
     project_list: Optional[Path],
     requested: List[str],
+    include_auxiliary: bool = False,
 ) -> List[_BatchTarget]:
+    allow_fallback: bool
     if project_list is not None:
         raw_entries = _load_project_list(project_list, corpus_root)
         allow_fallback = False
     elif corpus_root is not None:
-        raw_entries = _scan_corpus_entries(corpus_root)
-        allow_fallback = True
+        extracted = _is_extraction_root(corpus_root)
+        raw_entries = _load_extraction_entries(corpus_root) if extracted else _scan_corpus_entries(corpus_root, include_auxiliary)
+        # 提取根只信 index.json，禁止 --project 绕过索引回退到根下任意目录。
+        allow_fallback = not extracted
     else:
         raise ValueError("provide --corpus-root or --project-list")
 
@@ -315,7 +374,7 @@ def _discover_batch_targets(
                 continue
             clean = token.rstrip("/\\") or token
             exact = [t for t in candidates if clean == t.label or clean == t.project_id]
-            matches = exact if exact else [t for t in candidates if t.path.name == clean]
+            matches = exact if exact else [t for t in candidates if t.label.rsplit("/", 1)[-1] == clean]
             if len(matches) > 1:
                 names = ", ".join(m.label for m in matches[:5])
                 raise ValueError(f"ambiguous project selector '{token}': matches {names}")
@@ -345,18 +404,6 @@ def _discover_batch_targets(
 
 def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
-    if not path.is_file():
-        return []
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
 
 
 def _analyze_corpus_repo(
@@ -400,6 +447,8 @@ def _analyze_corpus_repo(
                 "--go-version", args.go_version or built["go_version"]])
     if args.cgo:
         cmd.append("--cgo")
+    if args.include_auxiliary:
+        cmd.append("--include-auxiliary")
     if args.save_cpg:
         cmd.append("--save-cpg")
 
@@ -427,7 +476,7 @@ def _analyze_corpus_repo(
     if proc.returncode != 0:
         err_obj = payload.get("error") if isinstance(payload.get("error"), dict) else {}
         status = err_obj.get("type") or err_obj.get("status") or "error"
-        if status not in ("unsupported", "no-active"):
+        if status not in ("unsupported", "no-active", "no-asm"):
             status = "error"
         message = err_obj.get("message") or proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
         return dict(entry, status=status, error=message[:400])
@@ -468,7 +517,7 @@ def _aggregate_project_metrics(
         fn_dir = analysis_dir / fn_item["directory"]
         fn_id = fn_item.get("function_id", fn_item["directory"])
         if audit is not None:
-            audit.inspect(project_name, fn_dir, fn_item)
+            ops, _, gaps, origins = audit.inspect_with_origins(project_name, fn_dir, fn_item)
 
         cov = fn_item["coverage"]
         levels = cov["highest_level"]
@@ -482,10 +531,12 @@ def _aggregate_project_metrics(
 
         if not fn_item["gaps"]:
             continue
-        ops_by_id = {row["id"]: row for row in _read_jsonl(fn_dir / "semantics.jsonl")}
-        edges = _read_jsonl(fn_dir / "dataflow.jsonl")
-        gaps = _read_json(fn_dir / "gaps.json") if (fn_dir / "gaps.json").is_file() else []
-        origins = asset_gaps.propagated_origins(ops_by_id, edges) if gaps else {}
+        if audit is None:
+            ops = asset_gaps.rows(fn_dir / "semantics.jsonl")
+            gaps = asset_gaps.read(fn_dir / "gaps.json")
+        ops_by_id = {row["id"]: row for row in ops}
+        if audit is None:
+            origins = asset_gaps.propagated_origins(ops_by_id, asset_gaps.rows(fn_dir / "dataflow.jsonl"))
 
         for gap in gaps:
             reason = str(gap.get("reason") or "unknown").partition(":")[0]
@@ -543,7 +594,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         requested.append(args.projects)
 
     try:
-        targets = _discover_batch_targets(corpus_root, project_list, requested)
+        targets = _discover_batch_targets(corpus_root, project_list, requested, args.include_auxiliary)
     except (FileNotFoundError, ValueError, OSError) as exc:
         err_type = "NotFound" if isinstance(exc, FileNotFoundError) else type(exc).__name__
         _emit_json({"error": {"type": err_type, "message": str(exc)}})
@@ -562,7 +613,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     analysis_root = out_dir / "analysis"
     analysis_root.mkdir(parents=True, exist_ok=True)
 
-    asm_flags = {target.project_id: _has_asm_sources(target.path) for target in targets}
+    asm_flags = {target.project_id: _has_asm_sources(target.path, args.include_auxiliary) for target in targets}
     # 预构建一次 plan9-cfg 提取器，避免并发与重复编译开销。
     prepare_root = next((target.path for target in targets if asm_flags[target.project_id]), None)
     built = None
@@ -652,10 +703,18 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     total_ops = sum(r["reachable_ops"] for r in results)
     levels = {level: sum(r["highest_level"][level] for r in results) for level in COVERAGE_LEVELS}
     total_gaps = sum(r["gap_count"] for r in results)
+    if project_list is not None:
+        corpus_mode = "project-list"
+    elif corpus_root is not None and _is_extraction_root(corpus_root):
+        corpus_mode = "extracted-index"
+    else:
+        corpus_mode = "directory-scan"
     summary: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "corpus_root": str(corpus_root) if corpus_root is not None else None,
         "project_list": str(project_list) if project_list is not None else None,
+        "corpus_mode": corpus_mode,
+        "include_auxiliary": args.include_auxiliary,
         "out_dir": str(out_dir),
         "mode": "L0-L3",
         "assets_sha256": analysis_report.assets_digest(),
@@ -665,6 +724,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             "complete": status_counts.get("complete", 0),
             "partial": status_counts.get("partial", 0),
             "unsupported": status_counts.get("unsupported", 0),
+            "no_asm": status_counts.get("no-asm", 0),
             "no_active": status_counts.get("no-active", 0),
             "skipped": status_counts.get("skipped", 0),
             "error": status_counts.get("error", 0),
@@ -808,6 +868,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cls = sub.add_parser("classify", help="Classify candidate .s files by go/build architecture constraints")
     p_cls.add_argument("--project-root", type=Path, required=True, help="Go repository path")
     p_cls.add_argument("--work-dir", type=Path, required=True, help="External working directory")
+    cfg_analyze.add_discovery_argument(p_cls)
     p_cls.add_argument("--file", action="append", default=[], help="Relative .s path to classify (repeatable; defaults to all *.s)")
     p_cls.add_argument("--build-go", help="Explicit Go >= 1.23 launcher path")
     p_cls.add_argument("--go-version", default="", help="Target go version (e.g. go1.23)")
@@ -823,11 +884,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ana.set_defaults(func=_cmd_analyze)
 
     p_bat = sub.add_parser("batch", help="Batch-analyze a directory or list of Go repositories read-only and aggregate coverage and gaps")
-    p_bat.add_argument("--corpus-root", type=Path, default=None, help="Directory containing Go repositories (flat or <owner>/<repo> layout)")
+    p_bat.add_argument("--corpus-root", type=Path, default=None, help="Directory containing Go repositories (flat or <owner>/<repo> layout); a root holding index.json + projects/ + packages.jsonl is treated as an extracted corpus and validated against its index")
+    cfg_analyze.add_discovery_argument(p_bat)
     p_bat.add_argument("--project-list", type=Path, default=None, help="File listing repository paths (absolute, or relative to --corpus-root); ignores blank lines and # comments")
     p_bat.add_argument("--out-dir", type=Path, required=True, help="Output directory (outside --corpus-root and selected repos)")
     p_bat.add_argument("--work-dir", type=Path, help="Shared Go build cache directory (defaults to <out-dir>/_work)")
-    p_bat.add_argument("--project", action="append", default=[], help="Filter to specific repo (owner/repo, owner__repo, or unique basename; repeatable)")
+    p_bat.add_argument("--project", action="append", default=[], help="Filter to specific repo (owner/repo, owner__repo, or unique basename; repeatable); extracted-corpus roots match index entries only")
     p_bat.add_argument("--projects", help="Comma-separated repo selectors (owner/repo, owner__repo, or unique basename)")
     p_bat.add_argument("--timeout", type=int, default=300, help="Per-project timeout in seconds (default: 300)")
     p_bat.add_argument("--jobs", "-j", type=int, default=1, help="Parallel project worker count (default: 1)")

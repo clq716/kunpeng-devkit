@@ -2,7 +2,7 @@
 
 from collections import defaultdict, deque
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, unknown_memory
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS, ZERO_FLAG_FROM_RESULT,
     condition_holds, integer_immediate, packed_compare, unit,
@@ -382,7 +382,7 @@ def _unproven_outputs(op):
     if not op["gaps"] or any(not gap.startswith("unmodelled-instruction-formula:") for gap in op["gaps"]):
         return None
     # 压栈、出栈后的 SP 由栈变化决定，是已证输出。
-    proven = {"SP"} if any("stack_delta" in access for access in op.get("accesses", ())) else set()
+    proven = {"SP"} if stack_change(op) is not None else set()
     outputs = set(op["writes"]) - proven
     # 公式未证的读改写也产生未知内存值。只沿已有的可能别名边传播。
     if any("write" in access["access"] for access in op.get("accesses", ())):

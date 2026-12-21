@@ -106,7 +106,7 @@ VECTOR_UNITS = frozenset(unit(name) for name in _VECTORS)
 
 def _leaf_call(spec):
     """将叶调用时仍可能被序言、尾声和链接器改写的单元展开为保守上界。"""
-    fields = {"required_text_flags", "optional_text_flags", "implicit_clobbers"}
+    fields = {"required_text_flags", "optional_text_flags", "implicit_clobbers", "private_leaf_preserves_unwritten"}
     if not isinstance(spec, dict) or set(spec) != fields or any(
             not isinstance(row, list) or not all(type(x) is str and x for x in row)
             or len(row) != len(set(row)) for row in spec.values()):
@@ -114,13 +114,16 @@ def _leaf_call(spec):
     required = frozenset(spec["required_text_flags"])
     optional = frozenset(spec["optional_text_flags"])
     clobbers = frozenset(spec["implicit_clobbers"])
+    preserved = frozenset(spec["private_leaf_preserves_unwritten"])
     if (not required or required & optional or "SP" not in clobbers
+            or not preserved <= (clobbers & GPRS) - {"SP", "BP"}
             or clobbers - GPRS - VECTOR_UNITS - {"flags", "MXCSR", "DF"}):
         raise ValueError("非法叶调用标志或隐式改写单元")
-    return required, required | optional, (clobbers - {"flags"}) | (set(FLAGS) if "flags" in clobbers else set())
+    expanded = (clobbers - {"flags"}) | (set(FLAGS) if "flags" in clobbers else set())
+    return required, required | optional, expanded, preserved
 
 
-LEAF_REQUIRED, LEAF_ALLOWED, LEAF_CLOBBERS = _leaf_call(_ARCH.get("leaf_call"))
+LEAF_REQUIRED, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_PRESERVED = _leaf_call(_ARCH.get("leaf_call"))
 
 
 class Rule(NamedTuple):
@@ -143,6 +146,7 @@ class Rule(NamedTuple):
     legacy_vectors: bool
     constant_symbol: str = ""
     family_index: int = -1
+    memory_bit_index: bool = False
 
 
 def _expand(names):
@@ -211,6 +215,12 @@ def _compile(data):
         roles = tuple(form["roles"])
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
             raise ValueError(f"操作数与角色不匹配 {family['form']}")
+        memory_bit_index = form.get("memory_bit_index", False)
+        if type(memory_bit_index) is not bool or memory_bit_index and (
+            form["shapes"] != [["imm", "mem"]] or roles not in (("read", "read"), ("read", "read-write"))
+            or any(key in form for key in ("imm8_min", "imm8_max", "full_immediate"))
+        ):
+            raise ValueError(f"非法内存位索引形态 {family['form']}")
         if "imm8_min" in form and (
             form["imm8_min"] not in (0, -128) or any(
                 row.count("imm") != 1 or "imm" not in (row[0], row[-1]) for row in form["shapes"]
@@ -305,6 +315,10 @@ def _compile(data):
                     if (op, shape) in rules:
                         raise ValueError(f"重复的操作数形态 {op} {shape}")
                     minimum, maximum = form.get("imm8_min"), form.get("imm8_max", 255)
+                    if memory_bit_index:
+                        if width not in (16, 32, 64):
+                            raise ValueError(f"非法内存位索引宽度 {op}")
+                        minimum, maximum = 0, width - 1
                     if form.get("full_immediate") and shape[0] == "immediate":
                         minimum, maximum = -(1 << (width - 1)), (1 << width) - 1
                     rules[op, shape] = Rule(
@@ -312,6 +326,7 @@ def _compile(data):
                         form.get("count_register"), minimum, maximum,
                         form.get("first_register"), lane, family.get("predicate"),
                         "evex" if operation == "dot-product" else "", delta, legacy, family_index=family_index,
+                        memory_bit_index=memory_bit_index,
                     )
     if overloads - operations.keys():
         raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
@@ -483,6 +498,11 @@ def _feature_fields(entries, queries, rules):
     return fields
 
 
+def raw_address_bytes(form):
+    """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 加载只允许 disp8。"""
+    return 2 if form.startswith("xmm-load") else 1 if form == "vex-load" else 0
+
+
 def _raw_encodings(entries, rules):
     """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位、立即数及已登记的位移。"""
     forms = {
@@ -490,6 +510,10 @@ def _raw_encodings(entries, rules):
         "prefetch-disp32": (("memory",), "ff ff f8 00 00 00 00"),
         "xmm": (("X", "X"), "ff ff ff ff c0"),
         "xmm-imm8": (("immediate", "X"), "ff ff ff f8 00"),
+        # 0F 3A 三字节指令表的 /r 形态：立即数居首，ModR/M 两侧都是寄存器。
+        "xmm-imm8-3a": (("immediate", "X", "X"), "ff ff ff ff c0 00"),
+        # C4 三字节 VEX 内存加载：0F 38 表加 W=0、空 vvvv、L=1、pp=66，ModR/M 只放开地址位。
+        "vex-load": (("memory", "Y"), "ff 1f ff ff 00"),
         "vex-nds": (("X", "X", "X"), "ff 1f 83 ff c0"),
     }
     if not isinstance(entries, dict) or not entries:
@@ -517,6 +541,9 @@ def _raw_encodings(entries, rules):
                 raise ValueError(f"不支持的 XMM 编码 {op}")
             if pattern[2] != 0x38:
                 mask = mask[1:]
+        if form == "xmm-imm8-3a" and pattern[:3] != b"\x66\x0f\x3a":
+            # 仅接受已声明的 66 前缀 XMM 寄存器形态。
+            raise ValueError(f"非法 0F 3A 立即数编码 {op}")
         rule = rules.get((op, shape))
         if (not rule or len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask))
                 # 仅限目标为完整 XMM 的寄存器形态。复制低双字时源宽仍是 64 位。
@@ -531,14 +558,20 @@ def _raw_encodings(entries, rules):
                     or rule.operation != "prefetch" or rule.roles != ("prefetch",)
                     or rule.reads or rule.writes or rule.width_bits or rule.write_width_bits):
                 raise ValueError(f"预取编码与地址形态不匹配 {op}")
-        elif shape and pattern[-2 if form == "xmm-imm8" else -1] >> 6 != 3:
+        elif form == "vex-load":
+            # 仅放宽目的 YMM 与基址的扩展位。SIB、RIP 相对和 disp32 都不在本形态能力内。
+            if (pattern[0] != 0xC4 or pattern[1] & 0x1F != 0x02 or pattern[2] != 0x7D
+                    or rule.roles != ("read", "write") or rule.width_bits != 128
+                    or rule.write_width_bits != 256 or not rule.legacy_vectors):
+                raise ValueError(f"不支持的 VEX 内存加载编码 {op}")
+        elif shape and pattern[-2 if form.startswith("xmm-imm8") else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
         if "rex" in spec:
-            if form != "xmm" or spec["rex"] != "RB":
+            if form not in ("xmm", "xmm-imm8-3a") or spec["rex"] != "RB":
                 raise ValueError(f"不支持的寄存器扩展 {op}")
             # 强制前缀后只放开 REX.R 和 REX.B。W、X 及 ModR/M 的寄存器模式保持固定。
-            add(op, "xmm-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
+            add(op, form + "-rex", pattern[:1] + b"\x40" + pattern[1:], mask[:1] + b"\xfa" + mask[1:])
         if "memory_source" in spec:
             memory = rules.get((op, ("memory", "X")))
             sources = spec["memory_source"]
@@ -570,7 +603,7 @@ try:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
     RAW_STACK_LOADS = frozenset(op for op, spec in _TABLE["raw_encodings"].items()
                                 if "sp-disp8" in spec.get("memory_source", ()))
-    MAX_RAW_BYTES = max(len(pattern) + (2 if form.startswith("xmm-load") else 0)
+    MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
                         for (_, form), (pattern, _) in RAW_ENCODINGS.items())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
@@ -833,13 +866,14 @@ def lookup(op, operands, encoding_evidence=None):
         immediate = integer_immediate(operands[0] if operands[0]["kind"] == "immediate" else operands[-1])
         if type(immediate) is not int or not rule.imm_min <= immediate <= rule.imm_max:
             return None
-    if rule.operation == "bts" and operands[1]["kind"] == "memory":
-        value = integer_immediate(operands[0])
-        raw = operands[0].get("raw", "")
-        # 内存位偏移必须落在当前操作数宽度内，避免跨字节/跨字越界。
-        if (value is None or not 0 <= value < rule.width_bits
-                or not isinstance(raw, str) or not raw.lstrip().startswith("$")):
-            return None
+        if rule.memory_bit_index:
+            # 仅支持当前位置的立即数位索引。寄存器索引可能跨字访问，不能沿用固定地址。
+            raw = operands[0].get("raw", "")
+            if not isinstance(raw, str) or not raw.lstrip().startswith("$") or not _scalar_operand(operands[1]):
+                return None
+            literal = literal_immediate(raw)
+            if literal is not None and literal != immediate:
+                return None
     if rule.operation == "adjust-stack":
         value = integer_immediate(operands[0])
         raw = operands[0].get("raw", "")

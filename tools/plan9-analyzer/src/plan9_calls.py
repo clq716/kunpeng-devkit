@@ -4,7 +4,10 @@ from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
 from plan9_gc_safety import simple_address
-from plan9_isa import FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS, literal_immediate, unit
+from plan9_isa import (
+    FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
+    integer_immediate, literal_immediate, unit,
+)
 
 # 单个函数反查依赖时允许的节点访问次数。超过即撤回全部返回定义，并显式报告。
 DEPENDENCY_BUDGET = 400_000
@@ -134,6 +137,60 @@ def _structure_unknown(ins):
     return bool(_reasons(ins) - _VALUE_GAPS - _ORDERING_GAPS)
 
 
+def stack_change(ins):
+    """返回指令执行后的 SP 增量。栈上内容未证时，已声明的固定增量仍然有效。"""
+    if "SP" not in ins.get("writes", ()) or _reasons(ins) - _VALUE_GAPS:
+        return None
+    if ins.get("operation", ins.get("kind")) == "adjust-stack":
+        amount = integer_immediate(ins["operands"][0])
+        return -amount if amount is not None and "unmodelled-instruction-formula" not in _reasons(ins) else None
+    accesses = ins["memory"] if "operation" in ins else ins.get("accesses", ())
+    changes = [row["stack_delta"] for row in accesses if "stack_delta" in row and row.get("operand") is None]
+    return changes[0] if len(changes) == 1 else None
+
+
+def stack_depth_in_range(function, depth):
+    """Go 用 int32 累计栈偏移。非零帧还需为隐式保存的 BP 预留一个字。"""
+    size = frame_bytes(function)
+    return size is not None and 0 <= depth and depth + size + (RETURN_BYTES if size else 0) < 1 << 31
+
+
+def check_stack_offsets(function, blocks, succ, reached):
+    """Go 按文本顺序调整具名 SP/FP 偏移。跳过调栈指令时，路径深度可能与编码不同。"""
+    function.pop("unproven_frame_offsets", None)
+    if function["goarch"] != "amd64":
+        return
+    starts, ends, invalid = {}, {}, set()
+    depth = 0
+    for name, block in blocks.items():
+        starts[name] = depth
+        for ins in block["instructions"]:
+            delta = stack_change(ins)
+            if delta is not None:
+                depth -= delta
+                # 缺固定帧信息时不能证明整体偏移溢出，也不影响单条压栈的已知效果。
+                if frame_bytes(function) is not None and not stack_depth_in_range(function, depth):
+                    invalid.add(name)
+                    if name in reached and depth > 0:
+                        ins["gaps"].append("inconsistent-stack-offset")
+        ends[name] = depth
+    for name in reached:
+        invalid.update(child for child in succ[name] if ends[name] != starts[child])
+    # 合流时只要一条可达路径的深度不符，就不能再按符号名绑定槽。
+    pending = list(invalid & reached)
+    while pending:
+        name = pending.pop()
+        for ins in blocks[name]["instructions"]:
+            for operand in ins["operands"]:
+                pseudo = (operand.get("symbol") or {}).get("pseudo")
+                if pseudo == "FP":
+                    function["unproven_frame_offsets"] = True
+                if pseudo in ("SP", "FP") and "inconsistent-stack-offset" not in ins["gaps"]:
+                    ins["gaps"].append("inconsistent-stack-offset")
+        pending.extend(succ[name] - invalid)
+        invalid.update(succ[name])
+
+
 def unknown_clobber(ins):
     """寄存器改写范围未知。结构未知才覆盖全部寄存器，公式未知和排序缺口不改写范围外的寄存器。"""
     return _structure_unknown(ins)
@@ -246,6 +303,46 @@ def go_jump_target(function, host):
     if symbol["linkage"] != "package" or symbol.get("static") or symbol["name"] != body["function"]:
         return None
     return {**body, "jump_line": ins["line"]}
+
+
+def private_call_scope(function):
+    """检查汇编入口和符号，返回显式写集合。缺证据时沿用全部隐式改写。
+
+    栈分裂只可能发生在调用方进入正文之前。这里仅判断正文内直接调用的前后关系，
+    不推断跨调用方序言的值。被调者还须通过 leaf_registers 的 NOSPLIT 与出口检查。
+    """
+    if (not plain_entry(function) or frame_bytes(function) is None
+            or function.get("symbol", {}).get("abi", "") not in ("", "ABI0")
+            or any(e.get("unresolved_reason") or e["kind"] not in
+                   ("return", "next", "taken", "fallthrough", "jump", "call")
+                   or (e["kind"] not in ("return", "call") and not e.get("to"))
+                   for e in function["edges"])):
+        return None
+    writes = set()
+    for block in function["blocks"]:
+        if block["id"] not in function["reachable_blocks"]:
+            continue
+        for ins in block["instructions"]:
+            if ins.get("encoding_evidence"):
+                return None
+            if ins["operation"] == "call":
+                if not (ins.get("callee") and ins.get("call_effect") and local_transfer(function, ins)):
+                    return None
+                continue
+            if ins["gaps"]:
+                return None
+            writes.update(ins["writes"])
+            for operand in ins["operands"]:
+                # 非私有符号的地址、读写和隐式常量池都可能经 GOT。TLS 访问还可能被改写。
+                if "float" in operand or operand.get("index") == "TLS" or operand.get("base") == "TLS":
+                    return None
+                symbol = operand.get("symbol") or {}
+                if symbol.get("pseudo") == "SB" and not (
+                    symbol.get("static") is True and not operand.get("index") and not operand.get("base")
+                    and operand["kind"] == "memory"
+                ):
+                    return None
+    return writes
 
 
 def leaf_registers(function):

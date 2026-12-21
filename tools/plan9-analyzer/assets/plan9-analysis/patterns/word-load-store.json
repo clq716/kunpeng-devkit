@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "word-load-store",
+  "emits": "word-load-store",
+  "match": {"load": "word-load", "out": "copy"},
+  "where": [
+    ["eq", "$load.value", "$out.store"],
+    ["eq", "$out.src", "$out.store"],
+    ["eq", "$out.memory", "write"],
+    ["eq", "$load.width", "$out.width"],
+    ["eq", "$out.width", "$out.write_width"],
+    ["precedes", "$load.event", "$out.event", "block"]
+  ],
+  "emit": {
+    "read": "$load.event",
+    "value": "$load.value",
+    "width": "$load.width",
+    "event": "$out.event"
+  }
+}

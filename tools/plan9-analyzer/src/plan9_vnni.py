@@ -1,7 +1,7 @@
 """解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
 from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_STACK_LOADS,
-                       integer_immediate, literal_immediate, lookup)
+                       integer_immediate, literal_immediate, lookup, raw_address_bytes)
 
 
 DIRECTIVE_BYTES = {"BYTE": 1, "WORD": 2, "LONG": 4}
@@ -48,8 +48,9 @@ def _reg(name):
     return {"raw": name, "kind": "register", "register": name}
 
 
-def _load_address(data, start, rex, stack, *, hint=False):
-    """仅接受明确基址及可选变址。拒绝无基址、相对 PC 与非规范的额外前缀。"""
+def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_sib=True):
+    """仅接受明确基址及可选变址。拒绝无基址、相对 PC 与非规范的额外前缀。
+    dst_prefix 声明 ModR/M reg 字段的目的寄存器类别，allow_sib 关闭 SIB 寻址能力。"""
     modrm = data[start]
     mod, rm = modrm >> 6, modrm & 7
     if hint:
@@ -64,6 +65,8 @@ def _load_address(data, start, rex, stack, *, hint=False):
         return
     base, index, scale = rm, None, None
     if rm == 4:
+        if not allow_sib:
+            return
         sib = data[start + 1]
         base = sib & 7
         ix = ((sib >> 3) & 7) | ((rex & 2) << 2)
@@ -90,7 +93,7 @@ def _load_address(data, start, rex, stack, *, hint=False):
     if hint:
         return [src]
     dst = ((modrm >> 3) & 7) | ((rex & 4) << 1)
-    return [src, _reg(f"X{dst}")]
+    return [src, _reg(f"{dst_prefix}{dst}")]
 
 
 def decode_raw(instructions):
@@ -100,7 +103,7 @@ def decode_raw(instructions):
         return
     for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
         load = form.startswith("xmm-load")
-        if not 0 <= len(data) - len(pattern) <= (2 if load else 0):
+        if not 0 <= len(data) - len(pattern) <= raw_address_bytes(form):
             continue
         if any(v & m != p for v, m, p in zip(data, mask, pattern)):
             continue
@@ -109,17 +112,28 @@ def decode_raw(instructions):
         elif form == "xmm-imm8":
             count = data[-1]
             operands = [{"raw": f"${count}", "kind": "immediate", "value": count}, _reg(f"X{data[-2] & 7}")]
-        elif form in ("xmm", "xmm-rex"):
-            rex = data[1] if form == "xmm-rex" else 0
+        elif form in ("xmm", "xmm-rex", "xmm-imm8-3a", "xmm-imm8-3a-rex"):
+            rex = data[1] if form.endswith("-rex") else 0
             if rex == 0x40:  # 只识别实际扩展了寄存器的前缀。
                 return
-            src = (data[-1] & 7) | ((rex & 1) << 3)
-            dst = (data[-1] >> 3 & 7) | ((rex & 4) << 1)
+            has_count = form.startswith("xmm-imm8-3a")
+            modrm = data[-2 if has_count else -1]
+            src = (modrm & 7) | ((rex & 1) << 3)
+            dst = (modrm >> 3 & 7) | ((rex & 4) << 1)
             operands = [_reg(f"X{src}"), _reg(f"X{dst}")]
+            if has_count:
+                operands.insert(0, {"raw": f"${data[-1]}", "kind": "immediate", "value": data[-1]})
         elif load or form == "prefetch-disp32":
             rex = data[1] if form == "xmm-load-rex" else 0
             start = len(pattern) - 1 if load else 2
             operands = _load_address(data, start, rex, op in RAW_STACK_LOADS, hint=not load)
+            if not operands:
+                return
+        elif form == "vex-load":
+            # 只放开目的 YMM 与基址的扩展位；无 SIB 时 VEX.X 不参与寻址，直接忽略。
+            # vvvv、W、pp、L 与 0F 38 指令表已由模式固定。
+            rex = (~data[1] >> 5 & 1) | (~data[1] >> 7 & 1) << 2
+            operands = _load_address(data, 4, rex, op in RAW_STACK_LOADS, allow_sib=False, dst_prefix="Y")
             if not operands:
                 return
         elif form == "vex-nds":
