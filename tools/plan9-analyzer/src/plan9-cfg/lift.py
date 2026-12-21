@@ -374,10 +374,20 @@ class _Projector:
             lane = op.get("lane_bits") or 0
             suffix = f" {{i{lane} x{op['write_width'] // lane}}}" if lane and op["write_width"] % lane == 0 else ""
             return lhs, f"#{op['constant_result']}{suffix}", data, flag_reads, []
+        if kind == "cpu-register-read":
+            env = op["runtime_read"]
+            low, high = (part["register"] for part in env["parts"])
+            return None, f"{low}, {high} := split32.lo_hi(read({env['source']}))", data, flag_reads, [
+                "requires " + env["requires"]]
         if kind == "tls-setup":
             return lhs, f"shared ? TLS.offset : {old}", data, flag_reads, []
         if kind == "tls-load":
             return lhs, f"load{bits}[TLS{op.get('offset', 0):+d}]", data, flag_reads, []
+        if kind == "masked-load":
+            lanes = op["lane_effect"]["lanes"]
+            select = self._qualified(op, "src2")
+            return lhs, (f"for lane i in [0,{lanes}): msb({select}[i]) ? "
+                         f"load{bits}[{self._address(op)} + i*{bits // 8}] : #0"), data, flag_reads, []
         if kind in ("copy", "move") and memory in (None, "read"):
             extension = op.get("extension")
             rhs = (f"{'zext' if extension == 'zero' else 'sext'}.{width}->{op['write_width']}({src})"
@@ -605,6 +615,11 @@ class _Projector:
     def _call(self, op, notes):
         symbol = next((a.get("symbol") for a in op["operands"] if a.get("symbol")), None)
         effect = op.get("call_effect") or {}
+        if forward := effect.get("abi0_forward"):
+            target = forward["target"]
+            notes.append(f"ABI0 invokes Go {target['function']} at {target['file']}:{target['line']}"
+                         " with original effects, may read/write memory, clobber registers and flags or not return"
+                         ", copy results on normal return")
         if effect.get("inputs") is not None:
             notes.append("callee reads " + _pack(effect["inputs"]))
         else:
@@ -624,7 +639,7 @@ class _Projector:
             notes.append("callee inputs include unknown values")
         if effect.get("restores_frame_base"):
             notes.append("SP restored on normal return")
-        notes += [f"{key}={_json(effect[key])}" for key in sorted(effect) if key not in _CALL_KEYS]
+        notes += [f"{key}={_json(effect[key])}" for key in sorted(effect) if key not in _CALL_KEYS and key != "abi0_forward"]
         return "call " + (_symbol(symbol) if symbol else "<indirect>")
 
     def _repeat(self, op, notes):
@@ -674,7 +689,7 @@ class _Projector:
     def _notes(self, op, shown, flag_reads, lane_shown):
         """正文之后用分号分开的说明：缺口、陷阱、标志、通道、站点、写点和跨界使用。"""
         notes = ["gap " + reason for reason in dict.fromkeys([*op["gaps"], *self.op_gaps.get(op["id"], ())])]
-        if op.get("traps"):
+        if op.get("traps") and op["kind"] != "terminal-trap":
             notes.append("may trap " + ", ".join(op["traps"]))
         if op.get("result_requires_nonzero"):
             notes.append("result valid only if source != 0")
@@ -732,6 +747,9 @@ class _Projector:
                 flag_reads |= set(op["reads"])
             elif kind == "jump":
                 body = "goto " + (self._target(op["block"], "jump", "unresolved", "next") or "?")
+            elif kind == "terminal-trap":
+                body = "trap " + ", ".join(op["traps"])
+                notes.append(f"{op['opcode']} does not return")
             elif kind == "return":
                 body = "ret"
             elif kind == "call":

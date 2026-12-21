@@ -124,15 +124,21 @@ func checkedDecls(files []*ast.File, info *types.Info, errors []token.Pos) (map[
 				}
 				return trusted
 			})
-			// *T 槽本身宽度确定，T 的内容不参与当前结构的字段布局。
+			// 引用槽的长度与对齐不依赖元素布局。只使用显式写出的外层类型，
+			// 由目标 types.Sizes 计算偏移，不据此推断被引用类型或结构总长。
 			_, pointer := ast.Unparen(f.Type).(*ast.StarExpr)
-			if !trusted && !pointer {
-				break
-			}
 			for j := 0; j < max(1, len(f.Names)) && len(prefix[obj]) < typed.NumFields(); j++ {
 				member := typed.Field(len(prefix[obj]))
 				if member.Pos() < f.Pos() || member.Pos() > f.End() {
 					break fields
+				}
+				if !trusted && !pointer {
+					switch member.Type().(type) {
+					case *types.Slice, *types.Map, *types.Chan, *types.Signature:
+						// 已由 go/types 保留外层类型，不能把别名或未知的按值字段当引用槽。
+					default:
+						break fields
+					}
 				}
 				if pointer {
 					// Go 在未解析 *pkg.T 时可能连指针类型也标为 invalid。只替换 Offsetsof 的占位槽。

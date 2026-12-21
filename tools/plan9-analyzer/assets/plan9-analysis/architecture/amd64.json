@@ -8,12 +8,22 @@
     "src/runtime/go_tls.h": false
   },
   "thread_local_load": {"goos": "linux", "opcode": "MOVQ", "register": "TLS", "scale": 1},
+  "stdlib_scalar_returns": [
+    {"package": "syscall", "name": "Errno", "underlying": "uintptr"},
+    {"package": "syscall", "name": "Signal", "underlying": "int"}
+  ],
   "stack_alignment_bytes": 8,
   "implicit_call_pseudos": ["DUFFCOPY", "DUFFZERO"],
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
   "vector_widths": {"X": 128, "Y": 256, "Z": 512},
+  "abi0_forward": {
+    "opcode": "CALL",
+    "complex_components": {"real": "_real", "imaginary": "_imag"},
+    "argument_map": {"index": 0, "symbol": "go_args_stackmap"},
+    "local_map": {"index": 1, "symbol": "no_pointers_stackmap"}
+  },
   "leaf_call": {
     "required_text_flags": ["NOSPLIT"],
     "optional_text_flags": ["NOFRAME"],

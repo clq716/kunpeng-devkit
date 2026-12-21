@@ -27,7 +27,7 @@ ensure_import_paths()
 from go_signature import compare_go_signatures  # noqa: E402
 from cpg import dispatch_targets, graph_for_analysis  # noqa: E402
 import run  # noqa: E402
-from plan9_calls import external_jump_targets, go_jump_target  # noqa: E402
+from plan9_calls import abi0_forward_effect, external_jump_targets, go_jump_target  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
@@ -687,6 +687,10 @@ def build_single_brief(
     if fn.get("source_file"):
         row["source_file"] = fn["source_file"]
     if report is not None:
+        if source_checked and host.get("call_body"):
+            proof = abi0_forward_effect(fn, host, facts)
+            if proof is not None:
+                row["observable"]["abi0_forward"] = proof
         detail = report.analyze(fn, host, row, flow)
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)
@@ -711,10 +715,32 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False, summary_only=False) -> Dict[str, Any]:
-    """遍历 CPG 中所有生效的 amd64 函数生成包级与函数级分析摘要；未生效的汇编单列。"""
-    # 读取任何 Go 参考片段之前先核对源码：内容、候选文件集或构建输入已变时直接拒绝，旧图缺记录时要求重新提取。
-    source_checked = run.verify_replay_sources(project_root, cpg) if project_root is not None else False
+def checked_brief_builder(cpg, project_root, *, extractor=None, build_go=None, work_dir=None):
+    """在选择输出函数前统一核验全部源码，校验结果只用于同一张图和同一项目。"""
+    tool_keys = {"extractor", "build_go", "project_go", "go_launcher"}
+    if tool_keys.intersection(cpg) or tool_keys.intersection(cpg.get("build_context") or {}):
+        raise ValueError("CPG cannot supply extractor or Go launcher options")
+    source_checked = False
+    if project_root is not None:
+        source_checked = run.verify_replay_sources(project_root, cpg, extractor=extractor, build_go=build_go,
+                                                   work_dir=work_dir)
+
+    def build(graph, project, **kwargs):
+        if graph is not cpg or project != project_root:
+            raise ValueError("source verification belongs to a different CPG or project")
+        return _build_briefs(graph, project, source_checked=source_checked, **kwargs)
+
+    return build
+
+
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False,
+                 summary_only=False, extractor=None, build_go=None) -> Dict[str, Any]:
+    """遍历 CPG 中所有生效的 amd64 函数生成包级与函数级分析摘要，未生效的汇编单列。"""
+    builder = checked_brief_builder(cpg, project_root, extractor=extractor, build_go=build_go)
+    return builder(cpg, project_root, report=report, consume=consume, summary_only=summary_only)
+
+
+def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=False, summary_only=False):
     if report is None:
         current = graph_for_analysis(cpg, consume=consume, syntax_nodes=not consume)
         if current is not None:

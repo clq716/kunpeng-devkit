@@ -52,6 +52,39 @@ RETURN_BYTES = _ARCH["widths"]["Q"] // 8
 STACK_ALIGNMENT = _ARCH.get("stack_alignment_bytes")
 if type(STACK_ALIGNMENT) is not int or STACK_ALIGNMENT != RETURN_BYTES:
     raise ValueError("AMD64 Go stack_alignment_bytes must equal the machine word size")
+
+
+def _abi0_forward(contract):
+    """同包 ABI0 调用使用本机 Go 头文件的两个不同栈图。"""
+    maps = {}
+    if not isinstance(contract, dict) or contract.get("opcode") != "CALL":
+        raise ValueError("invalid abi0_forward opcode")
+    for role in ("argument_map", "local_map"):
+        item = contract.get(role)
+        if not isinstance(item, dict):
+            raise ValueError(f"invalid abi0_forward {role}")
+        index, symbol = item.get("index"), item.get("symbol")
+        if (type(index) is not int or index < 0 or index in maps or not isinstance(symbol, str)
+                or not symbol.isidentifier() or symbol in maps.values()):
+            raise ValueError(f"invalid abi0_forward {role}")
+        maps[index] = symbol
+    return contract["opcode"], maps
+
+
+def _complex_components(contract):
+    """Go asmdecl 在实部与虚部的槽名后缀上区分两个相邻的等宽组件。"""
+    parts = contract.get("complex_components")
+    if not isinstance(parts, dict) or set(parts) != {"real", "imaginary"}:
+        raise ValueError("invalid abi0_forward complex_components")
+    suffixes = parts["real"], parts["imaginary"]
+    if (any(not isinstance(s, str) or not s.startswith("_") or not s[1:].isidentifier() for s in suffixes)
+            or suffixes[0] == suffixes[1]):
+        raise ValueError("invalid complex component suffixes")
+    return suffixes
+
+
+ABI0_CALL, ABI0_STACK_MAPS = _abi0_forward(_ARCH.get("abi0_forward"))
+ABI0_COMPLEX_COMPONENTS = _complex_components(_ARCH["abi0_forward"])
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
@@ -342,7 +375,7 @@ def _vector_layouts(layouts, forms, existing):
     """动态布局使用有限形态和精确助记符，位宽按操作数角色计算。"""
     valid = set(_ARCH["vector_operations"]) | {
         "move", "aligned-move", "zero-extend", "truncate", "expand", "compress", "extract", "broadcast-group",
-        "gather", "scatter", "low-move", "permute"}
+        "gather", "masked-load", "scatter", "low-move", "permute"}
     result = {}
     sizes = set(_ARCH["widths"].values())
     if not isinstance(layouts, dict) or layouts.keys() - valid:
@@ -357,6 +390,9 @@ def _vector_layouts(layouts, forms, existing):
                 if (bits not in ([32, 32], [32, 64], [64, 64]) or not all(type(v) is int for v in bits)):
                     raise ValueError(f"非法向量索引与数据位宽 {name}")
                 bits = tuple(bits)
+            elif kind == "masked-load":
+                if type(bits) is not int or bits not in (32, 64):
+                    raise ValueError(f"非法掩码加载通道宽度 {name}")
             elif kind in {"low-move", "permute"}:
                 if type(bits) is not int or bits != 64:
                     raise ValueError(f"非法向量传送或重排位宽 {name}")
@@ -376,6 +412,8 @@ def _vector_layouts(layouts, forms, existing):
         if (not isinstance(names, list) or len(names) != len(set(names)) or set(names) - result.keys()
                 or group != "vex_only" and any(result[n][0] not in ("shift-left", "shift-right") for n in names)):
             raise ValueError(f"非法向量形态引用 {group}")
+    if layouts.get("masked-load", {}).keys() - set(forms["vex_only"]):
+        raise ValueError("掩码加载必须限定为 VEX 形式")
     shifts = forms["variable_counts"] + forms["shared_counts"] + forms["group_bytes"]
     if len(set(shifts)) != len(shifts):
         raise ValueError("向量移位形态冲突")
@@ -452,6 +490,21 @@ def _traps(spec, rules):
     if spec.keys() - {rule.operation for rule in rules.values()}:
         raise ValueError("异常表引用了未知操作")
     return spec
+
+
+def _terminal_traps(spec, rules):
+    """无操作数的终结陷阱按操作码声明异常原因。与条件除法异常互斥，不进入正常读写集合。"""
+    if not isinstance(spec, dict) or not spec:
+        raise ValueError("非法终结陷阱表")
+    for op, reasons in spec.items():
+        if (not isinstance(op, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", op)
+                or any(name == op for name, _ in rules) or op in _BARE_TAIL
+                or not isinstance(reasons, list) or not reasons
+                or any(not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", reason)
+                       for reason in reasons)
+                or len(set(reasons)) != len(reasons)):
+            raise ValueError(f"非法终结陷阱声明 {op}")
+    return {op: tuple(reasons) for op, reasons in spec.items()}
 
 
 def _cpu_queries(names, rules, *, counter=False):
@@ -724,7 +777,19 @@ try:
                         for (_, form), (pattern, _) in RAW_ENCODINGS.items())
     WIDE_PRODUCTS = _wide_products(_TABLE["wide_products"], _RULES)
     TRAPS = _traps(_TABLE["traps"], _RULES)
+    TERMINAL_TRAPS = _terminal_traps(_TABLE["terminal_traps"], _RULES)
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
+    CPU_REGISTER_READS = _TABLE["cpu_register_reads"]
+    if not isinstance(CPU_REGISTER_READS, dict) or not CPU_REGISTER_READS:
+        raise ValueError("缺少处理器寄存器读取规则")
+    for opcode, contract in CPU_REGISTER_READS.items():
+        if (opcode not in CPU_QUERIES or _RULES[opcode, ()].operation != FORMULA_UNKNOWN
+                or len(CPU_QUERIES[opcode]["reads"]) != 1 or len(CPU_QUERIES[opcode]["writes"]) != 2
+                or not isinstance(contract, dict) or set(contract) != {"value", "source", "requires"}
+                or type(contract["value"]) is not int or contract["value"] != 0
+                or any(not isinstance(contract[k], str) or not contract[k].isidentifier()
+                       for k in ("source", "requires"))):
+            raise ValueError(f"无效的处理器寄存器读取规则 {opcode}")
     COUNTER_READS = frozenset(_cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
     CPU_FEATURE_FIELDS = _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES)
     REPEAT = _TABLE["repeat"]
@@ -732,7 +797,7 @@ try:
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract"}
+    "terminal-trap", "cpu-register-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])
@@ -755,10 +820,17 @@ if REGISTER_WRITEMASKS - _OPERATIONS.keys():
 
 
 def instruction_shapes():
-    """只读枚举已编译的固定形态。动态向量和前缀见 VECTOR_LAYOUTS 与 REPEATED。"""
+    """枚举固定操作数形态。终结陷阱的零操作数仅说明语法，必须另外核对控制流。"""
     for (opcode, shape), rule in _RULES.items():
         family = _TABLE["families"][rule.family_index]
         yield opcode, shape, rule, family["form"], tuple(family.get("sizes", ())), bool(family.get("conditional"))
+
+    # 固定形态清单供资产图和测试清点共用，不把需要终结边的操作放进无条件 lookup。
+    trap = Rule(operation="terminal-trap", roles=(), width_bits=0, write_width_bits=0, extension="",
+                reads=(), writes=(), undefined=(), count_register="", imm_min=None, imm_max=None,
+                first_register="", lane_bits=0, predicate="", encoding="", stack_delta=0, legacy_vectors=False)
+    for opcode in sorted(TERMINAL_TRAPS):
+        yield opcode, (), trap, trap.operation, (), False
 
 
 def operation_of(op):
@@ -901,7 +973,7 @@ def scalar_operand(arg):
             name in GPRS or name in {"AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH", "SIB", "DIB", "BPB"}
             or name.endswith("B") and name[:-1] in GPRS and name.startswith("R"))
     if (base and base not in GPRS or not index and arg.get("scale") or index and (
-            index not in GPRS or index == "SP" or arg.get("scale") not in (1, 2, 4, 8))):
+            index not in GPRS or index == "SP" or type(arg.get("scale")) is not int or arg["scale"] not in (1, 2, 4, 8))):
         return False
     if symbol:
         return not base and bool(symbol.get("name")) and (

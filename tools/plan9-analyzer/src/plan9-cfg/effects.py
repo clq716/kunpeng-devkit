@@ -6,6 +6,7 @@ from avx_effects import avx_effect
 from plan9_vnni import vector_evidence
 import plan9_isa as isa
 from plan9_operands import apply_operand_effects
+from plan9_calls import resolved_exit
 
 ARM_BRANCH = {
     "EQ": "Z",
@@ -87,14 +88,11 @@ def refine_tls_load(function, goos):
     asset = isa.THREAD_LOCAL_LOAD
     if (goos != asset["goos"] or len(function["blocks"]) != 1 or not function.get("complete_instruction_order")
             or function.get("macro_incomplete") or function.get("possible_interior_entry")
-            or len(function["edges"]) != 1):
+            or not resolved_exit(function["edges"], function["blocks"][0], "return")):
         return
-    block, edge = function["blocks"][0], function["edges"][0]
+    block = function["blocks"][0]
     code = block["instructions"]
-    if (not block["reachable"] or function["entry"] != block["id"] or edge["from"] != block["id"]
-            or edge["kind"] != "return" or edge.get("to") or edge.get("opcode") != "RET"
-            or any(edge.get(k) for k in ("target", "target_kind", "unresolved", "unresolved_reason"))
-            or not code or code[-1]["op"] != "RET" or code[-1]["operands"]):
+    if not block["reachable"] or function["entry"] != block["id"] or code[-1]["op"] != "RET":
         return
     tls, opcode = asset["register"], asset["opcode"]
     for pos in range(len(code) - 1):

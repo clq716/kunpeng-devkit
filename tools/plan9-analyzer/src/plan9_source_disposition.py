@@ -23,11 +23,8 @@ if not __package__:
 
     ensure_import_paths()
 
-import plan9_isa  # noqa: E402
 from run import run as cfg_run  # noqa: E402
-from plan9_calls import frame_bytes  # noqa: E402
-from plan9_gc_safety import offset, simple_address  # noqa: E402
-from plan9_regions import applicable_frame  # noqa: E402
+from plan9_feature_query import asm_leaf_evidence as _asm_leaf_evidence, feature_query_evidence  # noqa: E402
 from prepare import PreparationError, classify_constraints, prepare  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -44,100 +41,6 @@ class VerificationError(ValueError):
 def _rel(path, project_root: Path) -> str:
     """项目内相对路径；越界路径由调用方先行拒绝。"""
     return str(Path(path).relative_to(project_root)).replace(os.sep, "/")
-
-
-def _asm_leaf_evidence(fn, frame, *, empty=False):
-    """核对单块 ABI0 查询，指令次序限定为装入输入、查询、输出到结果槽、RET。"""
-    blocks = fn.get("blocks") or []
-    frame = applicable_frame(fn, frame) or {}
-    params, results = (frame.get(key) or [] for key in ("params", "results"))
-    evidence = {
-        "file": fn["file"], "blocks": len(blocks), "reachable": fn.get("reachable_blocks"),
-        "frame": fn.get("frame"), "args_size": fn.get("args_size"),
-        "frame_complete": bool(frame.get("complete")), "text_flags": fn.get("text_flags") or [],
-        "params": params, "results": results, "query": None, "instructions": [],
-    }
-    reasons = []
-    if len(blocks) != 1:
-        return evidence, [f"TEXT has {len(blocks)} basic blocks, exactly 1 required"]
-    if evidence["reachable"] != [blocks[0]["id"]] or fn.get("macro_incomplete"):
-        reasons.append("incomplete single-block TEXT")
-    if empty:
-        if (frame_bytes(fn) != 0 or fn.get("args_size") != 0 or fn.get("args_size_omitted")
-                or set(evidence["text_flags"]) - {"NOSPLIT"}):
-            reasons.append("empty query requires an explicit ABI0 $0-0 frame and no special flags")
-    elif not (frame.get("complete") and results and frame_bytes(fn) == 0
-            and fn.get("args_size") == results[-1]["offset"] + results[-1]["size"]
-            and all(s["type"] == "uint32" and s["size"] == 4 for s in params + results)):
-        reasons.append("TEXT requires a zero local frame and the exact declared uint32 ABI0 layout")
-    instructions = blocks[0].get("instructions") or []
-    if empty and (len(instructions) != 2 or instructions[0]["op"] not in plan9_isa.CPU_QUERIES):
-        return evidence, ["expected one CPU query followed by RET, with no computation or memory access"]
-    if not instructions or instructions[-1]["op"] != "RET":
-        reasons.append("TEXT must end with RET")
-    inputs, outputs = [], []
-    for i, ins in enumerate(instructions):
-        op, operation = ins["op"], ins["operation"]
-        args, memory = ins.get("operands") or [], ins.get("memory") or []
-        evidence["instructions"].append({k: ins.get(k) for k in (
-            "line", "op", "operation", "operands", "reads", "writes", "width_bits", "gaps")})
-        where = f"line {ins['line']}: "
-        if "encoding_evidence" in ins:
-            reasons.append(where + "encoded bytes are not eligible for CPU query exemption")
-        query = plan9_isa.CPU_QUERIES.get(op)
-        allowed_gap = (["unmodelled-instruction-formula:" + op]
-                       if query and operation == plan9_isa.FORMULA_UNKNOWN else [])
-        if (ins.get("gaps") or []) != allowed_gap or ins.get("undefined_flags"):
-            reasons.append(where + f"unexpected gaps or undefined flags for {op}")
-        if op == "RET":
-            if (i != len(instructions) - 1 or operation != "return" or args or memory
-                    or ins["reads"] or ins["writes"]):
-                reasons.append(where + "expected a final bare RET")
-        elif query:
-            if (evidence["query"] or args or memory or ins["reads"] != sorted(query["reads"])
-                    or ins["writes"] != sorted(query["writes"])):
-                reasons.append(where + "expected one query with exact ISA inputs and outputs")
-            evidence["query"] = {"op": op, "line": ins["line"], "reads": ins["reads"], "writes": ins["writes"]}
-        elif (operation != "copy" or len(args) != 2 or ins.get("roles") != ["read", "write"]
-              or ins.get("extension") or ins.get("width_bits") != 32 or ins.get("write_width_bits") != 32):
-            reasons.append(where + f"{op} is not a typed copy of one 32-bit word")
-        else:
-            loading = evidence["query"] is None
-            src, reg = args if loading else reversed(args)
-            name = reg.get("register")
-            if (reg.get("kind") != "register" or reg.get("register_class") != "general-purpose"
-                    or ins["reads"] != ([] if loading else [name])
-                    or ins["writes"] != ([name] if loading else [])):
-                reasons.append(where + "expected a single query register")
-                # 非 FP 寻址还可能额外读取基址寄存器，继续报告具体的地址错误。
-            if loading and src.get("kind") == "immediate":
-                if (memory or type(src.get("value")) is not int or not 0 <= src["value"] < 2**32
-                        or src.get("symbol") or src.get("base") or src.get("index")):
-                    reasons.append(where + "query input requires a known integer immediate")
-                inputs.append((name, None))
-                continue
-            slots = params if loading else results
-            symbol = src.get("symbol") or {}
-            slot = next((s for s in slots if s["offset"] == offset(src) and s["name"] == symbol.get("name")), None)
-            if (not slot or not simple_address(src) or symbol.get("pseudo") != "FP"
-                    or len(memory) != 1 or memory[0]["access"] != ("read" if loading else "write")
-                    or memory[0]["width_bits"] != 32):
-                reasons.append(where + "access outside declared FP slots for this direction")
-                continue
-            (inputs if loading else outputs).append((name, slot["name"]))
-    if empty:
-        return evidence, reasons
-    if not evidence["query"]:
-        reasons.append("TEXT has no CPU capability query")
-    else:
-        spec = plan9_isa.CPU_QUERIES[evidence["query"]["op"]]
-        if ([reg for reg, _ in inputs] != list(spec["reads"])
-                or [slot for _, slot in inputs if slot is not None] != [s["name"] for s in params]):
-            reasons.append("query inputs must load each parameter and each input register exactly once in order")
-        if ([reg for reg, _ in outputs] != list(spec["writes"])
-                or [slot for _, slot in outputs] != [s["name"] for s in results]):
-            reasons.append("expected each result in its ABI slot once in order; clobbering the return value is forbidden")
-    return evidence, reasons
 
 
 def _linkname_conflicts(project_root, import_path, watched, sources_out, *, blocked=None):
@@ -395,7 +298,7 @@ def verify_query_sources(project_root, work_dir, cpg, package, queries, entries,
     from run import build_context, verify_replay_sources
 
     project_root = Path(project_root).resolve(strict=True)
-    if not verify_replay_sources(project_root, cpg):
+    if not verify_replay_sources(project_root, cpg, build_go=build_go, work_dir=work_dir, scratch=scratch):
         raise VerificationError("incomplete source digests for planned queries")
     selected = {fn["id"]: fn for fn in cpg["functions"] if fn.get("goarch") == "amd64"
                 and fn.get("build_active") is not False and Path(fn["file"]).parent.as_posix() == package}
@@ -688,7 +591,6 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
             return {}, [f"expected one active TEXT and matching Go declaration for {name}"]
         fn, decl = pair
         if name in features:
-            from plan9_feature_query import feature_query_evidence
             record, reasons = feature_query_evidence(fn, decl.get("frame"))
             if re.search(r"\b_\s+bool\b", decl.get("signature") or ""):
                 reasons.append("blank result name cannot establish a return slot")

@@ -1,10 +1,12 @@
-"""为直接调用确定正常返回时的帧基址和可保留寄存器。调用本身始终保留缺口。"""
+"""为直接调用确定正常返回时的帧基址和可保留寄存器。原图保留调用的通用缺口。"""
 
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
-from plan9_gc_safety import simple_address
+from go_signature import compare_go_signatures, parse_go_signature
+from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
+    ABI0_CALL, ABI0_COMPLEX_COMPONENTS, ABI0_STACK_MAPS, STACK_ALIGNMENT,
     FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
@@ -73,6 +75,18 @@ def _aligned_kernel(function):
     return all(not i.get("encoding_evidence") and not i.get("repeat") and not i.get("gaps")
                and i.get("operation") not in (None, "lock-prefix", "repeat-prefix")
                for b in blocks for i in b["instructions"])
+
+
+def resolved_exit(edges, block, kind):
+    """唯一出边与无参末条的块、操作码和源行都必须一致。"""
+    if len(edges) != 1 or not block["instructions"]:
+        return False
+    edge, ins = edges[0], block["instructions"][-1]
+    return (edge["kind"] == kind and edge["from"] == block["id"]
+            and edge.get("opcode") == ins["op"] and edge.get("line") == ins["line"]
+            and not any(edge.get(k) for k in ("to", "target", "target_kind", "target_line", "unresolved", "unresolved_reason"))
+            and not ins["operands"] and not ins.get("args") and isinstance(ins.get("text"), str)
+            and ins["text"].strip() == ins["op"])
 
 
 def plain_entry(function, *, kernel=False):
@@ -311,6 +325,210 @@ def go_jump_target(function, host):
     if symbol["linkage"] != "package" or symbol.get("static") or symbol["name"] != body["function"]:
         return None
     return {**body, "jump_line": ins["line"]}
+
+
+def frame_copy_slots(frame, group, code):
+    """按实际传送宽度展开已由 go/types 核实的复数，保持 Go 签名的逻辑槽不变。"""
+    slots = frame[group]
+    if not any("complex_kind" in slot for slot in slots):
+        return slots
+    names = [s["name"] for g in ("params", "results") for s in frame[g]]
+    occupied = set(names)
+    if len(names) != len(occupied):
+        return None
+    parts = []
+    for slot in slots:
+        if "complex_kind" not in slot:
+            parts.append(slot)
+            continue
+        size, offset, name = slot["size"], slot["offset"], slot["name"]
+        component_names = [name + suffix for suffix in ABI0_COMPLEX_COMPONENTS]
+        i = 2 * len(parts)
+        if (type(size) is not int or size not in (8, 16) or type(offset) is not int
+                or offset < 0 or offset % (size // 2) or i >= len(code)
+                or slot["complex_kind"] != f"complex{size * 8}"
+                or not name or name == "_" or slot.get("unnamed") or occupied.intersection(component_names)):
+            return None
+        # 单次等宽搬移仍用整槽。拆分时只接受按实部、虚部连续传送的两个半槽。
+        if code[i].get("width_bits") == size * 8:
+            parts.append(slot)
+        else:
+            half = size // 2
+            for index, part in enumerate(component_names):
+                parts.append({"name": part, "size": half, "offset": offset + index * half,
+                              "complex_kind": slot["complex_kind"]})
+    return parts
+
+
+def frame_copy_addresses(slot, src, dst, from_fp):
+    """只认可相同偏移的 FP 与 SP 简单地址。复数的槽名还须与对应分量一致。"""
+    fp, sp = (src, dst) if from_fp else (dst, src)
+    symbol = fp.get("symbol") or {}
+    if not (simple_address(fp) and not fp.get("base") and symbol.get("pseudo") == "FP"
+            and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
+            and address_offset(fp) == slot["offset"] == address_offset(sp)):
+        return False
+    return "complex_kind" not in slot or (
+        symbol.get("name") == slot["name"] and not (set(symbol) - {"name", "pseudo", "offset"})
+        and symbol.get("offset", 0) == slot["offset"]
+        and all(type(v) is int for v in (address_offset(fp), address_offset(sp), symbol.get("offset", 0)))
+    )
+
+
+def _forward_slots(fn, host, facts, call):
+    """沿用当前图的整槽搬运事实，绑定调用点和整段指令，补核具名 FP 与可见改写。"""
+    frame = host["frame"]
+    signature = parse_go_signature(host["signature"])
+    groups = ("params", "results")
+    copies = [fact for fact in facts if fact["operation"] == "abi0-frame-copy"]
+    if (not signature or frame["complete"] is not True
+            or [f["group"] for f in copies] != [g for g in groups if frame[g]]):
+        return None
+    result = {"call": call["id"], "target": host["call_body"]}
+    prefix = fn["id"] + "/"
+    for group, block in zip(groups, fn["blocks"]):
+        result[group] = []
+        code = block["instructions"][:-1]
+        slots = frame_copy_slots(frame, group, code)
+        if slots is None or len(frame[group]) != len(signature[group]) or len(code) != 2 * len(slots):
+            return None
+        if not slots:
+            continue
+        fact = copies.pop(0)
+        returning = group == "results"
+        if (fact["certainty"] != "observed" or fact["after_normal_return"] is not returning
+                or prefix + fact["call_site"] != call["id"]
+                or [prefix + ident for ident in fact["evidence"]] != [i["id"] for i in code]
+                or len(fact["slots"]) != len(slots)):
+            return None
+        for slot, copy, load, store in zip(slots, fact["slots"], code[::2], code[1::2]):
+            fp = store["operands"][1] if returning else load["operands"][0]
+            reg = load["operands"][1]["register"]
+            if (any(type(x) is not int for x in (slot["offset"], slot["size"], copy["offset"], copy["bytes"]))
+                    or (copy["offset"], copy["bytes"]) != (slot["offset"], slot["size"])
+                    or fp["symbol"]["name"] != slot["name"] or reg in ("SP", "BP")
+                    or load["writes"] != [reg] or store["writes"] or load["flow"] or store["flow"]
+                    or load["operation"] != "copy" or store["operation"] != "copy"):
+                return None
+            if "complex_kind" in slot and (
+                    reg not in GPRS or store["operands"][0].get("register") != reg or load["op"] != store["op"]
+                    or not frame_copy_addresses(slot, load["operands"][0], store["operands"][1], not returning)
+                    or any(move["width_bits"] != slot["size"] * 8 or move["write_width_bits"] != slot["size"] * 8
+                           for move in (load, store))):
+                return None
+            result[group].append({"offset": slot["offset"], "size": slot["size"],
+                                  "load": load["id"], "store": store["id"]})
+    return result
+
+
+def _forward_target(fn, host, call, body):
+    """将唯一声明、汇编入口和本包 ABI0 目标绑定到已核实的 Go 定义。"""
+    sym = fn["symbol"]
+    target = direct_symbol(call)
+    package = PurePosixPath(fn["file"]).parent
+    return (fn["build_active"] is True and host["goarch"] == "amd64" and host["role"] == "declaration"
+            and not host.get("receiver") and host["assembly"] == [fn["id"]]
+            and host["name"] == fn["name"] == sym["name"]
+            and sym["linkage"] == "package" and sym["pseudo"] == "SB" and not sym.get("package")
+            and not sym.get("static") and not sym.get("offset") and local_transfer(fn, call)
+            and target["linkage"] == "package" and not target.get("static")
+            and host["name"] != target["name"] == body["function"]
+            and PurePosixPath(body["file"]).parent == package == PurePosixPath(host["file"]).parent
+            and type(body["line"]) is int and type(body["end_line"]) is int and 0 < body["line"] <= body["end_line"]
+            and compare_go_signatures(body["signature"], host["signature"])["verdict"] == "compatible")
+
+
+def _entry_stack_maps(fn):
+    """仅接受首条指令之前完整的参数图与无本地指针图，不推断其他 PCDATA 的活跃范围。"""
+    directives = fn.get("stack_metadata")
+    if fn.get("has_stack_metadata") is not True or not isinstance(directives, list) or len(directives) != len(ABI0_STACK_MAPS):
+        return False
+    seen = set()
+    for directive in directives:
+        if (directive["op"] != "FUNCDATA" or type(directive["before"]) is not int or directive["before"] != 0):
+            return False
+        index, target = directive["operands"]
+        key = index.get("value")
+        if (type(key) is not int or key not in ABI0_STACK_MAPS or key in seen
+                or index["kind"] != "immediate" or literal_immediate(index["raw"]) != key
+                or target["kind"] != "memory" or set(target) != {"raw", "kind", "symbol"}
+                or target["symbol"] != {"name": ABI0_STACK_MAPS[key], "linkage": "bare", "pseudo": "SB"}
+                or "".join(target["raw"].split()) != ABI0_STACK_MAPS[key] + "(SB)"):
+            return False
+        seen.add(key)
+    return True
+
+
+def abi0_forward_effect(fn, host, facts):
+    """转调的是原 Go 实现，结果仅在正常返回后定义。实参以外不允许有活跃指针或额外局部槽。"""
+    proof = go_call_forwarding(fn, host, facts)
+    if not proof:
+        return None
+    body = proof["target"]
+    size = fn.get("args_size")
+    try:
+        pointers = body["pointer_params"]
+        if (fn.get("text_flags") or body["pointer_results"] != [] or not isinstance(pointers, list)
+                or type(size) is not int or size <= 0 or frame_bytes(fn) != -(-size // STACK_ALIGNMENT) * STACK_ALIGNMENT
+                or any(type(p) is not int for p in pointers) or pointers != sorted(set(pointers))
+                or not set(pointers).issubset(slot["offset"] for slot in proof["params"] if slot["size"] >= RETURN_BYTES)
+                or not _entry_stack_maps(fn)):
+            return None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return {**proof, "effects": "invoke-original-go-body", "on_normal_return": "copy-results",
+            "may_not_return": True, "memory": "may-read-write", "clobbers": "all-registers-and-flags",
+            "stack_maps": fn["stack_metadata"]}
+
+
+def go_call_forwarding(fn, host, facts):
+    """已核验的同包 Go 实现与单次 ABI0 调用的槽位对应。仅描述正常返回，不改变调用效果。"""
+    body = (host or {}).get("call_body")
+    if not body or not fn:
+        return None
+    try:
+        first, last = fn["blocks"]
+        site, follow, exit_edge = fn["edges"]
+        call, ret = first["instructions"][-1], last["instructions"][-1]
+        if not _forward_target(fn, host, call, body):
+            return None
+        # GO_ARGS 和 NO_LOCAL_POINTERS 会留下栈元数据。允许这种图，不据此推断指针图正确。
+        if (fn.get("possible_interior_entry") or fn.get("caller_live_out") or fn.get("unproven_frame_offsets")
+                or fn.get("macro_incomplete") or fn.get("macro_calls") or fn.get("block_alignment")
+                or fn.get("source_file", fn["file"]) != fn["file"] or fn.get("args_size_omitted")
+                or set(fn.get("text_flags") or ()) - {"NOSPLIT"}
+                or not (plain_entry(fn) or fn.get("has_stack_metadata") is True)
+                or fn["entry"] != first["id"] or first["id"] == last["id"]
+                or fn["reachable_blocks"] != [first["id"], last["id"]]
+                or not resolved_exit([exit_edge], last, "return") or ret["operation"] != "return"
+                or ret["op"] != "RET" or ret["flow"] != "return" or ret["reads"] or ret["writes"] or ret["memory"]):
+            return None
+        for block in fn["blocks"]:
+            if not block["reachable"] or block.get("labels"):
+                return None
+            for n, ins in enumerate(block["instructions"]):
+                if (ins["id"] != f'{fn["id"]}/{block["id"]}/i{n}' or ins.get("macro_id")
+                        or ins.get("source_file", fn["file"]) != fn["file"] or "encoding_evidence" in ins
+                        or ins.get("undefined_flags") or (ins is not call and ins["gaps"])):
+                    return None
+        if (call["op"] != ABI0_CALL or call["operation"] != "call" or call["flow"] != "call" or call.get("callee")
+                or call["call_resolution"] != "ambiguous-or-external"
+                or call["gaps"] != ["call-effects-require-summary"]
+                or call["call_effect"].get("restores_frame_base") is not True or len(call["call_effect"]) != 1
+                or site["kind"] != "call" or site["to"] or site["target_kind"] != "symbol"
+                or site["target"] != call["operands"][0]["raw"]
+                or follow["kind"] != "next" or follow["to"] != last["id"]
+                or follow["target_line"] != last["instructions"][0]["line"]
+                or any(e["from"] != first["id"] or e["opcode"] != call["op"] or e["line"] != call["line"]
+                       or e.get("unresolved_reason") or e.get("unresolved") for e in (site, follow))):
+            return None
+        # 两侧都没有槽位时，区域分析不会生成整槽搬运事实，单独核对空帧。
+        if (not host["frame"]["params"] and not host["frame"]["results"]
+                and (frame_bytes(fn) != 0 or not matches_arg_size(fn, 0))):
+            return None
+        return _forward_slots(fn, host, facts, call)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
 
 
 def private_call_scope(function):

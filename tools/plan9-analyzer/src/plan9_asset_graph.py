@@ -82,9 +82,10 @@ def _instructions(g):
     for (op, form), rows in forms.items():
         shapes = [dict(operands=list(shape), width=rule.width_bits, write_width=rule.write_width_bits,
                        roles=list(rule.roles), lane_bits=rule.lane_bits) for shape, rule, _, _ in sorted(rows)]
-        template, ins = declare(op, form, shapes=shapes)
+        traps = isa.TERMINAL_TRAPS.get(op)
+        template, ins = declare(op, form, shapes=shapes, **({"traps": list(traps)} if traps else {}))
         for shape, rule, sizes, conditional in rows:
-            g.link(ins, "operation:" + rule.operation, "models")
+            g.link(ins, "operation:" + rule.operation, "models", **({"resolution": "runtime"} if traps else {}))
             if sizes:
                 g.link("architecture:widths", ins, "width")
             if conditional:
@@ -122,6 +123,9 @@ def _instructions(g):
     for op, spec in isa._raw_specs(isa._TABLE["raw_encodings"]):
         g.link("raw-form:" + spec["form"], "opcode:" + op, "decodes",
                **{k: v for k, v in spec.items() if k != "form"})
+    for opcode, detail in isa.CPU_REGISTER_READS.items():
+        g.link("opcode:" + opcode, "operation:cpu-register-read", "models", resolution="runtime", contract=detail)
+    g.link("architecture:abi0_forward", "opcode:" + isa.ABI0_CALL, "models", resolution="runtime")
     tls_load = "opcode:" + isa.THREAD_LOCAL_LOAD["opcode"]
     g.link("architecture:thread_local_load", tls_load, "operand-class")
     for role in ("tls-setup", "tls-load"):

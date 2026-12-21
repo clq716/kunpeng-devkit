@@ -155,7 +155,7 @@ func (idx *layoutIndex) collect(pkg string, source packageSource, info *types.In
 }
 
 // 只复算原本不完整且直接引用同模块布局的无体声明。不改调用、分派或生成头证据。
-func (idx *layoutIndex) complete(h *hostFacts) {
+func (idx *layoutIndex) complete(h *hostFacts, textArgs map[string]*int64) {
 	for _, part := range idx.pending {
 		hosts := h.Functions[part.start:part.end]
 		pkg, arch := hosts[0].Package, hosts[0].Arch
@@ -203,13 +203,13 @@ func (idx *layoutIndex) complete(h *hostFacts) {
 			if !frame.Complete || len(frame.Params) != len(host.Frame.Params) || sig.Results().Len() != 0 {
 				continue
 			}
-			direct := false
+			direct := make(map[*types.Named]string)
 			for j := range frame.Params {
 				old := host.Frame.Params[j]
 				typ := sig.Params().At(j).Type()
 				// 指针大小已知也可能只解析出部分字段，GC 槽相等不足以证明被指向的结构。
 				if ptr, ok := typ.Underlying().(*types.Pointer); ok && !knownLayout(ptr.Elem()) {
-					direct = false
+					direct = nil
 					break
 				}
 				ptr, ok := typ.(*types.Pointer)
@@ -226,13 +226,13 @@ func (idx *layoutIndex) complete(h *hostFacts) {
 				}
 				alias, typeName, found := strings.Cut(strings.TrimPrefix(old.Type, "*"), ".")
 				if !found || host.Imports[alias] != dep.Path() || typeName != named.Obj().Name() {
-					direct = false
+					direct = nil
 					break
 				}
-				direct = true
+				direct[named] = alias
 				frame.Params[j].Type = old.Type
 			}
-			if !direct || !slices.Equal(host.Frame.Params, frame.Params) {
+			if len(direct) == 0 || !sameArraySlots(host.Frame.Params, frame.Params, decl.Type.Params, sig.Params(), info, direct, textArgs[host.Assembly[0]]) {
 				continue
 			}
 			// 结构体内字段也可能引用另一个包。仅补齐声明，不改变已有 GC 槽。
@@ -244,6 +244,57 @@ func (idx *layoutIndex) complete(h *hostFacts) {
 			}
 		}
 	}
+}
+
+// 只补齐同一声明中已有直接指针证据的数组切片，不引入新的导入路径。
+// 旧槽和复算槽除未解析的类型名外必须逐项相同，返回区与 GC 槽另行核对。
+func sameArraySlots(old, current []goSlot, fields *ast.FieldList, params *types.Tuple, info *types.Info, direct map[*types.Named]string, argsSize *int64) bool {
+	invalid := types.Typ[types.Invalid].String()
+	for i, slot := range old {
+		if slot == current[i] && !strings.HasSuffix(slot.Type, invalid) {
+			continue
+		}
+		// 仅恢复缺失的切片类型时要求 TEXT 明示完整参数区。此分支无结果槽，不向上取整。
+		last := current[len(current)-1]
+		if argsSize == nil || *argsSize != last.Offset+last.Size {
+			return false
+		}
+		expr := explicitSlotType(fields, i)
+		typ := params.At(i).Type()
+		depth := 0
+		for {
+			layer, ok := ast.Unparen(expr).(*ast.ArrayType)
+			if !ok {
+				break
+			}
+			slice, ok := typ.(*types.Slice)
+			if !ok || layer.Len != nil {
+				return false
+			}
+			expr, typ = layer.Elt, slice.Elem()
+			depth++
+		}
+		prefix := strings.Repeat("[]", depth)
+		sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+		if !ok || depth == 0 || slot.Type != prefix+invalid {
+			return false
+		}
+		alias, ok := ast.Unparen(sel.X).(*ast.Ident)
+		named, resolved := typ.(*types.Named)
+		if !ok || !resolved || direct[named] != alias.Name || info.Uses[sel.Sel] != named.Obj() {
+			return false
+		}
+		bind, ok := info.Uses[alias].(*types.PkgName)
+		if !ok || bind.Imported() != named.Obj().Pkg() {
+			return false
+		}
+		slot.Type = types.TypeString(params.At(i).Type(), nil)
+		if slot != current[i] {
+			return false
+		}
+		current[i].Type = prefix + alias.Name + "." + sel.Sel.Name
+	}
+	return true
 }
 
 func (idx *layoutIndex) proof(host *goHost, paths map[string]bool) *layoutProof {

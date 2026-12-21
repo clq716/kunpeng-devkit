@@ -12,7 +12,10 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import eligible_frame, frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory
+from plan9_calls import (
+    eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
+    plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory,
+)
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
@@ -989,15 +992,9 @@ def _code_pack_facts(flow):
     位序与入口残余位无法从指令确定，记为未知，交由计划补证。
     """
     facts = []
-    for ident in flow.order:
+    for ident in _indexed_loads(flow):
         ins = flow.code[ident]
-        indexed = any(
-            access["access"] == "read" and access["address"].get("index") for access in ins["memory"]
-        ) or "GATHER" in ins["op"]
-        if not indexed:
-            continue
-        # gather 同时回写掩码寄存器，取表项的寄存器是最后一个操作数。
-        value = flow.unit(ins["operands"][-1].get("register")) if "GATHER" in ins["op"] else flow.single_register_write(ident)
+        value = _loaded_register(flow, ident)
         if not value:
             continue
         reached = {}
@@ -1393,7 +1390,7 @@ def _array_xor_facts(flow, frame):
 
 
 def _frame_copy_pair(flow, slot, read, write, from_fp):
-    """确认一个整槽在 FP 和 SP 同偏移间经同一寄存器原样传送。"""
+    """确认一个整槽或复数分量在 FP 与 SP 同偏移间经同一寄存器原样传送。"""
     size = slot["size"]
     for ins in (read, write):
         if (ins.get("gaps") or ins["op"] not in _RULES["frame_copy_moves"]
@@ -1407,10 +1404,7 @@ def _frame_copy_pair(flow, slot, read, write, from_fp):
             or flow.defs(write["id"], reg) != [read["id"]]
             or read["memory"][0]["access"] != "read" or write["memory"][0]["access"] != "write"):
         return False
-    fp, sp = (src, dst) if from_fp else (dst, src)
-    return (simple_address(fp) and not fp.get("base") and fp.get("symbol", {}).get("pseudo") == "FP"
-            and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
-            and address_offset(fp) == slot["offset"] == address_offset(sp))
+    return frame_copy_addresses(slot, src, dst, from_fp)
 
 
 def _frame_copy_facts(flow, frame):
@@ -1432,8 +1426,8 @@ def _frame_copy_facts(flow, frame):
         return []
     high, facts = 0, []
     for group, code in (("params", first[:-1]), ("results", second[:-1])):
-        slots = frame[group]
-        if len(code) != 2 * len(slots):
+        slots = frame_copy_slots(frame, group, code)
+        if slots is None or len(code) != 2 * len(slots):
             return []
         if not slots:
             continue
@@ -1847,18 +1841,20 @@ def _search_facts(flow, frame, loops):
 
 
 def _indexed_loads(flow):
-    """列出按变址取数据的指令（普通读取或 gather）。"""
-    return [
-        ident for ident in flow.order
-        if "GATHER" in flow.code[ident]["op"]
-        or any(access["access"] == "read" and access["address"].get("index") for access in flow.code[ident]["memory"])
-    ]
+    """识别普通变址读取和逐通道变址 gather。连续掩码加载可能不读任何通道，不能视作一次取表。"""
+    for ident in flow.order:
+        ins = flow.code[ident]
+        if _operation(ins) == "gather" or any(
+            access["access"] == "read" and "mask" not in access and access["address"].get("index")
+            for access in ins["memory"]
+        ):
+            yield ident
 
 
 def _loaded_register(flow, ident):
     """返回按变址取表后存放表项的寄存器；gather 的表项写在最后一个操作数。"""
     ins = flow.code[ident]
-    return flow.unit(ins["operands"][-1].get("register")) if "GATHER" in ins["op"] else flow.single_register_write(ident)
+    return flow.unit(ins["operands"][-1].get("register")) if _operation(ins) == "gather" else flow.single_register_write(ident)
 
 
 def _indexed_by_bits(flow, ident):
@@ -1903,7 +1899,7 @@ def _lookup_facts(flow):
         ins = flow.code[ident]
         widths = sorted({
             access["width_bits"] for access in ins["memory"]
-            if access["access"] == "read" and (access["address"].get("index") or "GATHER" in ins["op"])
+            if access["access"] == "read" and (access["address"].get("index") or _operation(ins) == "gather")
         })
         value = _loaded_register(flow, ident)
         branch = _driving_branch(flow, ident, value) if value else None
@@ -2349,7 +2345,8 @@ def _sinks(flow, frame, loops=()):
             stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, entry_alignment)
             if stack is None and address.get("index"):
                 stack = indexed.get(ident)
-            variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag") if key in access}
+            variable = {key: access[key] for key in ("element_bits", "count_register", "direction_flag", "lanes", "mask")
+                        if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame)
                 if "read" in access["access"]:

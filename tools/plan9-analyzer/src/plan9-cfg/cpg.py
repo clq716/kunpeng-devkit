@@ -8,9 +8,9 @@ from pathlib import PurePosixPath
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, memory_barrier, private_call_scope, return_definitions, return_dependencies, unknown_clobber,
+    matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
+from plan9_isa import CPU_REGISTER_READS, FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -460,10 +460,17 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             ins["flow"] = flow
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
+            if (flow == "trap" and function["goarch"] == "amd64" and ins["op"] in TERMINAL_TRAPS
+                    and ins.get("operation") == "opaque"
+                    and ins["gaps"] == ["unmodelled-instruction-effects:" + ins["op"]]
+                    and not function.get("macro_incomplete") and "encoding_evidence" not in ins
+                    and resolved_exit(by_source[name], b, flow)):
+                ins.update(operation="terminal-trap", traps=list(TERMINAL_TRAPS[ins["op"]]), gaps=[])
             if function["goarch"] == "amd64" and b["reachable"] and (
-                    ins.get("result_requires_nonzero") or ins.get("traps") and ins["width_bits"] in (32, 64)
+                    ins.get("operation") == "call" or ins.get("result_requires_nonzero")
+                    or ins.get("traps") and ins["width_bits"] in (32, 64)
                     or ins.get("operation") == "not" and ins["width_bits"] == 64
-                    or ins["gaps"] and THREAD_LOCAL_LOAD["register"] in ins["reads"]
+                    or ins["gaps"] and (ins["op"] in CPU_REGISTER_READS or THREAD_LOCAL_LOAD["register"] in ins["reads"])
                     or "SP" in ins["writes"] and ins.get("operation") == "copy"
                     or "SP" in ins["reads"] and any(v["address"].get("index") for v in ins["memory"])):
                 entry_sensitive[base] = function

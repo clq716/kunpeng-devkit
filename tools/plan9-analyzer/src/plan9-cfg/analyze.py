@@ -154,7 +154,7 @@ def _read_cpg(args):
     graph = json.loads(args.cpg.read_text(encoding="utf-8"))
     project = args.project_root
     if project:
-        # 带源码重放先核对构建配置；源码摘要与候选文件集在读取片段前由 brief.build_briefs 统一核对。
+        # 带源码重放先核对构建配置，源码摘要与候选文件集在裁剪函数前统一核对。
         run.verify_replay_build(graph, run.requested_build(args))
         prepare.verify_builtin_headers(project, graph, args.build_go)
     current = cpg.graph_for_analysis(graph, consume=True, syntax_nodes=False)
@@ -217,15 +217,18 @@ def analyze(args):
             next="check build constraints and extraction diagnostics",
             **({"constraint_diagnostics": constraint_diagnostics} if constraint_diagnostics else {}),
         )
-    if args.function:
-        selected = brief._resolve_function({"functions": active}, args.function)
-        graph["functions"] = [selected]
+    selected = brief._resolve_function({"functions": active}, args.function) if args.function else None
     del active
+    # SDK 宿主可能依赖同包其他汇编文件。先核验完整输入，再缩小报告和已保存 CPG 的范围。
+    builder = brief.checked_brief_builder(graph, project, extractor=args.extractor, build_go=args.build_go,
+                                          work_dir=args.work_dir)
+    if selected is not None:
+        graph["functions"] = [selected]
     if args.summary_only:
         report = Report(None, graph, per_function=True)
-        result = brief.build_briefs(graph, project, report=report, consume=True, summary_only=True)
+        result = builder(graph, project, report=report, consume=True, summary_only=True)
     else:
-        _, index = export(graph, project, dest, brief.build_briefs, brief.render_markdown,
+        _, index = export(graph, project, dest, builder, brief.render_markdown,
                           consume=True, save_cpg=args.save_cpg)
         result = {
             "schema_version": SCHEMA_VERSION, "mode": "L0-L3",

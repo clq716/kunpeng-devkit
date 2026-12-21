@@ -12,6 +12,10 @@
     "idiv": ["divide-by-zero", "quotient-overflow"]
   },
   "cpu_queries": ["CPUID", "XGETBV"],
+  "terminal_traps": {"UD2": ["invalid-opcode"], "UNDEF": ["invalid-opcode"]},
+  "cpu_register_reads": {
+    "XGETBV": {"value": 0, "source": "XCR0", "requires": "OSXSAVE"}
+  },
   "counter_reads": ["RDTSC", "RDTSCP"],
   "cpu_feature_fields": [
     {
@@ -109,11 +113,12 @@
     "expand": {"VPEXPANDD": 32, "VPEXPANDQ": 64},
     "compress": {"VPCOMPRESSB": 8, "VPCOMPRESSW": 16, "VPCOMPRESSD": 32, "VPCOMPRESSQ": 64},
     "gather": {"VPGATHERDD": [32, 32], "VPGATHERDQ": [32, 64], "VPGATHERQQ": [64, 64]},
+    "masked-load": {"VPMASKMOVD": 32, "VPMASKMOVQ": 64},
     "scatter": {"VPSCATTERDD": [32, 32], "VPSCATTERDQ": [32, 64], "VPSCATTERQQ": [64, 64]},
     "extract": {"VEXTRACTI32X4": 128, "VEXTRACTF32X4": 128, "VEXTRACTI64X2": 128, "VEXTRACTI128": 128, "VEXTRACTF128": 128, "VEXTRACTI64X4": 256}
   },
   "vector_forms": {
-    "vex_only": ["VMOVDQU", "VMOVDQA", "VPAND", "VPANDN", "VPOR", "VPXOR", "VEXTRACTI128", "VEXTRACTF128"],
+    "vex_only": ["VPMASKMOVD", "VPMASKMOVQ", "VMOVDQU", "VMOVDQA", "VPAND", "VPANDN", "VPOR", "VPXOR", "VEXTRACTI128", "VEXTRACTF128"],
     "variable_counts": ["VPSLLVD", "VPSLLVQ", "VPSRLVD", "VPSRLVQ"],
     "shared_counts": ["VPSLLD", "VPSLLQ", "VPSRLD", "VPSRLQ"],
     "group_bytes": ["VPSLLDQ", "VPSRLDQ"]

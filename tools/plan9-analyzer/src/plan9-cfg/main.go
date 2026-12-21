@@ -54,6 +54,13 @@ type diagnostic struct {
 	Message string `json:"message"`
 }
 
+// 保留伪指令在原始指令流中的位置，不能从基本块的相邻关系还原。
+type stackDirective struct {
+	Op       string       `json:"op"`
+	Before   int          `json:"before"`
+	Operands []asmOperand `json:"operands"`
+}
+
 type function struct {
 	inactive   bool
 	SourceFile string    `json:"source_file,omitempty"`
@@ -72,7 +79,8 @@ type function struct {
 	// 仅在合法帧显式省略参数区时为真。缺少 args_size 的旧图不能自行推断。
 	ArgsSizeOmitted bool `json:"args_size_omitted,omitempty"`
 	// 单跳入口不能丢弃栈图或其他运行时元数据。旧图没有这个字段。
-	HasStackMetadata bool `json:"has_stack_metadata"`
+	HasStackMetadata bool             `json:"has_stack_metadata"`
+	StackMetadata    []stackDirective `json:"stack_metadata,omitempty"`
 	// 未过滤指令之间的伪指令时，才能从同块相邻推断机器前缀紧邻。
 	CompleteOrder bool `json:"complete_instruction_order,omitempty"`
 	// 仅标记全部对齐指令均在带标签的非入口块前的情形，不证明相邻机器字节。
@@ -490,6 +498,13 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			switch op {
 			case "FUNCDATA", "PCDATA":
 				f.HasStackMetadata = true
+				if goarch == "amd64" {
+					directive := stackDirective{Op: op, Before: len(ins)}
+					for _, v := range s.Operands {
+						directive.Operands = append(directive.Operands, operandFacts(v, goarch, op))
+					}
+					f.StackMetadata = append(f.StackMetadata, directive)
+				}
 				f.CompleteOrder = false
 				skippedAt[len(ins)] = true
 				continue

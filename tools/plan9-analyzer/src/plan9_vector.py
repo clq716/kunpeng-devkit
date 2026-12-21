@@ -105,8 +105,8 @@ def vector_operation(op, args):
         return
     output = len(args) - 1
     mask_index = output - 1 if output > 1 and mask(args[output - 1], writemask=True) else None
+    family, bits = isa.VECTOR_LAYOUTS.get(base, (None, None))
     if mask_index is not None:
-        family = isa.VECTOR_LAYOUTS.get(base, (None,))[0]
         if (family == "low-move" or family == "permute" and ordinary_memory(args[1])
                 or (family == "permute" or base in isa.VECTOR_FORMS["shared_counts"])
                 and (immediate(args[0]) or 0) < 0):
@@ -119,6 +119,19 @@ def vector_operation(op, args):
     sources = [i for i in range(output) if i != mask_index]
     dest = args[output]
     inputs = [args[i] for i in sources]
+    if family == "masked-load":
+        # 地址是数据源，向量掩码只选择通道。目的与掩码同名时，仍读取写入前的掩码。
+        width = vector(dest)
+        if (len(inputs) != 2 or not width or vector(inputs[1]) != width
+                or any(arg.keys() - {"raw", "kind", "register", "register_class"} for arg in (inputs[1], dest))
+                or not ordinary_memory(inputs[0]) or not isa.scalar_operand(inputs[0])):
+            return
+        count = width // bits
+        return ["read", "read", "write"], bits, lane_effect(
+            family, bits, count, [0], output, encoding="vex", memory_operand=0, memory_lane_bits=bits,
+            mask=dict(operand=1, mode="sign-bit", inactive="zero", lane_bits=bits, lanes=count),
+            **({"zero_upper": True} if width == 128 else {}),
+        )
     if mask_index is not None and base in isa.REGISTER_WRITEMASKS:
         return masked_registers(base, inputs, dest, bool(modifier))
     if mask_index is not None and mask(dest):

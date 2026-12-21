@@ -15,7 +15,8 @@ import static_ir
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
 from plan9_flow import ValueFlow
-from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS
+from plan9_isa import VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
+from plan9_feature_query import refine_register_read
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
 from plan9_regions import applicable_frame, has_write_origin, proven_nonzero_source, symbol_returns
 
@@ -270,10 +271,33 @@ def _terminal_copy(fn, row, by_id):
     row["observable"].update(terminal_call=effect, gap_count=0)
 
 
+def _forward_call(fn, row, by_id):
+    """同一 Go 入口接收全部实参和可观察状态。保留 CALL、破坏集合以及不返回的可能性。"""
+    evidence = row["observable"].pop("abi0_forward", None)
+    if not evidence or row["observable"].get("gap_count") != 1:
+        return
+    ident = evidence["call"].removeprefix(fn["id"] + "/")
+    op = by_id.get(ident)
+    if (not op or op["kind"] != "call" or op["gaps"] != ["call-effects-require-summary"]
+            or op.get("call_effect") != {"restores_frame_base": True}
+            or fn["regions"][0]["gaps"] != [{"instruction": evidence["call"], "reason": op["gaps"][0]}]):
+        return
+    op["source_gaps"], op["gaps"] = op["gaps"], []
+    # static_ir 与 CPG 共享原始 call_effect，不得原地更新。
+    op["call_effect"] = dict(op["call_effect"], abi0_forward=evidence)
+    row["observable"].update(abi0_forward=evidence, gap_count=0)
+
+
 def _gaps(fn, host, row, ops):
     gaps = [{"operation": op["id"], "reason": reason} for op in ops for reason in op["gaps"]]
+    for op in ops:
+        if read := op.get("runtime_read"):
+            gaps.append({"operation": op["id"], "reason": "runtime-feature-unproven", "feature": read["requires"]})
+        # 零栈增量在 IR 中不改变寄存器。Go 汇编器可能拒绝带立即数的 NOP。
+        if op["kind"] == "nop" and operation_of(op["opcode"]) == "adjust-stack":
+            gaps.append({"operation": op["id"], "reason": "assembler-form-unverified"})
     gaps.extend({"operation": op["id"], "reason": "possible-arithmetic-trap", "traps": op["traps"]}
-                for op in ops if op.get("traps"))
+                for op in ops if op.get("traps") and op["kind"] != "terminal-trap")
     gaps.extend({"operation": op["id"], "reason": "result-requires-nonzero-source"}
                 for op in ops if op.get("result_requires_nonzero") and not op.get("zero_write")
                 and not proven_nonzero_source(fn, ops, op))
@@ -355,6 +379,8 @@ class Report:
     def analyze(self, fn, host, row, flow):
         ops, edges, facts, diagnostics, trace, by_id = self.match_sites(fn, row, flow)
         _terminal_copy(fn, row, by_id)
+        _forward_call(fn, row, by_id)
+        refine_register_read(fn, host.get("frame"), ops)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         uncertain = {op["id"] for op in ops if op["gaps"]}
@@ -472,6 +498,25 @@ class Report:
             **{k: self.graph.get(k, []) for k in ("diagnostics", "host_diagnostics", "inactive_diagnostics")},
         }
 
+    def _layout_inputs(self):
+        """SDK 帧和同包转调需保留原始输入、完整证明和同图其他声明的绑定。"""
+        hosts = [h for h in self.graph.get("go_hosts", ()) if (h.get("frame") or {}).get("complete")]
+        fields = ("file", "goarch", "package", "imports", "frame")
+        proofs, inputs = {}, {}
+        if any("stdlib" in h["frame"] or "call_body" in h for h in hosts):
+            proofs = run._proof_hosts(self.graph)
+            key = run._selection_key(proofs)
+            inputs = {k: self.graph[k] for k in ("goos", "goarch", "files", key)}
+            fields += ("assembly",)
+        rows = []
+        for host in hosts:
+            if host.get("id") in proofs:
+                ident = host["id"]
+                rows.append({"id": ident, **proofs[ident]})
+            else:
+                rows.append({k: host[k] for k in fields if k in host})
+        return {**inputs, "go_hosts": rows}
+
     def index(self, doc):
         return {
             **self._overview(self.entries), "inactive": doc["inactive"],
@@ -480,8 +525,7 @@ class Report:
             "go_host_packages": self.graph.get("go_host_packages"),
             "header_layouts": self.graph.get("header_layouts", []),
             "module": self.graph.get("module"),
-            "go_hosts": [{k: host[k] for k in ("file", "goarch", "package", "imports", "frame") if k in host}
-                         for host in self.graph.get("go_hosts", ()) if (host.get("frame") or {}).get("complete")],
+            **self._layout_inputs(),
             "include_sha256": self.graph.get("include_sha256", {}),
             "builtin_include_sha256": self.graph.get("builtin_include_sha256", {}),
             "generated_include_sha256": self.graph.get("generated_include_sha256", {}),
