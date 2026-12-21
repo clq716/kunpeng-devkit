@@ -1484,9 +1484,9 @@ def _global_symbol(symbol):
 
 
 def has_write_origin(store):
-    """具名全局写有直接符号证据，仍属于外部状态写，不能当成参数写。"""
+    """区分参数、具名全局及来自每个尾跳入口的结果写。"""
     origin = store.get("origin") or {}
-    return store.get("through_param") is not None or (
+    return store.get("through_param") is not None or origin.get("kind") == "tail-result" or (
         origin.get("kind") == "global" and _global_symbol(origin.get("symbol") or {})
         and origin.get("indirect") is False and origin.get("ambiguous") is False
     )
@@ -2870,6 +2870,12 @@ def _sinks(flow, frame, loops=()):
                         if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame, reloads)
+                tail = fn.get("tail_result")
+                if (tail and mode == "write" and not variable and not ins["gaps"]
+                        and bits == tail["sources"][0]["width_bits"] and not address_offset(address)
+                        and address.get("base") == tail["register"] and simple_load_address(address)
+                        and flow.flow.defs(ident, tail["register"]) == {fn["id"]}):
+                    through, origin = None, tail
                 if "read" in access["access"]:
                     result.setdefault("data_reads", []).append({
                         "instruction": flow.short(ident), "width_bits": access["width_bits"],

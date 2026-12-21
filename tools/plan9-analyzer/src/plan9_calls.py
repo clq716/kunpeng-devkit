@@ -3,6 +3,7 @@
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
+from analyzer_common import align_up, go_abi_slot
 from go_signature import blank_identifier_count, compare_go_signatures, parse_go_signature
 from plan9_gc_safety import fp_address, offset as address_offset, simple_address
 from plan9_vnni import encoding_context, encoding_successor, verified_instruction
@@ -615,6 +616,66 @@ def fp_slot_names(slots, stem, *, declared=None, blank_offset=None):
         names.append(name)
     if anonymous in (0, len(slots)):
         return names
+
+
+def _tail_result_slot(fn, host):
+    """尾跳不建立新 ABI 帧。按本入口的声明核对唯一结果的槽名和字节布局。"""
+    frame = host.get("frame") or {}
+    signature = parse_go_signature(host.get("signature"), with_names=True)
+    if (host.get("role") != "declaration" or host.get("assembly") != [fn["id"]]
+            or not signature or frame.get("complete") is not True or len(frame.get("results") or ()) != 1
+            or fn.get("unproven_frame_offsets") or type(fn.get("args_size")) is not int):
+        return
+    cursor, names = 0, []
+    for group, stem in (("params", "arg"), ("results", "ret")):
+        slots = frame.get(group) or []
+        group_names = fp_slot_names(slots, stem, declared=signature["names"][group])
+        if group_names is None:
+            return
+        names.extend(group_names)
+        cursor = align_up(cursor, RETURN_BYTES)
+        for slot, typ in zip(slots, signature[group]):
+            layout = go_abi_slot(typ)
+            if (not layout or not isinstance(slot.get("type"), str) or go_abi_slot(slot["type"]) != layout
+                    or type(slot.get("size")) is not int or type(slot.get("offset")) is not int
+                    or slot["size"] != layout[0] or slot["offset"] != align_up(cursor, layout[1])):
+                return
+            cursor = slot["offset"] + slot["size"]
+    if len(names) == len(set(names)) and matches_arg_size(fn, cursor):
+        return names[-1], frame["results"][0]
+
+
+def tail_result_source(fn, host, jump):
+    """只取同块紧邻直接私有尾跳的整字 FP 取址。调用者独立核对所有入边。"""
+    blocks, edges = fn["blocks"], fn["edges"]
+    if (eligible_frame(fn) != 0 or not plain_entry(fn) or len(blocks) != 1 or len(edges) != 1
+            or fn["entry"] != blocks[0]["id"] or fn["symbol"].get("static")
+            or fn["symbol"].get("linkage") != "package" or not local_transfer(fn, jump)):
+        return
+    code, edge = blocks[0]["instructions"], edges[0]
+    if (len(code) < 2 or code[-1] is not jump or jump["operation"] != "jump"
+            or edge["kind"] != "jump" or edge.get("to") or edge.get("unresolved_reason")
+            or edge.get("target_kind") != "symbol" or edge.get("target") != jump["operands"][0]["raw"]
+            or edge.get("line") != jump["line"] or edge.get("opcode") != jump["op"]
+            or edge.get("from") != blocks[0]["id"] or not simple_load_address(jump["operands"][0], sb=True)
+            or any(i["gaps"] or i.get("encoding_evidence") or i.get("macro_id") or "SP" in i["writes"]
+                   or i["operation"] == "call" or i is not jump and i.get("flow") for i in code)):
+        return
+    lea = code[-2]
+    if lea["operation"] != "address" or lea["write_width_bits"] != 64 or len(lea["operands"]) != 2:
+        return
+    src, dst = lea["operands"]
+    reg = dst.get("register")
+    if (reg not in GPRS or reg in ("SP", FRAME_POINTER) or dst.get("raw") != reg or lea["writes"] != [reg]
+            or not fp_address(src) or not simple_load_address(src)):
+        return
+    checked = _tail_result_slot(fn, host)
+    if not checked:
+        return
+    name, slot = checked
+    if src["symbol"]["name"] == name and address_offset(src) == slot["offset"]:
+        return reg, {"function": fn["id"], "instruction": lea["id"][len(fn["id"]) + 1:],
+                     "offset": slot["offset"], "width_bits": slot["size"] * 8}
 
 
 def frame_copy_slots(frame, group, code):

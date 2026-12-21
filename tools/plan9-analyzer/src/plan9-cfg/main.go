@@ -87,6 +87,9 @@ type function struct {
 	// 仅标记全部对齐指令均在带标签的非入口块前的情形，不证明相邻机器字节。
 	BlockAlignment map[string]int64 `json:"block_alignment,omitempty"`
 
+	// 私有入口只能由同一翻译单元引用。重放时据此识别缺失的 TEXT。
+	PrivateTextCount int `json:"private_text_count,omitempty"`
+
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
 	MacroIncomplete bool            `json:"macro_incomplete,omitempty"`
@@ -790,8 +793,16 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 		// include 的声明也属于被选中的 .s 构建入口，不能以头文件路径代替。
 		out.DataDeclarationFiles = append(out.DataDeclarationFiles, file)
 	}
-	if active && hasData && goarch == "amd64" && len(out.Diagnostics) == beforeDiagnostics {
-		attachStaticTables(out.Functions[first:], tree)
+	if active && goarch == "amd64" && len(out.Diagnostics) == beforeDiagnostics {
+		unit := out.Functions[first:]
+		for i := range unit {
+			if unit[i].Symbol.Static {
+				unit[i].PrivateTextCount = len(unit)
+			}
+		}
+		if hasData {
+			attachStaticTables(unit, tree)
+		}
 	}
 }
 

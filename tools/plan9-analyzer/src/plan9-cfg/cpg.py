@@ -9,7 +9,8 @@ import re
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, memory_barrier, private_call_scope, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
+    matches_target, memory_barrier, private_call_scope, direct_predecessors, eligible_frame, matches_arg_size,
+    plain_entry, tail_result_source, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
 from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr, zero_frame_nosplit_target
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
@@ -603,6 +604,7 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
 def _prepare_function(function, graph, inactive, syntax_nodes, entry_sensitive):
     """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
     function.pop("caller_live_out", None)
+    function.pop("tail_result", None)
     function.pop("possible_interior_entry", None)
     nodes, edges = graph["nodes"], graph["edges"]
     base = function["id"]
@@ -771,9 +773,67 @@ def _resolved_transfers(graph):
             yield f, ins, callee, continuations[e["from"]] if call else None
 
 
+def _bind_tail_results(graph, resolved, excluded):
+    """收集同文件私有 TEXT 的全部引用。任一未知入口都不能沿用其他入口的结果槽。"""
+    if graph.get("partial_assembly_scope") or graph.get("status") != "complete" or graph.get("host_diagnostics"):
+        return
+    targets = {(t["file"], t["name"]): t for _, _, t, after in resolved
+               if after is None and t["symbol"].get("static") and t.get("private_text_count")}
+    if not targets:
+        return
+    functions = graph["functions"]
+    if excluded is None:
+        excluded = _raw_exclusions(functions, graph.get("data_symbol_references") or ())
+    hosts, units, refs = defaultdict(list), defaultdict(list), defaultdict(list)
+    for host in graph["go_hosts"]:
+        for fid in host.get("assembly", ()):
+            hosts[fid].append(host)
+    files = {file for file, _ in targets}
+    for fn in functions:
+        file = fn["file"]
+        if file not in files:
+            continue
+        units[file].append(fn)
+        for block in fn["blocks"]:
+            for ins in block["instructions"]:
+                for arg in ins["operands"]:
+                    sym = arg.get("symbol") or {}
+                    key = (file, sym.get("name"))
+                    if sym.get("pseudo") == "SB" and key in targets:
+                        refs[key].append((fn, ins))
+    for key, target in targets.items():
+        unit, fid = units[target["file"]], target["id"]
+        count = target["private_text_count"]
+        if (type(count) is not int or count != len(unit) or fid in excluded or fid in hosts
+                or eligible_frame(target) != 0 or not plain_entry(target, kernel=True)
+                or not matches_arg_size(target, 0) or not refs[key]
+                or any(f.get("macro_incomplete") or f.get("build_active") is False for f in unit)):
+            continue
+        blocks = {b["id"]: b for b in target["blocks"]}
+        preds = direct_predecessors(target, blocks, conditional_only=False)
+        if (not preds or preds[target["entry"]] or any(
+                i["gaps"] or i["operation"] == "call" or i.get("encoding_evidence") or "SP" in i["writes"]
+                for b in blocks.values() for i in b["instructions"])):
+            continue
+        sources = []
+        for fn, jump in refs[key]:
+            bindings = hosts.get(fn["id"], ())
+            if (fn["id"] in excluded or jump.get("callee") != fid or len(bindings) != 1
+                    or not (source := tail_result_source(fn, bindings[0], jump))):
+                break
+            reg, slot = source
+            if sources and (reg != register or slot["width_bits"] != sources[0]["width_bits"]):
+                break
+            register = reg
+            sources.append(slot)
+        else:
+            target["tail_result"] = {"kind": "tail-result", "register": register, "sources": sources}
+
+
 def connect_calls(graph, excluded=None):
     """保留直接目标的证据。无帧单跳入口可使用最终叶函数的返回值，不展开调用链。"""
     resolved = list(_resolved_transfers(graph))
+    _bind_tail_results(graph, resolved, excluded)
     forwards = {f["id"]: target for f, ins, target, after in resolved
                 if after is None and forwards_call(f, ins)}
     # 每个函数只检查一次。转发、非私有重定位和不完整证据均不收窄改写集合。

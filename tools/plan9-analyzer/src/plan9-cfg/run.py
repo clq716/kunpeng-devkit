@@ -459,7 +459,7 @@ def _call_assembly(fn):
     """只投影提取器的 AST，跳过 CPG 根据控制流和数据流补入的属性。"""
     fields = ("source_file", "id", "name", "file", "goarch", "line", "entry", "edges", "symbol",
               "text_flags", "frame", "args_size", "args_size_omitted", "has_stack_metadata", "stack_metadata",
-              "complete_instruction_order", "block_alignment", "macro_templates", "macro_calls", "macro_incomplete",
+              "complete_instruction_order", "block_alignment", "private_text_count", "macro_templates", "macro_calls", "macro_incomplete",
               "static_bytes")
     instruction = ("source_file", "line", "op", "args", "text", "id", "column", "operands", "macro_id",
                    "raw_prev_id", "encoding_evidence")

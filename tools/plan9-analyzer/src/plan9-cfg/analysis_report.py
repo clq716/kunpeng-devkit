@@ -366,7 +366,7 @@ def _gaps(fn, host, row, ops):
     for store in row["sinks"]["state_writes"]:
         if not has_write_origin(store):
             gaps.append({"operation": store["instruction"], "reason": "unknown-write-origin"})
-        elif store["through_param"] is None:
+        elif store["through_param"] is None and store["origin"]["kind"] == "global":
             # 已定位全局写，但参数写回契约不能证明整核替换也会更新这个符号。
             gaps.append({"operation": store["instruction"], "reason": "global-write-requires-contract"})
     return gaps
