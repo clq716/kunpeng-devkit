@@ -736,6 +736,11 @@ type goFrame struct {
 	Params   []goSlot     `json:"params"`
 	Results  []goSlot     `json:"results"`
 	Complete bool         `json:"complete"`
+	// ValuePointers 列出按值形参结构体内已证指针字段的 FP 绝对偏移，只有 completeValue 的完整证明帧附带。
+	ValuePointers []valuePointerSlot `json:"value_pointers,omitempty"`
+	// 与指针同时参与寻址时，只允许有正向类型证据的整数字和整数字切片。
+	IntegerWords  []int64 `json:"integer_words,omitempty"`
+	IntegerSlices []int64 `json:"integer_slices,omitempty"`
 }
 type gcPointerSlot struct {
 	Param         string `json:"param"`
@@ -745,6 +750,16 @@ type gcPointerSlot struct {
 	Field         string `json:"field"`
 	File          string `json:"file"`
 	Line          int    `json:"line"`
+}
+
+// valuePointerSlot 记录按值形参结构体内一个已证指针字段的 FP 绝对偏移与参数身份。
+// 仅正向证据：列出的偏移整字读出必得指针，未列出的偏移不声称不是指针；
+// 与描述指针形参指向对象内部槽位的 gc_pointer_slots 互不相干。
+type valuePointerSlot struct {
+	Param         string `json:"param"`
+	ParamFPOffset int64  `json:"param_fp_offset"`
+	Field         string `json:"field"`
+	FPOffset      int64  `json:"fp_offset"`
 }
 
 type goHost struct {
@@ -1696,6 +1711,73 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 	return frame
 }
 
+func integerWord(typ types.Type, sizes types.Sizes) bool {
+	basic, ok := typ.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsInteger != 0 && sizes.Sizeof(typ) == sizes.Sizeof(types.Typ[types.Uintptr])
+}
+
+// visitFrameWords 只递归内联结构体，既不解引用嵌套指针，也不展开数组。
+// 按值参数必须完整且工作量有界。原有 GC 检查仍遍历所有可证前缀，不能截掉潜在写屏障。
+func visitFrameWords(typ types.Type, pos token.Pos, sizes types.Sizes, emit func(token.Pos, string, int64), integer func(int64)) bool {
+	byValue := integer != nil
+	word := sizes.Sizeof(types.Typ[types.Uintptr])
+	remaining := 256
+	var visit func(types.Type, token.Pos, string, int64, int) bool
+	visit = func(typ types.Type, pos token.Pos, field string, offset int64, depth int) bool {
+		if offset < 0 || offset > (1<<63-1)-word {
+			return false
+		}
+		switch t := typ.Underlying().(type) {
+		case *types.Struct:
+			if byValue {
+				remaining -= t.NumFields()
+				if depth > 8 || remaining < 0 {
+					return false
+				}
+			}
+			fields := knownPrefix(t.NumFields(), t.Field, sizes)
+			if byValue && len(fields) != t.NumFields() {
+				return false
+			}
+			for j, rel := range sizes.Offsetsof(fields) {
+				member := fields[j]
+				if member.Name() == "_" {
+					continue
+				}
+				if rel < 0 || rel > (1<<63-1)-offset ||
+					!visit(member.Type(), member.Pos(), field+"."+member.Name(), offset+rel, depth+1) {
+					if byValue {
+						return false
+					}
+				}
+			}
+			return true
+		case *types.Pointer, *types.Map, *types.Chan, *types.Signature:
+		case *types.Slice:
+			field += ".data"
+		case *types.Interface:
+			offset += word
+			field += ".data"
+		case *types.Basic:
+			if byValue && integerWord(t, sizes) {
+				integer(offset)
+			}
+			switch t.Kind() {
+			case types.UnsafePointer:
+			case types.String:
+				field += ".data"
+			default:
+				return t.Kind() != types.Invalid
+			}
+		default:
+			return false
+		}
+		emit(pos, strings.TrimPrefix(field, "."), offset)
+		return true
+	}
+	return visit(typ, pos, "", 0, 0)
+}
+
 // pointerSlots 展开函数签名中指针参数所指内联结构体的全部 GC 指针字段偏移槽位。
 func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) []gcPointerSlot {
 	params := knownPrefix(sig.Params().Len(), sig.Params().At, sizes)
@@ -1712,46 +1794,13 @@ func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) [
 		if name == "" || name == "_" {
 			name = fmt.Sprintf("arg%d", i+1)
 		}
-		// 仅展开值嵌入结构体，不解引用嵌套指针或展开定长数组。
-		var visit func(types.Type, token.Pos, string, int64)
-		visit = func(typ types.Type, pos token.Pos, field string, offset int64) {
-			if offset < 0 || offset > (1<<63-1)-word {
-				return
-			}
-			record := func(suffix string, offset int64) {
-				position := set.Position(pos)
-				slots = append(slots, gcPointerSlot{
-					Param: name, ParamFPOffset: offsets[i], Offset: offset, Size: word,
-					Field: strings.TrimPrefix(field+suffix, "."), File: position.Filename, Line: position.Line,
-				})
-			}
-			switch t := typ.Underlying().(type) {
-			case *types.Struct:
-				fields := knownPrefix(t.NumFields(), t.Field, sizes)
-				for j, rel := range sizes.Offsetsof(fields) {
-					if rel >= 0 && rel <= (1<<63-1)-offset {
-						member := fields[j]
-						if member.Name() != "_" {
-							visit(member.Type(), member.Pos(), field+"."+member.Name(), offset+rel)
-						}
-					}
-				}
-			case *types.Pointer, *types.Map, *types.Chan, *types.Signature:
-				record("", offset)
-			case *types.Slice:
-				record(".data", offset)
-			case *types.Interface:
-				record(".data", offset+word)
-			case *types.Basic:
-				switch t.Kind() {
-				case types.String:
-					record(".data", offset)
-				case types.UnsafePointer:
-					record("", offset)
-				}
-			}
-		}
-		visit(ptr.Elem(), param.Pos(), "", 0)
+		visitFrameWords(ptr.Elem(), param.Pos(), sizes, func(pos token.Pos, field string, offset int64) {
+			position := set.Position(pos)
+			slots = append(slots, gcPointerSlot{
+				Param: name, ParamFPOffset: offsets[i], Offset: offset, Size: word,
+				Field: field, File: position.Filename, Line: position.Line,
+			})
+		}, nil)
 	}
 	return slots
 }

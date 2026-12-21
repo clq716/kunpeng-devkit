@@ -23,6 +23,29 @@
     }
   ],
   "raw_encodings": {
+    "NOP": {"form": "padding", "pattern": "90"},
+    "VPMULUDQ": {"form": "vex-binary", "pattern": "c4 01 01 f4 c0"},
+    "VPSHUFB": {"form": "vex-byte-shuffle", "pattern": "c4 02 01 00 c0"},
+    "VPALIGNR": {"form": "vex-select", "pattern": "c4 03 01 0f c0 00"},
+    "VPERM2I128": {"form": "vex-select-y", "pattern": "c4 03 05 46 c0 00"},
+    "VPSHUFD": {"form": "vex-shuffle", "pattern": "c4 01 79 70 c0 00"},
+    "VPSLLD": {"form": "vex-shift", "pattern": "c4 81 01 72 f0 00"},
+    "VPSRLD": {"form": "vex-shift", "pattern": "c4 81 01 72 d0 00"},
+    "VPSLLQ": {"form": "vex-shift", "pattern": "c4 81 01 73 f0 00"},
+    "VPSRLQ": {"form": "vex-shift", "pattern": "c4 81 01 73 d0 00"},
+    "VPXOR": {"form": "vex-packed", "pattern": "c4 01 01 ef 00"},
+    "VPOR": {"form": "vex-packed", "pattern": "c4 01 01 eb 00"},
+    "VPAND": {"form": "vex-packed", "pattern": "c4 01 01 db 00"},
+    "VPADDD": {"form": "vex-packed", "pattern": "c4 01 01 fe 00"},
+    "VPADDQ": {"form": "vex-packed", "pattern": "c4 01 01 d4 00"},
+    "VMOVQ": [
+      {"form": "vex-low-memory", "pattern": "c4 01 7a 7e 00"},
+      {"form": "vex-low-rm", "pattern": "c4 01 f9 6e 00"}
+    ],
+    "VPINSRQ": {"form": "vex-insert-qword", "pattern": "c4 03 81 22 00 00"},
+    "VPUNPCKLQDQ": {"form": "vex-binary", "pattern": "c4 01 01 6c c0"},
+    "VPUNPCKHQDQ": {"form": "vex-binary", "pattern": "c4 01 01 6d c0"},
+    "VPERMQ": {"form": "vex-permute-qword", "pattern": "c4 03 fd 00 c0 00"},
     "VPDPBUSD": {"form": "vex-nds", "pattern": "c4 02 01 50 c0"},
     "HADDPS": {"form": "xmm", "rex": "RB", "pattern": "f2 0f 7c c0"},
     "HADDPD": {"form": "xmm", "rex": "RB", "pattern": "66 0f 7c c0"},
@@ -41,6 +64,8 @@
     "XGETBV": {"form": "implicit", "pattern": "0f 01 d0"}
   },
   "vector_layouts": {
+    "low-move": {"VMOVQ": 64},
+    "permute": {"VPERMQ": 64},
     "move": {"VMOVDQU": 8, "VMOVDQU8": 8, "VMOVDQU16": 16, "VMOVDQU32": 32, "VMOVDQU64": 64},
     "aligned-move": {"VMOVDQA": 8, "VMOVDQA32": 32, "VMOVDQA64": 64},
     "and": {"VPAND": 32, "VPANDD": 32, "VPANDQ": 64},
@@ -58,7 +83,7 @@
     "compress": {"VPCOMPRESSB": 8, "VPCOMPRESSW": 16, "VPCOMPRESSD": 32, "VPCOMPRESSQ": 64},
     "gather": {"VPGATHERDD": [32, 32], "VPGATHERDQ": [32, 64], "VPGATHERQQ": [64, 64]},
     "scatter": {"VPSCATTERDD": [32, 32], "VPSCATTERDQ": [32, 64], "VPSCATTERQQ": [64, 64]},
-    "extract": {"VEXTRACTI32X4": 128, "VEXTRACTI64X2": 128, "VEXTRACTI128": 128, "VEXTRACTF128": 128, "VEXTRACTI64X4": 256}
+    "extract": {"VEXTRACTI32X4": 128, "VEXTRACTF32X4": 128, "VEXTRACTI64X2": 128, "VEXTRACTI128": 128, "VEXTRACTF128": 128, "VEXTRACTI64X4": 256}
   },
   "vector_forms": {
     "vex_only": ["VMOVDQU", "VMOVDQA", "VPAND", "VPANDN", "VPOR", "VPXOR", "VEXTRACTI128", "VEXTRACTF128"],
@@ -205,6 +230,7 @@
     "extract-store": {"shapes": [["imm", "xmm", "mem"]], "roles": ["read", "read", "write"], "imm8_min": 0},
     "extract-lane": {"shapes": [["imm", "xmm", "native-reg-mem"]], "roles": ["read", "read", "write"], "imm8_min": 0},
     "avx-insert-lane": {"shapes": [["imm", "native-reg-mem", "xmm", "xmm"]], "roles": ["read", "read", "read", "write"], "imm8_min": 0},
+    "avx-shuffle-control": {"shapes": [["imm", "vector-mem", "vector"]], "roles": ["read", "read", "write"], "imm8_min": -128},
     "avx-shuffle": {"shapes": [["imm", "vector-mem", "vector"]], "roles": ["read", "read", "write"], "imm8_min": 0},
     "avx-extend-x": {"shapes": [["xmm-mem", "xmm"]], "roles": ["read", "write"]},
     "avx-extend-y": {"shapes": [["xmm-mem", "ymm"]], "roles": ["read", "write"]},
@@ -444,7 +470,7 @@
     {"operations": {"VPABSB": "packed-abs"}, "form": "avx-unary", "vector_width": true, "lane_bits": 8},
     {"operations": {"VPABSD": "packed-abs"}, "form": "avx-unary", "vector_width": true, "lane_bits": 32},
     {"operations": {"PSHUFLW": "shuffle-low-words", "PSHUFHW": "shuffle-high-words"}, "form": "sse-select", "width_bits": 128, "lane_bits": 16},
-    {"operations": {"VPSHUFLW": "shuffle-low-words", "VPSHUFHW": "shuffle-high-words"}, "form": "avx-shuffle", "vector_width": true, "lane_bits": 16},
+    {"operations": {"VPSHUFLW": "shuffle-low-words", "VPSHUFHW": "shuffle-high-words"}, "form": "avx-shuffle-control", "vector_width": true, "lane_bits": 16},
     {"operations": {"VPERMPD": "shuffle"}, "form": "avx-shuffle-yz", "vector_width": true, "lane_bits": 64},
     {"operations": {"SHUFPS": "shuffle-pair"}, "form": "sse-mix", "width_bits": 128, "lane_bits": 32},
     {"operations": {"SHUFPD": "shuffle-pair"}, "form": "sse-mix", "width_bits": 128, "lane_bits": 64},
@@ -550,7 +576,7 @@
     {"operations": {"VPSHUFB": "byte-shuffle"}, "form": "avx-binary", "vector_width": true, "lane_bits": 8},
     {"operations": {"UNPCKLPS": "unpack-low", "UNPCKHPS": "unpack-high", "PUNPCKLLQ": "unpack-low", "PUNPCKHLQ": "unpack-high"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 32},
     {"operations": {"PSHUFL": "shuffle", "PSHUFD": "shuffle"}, "form": "sse-select", "width_bits": 128, "lane_bits": 32},
-    {"operations": {"VPSHUFD": "shuffle"}, "form": "avx-shuffle", "vector_width": true, "lane_bits": 32},
+    {"operations": {"VPSHUFD": "shuffle"}, "form": "avx-shuffle-control", "vector_width": true, "lane_bits": 32},
     {"operations": {"PUNPCKLBW": "unpack-low", "PUNPCKHBW": "unpack-high"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 8},
     {"operations": {"VPUNPCKLBW": "unpack-low", "VPUNPCKHBW": "unpack-high"}, "form": "avx-binary", "vector_width": true, "lane_bits": 8},
     {"operations": {"PUNPCKLWL": "unpack-low", "PUNPCKHWL": "unpack-high"}, "form": "sse-binary", "width_bits": 128, "lane_bits": 16},

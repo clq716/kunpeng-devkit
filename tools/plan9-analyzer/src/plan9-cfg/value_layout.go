@@ -213,5 +213,36 @@ func (idx *layoutIndex) completeValue(host *goHost, decl *ast.FuncDecl, set *tok
 	if len(slots) < len(old) || !slices.Equal(old, slots[:len(old)]) {
 		return
 	}
+	// 值参数的地址相对 FP，不能与指针形参所指对象内的 GC 槽共用坐标。
+	for i, slot := range frame.Params {
+		param := sig.Params().At(i)
+		switch t := param.Type().Underlying().(type) {
+		case *types.Slice:
+			if integerWord(t.Elem(), sizes) {
+				frame.IntegerSlices = append(frame.IntegerSlices, slot.Offset)
+			}
+			continue
+		case *types.Struct:
+		default:
+			if integerWord(t, sizes) {
+				frame.IntegerWords = append(frame.IntegerWords, slot.Offset)
+			}
+			continue
+		}
+		start, integers := len(frame.ValuePointers), len(frame.IntegerWords)
+		if !visitFrameWords(param.Type(), param.Pos(), sizes, func(_ token.Pos, field string, rel int64) {
+			frame.ValuePointers = append(frame.ValuePointers, valuePointerSlot{
+				Param: slot.Name, ParamFPOffset: slot.Offset, Field: field, FPOffset: slot.Offset + rel,
+			})
+		}, func(rel int64) {
+			frame.IntegerWords = append(frame.IntegerWords, slot.Offset+rel)
+		}) {
+			frame.ValuePointers = frame.ValuePointers[:start]
+			frame.IntegerWords = frame.IntegerWords[:integers]
+		}
+	}
+	if len(frame.ValuePointers) == 0 {
+		frame.IntegerWords, frame.IntegerSlices = nil, nil
+	}
 	host.Frame, host.GCPointerSlots = frame, slots
 }

@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 
 from plan9_gc_safety import simple_address
 from plan9_isa import (
-    FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
+    FLAGS, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, RETURN_BYTES, VECTOR_UNITS,
     integer_immediate, literal_immediate, unit,
 )
 
@@ -150,9 +150,17 @@ def stack_change(ins):
 
 
 def stack_depth_in_range(function, depth):
-    """Go 用 int32 累计栈偏移。非零帧还需为隐式保存的 BP 预留一个字。"""
+    """AMD64 序言仅在非 NOFRAME 且有栈帧或调用时保存 BP。Go 用 int32 累计栈偏移。"""
     size = frame_bytes(function)
-    return size is not None and 0 <= depth and depth + size + (RETURN_BYTES if size else 0) < 1 << 31
+    if size is None or depth < 0 or depth + size >= 1 << 31:
+        return False
+    # 仅在最后一个字的边界需要检查零帧函数是否有隐式调用。
+    if depth + size + RETURN_BYTES < 1 << 31 or "NOFRAME" in (function.get("text_flags") or ()):
+        return True
+    return not size and not any(
+        ins.get("operation") == "call" or ins.get("op") in IMPLICIT_CALL_PSEUDOS
+        for block in function.get("blocks") or () for ins in block.get("instructions") or ()
+    )
 
 
 def check_stack_offsets(function, blocks, succ, reached):

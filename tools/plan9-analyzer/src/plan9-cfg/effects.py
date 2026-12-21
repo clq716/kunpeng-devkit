@@ -3,6 +3,7 @@
 import re
 
 from avx_effects import avx_effect
+from plan9_vnni import vector_evidence
 import plan9_isa as isa
 from plan9_operands import apply_operand_effects
 
@@ -140,7 +141,8 @@ def effects(ins, arch, flow, pair=None):
             roles, operation = [], "repeat-prefix"
             if pair[0] == "transfer":
                 operation, width = _repeat(ins, pair[1], read, write, memory)
-        elif evidence is None and op.startswith(("V", "K")) and (effect := avx_effect(op, operands)):
+        elif (op.startswith(("V", "K")) and vector_evidence(op, operands, evidence)
+              and (effect := avx_effect(op, operands))):
             roles, width, lane = effect
             operation = lane["operation"]
             if operation in {"ktest", "kortest", "test"}:

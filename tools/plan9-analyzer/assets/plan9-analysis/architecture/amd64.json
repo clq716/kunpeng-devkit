@@ -7,6 +7,7 @@
     "pkg/include/asm_amd64.h": true,
     "src/runtime/go_tls.h": false
   },
+  "implicit_call_pseudos": ["DUFFCOPY", "DUFFZERO"],
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},

@@ -585,6 +585,46 @@ func incompleteTexts(tree *ast.File, missing []missingOperand) (map[*ast.Text]bo
 	return reject, len(lines) == 0
 }
 
+// AMD64 的 NOFRAME 禁用隐式保存 BP，仍允许分配局部帧。SDK 的这条
+// 诊断未区分架构。仅在每条诊断都与原文中的独立 TEXT 帧完全对应时忽略。
+func amd64FrameDiagnostics(source string, tree *ast.File, errors []error) bool {
+	if tree == nil || len(errors) == 0 {
+		return false
+	}
+	lines := strings.Split(source, "\n")
+	expected := make(map[token.Position]string)
+	for _, decl := range tree.Decls {
+		text, ok := decl.(*ast.Text)
+		if !ok || !slices.Contains(text.Flags, "NOFRAME") || !validTextSize(text.Frame, "$") {
+			continue
+		}
+		size, pos := text.Frame.Imm.Val, text.Frame.Pos
+		if size <= 0 || size >= 1<<31 || size%8 != 0 || pos.Line < 1 || pos.Line > len(lines) {
+			continue
+		}
+		line := []rune(lines[pos.Line-1])
+		if pos.Column < 1 || pos.Column > len(line) {
+			continue
+		}
+		// 列按字符计。限定源码字面量，拒绝宏展开后与原始位置不符的帧。
+		tail := string(line[pos.Column-1:])
+		literal := strings.ReplaceAll(text.Frame.Raw, " ", "")
+		rest, ok := strings.CutPrefix(tail, literal)
+		if !ok || (rest != "" && !strings.ContainsAny(rest[:1], "- \t\r;/")) || expected[pos] != "" {
+			return false
+		}
+		expected[pos] = fmt.Sprintf("NOFRAME functions must have a frame size of 0, not %d", size)
+	}
+	for _, err := range errors {
+		d, ok := err.(parser.Error)
+		if !ok || d.Msg == "" || expected[d.Pos] != d.Msg {
+			return false
+		}
+		delete(expected, d.Pos)
+	}
+	return true
+}
+
 // extract 在受限根目录内预处理，再由 SDK 展开宏并构建每个 TEXT 的 CFG。
 func (out *result) extract(root, file, goarch string, data []byte, active bool) {
 	beforeDiagnostics := len(out.Diagnostics)
@@ -630,6 +670,9 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	tree, errors := parser.ParseWithOptions(file, source, parser.Options{
 		Expand: true,
 	})
+	if goarch == "amd64" && amd64FrameDiagnostics(source, tree, errors) {
+		errors = nil
+	}
 	badLines := []int{}
 	for _, err := range errors {
 		line := 0

@@ -186,6 +186,8 @@ class _Projector:
         self.exits = {op["block"] for op in ops if op["kind"] == "return"}
         self.entry = function.get("entry") or (min(self.reach, key=_number) if self.reach else None)
         self.carried = set()
+        # 循环携带值查询的反向索引：首次分析循环时构建一次，无循环的函数不构建、不占内存。
+        self.dependencies = None
         self.calls = {call["id"]: call for call in function.get("macro_calls") or ()}
         self.templates = {item["id"]: item for item in function.get("macro_templates") or ()}
         self.merged = defaultdict(set)
@@ -832,10 +834,13 @@ class _Projector:
                       "merge", region, values=choices, blocks=[block])
         macro = object()
         for op in self.in_block[block]:
-            origin = self._macro(op)
-            if origin is not None and op.get("macro_id") != macro:
-                self.line(f"{pad}  {origin}", "macro", region, blocks=[block])
-            macro = op.get("macro_id")
+            macro_id = op.get("macro_id")
+            # 同一宏实例连续覆盖的操作只印一次来源行，被跳过的行原本也不会输出。
+            if macro_id is not None and macro_id != macro:
+                origin = self._macro(op)
+                if origin is not None:
+                    self.line(f"{pad}  {origin}", "macro", region, blocks=[block])
+            macro = macro_id
             body, notes, _, _ = self.statement(op)
             values = [value for choices in op["reads"].values() for value in choices]
             values += list(op["writes"].values()) + [op[key] for key in ("result", "loaded", "store") if op.get(key)]
@@ -878,28 +883,58 @@ class _Projector:
                 f"if {self._condition(last)}" if edge["kind"] == "taken" else f"unless {self._condition(last)}")
         return text
 
+    def _dep_index(self):
+        """循环携带值查询的反向索引：单元到读取、写入、合流与寻址来源。首次分析循环时构建一次，
+        无循环的函数不构建。各列表沿用操作的全局顺序，按块过滤后顺序与逐次扫描一致。"""
+        if self.dependencies is None:
+            readers, writers, merges, addressers = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+            memory_writers = []
+            for op in self.ops:
+                for unit in op["reads"]:
+                    readers[unit].append(op)
+                for unit in op["writes"]:
+                    writers[unit].append(op)
+                for merged in op.get("merged", ()):
+                    # 携带单元是寄存器名或标志，不含冒号，最后一个冒号后的单元即原文的 endswith 判定。
+                    merges[merged.rsplit(":", 1)[-1]].append((op["block"], merged))
+                for role in ("base", "index"):
+                    value = op.get(role)
+                    if value is not None:
+                        addressers[value].append(op)
+                if op["kind"] == "call" or op.get("memory") not in (None, "read", "prefetch"):
+                    memory_writers.append(op)
+            self.dependencies = (readers, writers, merges, addressers, memory_writers)
+        return self.dependencies
+
     def _carried(self, loop):
         """循环携带值的来源：循环外的到达定义是初值，循环内的写入沿回边回来。步进和初值都已证时才写归纳。"""
+        if not loop.get("loop_carried"):
+            return []
+        readers, writers, merges, _, memory_writers = self._dep_index()
         blocks = set(loop["blocks"])
-        body = [op for op in self.ops if op["block"] in blocks]
         rows = []
-        for unit in loop.get("loop_carried") or ():
+        for unit in loop["loop_carried"]:
             if unit == "@memory":
-                writers = [op["id"] for op in body
-                           if op["kind"] == "call" or op.get("memory") not in (None, "read", "prefetch")]
-                rows.append((f"carried @memory  init entry  next {_list(writers) or 'none'}", []))
+                touched = [op["id"] for op in memory_writers if op["block"] in blocks]
+                rows.append((f"carried @memory  init entry  next {_list(touched) or 'none'}", []))
                 continue
-            seen = {value for op in body for value in op["reads"].get(unit, ())}
-            values = seen | {merged for op in body for merged in op.get("merged", ()) if merged.endswith(":" + unit)}
-            writers = [op for op in body if unit in op["writes"]]
-            inside = {op["writes"][unit] for op in writers}
-            init = sorted(seen - inside, key=_key)
-            values |= inside
+            seen = set()
+            for op in readers.get(unit, ()):
+                if op["block"] in blocks:
+                    seen.update(op["reads"][unit])
+            values = set(seen)
+            for block, merged in merges.get(unit, ()):
+                if block in blocks:
+                    values.add(merged)
+            inside = [op for op in writers.get(unit, ()) if op["block"] in blocks]
+            defined = {op["writes"][unit] for op in inside}
+            init = sorted(seen - defined, key=_key)
+            values |= defined
             text = (f"carried {unit}  init {_list(self._describe(v) for v in init) or 'none'}"
-                    f"  next {_list(self.v(w['writes'][unit]) for w in writers) or 'none'}")
-            if len(init) == 1 and len(writers) == 1:
-                text += self._step(writers[0], init[0], unit)
-            uses = self._uses(body, unit, values, unit in (loop.get("live_out") or ()))
+                    f"  next {_list(self.v(w['writes'][unit]) for w in inside) or 'none'}")
+            if len(init) == 1 and len(inside) == 1:
+                text += self._step(inside[0], init[0], unit)
+            uses = self._uses(blocks, unit, values, unit in (loop.get("live_out") or ()))
             if uses:
                 text += "  use " + uses
             rows.append((text, sorted(values, key=_key)))
@@ -937,14 +972,17 @@ class _Projector:
             return f"{value} = {op['src'][6:]}"
         return value
 
-    def _uses(self, body, unit, values, live_out):
+    def _uses(self, blocks, unit, values, live_out):
         """携带值在循环里的用途：寻址、数据运算，或只在出口之后使用。"""
-        address = sorted({op["id"] for op in body for role in ("base", "index") if op.get(role) in values}, key=self._oid_key)
-        data = sorted({op["id"] for op in body if op["id"] not in address
-                       and any(value in values for value in op["reads"].get(unit, ()))}, key=self._oid_key)
+        readers, _, _, addressers, _ = self._dep_index()
+        address = {op["id"] for value in values for op in addressers.get(value, ())
+                   if op["block"] in blocks}
+        data = sorted({op["id"] for op in readers.get(unit, ()) if op["block"] in blocks
+                       and op["id"] not in address
+                       and any(value in values for value in op["reads"][unit])}, key=self._oid_key)
         parts = []
         if address:
-            parts.append("addressing " + _list(address))
+            parts.append("addressing " + _list(sorted(address, key=self._oid_key)))
         if data:
             parts.append("data " + _list(data))
         if live_out:

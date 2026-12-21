@@ -390,14 +390,42 @@ def _unproven_outputs(op):
     return outputs
 
 
+def _uses_address_register(operand, register):
+    return any(unit(operand.get(key)) == register for key in ("base", "index"))
+
+
+def _narrow_copy(op):
+    """只有低位的独立读写才能和原高位分开，AH 等别名保守处理。"""
+    return (op.get("kind") == "copy" and not op["gaps"] and op.get("width") in (8, 16)
+            and op.get("write_width") == op["width"] and len(op.get("operands", ())) == 2
+            and not uses_high_byte(op))
+
+
+def _reads_low_only(source, target, register):
+    """窄存储只观察来源的已写部分。同一寄存器还参与寻址时仍需全部位。"""
+    if (not _narrow_copy(target) or target["width"] > source["write_width"]
+            or target.get("memory") != "write"):
+        return False
+    value, address = target["operands"]
+    return (value.get("register") == register and address.get("kind") == "memory"
+            and not _uses_address_register(address, register))
+
+
 def _preserved_upper_inputs(by_id):
     """完整重写低段且保留高段时，把旧高段与本次计算所读的值分开。"""
     upper = {}
     for oid, op in by_id.items():
-        if op.get("call_effect") or VECTOR_UNITS.isdisjoint(op.get("writes", ())):
+        if op.get("call_effect"):
             continue
-        for reg, effect in vector_write_segments(op).items():
-            if effect == ("written", "preserve", "preserve"):
+        if not VECTOR_UNITS.isdisjoint(op.get("writes", ())):
+            for reg, effect in vector_write_segments(op).items():
+                if effect == ("written", "preserve", "preserve"):
+                    upper[oid, reg] = (oid, reg, "upper")
+        elif _narrow_copy(op) and op.get("memory") == "read":
+            address, dst = op["operands"]
+            reg = dst.get("register")
+            if (reg in GPRS and reg != "SP" and reg in op["writes"]
+                    and address.get("kind") == "memory" and not _uses_address_register(address, reg)):
                 upper[oid, reg] = (oid, reg, "upper")
     return upper
 
@@ -451,16 +479,25 @@ def uncertainty_graph(by_id, edges):
                 continue
             if register in calls[src].get("return_definitions", {}):
                 src = (src, register)
-        if upper and register in VECTOR_UNITS:
+        if upper and (register in VECTOR_UNITS or register in GPRS):
             high_in = upper.get((origin, register))
             high_out = upper.get((dest, register))
             target = by_id[dest]
             if high_in or high_out:
-                if dest not in reads:
-                    reads[dest] = vector_read_segments(target)
-                size = reads[dest].get(register, 0)
+                if register in VECTOR_UNITS:
+                    if dest not in reads:
+                        reads[dest] = vector_read_segments(target)
+                    size = reads[dest].get(register, 0)
+                else:
+                    # 通用寄存器保留高位的读取边不参与低位加载。不同宽度的连续窄写仍可能保留前次结果。
+                    size = 0 if high_out else 1 if _reads_low_only(source, target, register) else 2
+                    if high_in and high_out and source["write_width"] > target["write_width"]:
+                        dependents[src].add(high_out)
                 if high_out:
                     dependents[high_in or src].add(high_out)
+                    if guarded:
+                        # BSF/BSR 的条件结果可沿被保留的高位到达后续调用。
+                        conditional.add(high_out)
                     if register in unproven.get(origin, ()):
                         dependents[origin, register].add(high_out)
                     if not size:

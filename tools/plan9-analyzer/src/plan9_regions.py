@@ -12,11 +12,11 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range
+from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, stack_depth_in_range, unknown_memory
 from plan9_provenance import uses_high_byte
 from plan9_whole import load_profiles, whole_facts
 from plan9_gc_safety import offset as address_offset, simple_address
-from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
+from plan9_isa import CONDITIONS, FLAGS, GPRS, OPERATIONS, RETURN_BYTES, VECTOR_UNITS, VECTOR_WIDTHS, zeroes_register, condition_holds, integer_immediate, lookup, operation_of, packed_compare, unit
 
 
 def _load_rules(path):
@@ -45,6 +45,10 @@ def _load_rules(path):
             if (operation_of(branch) != "branch" or not isinstance(guard, list) or len(guard) != 2
                     or guard[0] not in ("taken", "fallthrough") or type(guard[1]) is not int or guard[1] not in (0, 1)):
                 raise ValueError(f"invalid ascending index guard {branch}")
+        moves = rules["frame_copy_moves"]
+        if (not isinstance(moves, list) or not moves or len(moves) != len(set(moves))
+                or any(operation_of(op) != "copy" for op in moves)):
+            raise ValueError("invalid frame_copy_moves")
         if not isinstance(rules["scalar_types"], list):
             raise ValueError("invalid scalar_types")
         return rules
@@ -1388,6 +1392,68 @@ def _array_xor_facts(flow, frame):
              "evidence": [flow.short(i) for i in flow.order]}]
 
 
+def _frame_copy_pair(flow, slot, read, write, from_fp):
+    """确认一个整槽在 FP 和 SP 同偏移间经同一寄存器原样传送。"""
+    size = slot["size"]
+    for ins in (read, write):
+        if (ins.get("gaps") or ins["op"] not in _RULES["frame_copy_moves"]
+                or ins.get("width_bits") != size * 8 or ins.get("write_width_bits") != size * 8
+                or len(ins["operands"]) != 2 or len(ins["memory"]) != 1):
+            return False
+    src, temp = read["operands"]
+    value, dst = write["operands"]
+    reg = flow.single_register_write(read["id"])
+    if (reg not in GPRS or temp.get("register") != reg or value.get("register") != reg
+            or flow.defs(write["id"], reg) != [read["id"]]
+            or read["memory"][0]["access"] != "read" or write["memory"][0]["access"] != "write"):
+        return False
+    fp, sp = (src, dst) if from_fp else (dst, src)
+    return (simple_address(fp) and not fp.get("base") and fp.get("symbol", {}).get("pseudo") == "FP"
+            and simple_address(sp) and sp.get("base") == "SP" and not sp.get("symbol")
+            and address_offset(fp) == slot["offset"] == address_offset(sp))
+
+
+def _frame_copy_facts(flow, frame):
+    """只标出直接调用两侧的搬运。目标签名、指针图、调用副作用和必然返回均不由此推断。"""
+    fn = flow.function
+    blocks = fn["blocks"]
+    if (len(blocks) != 2 or not frame or not frame.get("complete") or fn.get("macro_incomplete")
+            or len(flow.reachable) != 2 or fn.get("entry") != blocks[0]["id"]
+            or flow.successors(blocks[1]["id"]) != [("", "return")]
+            or set(fn.get("text_flags") or ()) - {"NOSPLIT"}):
+        return []
+    first, second = (b["instructions"] for b in blocks)
+    local = frame_bytes(fn)
+    if not first or not second or not local or local % RETURN_BYTES:
+        return []
+    call, ret = first[-1], second[-1]
+    if (call.get("operation") != "call" or not call.get("call_effect", {}).get("restores_frame_base")
+            or ret["op"] != "RET" or ret["operands"] or ret["gaps"]):
+        return []
+    high, facts = 0, []
+    for group, code in (("params", first[:-1]), ("results", second[:-1])):
+        slots = frame[group]
+        if len(code) != 2 * len(slots):
+            return []
+        if not slots:
+            continue
+        for i, slot in enumerate(slots):
+            if (slot["offset"] < high or slot["size"] <= 0
+                    or not _frame_copy_pair(flow, slot, code[2 * i], code[2 * i + 1], group == "params")):
+                return []
+            high = slot["offset"] + slot["size"]
+        facts.append({
+            "operation": "abi0-frame-copy", "certainty": "observed", "anchor": code[0]["id"],
+            "group": group, "after_normal_return": group == "results", "call_site": flow.short(call["id"]),
+            "slots": [{"offset": s["offset"], "bytes": s["size"]} for s in slots],
+            "evidence": [flow.short(ins["id"]) for ins in code],
+        })
+    # FP 访问的位移还包含固定帧、保存的 BP 和返回地址。必须能被 Go 编码为 int32。
+    if facts and not stack_depth_in_range(fn, RETURN_BYTES + facts[-1]["slots"][-1]["offset"]):
+        return []
+    return facts if high <= local and matches_arg_size(fn, high) else []
+
+
 def _global_symbol(symbol):
     return symbol.get("pseudo") == "SB" and bool(symbol.get("name"))
 
@@ -1401,6 +1467,104 @@ def has_write_origin(store):
     )
 
 
+def _stable_value_fields(flow, frame):
+    """按值字段说明入口内容。参数区被改写、地址外传或未知内存操作时不再据此推断来源。"""
+    if not frame or not frame.get("value_pointers"):
+        return frame
+    names = [slot["name"] for slot in frame["params"]]
+    if len(names) != len(set(names)):
+        return dict(frame, value_pointers=[])
+    for ins in flow.code.values():
+        # 裸 SP 可直接覆盖 FP 参数，取地址后还可能经别名写入。
+        if "SP" in ins["reads"] or "SP" in ins["writes"]:
+            return dict(frame, value_pointers=[])
+        for arg in ins["operands"]:
+            if (arg.get("symbol", {}).get("pseudo") == "FP"
+                    and (arg["kind"] != "memory" or _operation(ins) == "address" or not simple_address(arg))):
+                return dict(frame, value_pointers=[])
+        if unknown_memory(ins):
+            return dict(frame, value_pointers=[])
+        for access in ins["memory"]:
+            arg = access["address"]
+            if "write" in access["access"] and arg.get("symbol", {}).get("pseudo") == "FP":
+                if not _frame_slot(frame, "results", arg):
+                    return dict(frame, value_pointers=[])
+    return frame
+
+
+def _integer_source(flow, frame, site, arg, bits, field_base):
+    """寄存器间接读只追数据来源，区分切片元素值与寻址用的切片指针。"""
+    slot = _frame_slot(frame, "params", arg)
+    if slot:
+        return (address_offset(arg) in frame.get("integer_words", ())
+                or _param_kind(slot, arg) in ("length", "capacity"))
+    if arg.get("symbol") or arg.get("shift") or not arg.get("base"):
+        return False
+    # 普通基址的窄整数索引不构成第二个完整指针。新增字段归因仍须整字类型证明。
+    if not field_base and 0 < bits < 8 * RETURN_BYTES:
+        return True
+    if (bits != 8 * RETURN_BYTES or arg.get("offset", 0) % RETURN_BYTES
+            or arg.get("index") and arg.get("scale") != RETURN_BYTES):
+        return False
+    definitions = flow.flow.defs(site, arg["base"])
+    if len(definitions) != 1:
+        return False
+    load = flow.code.get(next(iter(definitions)))
+    if (not load or load["gaps"] or _operation(load) != "copy" or load.get("width_bits") != bits
+            or load.get("write_width_bits") != bits):
+        return False
+    src = load["operands"][0]
+    origin = _frame_slot(frame, "params", src)
+    return (origin and _param_kind(origin, src) == "slice-data"
+            and origin["offset"] in frame.get("integer_slices", ()))
+
+
+def _pointer_offset(flow, frame, site, register, *, field_base):
+    """排除第二个指针，包括经通用或向量寄存器复制、计算后的指针。"""
+    pending, seen = [(site, flow.unit(register))], set()
+    while pending:
+        use, reg = pending.pop()
+        definitions = flow.flow.defs(use, reg)
+        if not definitions or len(seen) >= _LIMITS["address_hops"]:
+            return True
+        for definition in definitions:
+            if definition in seen:
+                continue
+            seen.add(definition)
+            ins = flow.code.get(definition)
+            if not ins or ins["gaps"]:
+                return True
+            if "SP" in ins["reads"]:
+                return True
+            inputs = {name for name in ins["reads"] if flow.is_register(name)}
+            for access in ins["memory"]:
+                arg = access["address"]
+                if not _integer_source(flow, frame, definition, arg, access["width_bits"], field_base):
+                    return True
+                inputs.difference_update((arg.get("base"), arg.get("index")))
+                if _reads_destination(ins):
+                    inputs.add(reg)
+            pending.extend((definition, name) for name in inputs)
+    return False
+
+
+def _slot_origin(frame, slot, ins, source, indirect):
+    """仅凭完整布局和单次整字读取识别按值字段。不同字段的来源在合流时不可合并。"""
+    kind = _param_kind(slot, source)
+    if (frame and frame.get("complete") and frame.get("value_pointers") and kind == "integer"
+            and _operation(ins) == "copy" and not ins.get("gaps")
+            and ins.get("width_bits") == ins.get("write_width_bits") == 64
+            and source.get("symbol", {}).get("pseudo") == "FP"):
+        offset = address_offset(source)
+        matches = [p for p in frame["value_pointers"] if p.get("fp_offset") == offset]
+        if len(matches) == 1:
+            pointer = matches[0]
+            if (pointer.get("param") == slot["name"] and pointer.get("param_fp_offset") == slot["offset"]
+                    and pointer.get("field") and 0 <= offset - slot["offset"] <= slot["size"] - 8):
+                return f"{slot['name']}.{pointer['field']}", "pointer", indirect
+    return slot["name"], kind, indirect
+
+
 def _address_origin(flow, ident, address, frame):
     """按操作数角色追踪基址。合流时区分另一条路径上的标量与同一路径上的加数。"""
     symbol = address.get("symbol") or {}
@@ -1409,7 +1573,12 @@ def _address_origin(flow, ident, address, frame):
                       "candidates": [], "offsets": [], "indirect": False, "ambiguous": False}
     origins, offsets, seen = set(), set(), set()
     pending = deque([(ident, flow.unit(address.get("base")), 0, False)])
-    unresolved = False
+    unresolved = field_base = False
+    index = address.get("index")
+    lane = flow.code[ident].get("lane_effect") or {}
+    # VSIB 的有符号 32 位通道是位移，不是另一个 64 位指针。仍保留变址及范围证据。
+    displacement = index in VECTOR_WIDTHS and lane.get("signed_index") and lane.get("index_bits") == 32
+    indices, addends = ([] if displacement else [(ident, index)]), []
     while pending:
         use, value, hops, indirect = pending.popleft()
         definitions = flow.flow.defs(use, value)
@@ -1428,16 +1597,21 @@ def _address_origin(flow, ident, address, frame):
             op, source = _operation(ins), ins["operands"][0]
             slot = _frame_slot(frame, "params", source)
             if op == "address" and ins.get("write_width_bits", SIZE_BITS.get(ins["op"][-1])) == 64:
+                if source.get("base"):
+                    indices.append((definition, source.get("index")))
                 pending.append((definition, source.get("base") or source.get("index"), hops + 1, indirect))
             elif op in ("copy", "select") and ins.get("width_bits") == 64:
                 # MOVQ 24(AX), AX 仅用旧 AX 寻址，CMOV 还可能保留原目标值。
                 if _reads_destination(ins):
                     pending.append((definition, value, hops + 1, indirect))
                 if slot:
-                    origins.add((slot["name"], _param_kind(slot, source), indirect))
+                    origin = _slot_origin(frame, slot, ins, source, indirect)
+                    field_base |= origin[0] != slot["name"]
+                    origins.add(origin)
                 elif source.get("kind") == "register":
                     pending.append((definition, flow.unit(source["register"]), hops + 1, indirect))
                 elif source.get("kind") == "memory" and source.get("base"):
+                    indices.append((definition, source.get("index")))
                     pending.append((definition, flow.unit(source["base"]), hops + 1, True))
                 else:
                     unresolved = True
@@ -1448,12 +1622,22 @@ def _address_origin(flow, ident, address, frame):
                         unresolved = True
                     else:
                         offsets.add(slot["name"])
+                    if frame.get("value_pointers"):
+                        addends.append((definition, source))
+                elif source.get("kind") == "memory":
+                    addends.append((definition, source))
+                elif op in ("add", "sub"):
+                    indices.append((definition, source.get("register")))
             else:
                 unresolved = True
 
     pointers = sorted({name for name, kind, _ in origins if kind in _POINTER_KINDS})
     candidates = pointers or sorted({name for name, _, _ in origins})
     offsets.update(name for name, kind, _ in origins if kind not in _POINTER_KINDS)
+    if pointers and frame and frame.get("value_pointers"):
+        unresolved |= any(not _integer_source(flow, frame, site, arg, 64, field_base) for site, arg in addends)
+        unresolved |= any(_pointer_offset(flow, frame, site, reg, field_base=field_base)
+                          for site, reg in indices if reg)
     ambiguous = len(origins) > 1 or bool(origins and unresolved)
     kind = next(iter(origins))[1] if origins and not ambiguous else "unknown"
     return (pointers[0] if pointers and not ambiguous else None), {
@@ -2307,8 +2491,10 @@ def analyze(function, flow, frame=None, *, include_slices=True):
         # 冻结或手工构造的 CPG 可能没有数据流标注，此时不产出事实，也不猜测。
         return {"facts": [], "regions": [], "sinks": _empty_sinks(), "exits": empty}
     ff = FunctionFlow(function, flow)
+    frame = _stable_value_fields(ff, frame)
     facts = _hash_facts(ff, frame) + _first_difference_facts(ff) + _code_pack_facts(ff) + _compare_equal_facts(ff)
     facts += _byte_transfer_facts(ff, frame) + _permutation_facts(ff, frame) + _array_xor_facts(ff, frame)
+    facts += _frame_copy_facts(ff, frame)
     facts += whole_facts(ff, frame, _WHOLE)
     regions, sinks, loops = build_regions(function, ff, facts, frame)
     facts += _search_facts(ff, frame, loops) + _accumulate_facts(ff, frame, loops) + _lookup_facts(ff)

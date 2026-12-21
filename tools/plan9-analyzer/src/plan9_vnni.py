@@ -1,6 +1,6 @@
 """解码 AMD64 资产登记的 BYTE/WORD/LONG 指令。拼接边界由 CFG 核对，语义复用 ISA 表。"""
 
-from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_STACK_LOADS,
+from plan9_isa import (MAX_RAW_BYTES, MODRM_REGISTERS, RAW_ENCODINGS, RAW_PADDING, RAW_STACK_LOADS, VECTOR_LAYOUTS,
                        integer_immediate, literal_immediate, lookup, raw_address_bytes)
 
 
@@ -96,18 +96,82 @@ def _load_address(data, start, rex, stack, *, hint=False, dst_prefix="X", allow_
     return [src, _reg(f"{dst_prefix}{dst}")]
 
 
+def _vex_operands(data, form):
+    """统一读取规范化 C4 的 R/B、反码 vvvv 和 ModR/M。这里只接受寄存器或简单基址加 disp8。"""
+    _, p, q, _, modrm = data[:5]
+    reg = ((modrm >> 3) & 7) | ((~p >> 7 & 1) << 3)
+    rm = (modrm & 7) | ((~p >> 5 & 1) << 3)
+    width = "Y" if q & 4 else "X"
+    output = _reg(width + str(reg))
+    source = _reg(width + str(~q >> 3 & 15))
+    if form in ("vex-nds", "vex-binary", "vex-byte-shuffle"):
+        return [_reg(width + str(rm)), source, output]
+    if form == "vex-packed" and modrm >> 6 == 3:
+        if len(data) == 5:
+            return [_reg(width + str(rm)), source, output]
+        return
+    if form in ("vex-select", "vex-select-y", "vex-shuffle", "vex-permute-qword", "vex-insert-qword", "vex-shift"):
+        count = {"raw": f"${data[-1]}", "kind": "immediate", "value": data[-1]}
+        if form in ("vex-select", "vex-select-y"):
+            return [count, _reg(width + str(rm)), source, output]
+        if form != "vex-insert-qword":
+            # 立即数移位的 ModR/M.reg 是指令扩展，目的由 vvvv 指定。
+            return [count, _reg(width + str(rm)), source if form == "vex-shift" else output]
+    insert = form == "vex-insert-qword"
+    if modrm >> 6 == 3:
+        if len(data) != 5 + insert or form not in {"vex-low-rm", "vex-insert-qword"}:
+            return
+        first = dict(_reg(MODRM_REGISTERS[rm]), register_class="general-purpose")
+    else:
+        rex = (~p >> 5 & 1) | (~p >> 7 & 1) << 2
+        address = _load_address(data[:-1] if insert else data, 4, rex, False, allow_sib=False, dst_prefix=width)
+        if not address:
+            return
+        first, output = address
+    if insert:
+        return [count, first, source, output]
+    if form == "vex-packed":
+        return [first, source, output]
+    return [first, output]
+
+
+def _vector_classes(operands):
+    for arg in operands:
+        if arg.get("kind") == "register" and "register_class" not in arg:
+            arg["register_class"] = "vector"
+
+
+def _same_operands(actual, decoded):
+    # JSON 的布尔和浮点数不得因 Python 的数值相等而冒充整数。
+    return (actual == decoded and all(type(arg.get("offset", 0)) is int and type(arg.get("value", 0)) is int
+                                      and type(arg.get("scale", 1)) is int for arg in actual))
+
+
+def vector_evidence(op, operands, evidence):
+    """动态向量布局与固定 ISA 一样，必须逐项重放本次原始证据，不能由直接助记符绕过。"""
+    if evidence is None:
+        return True
+    if op not in VECTOR_LAYOUTS:
+        return False
+    decoded = decode_raw(evidence)
+    return bool(decoded and decoded["op"] == op and _same_operands(operands, decoded["operands"]))
+
+
 def decode_raw(instructions):
     """精确匹配一条编码。无 REX 的 SSE 只能访问 X0..X7，移位的 /digit 不表示目的寄存器。"""
     data = _raw_bytes(instructions)
     if not data:
         return
+    # C5 是 map=0F、W=0、X=B=1 的短前缀，补回 C4 后复用同一资产。
+    if len(data) >= 2 and data[0] == 0xC5:
+        data = bytes([0xC4, 0x61 | (data[1] & 0x80), data[1] & 0x7F]) + data[2:]
     for (op, form), (pattern, mask) in RAW_ENCODINGS.items():
         load = form.startswith("xmm-load")
         if not 0 <= len(data) - len(pattern) <= raw_address_bytes(form):
             continue
         if any(v & m != p for v, m, p in zip(data, mask, pattern)):
             continue
-        if form == "implicit":
+        if form in ("implicit", "padding"):
             operands = []
         elif form == "xmm-imm8":
             count = data[-1]
@@ -129,24 +193,20 @@ def decode_raw(instructions):
             operands = _load_address(data, start, rex, op in RAW_STACK_LOADS, hint=not load)
             if not operands:
                 return
-        elif form == "vex-load":
-            # 只放开目的 YMM 与基址的扩展位；无 SIB 时 VEX.X 不参与寻址，直接忽略。
-            # vvvv、W、pp、L 与 0F 38 指令表已由模式固定。
-            rex = (~data[1] >> 5 & 1) | (~data[1] >> 7 & 1) << 2
-            operands = _load_address(data, 4, rex, op in RAW_STACK_LOADS, allow_sib=False, dst_prefix="Y")
+        elif form.startswith("vex-"):
+            operands = _vex_operands(data, form)
             if not operands:
                 return
-        elif form == "vex-nds":
-            _, p, q, _, modrm = data
-            width = "Y" if q & 4 else "X"
-            src2 = (modrm & 7) | ((~p >> 5 & 1) << 3)
-            src1 = ~q >> 3 & 15
-            dst = (modrm >> 3 & 7) | ((~p >> 7 & 1) << 3)
-            operands = [_reg(width + str(n)) for n in (src2, src1, dst)]
         else:
             return
         # 直接助记符共用的寄存器与立即数范围也适用于原始字节，未证实时不能改写控制流。
-        if not lookup(op, operands):
+        if op in VECTOR_LAYOUTS:
+            from plan9_vector import vector_operation
+
+            _vector_classes(operands)
+            if not vector_operation(op, operands):
+                return
+        elif not lookup(op, operands):
             return
         return {"op": op, "operands": operands, "args": [a["raw"] for a in operands]}
 
@@ -167,15 +227,27 @@ def asm_text(ins):
     return ins["op"] + (" " + ", ".join(ins["args"]) if ins["args"] else "")
 
 
+def encoding_context(fn):
+    """函数级重放条件。填充字节与真正的指令流不能混用。"""
+    return (not fn.get("macro_incomplete") and not any(
+        e.get("unresolved_reason") not in (None, "no-in-function-successor")
+        or e.get("target_kind") in {"indirect", "pc-relative"} for e in fn["edges"])
+        and len({ins.get("op") in RAW_PADDING for block in fn.get("blocks", ())
+                 for ins in block["instructions"] if "encoding_evidence" in ins}) <= 1)
+
+
 def verified_encoding(fn, ins):
+    return encoding_context(fn) and verified_instruction(ins)
+
+
+def verified_instruction(ins):
     """已拼接的图不再保留全部原始块。字节链和指令必须能逐项复现。"""
     parts = ins["encoding_evidence"]
     decoded = decode_raw(parts)
-    if (not decoded or not isinstance(parts, list) or any(ins.get(key) != value for key, value in decoded.items())
+    if (not decoded or not isinstance(parts, list) or decoded["op"] != ins.get("op")
+            or ins.get("args") != decoded["args"] or not _same_operands(ins.get("operands"), decoded["operands"])
             or ins.get("text") != asm_text(decoded) or parts[0].get("id") != ins.get("id")
-            or parts[0].get("line") != ins.get("line") or fn.get("macro_incomplete")
-            or any(e.get("unresolved_reason") not in (None, "no-in-function-successor")
-                   or e.get("target_kind") in {"indirect", "pc-relative"} for e in fn["edges"])):
+            or parts[0].get("line") != ins.get("line")):
         return False
     for p in parts:
         if (not isinstance(p.get("id"), str) or not p["id"] or not p.get("line")

@@ -10,8 +10,8 @@ from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
     matches_target, memory_barrier, private_call_scope, return_definitions, return_dependencies, unknown_clobber,
 )
-from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, VECTOR_UNITS, track_mxcsr
-from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, verified_encoding
+from plan9_isa import FLAGS, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, VECTOR_UNITS, track_mxcsr
+from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs
 
 
@@ -73,6 +73,9 @@ def natural_loops(succ, pred, entry):
     loops = {}
     for source in parent:
         for header in sorted(succ[source]):
+            # 直接支配子节点不可能反过来支配父节点。自回边仍需保留。
+            if source != header and parent.get(header) == source:
+                continue
             if not dominates(parent, header, source):
                 continue
             body, back = loops.setdefault(header, ({header}, set()))
@@ -340,7 +343,7 @@ def _decode_raw_blocks(function):
     if not opaque or function.get("macro_incomplete"):
         return
 
-    normalized, new_edges = [], []
+    normalized, new_edges, kinds = [], [], set()
     i = 0
     while i < len(blocks):
         first = blocks[i]
@@ -368,6 +371,10 @@ def _decode_raw_blocks(function):
                     return
                 break
         else:
+            return
+        # 仅对独立填充恢复空操作，禁止把前后缀未知的混合流部分改写。
+        kinds.add(decoded["op"] in RAW_PADDING)
+        if len(kinds) > 1:
             return
         original = parts[0]
         instruction = {
@@ -820,6 +827,7 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
         if fn["goarch"] != "amd64":
             continue
         active = fn.get("build_active") is not False
+        context_checked = False
         if active and (not fn.get("entry") or not fn.get("blocks") or "edges" not in fn
                        or not fn.get("reachable_blocks") or not fn.get("regions")):
             return None
@@ -830,7 +838,11 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
                 if not ins.get("id") or not isinstance(ins.get("operands"), list):
                     return None
                 if "encoding_evidence" in ins:
-                    if not verified_encoding(fn, ins):
+                    if not context_checked:
+                        if not encoding_context(fn):
+                            return None
+                        context_checked = True
+                    if not verified_instruction(ins):
                         return None
                     encoded.add(fn["id"])
                     _emit_encoding(fn, ins, nodes, edges)

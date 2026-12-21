@@ -80,7 +80,7 @@ def masked_registers(op, inputs, dest, zero):
     if any(a.get("kind") != "immediate" and not vector(a) for a in operands):
         return
     rule = isa.lookup(op, operands)
-    if not rule:
+    if not rule or (rule.imm_min == -128 and immediate(operands[0]) < 0):
         return
     info = isa.lanes(rule, operands)
     # 掩码插在目的之前。即使使用 .Z，累加器和双表排列的索引仍须读取旧目的。
@@ -105,6 +105,12 @@ def vector_operation(op, args):
         return
     output = len(args) - 1
     mask_index = output - 1 if output > 1 and mask(args[output - 1], writemask=True) else None
+    if mask_index is not None:
+        family = isa.VECTOR_LAYOUTS.get(base, (None,))[0]
+        if (family == "low-move" or family == "permute" and ordinary_memory(args[1])
+                or (family == "permute" or base in isa.VECTOR_FORMS["shared_counts"])
+                and (immediate(args[0]) or 0) < 0):
+            return
     if modifier and mask_index is None:
         return
     if base in isa.VECTOR_FORMS["vex_only"] and (mask_index is not None or any(
@@ -215,14 +221,14 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
             if family == "aligned-move" and (ordinary_memory(src) or ordinary_memory(dest)):
                 meta["aligned_to_bytes"] = width // 8
             return "move", layout, width // layout, meta
-    if op == "VMOVQ" and len(inputs) == 1:
+    if family == "low-move" and len(inputs) == 1:
         if (
             widths[0] == 128
             and (size == 128 or ordinary_memory(dest) or dest.get("register_class") == "general-purpose")
             or size == 128
             and (ordinary_memory(src) or src.get("register_class") == "general-purpose")
         ):
-            return "low-move", 64, 1, {"zero_upper": bool(size)}
+            return "low-move", layout, 1, {"zero_upper": bool(size)}
     if len(inputs) == 1 and size and family == "zero-extend":
         src_bits, bits = layout
         lanes = size // bits
@@ -266,8 +272,11 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
             if ordinary_memory(src):
                 meta["access_bits"] = 128
             return family, layout, size // layout, meta
-        elif type(count) is int and 0 <= count < 256:
-            meta = {"immediate": count, "out_of_range": "zero"}
+        elif type(count) is int and -128 <= count < 256:
+            if count < 0 and (op not in isa.VECTOR_FORMS["shared_counts"]
+                              or size > 256 or not isa.low_vectors([inputs[1], dest])):
+                return
+            meta = {"immediate": count & 255, "out_of_range": "zero"}
             if op in isa.VECTOR_FORMS["group_bytes"]:
                 meta["group_bits"] = 128
             return family, layout, size // layout, meta
@@ -293,22 +302,22 @@ def lane_routing(op, inputs, sources, dest, width):
     src = inputs[0] if inputs else {}
     imm = immediate(src)
     widths = [vector(a) for a in inputs]
-    if op == "VPERMQ" and len(inputs) == 2 and size and widths[1] == size:
-        lanes = size // 64
-        if type(imm) is int and 0 <= imm < 256 and size in (256, 512):
-            return (
-                "permute",
-                64,
-                lanes,
-                {
-                    "lane_map": [
-                        [sources[1], 4 * (lane // 4) + ((imm >> (2 * (lane % 4))) & 3)]
-                        for lane in range(lanes)
-                    ],
-                },
-            )
-        if widths[0] == size and size in (256, 512):
-            return "permute", 64, lanes, {"data_operand": sources[0], "index_operand": sources[1]}
+    family, bits = isa.VECTOR_LAYOUTS.get(op, (None, None))
+    if family == "permute" and len(inputs) == 2 and size in (256, 512):
+        lanes = size // bits
+        memory = ordinary_memory(inputs[1]) and isa.scalar_operand(inputs[1])
+        if type(imm) is int and (widths[1] == size or memory):
+            if not -128 <= imm < 256 or imm < 0 and (size != 256 or not isa.low_vectors([inputs[1], dest])):
+                return
+            meta = {"lane_map": [
+                [sources[1], 4 * (lane // 4) + ((imm >> (2 * (lane % 4))) & 3)]
+                for lane in range(lanes)
+            ]}
+            if memory:
+                meta["access_bits"] = size
+            return "permute", bits, lanes, meta
+        if widths == [size, size]:
+            return "permute", bits, lanes, {"data_operand": sources[0], "index_operand": sources[1]}
     if op in ("VSHUFI64X2", "VSHUFF64X2") and len(inputs) == 3 and size in (256, 512) and widths[1:] == [size, size]:
         if type(imm) is int and 0 <= imm < 256:
             groups = size // 128
@@ -324,9 +333,8 @@ def lane_routing(op, inputs, sources, dest, width):
                     ],
                 },
             )
-    family, bits = isa.VECTOR_LAYOUTS.get(op, (None, None))
     if family == "extract" and len(inputs) == 2:
-        good_dest = size == bits or ordinary_memory(dest)
+        good_dest = size == bits or ordinary_memory(dest) and isa.scalar_operand(dest)
         if good_dest and widths[1] > bits and type(imm) is int and 0 <= imm < 256:
             return family, bits, 1, {"lane_map": [[sources[1], imm & (widths[1] // bits - 1)]]}
     if (

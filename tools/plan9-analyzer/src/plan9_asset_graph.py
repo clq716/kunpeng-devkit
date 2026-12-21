@@ -149,12 +149,12 @@ def _patterns(g, program):
 def _recognition(g, root):
     rules = plan9_regions._load_rules(root / "recognition/regions.json")
     groups = {"operations." + k: names for k, names in rules["operations"].items()}
-    for key in ("combine", "hash_index_ops", "byte_search_edges", "ascending_index_guards"):
+    for key in ("combine", "hash_index_ops", "byte_search_edges", "ascending_index_guards", "frame_copy_moves"):
         groups[key] = rules[key]
     for name, values in groups.items():
         region = g.node("region-rule", name, "recognition", source="recognition/regions.json",
                         resolution="runtime")
-        kind = "opcode" if name in {"byte_search_edges", "ascending_index_guards"} else "operation"
+        kind = "opcode" if name in {"byte_search_edges", "ascending_index_guards", "frame_copy_moves"} else "operation"
         for value in values:
             g.link(g.runtime(kind, value, "L1"), region, "region-input")
     codes = [item["name"] for item in g.nodes.values() if item["kind"] == "opcode"]

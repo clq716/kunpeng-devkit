@@ -89,6 +89,14 @@ func registerPair(raw string) (asmOperand, asmOperand, bool) {
 func operandFacts(o *ast.Operand, target, op string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}
+	// x86 的 CALL *reg 与 CALL reg 都读取寄存器。星号不代表读内存，
+	// 不改变 resolveTarget 的间接目标判定，也不适用于符号或带括号的地址。
+	if rest, ok := strings.CutPrefix(o.Raw, "*"); ok && target == "amd64" && (op == "CALL" || op == "JMP") {
+		reg := strings.TrimSpace(rest)
+		if name, class := goRegister(reg, target); name == reg && class == arch.GPR.String() {
+			return asmOperand{Raw: o.Raw, Kind: "register", Register: name, Class: class}
+		}
+	}
 	sym := a.Sym
 	// SDK 的整数折叠只覆盖一部分位移表达式。裸寄存器、符号和普通位移继续使用原 AST。
 	if target == "amd64" && o.Kind == ast.OpAddr && sym == nil {

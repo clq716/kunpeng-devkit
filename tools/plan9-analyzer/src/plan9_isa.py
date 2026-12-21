@@ -49,6 +49,7 @@ _BARE_TAIL = frozenset(_ARCH["bare_tail_immediate"])
 COMPARE_PREDICATES = ("equal", "signed-greater")
 FLAGS = tuple(_ARCH["flags"])
 RETURN_BYTES = _ARCH["widths"]["Q"] // 8
+IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
 _VECTORS = {
@@ -338,7 +339,7 @@ def _vector_layouts(layouts, forms, existing):
     """动态布局使用有限形态和精确助记符，位宽按操作数角色计算。"""
     valid = set(_ARCH["vector_operations"]) | {
         "move", "aligned-move", "zero-extend", "truncate", "expand", "compress", "extract", "broadcast-group",
-        "gather", "scatter"}
+        "gather", "scatter", "low-move", "permute"}
     result = {}
     sizes = set(_ARCH["widths"].values())
     if not isinstance(layouts, dict) or layouts.keys() - valid:
@@ -353,6 +354,9 @@ def _vector_layouts(layouts, forms, existing):
                 if (bits not in ([32, 32], [32, 64], [64, 64]) or not all(type(v) is int for v in bits)):
                     raise ValueError(f"非法向量索引与数据位宽 {name}")
                 bits = tuple(bits)
+            elif kind in {"low-move", "permute"}:
+                if type(bits) is not int or bits != 64:
+                    raise ValueError(f"非法向量传送或重排位宽 {name}")
             elif kind in {"zero-extend", "truncate", "broadcast-group"}:
                 if (not isinstance(bits, list) or len(bits) != 2 or not all(type(v) is int for v in bits)
                         or bits[1] not in sizes or bits[0] == bits[1]
@@ -500,12 +504,35 @@ def _feature_fields(entries, queries, rules):
 
 def raw_address_bytes(form):
     """模式固定字节之外的最长寻址尾部。XMM 可附带 SIB 与 disp8，VEX 加载只允许 disp8。"""
-    return 2 if form.startswith("xmm-load") else 1 if form == "vex-load" else 0
+    if form.startswith("xmm-load"):
+        return 2
+    return int(form in {"vex-packed", "vex-load", "vex-low-memory", "vex-low-rm", "vex-insert-qword"})
+
+
+def _raw_specs(entries):
+    for op, item in entries.items():
+        variants = item if isinstance(item, list) else [item]
+        if not variants or not all(isinstance(spec, dict) for spec in variants):
+            raise ValueError(f"缺少原始指令编码 {op}")
+        for spec in variants:
+            yield op, spec
+
+
+# 各类 VEX 形态使用规范化三字节前缀，R/X/B、vvvv、L 按形态掩码放开。
+# 操作码和指令映射只在 raw_encodings 中登记。
+_VEX_PREFIX = {
+    "vex-load": "c4 02 7d", "vex-nds": "c4 02 01", "vex-binary": "c4 01 01",
+    "vex-byte-shuffle": "c4 02 01", "vex-packed": "c4 01 01", "vex-shift": "c4 81 01",
+    "vex-select": "c4 03 01", "vex-select-y": "c4 03 05", "vex-shuffle": "c4 01 79",
+    "vex-low-memory": "c4 01 7a", "vex-low-rm": "c4 01 f9",
+    "vex-permute-qword": "c4 03 fd", "vex-insert-qword": "c4 03 81",
+}
 
 
 def _raw_encodings(entries, rules):
     """模式的可变位必须为零。掩码只放开寄存器编号、VEX 长度位、立即数及已登记的位移。"""
     forms = {
+        "padding": ((), "ff"),
         "implicit": ((), "ff ff ff"),
         "prefetch-disp32": (("memory",), "ff ff f8 00 00 00 00"),
         "xmm": (("X", "X"), "ff ff ff ff c0"),
@@ -515,19 +542,32 @@ def _raw_encodings(entries, rules):
         # C4 三字节 VEX 内存加载：0F 38 表加 W=0、空 vvvv、L=1、pp=66，ModR/M 只放开地址位。
         "vex-load": (("memory", "Y"), "ff 1f ff ff 00"),
         "vex-nds": (("X", "X", "X"), "ff 1f 83 ff c0"),
+        "vex-binary": (("X", "X", "X"), "ff 1f 83 ff c0"),
+        "vex-insert-qword": (("immediate", "memory", "X", "X"), "ff 1f 87 ff 00 00"),
+        "vex-byte-shuffle": (("X", "X", "X"), "ff 1f 83 ff c0"),
+        "vex-packed": (None, "ff 1f 83 ff 00"),
+        "vex-shift": (None, "ff 9f 83 ff f8 00"),
+        "vex-select": (("immediate", "X", "X", "X"), "ff 1f 83 ff c0 00"),
+        "vex-select-y": (("immediate", "Y", "Y", "Y"), "ff 1f 87 ff c0 00"),
+        "vex-shuffle": (("immediate", "X", "X"), "ff 1f fb ff c0 00"),
+        "vex-low-memory": (None, "ff 1f ff ff 00"),
+        "vex-low-rm": (None, "ff 1f ff ff 00"),
+        "vex-permute-qword": (None, "ff 1f ff ff c0 00"),
     }
     if not isinstance(entries, dict) or not entries:
         raise ValueError("缺少原始指令编码表")
     compiled = {}
 
     def add(op, form, pattern, mask):
+        if (op, form) in compiled:
+            raise ValueError(f"重复原始指令形态 {op} {form}")
         for (other, _), (old, bits) in compiled.items():
             if not any((p ^ q) & m & n for p, q, m, n in zip(pattern, old, mask, bits)):
                 raise ValueError(f"原始指令编码重叠 {op} {other}")
         compiled[op, form] = pattern, mask
 
-    for op, spec in entries.items():
-        if (not isinstance(spec, dict) or set(spec) - {"memory_source", "rex"} != {"form", "pattern"}
+    for op, spec in _raw_specs(entries):
+        if (set(spec) - {"memory_source", "rex"} != {"form", "pattern"}
                 or not isinstance(spec["form"], str) or spec["form"] not in forms
                 or not isinstance(spec["pattern"], str)):
             raise ValueError(f"无效原始指令编码 {op}")
@@ -544,13 +584,33 @@ def _raw_encodings(entries, rules):
         if form == "xmm-imm8-3a" and pattern[:3] != b"\x66\x0f\x3a":
             # 仅接受已声明的 66 前缀 XMM 寄存器形态。
             raise ValueError(f"非法 0F 3A 立即数编码 {op}")
+        if len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask)):
+            raise ValueError(f"原始指令编码长度或可变位不匹配 {op}")
+        if form in _VEX_PREFIX and pattern[:3] != bytes.fromhex(_VEX_PREFIX[form]):
+            raise ValueError(f"VEX 前缀与形态不匹配 {op}")
+        if shape is None:
+            family, bits = VECTOR_LAYOUTS.get(op, (None, None))
+            if form == "vex-shift":
+                valid = (family == {0xd0: "shift-right", 0xf0: "shift-left"}.get(pattern[4])
+                         and bits in (32, 64) and op in VECTOR_FORMS["shared_counts"])
+            elif form == "vex-packed":
+                valid = family in _ARCH["vector_operations"] and not family.startswith("shift-")
+            elif form == "vex-permute-qword":
+                valid = family == "permute" and bits == 64 and pattern[4] == 0xc0
+            else:
+                valid = family == "low-move" and bits == 64
+            if not valid or set(spec) != {"form", "pattern"}:
+                raise ValueError(f"VEX 动态布局与编码不匹配 {op}")
+            add(op, form, pattern, mask)
+            continue
         rule = rules.get((op, shape))
-        if (not rule or len(pattern) != len(mask) or any(p & ~m for p, m in zip(pattern, mask))
+        if (not rule
                 # 仅限目标为完整 XMM 的寄存器形态。复制低双字时源宽仍是 64 位。
                 or form.startswith("xmm") and (not rule.legacy_vectors or rule.write_width_bits != 128
                                               or rule.width_bits not in (64, 128))
                 or form == "vex-nds" and not rule.encoding
-                or form == "implicit" and rule.operation != FORMULA_UNKNOWN):
+                or form == "implicit" and rule.operation != FORMULA_UNKNOWN
+                or form == "padding" and (rule.operation != "nop" or pattern != b"\x90")):
             raise ValueError(f"编码与操作数形态不匹配 {op}")
         if form == "prefetch-disp32":
             # 0F 双字节指令表。ModR/M 的 reg 是扩展操作码，只放开基址与四个位移字节。
@@ -560,10 +620,22 @@ def _raw_encodings(entries, rules):
                 raise ValueError(f"预取编码与地址形态不匹配 {op}")
         elif form == "vex-load":
             # 仅放宽目的 YMM 与基址的扩展位。SIB、RIP 相对和 disp32 都不在本形态能力内。
-            if (pattern[0] != 0xC4 or pattern[1] & 0x1F != 0x02 or pattern[2] != 0x7D
-                    or rule.roles != ("read", "write") or rule.width_bits != 128
+            if (rule.roles != ("read", "write") or rule.width_bits != 128
                     or rule.write_width_bits != 256 or not rule.legacy_vectors):
                 raise ValueError(f"不支持的 VEX 内存加载编码 {op}")
+        elif form == "vex-insert-qword":
+            if (rule.operation != "insert" or rule.lane_bits != 64 or rule.width_bits != 64
+                    or rule.write_width_bits != 128):
+                raise ValueError(f"VEX 插入形态不匹配 {op}")
+        elif form == "vex-binary":
+            if (rule.operation not in ("unpack-high", "unpack-low", "packed-mul-udq") or rule.lane_bits != 64
+                    or rule.write_width_bits != 128 or rule.width_bits != 128 or pattern[4] != 0xc0):
+                raise ValueError(f"VEX 双源形态不匹配 {op}")
+        elif form in {"vex-byte-shuffle", "vex-select", "vex-select-y", "vex-shuffle"}:
+            family = {"vex-byte-shuffle": "byte-shuffle", "vex-select": "align-right",
+                      "vex-select-y": "permute-128", "vex-shuffle": "shuffle"}[form]
+            if rule.operation != family or pattern[4] != 0xc0:
+                raise ValueError(f"VEX 重排形态不匹配 {op}")
         elif shape and pattern[-2 if form.startswith("xmm-imm8") else -1] >> 6 != 3:
             raise ValueError(f"编码与寄存器形态不匹配 {op}")
         add(op, form, pattern, mask)
@@ -596,12 +668,15 @@ try:
         op: (rule, _TABLE["families"][rule.family_index].get("counter_condition"))
         for (op, _), rule in _RULES.items() if rule.operation == "branch" and "CX" in rule.reads
     }
+    VECTOR_FORMS = _TABLE["vector_forms"]
+    VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
     RAW_ENCODINGS = _raw_encodings(_TABLE["raw_encodings"], _RULES)
+    RAW_PADDING = frozenset(op for op, form in RAW_ENCODINGS if form == "padding")
     RAW_OPS = frozenset(op for op, form in RAW_ENCODINGS)
     MODRM_REGISTERS = tuple(_ARCH["modrm_registers"])
     if len(MODRM_REGISTERS) != 16 or set(MODRM_REGISTERS) != GPRS:
         raise ValueError("ModR/M 寄存器映射必须覆盖全部通用寄存器且不得重复")
-    RAW_STACK_LOADS = frozenset(op for op, spec in _TABLE["raw_encodings"].items()
+    RAW_STACK_LOADS = frozenset(op for op, spec in _raw_specs(_TABLE["raw_encodings"])
                                 if "sp-disp8" in spec.get("memory_source", ()))
     MAX_RAW_BYTES = max(len(pattern) + raw_address_bytes(form)
                         for (_, form), (pattern, _) in RAW_ENCODINGS.items())
@@ -610,8 +685,6 @@ try:
     CPU_QUERIES = _cpu_queries(_TABLE["cpu_queries"], _RULES)
     COUNTER_READS = frozenset(_cpu_queries(_TABLE["counter_reads"], _RULES, counter=True))
     CPU_FEATURE_FIELDS = _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES)
-    VECTOR_FORMS = _TABLE["vector_forms"]
-    VECTOR_LAYOUTS = _vector_layouts(_TABLE["vector_layouts"], VECTOR_FORMS, _OPERATIONS)
     REPEAT = _TABLE["repeat"]
     REPEATED = _repeat(REPEAT, _OPERATIONS)
 except (ValueError, TypeError, KeyError) as exc:
@@ -775,7 +848,7 @@ def _float_rule(rule, text):
     return rule._replace(constant_symbol=f"$f{rule.width_bits}.{bits.hex()}")
 
 
-def _scalar_operand(arg):
+def scalar_operand(arg):
     """核对标量寻址和字节别名。允许的操作数种类及寄存器位宽由形态表限定。"""
     if arg.get("shift"):
         return False
@@ -793,6 +866,11 @@ def _scalar_operand(arg):
             symbol.get("pseudo") in ("SP", "FP") or symbol.get("pseudo") == "SB" and not index)
     offset = arg.get("offset", 0)
     return type(offset) is int and -(1 << 31) <= offset < (1 << 31)
+
+
+def low_vectors(operands):
+    return all(arg.get("register") not in _VECTORS or unit(arg["register"]) in _GROUPS["low-vectors"]
+               for arg in operands)
 
 
 def lookup(op, operands, encoding_evidence=None):
@@ -830,7 +908,8 @@ def lookup(op, operands, encoding_evidence=None):
                 if integer_immediate(actual) != expected["value"]:
                     return None
             elif expected["kind"] == "memory":
-                if type(actual.get("offset", 0)) is not int or actual != expected:
+                if (type(actual.get("offset", 0)) is not int or type(actual.get("scale", 1)) is not int
+                        or actual != expected):
                     return None
             elif actual["register"] != expected["register"]:
                 return None
@@ -851,14 +930,12 @@ def lookup(op, operands, encoding_evidence=None):
         elif rule.operation == "nop" and arg["kind"] == "register":
             if any(arg.get(k) for k in ("base", "index", "shift", "symbol")):
                 return None
-        elif not _scalar_operand(arg):
+        elif not scalar_operand(arg):
             return None
     if (rule.operation == "extract-lane" and not op.startswith("V")
             and unit(operands[1]["register"]) not in _GROUPS["low-vectors"]):
         return None
-    if rule.legacy_vectors and any(
-        arg.get("register") in _VECTORS and unit(arg["register"]) not in _GROUPS["low-vectors"] for arg in operands
-    ):
+    if rule.legacy_vectors and not low_vectors(operands):
         return None
     if rule.first_register and operands[0].get("register") != rule.first_register:
         return None
@@ -866,10 +943,13 @@ def lookup(op, operands, encoding_evidence=None):
         immediate = integer_immediate(operands[0] if operands[0]["kind"] == "immediate" else operands[-1])
         if type(immediate) is not int or not rule.imm_min <= immediate <= rule.imm_max:
             return None
+        # Go 仅在低编号 X/Y 的 VEX 形态允许用负数书写 imm8，EVEX 不接受。
+        if immediate < 0 and rule.lane_bits and (rule.write_width_bits > 256 or not low_vectors(operands)):
+            return None
         if rule.memory_bit_index:
             # 仅支持当前位置的立即数位索引。寄存器索引可能跨字访问，不能沿用固定地址。
             raw = operands[0].get("raw", "")
-            if not isinstance(raw, str) or not raw.lstrip().startswith("$") or not _scalar_operand(operands[1]):
+            if not isinstance(raw, str) or not raw.lstrip().startswith("$") or not scalar_operand(operands[1]):
                 return None
             literal = literal_immediate(raw)
             if literal is not None and literal != immediate:
@@ -917,7 +997,7 @@ def lanes(rule, operands):
         else:
             detail["zero_xmm"] = True
     elif operands[0]["kind"] == "immediate":
-        detail["immediate"] = operands[0]["value"]
+        detail["immediate"] = operands[0]["value"] & 255 if rule.imm_min == -128 else operands[0]["value"]
     elif operands[-1]["kind"] == "immediate":
         detail["immediate"] = operands[-1]["value"]
     if operation == "low-move":
