@@ -67,8 +67,8 @@ def matches_arg_size(fn, expected):
             and (not sep or literal_immediate("$" + suffix) == size))
 
 
-def _aligned_kernel(function):
-    """只为整核按标签重放普通块间 NOP 填充，不为前缀、编码拼接或 PC 位移证明邻接。"""
+def _aligned_layout(function):
+    """按标签核对块间对齐填充。不为前缀、编码拼接或 PC 位移证明邻接。"""
     alignment = function.get("block_alignment")
     if function.get("goarch") != "amd64" or not isinstance(alignment, dict) or not alignment:
         return False
@@ -81,7 +81,7 @@ def _aligned_kernel(function):
     for e in function.get("edges") or ():
         if e.get("kind") in ("jump", "taken") and e.get("target_kind") != "local-label":
             return False
-    return all(not i.get("encoding_evidence") and not i.get("repeat") and not i.get("gaps")
+    return all(not i.get("encoding_evidence") and not i.get("repeat")
                and i.get("operation") not in (None, "lock-prefix", "repeat-prefix")
                for b in blocks for i in b["instructions"])
 
@@ -98,14 +98,20 @@ def resolved_exit(edges, block, kind):
             and ins["text"].strip() == ins["op"])
 
 
-def plain_entry(function, *, kernel=False):
-    """普通入口要求指令次序完整。整核可单独验证前端记录的对齐填充。"""
+def _entry_layout(function, *, aligned):
+    """普通入口要求指令次序完整。仅在不依赖机器指令邻接时允许已核对的对齐填充。"""
     order = function.get("complete_instruction_order") is True
     if "block_alignment" in function:
-        order = kernel and not order and _aligned_kernel(function)
+        order = aligned and not order and _aligned_layout(function)
     return (order
             and function.get("has_stack_metadata") is False and not function.get("macro_incomplete")
             and set(function.get("text_flags") or ()) <= LEAF_ALLOWED)
+
+
+def plain_entry(function, *, kernel=False):
+    """整核匹配不能跳过对齐块内的指令缺口。"""
+    return (_entry_layout(function, aligned=kernel) and ("block_alignment" not in function
+            or all(not i.get("gaps") for b in function["blocks"] for i in b["instructions"])))
 
 
 def retry_path(function):
@@ -694,6 +700,18 @@ def _tail_block(fn):
     positions = {iid: pos for pos, iid in enumerate(ids)}
     if len(positions) == len(ids) and branch_target(target, branch, {b["id"]: b for b in blocks}, positions):
         return tail
+
+
+def tail_result_entry(fn):
+    """仅证明入口指针到写入点的传递。结果值未证时仍须逐项验证基址的到达定义。"""
+    if not _entry_layout(fn, aligned=True) or eligible_frame(fn) != 0 or not matches_arg_size(fn, 0):
+        return False
+    blocks = {b["id"]: b for b in fn["blocks"]}
+    preds = direct_predecessors(fn, blocks, conditional_only=False)
+    return bool(preds and not preds[fn["entry"]] and all(
+        not (i["gaps"] and _reasons(i) - _VALUE_GAPS) and i["operation"] != "call"
+        and not i.get("encoding_evidence") and "SP" not in i["writes"]
+        for b in blocks.values() for i in b["instructions"]))
 
 
 def _tail_result_slot(fn, host):

@@ -9,8 +9,7 @@ import re
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
     check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, memory_barrier, private_call_scope, direct_predecessors, eligible_frame, matches_arg_size,
-    plain_entry, tail_result_source, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
+    matches_target, memory_barrier, private_call_scope, tail_result_entry, tail_result_source, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
 )
 from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr, zero_frame_nosplit_target
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
@@ -805,15 +804,8 @@ def _bind_tail_results(graph, resolved, excluded):
         unit, fid = units[target["file"]], target["id"]
         count = target["private_text_count"]
         if (type(count) is not int or count != len(unit) or fid in excluded or fid in hosts
-                or eligible_frame(target) != 0 or not plain_entry(target, kernel=True)
-                or not matches_arg_size(target, 0) or not refs[key]
+                or not refs[key] or not tail_result_entry(target)
                 or any(f.get("macro_incomplete") or f.get("build_active") is False for f in unit)):
-            continue
-        blocks = {b["id"]: b for b in target["blocks"]}
-        preds = direct_predecessors(target, blocks, conditional_only=False)
-        if (not preds or preds[target["entry"]] or any(
-                i["gaps"] or i["operation"] == "call" or i.get("encoding_evidence") or "SP" in i["writes"]
-                for b in blocks.values() for i in b["instructions"])):
             continue
         sources = []
         for fn, jump in refs[key]:
