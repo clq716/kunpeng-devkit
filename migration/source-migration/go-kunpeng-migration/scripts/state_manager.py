@@ -37,6 +37,7 @@ from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
     amd64_target_state,  # noqa: E402
     atomic_write_json,
+    ensure_plan9_analyzer,
     extract_build_tags,
     hash_file_sha256,
     inspect_asm_header,
@@ -47,6 +48,8 @@ from script_common import (
     parse_sve_vl_choice,
     required_go_version,
 )
+
+ensure_plan9_analyzer()
 
 
 def _in_excluded_dir(rel: str) -> bool:
@@ -2888,9 +2891,6 @@ def _check_accel_tags(
     if not decided:
         return
     try:
-        cfg_dir = _SCRIPT_DIR / "plan9-cfg"
-        if str(cfg_dir) not in sys.path:
-            sys.path.insert(0, str(cfg_dir))
         from prepare import PreparationError, classify_constraints  # type: ignore
 
         outcome = classify_constraints(

@@ -14,7 +14,7 @@ metadata:
 ## 1. 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
 
 * 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
-  - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
+  - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9_analyzer.py` 接管。
   - 若阶段 3 已明确选择 `env_ai_migration=skip_ai_migration`，按确认范围手工核对构建输入及架构相关代码，在交付中记录未运行扫描及其影响。不能把缺少工具视为已确认跳过。
   - 其余 `true`（含 CGO / `.S` / 独立 C/C++ / Sonic Native 生成链 C 源）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。生成链 C 源的 Rule 项作为委托 `cpp-kunpeng-migration` 适配与 `asm2arm` 输入准备的规则级证据，扫描范围覆盖 `native/`、`loader/` 等目录。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
@@ -105,9 +105,9 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
 - `perf-kernel` 路径：
   - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
-  - 仅在跨包筛查、估算资产缺口时，用 `python3 -B "$SKILL_DIR/scripts/plan9-cfg/analyze.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --summary-only` 并带上相同构建条件。筛查结果不可代替当前包的正式分析、计划或验收，正常迁移无需重复筛查。
+  - 仅在跨包筛查、估算资产缺口时，用 `python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" analyze --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --summary-only` 并带上相同构建条件。筛查结果不可代替当前包的正式分析、计划或验收，正常迁移无需重复筛查。
   - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
-    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py --for-plan`。核对函数的 `matches.json`、`residuals.json` 和 `gaps.json`，按 `briefs.md` 里候选的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`）。
+    先跑 1 次 `plan9_analyzer.py prepare`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9_analyzer.py for-plan`。核对函数的 `matches.json`、`residuals.json` 和 `gaps.json`，按 `briefs.md` 里候选的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`）。
     响应浮点逐元素候选时先区分[双输入](references/plan9/plan9-fp-pair.md)和[标量广播](references/plan9/plan9-fp-map.md)。
     可直调的整核或骨架可用 [`plan9_plan.py suggest`](references/plan9/plan9-suggest.md) 起草，逐项核实后补齐未解决的来源。每个入口先写入 `plan.json`，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先做与 `validate` 相同的完整校验，校验失败或存在 pending 项即中止且不写清单），成功后才用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译（串行约束见主 SKILL.md 基本原则 7）。
   - 按 [查询函数登记条件](references/plan9/plan9-source-disposition.md) 复核整文件空探测。计算与查询共用一个文件时，须逐个核实查询符号。严禁整文件跳过计算入口。

@@ -37,9 +37,10 @@ sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
-_PLAN9_CFG_DIR = _SCRIPT_DIR / "plan9-cfg"
-if str(_PLAN9_CFG_DIR) not in sys.path:
-    sys.path.insert(0, str(_PLAN9_CFG_DIR))
+
+from script_common import ensure_plan9_analyzer  # noqa: E402
+
+ensure_plan9_analyzer()
 
 from asm2arm_build import detect_host_vl as _asm2arm_detect_vl  # noqa: E402
 from asm2arm_build import resolve_toolchain as _asm2arm_resolve_tc  # noqa: E402
@@ -1889,7 +1890,7 @@ def _stage1_go_items(
                 {"id": "provide_path", "label": "我提供本机已安装 Go >= 1.23 的绝对路径"},
                 {"id": "abort", "label": "中止"},
             ],
-            "存在可迁移 amd64 汇编，阶段 4 运行 plan9-cfg/prepare.py 构建 CPG 提取器需要 Go >= 1.23",
+            "存在可迁移 amd64 汇编，阶段 4 运行 plan9_analyzer.py prepare 构建 CPG 提取器需要 Go >= 1.23",
         ))
     return items
 

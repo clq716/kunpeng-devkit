@@ -19,7 +19,7 @@
 |---|---|---|
 | `preflight_scan.py` 报错或返回 `no_go_sources` | 立即中止并提示确认是否为 Go 仓库，不进入阶段 2。 | 核实路径或改用对应语言 Skill |
 | `go_verify_gate.py profile` 返回空基准或 0% 采样 | 严禁跳过汇编改造；用 `state_manager.py prioritize` 静态排序，必要时阶段 4 内用 `render-bench` 补微基准。 | 无基准包也必须完成 `*_arm64.s` 产出与验证 |
-| `plan9-cfg/prepare.py` 在弱网/离线环境失败 | 禁止静默降级；转读 [offline-dependencies.md](../environment-prepare/references/offline-dependencies.md)。 | 指向主机已有 `Go >= 1.23` 或 tarball 并传 `--build-go` |
+| `plan9_analyzer.py prepare` 在弱网/离线环境失败 | 禁止静默降级；转读 [offline-dependencies.md](../environment-prepare/references/offline-dependencies.md)。 | 指向主机已有 `Go >= 1.23` 或 tarball 并传 `--build-go` |
 | `c2plan9.py` 缺标准 `clang` 或 `objdump` | 使用系统标准 Clang 与 `objdump` 即可；阶段 1 的 `tool_installer.py` 已尝试自动安装，缺失时先看 `reports/tool_install_report.json` 的失败原因与登记表（[tool-registry.md](../environment-prepare/references/tool-registry.md)），仍缺则在阶段 3 确认后手动安装（如 `apt install clang`）。 | 登记或安装 Clang 后重跑预检与 `c2plan9.py` |
 | `c2plan9.py` 编译 C 报未定义外调（`memcpy`/`memset` 等）或汇编校验失败 | 检查头文件是否包含 `atoms/primitives/mem_ops.h`、`go_layout_probe.py` 结构体偏移、以及 `--go-sig` 是否精确匹配 Go 声明，禁止手改输出 `WORD` 掩盖问题。 | 修正 C 代码用 `kp_memcpy_inline` 等内联原语与签名后重编 |
 | 无现成算子匹配或 `briefs` 无上游 C / 纯 Go 回退 | 不阻塞，严禁编造逻辑；结合 `briefs.md`、`atoms/isa-mapping.csv` 与 `atoms/primitives/*.h` 编写 freestanding C 再送 `c2plan9.py`。 | 验证通过后可把新算子模式补录到 `operators/` 供后续复用 |

@@ -1,6 +1,6 @@
 # ARM64 Plan 9 三库资产结构与维护规范
 
-`$SKILL_DIR/assets/plan9-arm64/` 采用原子库、算子库、优化库三层结构，由 `scripts/asset_registry.py` 统一加载、校验与匹配。
+`$SKILL_DIR/assets/plan9-arm64/` 采用原子库、算子库、优化库三层结构，由 `$PLAN9_ANALYZER/src/asset_registry.py` 统一加载、校验与匹配，调用时显式传 `--assets-dir "$SKILL_DIR/assets/plan9-arm64"`。
 
 ## 1. 三库目录与用途
 
@@ -9,7 +9,7 @@
 | 原子库 `atoms` | `atoms/isa-mapping.csv` | 527 条 amd64 → ARM64 Plan 9 指令映射 | 运行 `scripts/isa_lookup.py <OP>` 按需查询 |
 | 原子库 `atoms` | `atoms/primitives/` | 9 组 freestanding C99/ACLE 原语头 + `.json` 清单 | `c2plan9.py` 自动 `-I` 挂载，供内核/骨架 `#include` |
 | 原子库 `atoms` | `atoms/abi-patterns/` | 7 套 `structure-*` ABI0 模板与 `flush-icache/` | 核对转发、短叶及缓存同步 |
-| 算子库 `operators` | `operators/<id>.json` | 整核、参数化骨架和待实现契约 | `brief.py` 与 `asset_registry.py match` 召回并判断适用性 |
+| 算子库 `operators` | `operators/<id>.json` | 整核、参数化骨架和待实现契约 | `plan9_analyzer.py` 摘要与 `asset_registry.py match` 召回并判断适用性 |
 | 优化库 `optimizations` | `optimizations/kernels/` | 独立 C 内核（含标量/NEON/SVE/hw 档位） | 候选适用性为 `full` 时直接送 `c2plan9.py` |
 | 优化库 `optimizations` | `optimizations/skeletons/` | `meta.json` 的 `header` 指向实际头文件 | 在计划中核对站点与参数后局部复用 |
 | 优化库 `optimizations` | `optimizations/playbooks/` | 领域调优手册与 `index.json` 规则 | 需要复杂算法重构思路时选读对应 1 篇 |
@@ -49,8 +49,8 @@
 
 - 校验三库完整性（schema、文件名与 `id` 一致性、`uses_atoms` 引用、`applicability` 键名、`binding_role` 取值与无契约的可选声明、无具体开源仓名）：
   ```bash
-  python3 -B "$SKILL_DIR/scripts/asset_registry.py" validate --strict
-  python3 -B "$SKILL_DIR/scripts/asset_registry.py" catalog --json
+  python3 -B "$PLAN9_ANALYZER/src/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" validate --strict
+  python3 -B "$PLAN9_ANALYZER/src/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" catalog --json
   ```
   数量以 `catalog --json` 为准，增删后同步文档。
 - 扩展或独立沉淀 Skill 产出新资产时，按 `schema_version: 1` 直接落盘 `operators/<id>.json`、可选 `optimizations/kernels/<id>/` 或 `atoms/primitives/` 并通过 `validate --strict`，无需改动路由代码。新资产写明适用条件，否则匹配器只能召回、不能判定可用。

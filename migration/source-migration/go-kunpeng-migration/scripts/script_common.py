@@ -2,7 +2,7 @@
 
 集中维护多个脚本复用的确定性基础能力：JSON 容错读写、原子落盘、时间戳与 slug、
 文件哈希、Go 版本与构建标签头注释解析、整字 ABI 核对、汇编 TEXT 符号提取、SVE VL 选择解析、
-可执行文件查找、进程组超时控制与 Clang 向量化诊断解析。
+可执行文件查找、进程组超时控制与 Clang 向量化诊断解析，以及独立 `plan9-analyzer` 工具的定位。
 """
 
 from __future__ import annotations
@@ -17,10 +17,14 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 # ponytail: 逃出进程组的孙进程最多再等 KILL_GRACE_SEC，其输出被丢弃；需要完整输出时改为写临时文件再读回。
 KILL_GRACE_SEC = 5
+
+PLAN9_ANALYZER_ENV = "PLAN9_ANALYZER_HOME"
+_PLAN9_ANALYZER_MARKER = Path("src") / "analyzer_common.py"
 
 ROUTE_TOOLS_DEFAULT = (
     Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
@@ -37,6 +41,40 @@ _VEC_REMARK_RE = re.compile(
     r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s*remark:\s*(?P<msg>.+?)\s*"
     r"\[-Rpass(?P<kind>|-missed|-analysis)=loop-vectorize\]\s*$"
 )
+
+
+def plan9_analyzer_root() -> Path:
+    """定位独立的 `plan9-analyzer` 工具根目录。
+
+    先读环境变量 `PLAN9_ANALYZER_HOME`，否则从本文件向上查找含 `tools/plan9-analyzer` 的目录。
+    目录缺失或内容不完整时抛错，调用方不得静默降级。
+    """
+    override = os.environ.get(PLAN9_ANALYZER_ENV, "").strip()
+    if override:
+        root = Path(override).expanduser().resolve()
+        if not (root / _PLAN9_ANALYZER_MARKER).is_file():
+            raise FileNotFoundError(f"{PLAN9_ANALYZER_ENV} 指向的目录缺少 {_PLAN9_ANALYZER_MARKER}: {root}")
+        return root
+    for base in Path(__file__).resolve().parents:
+        candidate = base / "tools" / "plan9-analyzer"
+        if (candidate / _PLAN9_ANALYZER_MARKER).is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"未找到 tools/plan9-analyzer；请确认 Skill 与工具位于同一仓库，或用 {PLAN9_ANALYZER_ENV} 指向工具根目录"
+    )
+
+
+def ensure_plan9_analyzer() -> Path:
+    """把工具的 `src/` 与 `src/plan9-cfg/` 追加到 `sys.path`，返回工具根目录。
+
+    追加而非前置，Skill 自身脚本目录保持优先。工具模块被导入时仍会自行前置注入其路径，
+    因此 Skill 侧不得再保留与工具同名的模块（如 `asset_registry`）。
+    """
+    root = plan9_analyzer_root()
+    for entry in (root / "src", root / "src" / "plan9-cfg"):
+        if str(entry) not in sys.path:
+            sys.path.append(str(entry))
+    return root
 
 
 def now_iso() -> str:

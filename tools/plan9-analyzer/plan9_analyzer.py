@@ -118,6 +118,44 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_for_plan(args: argparse.Namespace) -> int:
+    """按包发布可重放的 CPG、摘要与证据到 `<work-dir>/analysis/<tag>`，不渲染 CFG。"""
+    try:
+        project = cfg_run.absolute_directory(args.project_root.absolute(), "--project-root", True)
+        work = cfg_run.absolute_directory(args.work_dir.absolute(), "--work-dir", False)
+        if args.extractor is not None:
+            extractor = args.extractor.absolute()
+        else:
+            built = cfg_prepare.prepare(project, work, args.build_go, args.goproxy, args.gosumdb)
+            extractor = Path(built["binary"])
+        result = cfg_run.run(argparse.Namespace(
+            project_root=project,
+            work_dir=work,
+            extractor=extractor,
+            amd64=list(args.amd64 or []),
+            arm64=list(args.arm64 or []),
+            package_dir=args.package_dir,
+            layout_dir=list(args.layout_dir or []),
+            module=args.module,
+            revision=args.revision,
+            go_version=args.go_version,
+            project_go=args.project_go,
+            tags=args.tags,
+            amd64_level=args.amd64_level,
+            cgo=args.cgo,
+            baseline_tag=args.baseline_tag,
+            for_plan=True,
+            tag=args.tag,
+            target_assets=asset_registry.resolve_target_assets(args.target_assets),
+        ))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        _emit_json({"status": "error", "message": str(exc)})
+        return 1
+    _emit_json(dict(result, extractor=str(extractor)))
+    return 0
+
+
 def _cmd_classify(args: argparse.Namespace) -> int:
     project = args.project_root.resolve()
     work = args.work_dir.resolve()
@@ -1030,6 +1068,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_cls.add_argument("--goproxy", default="off", help="Helper-module GOPROXY (default: off)")
     p_cls.add_argument("--gosumdb", default="off", help="Helper-module GOSUMDB (default: off)")
     p_cls.set_defaults(func=_cmd_classify)
+
+    p_fp = sub.add_parser("for-plan", help="Publish replayable CPG, briefs and evidence for one package under <work-dir>/analysis/<tag>")
+    p_fp.add_argument("--project-root", type=Path, required=True, help="Go repository root")
+    p_fp.add_argument("--work-dir", type=Path, required=True, help="External working directory")
+    p_fp.add_argument("--tag", required=True, help="Target slug published under cpg/<tag>/ and analysis/<tag>/")
+    p_fp.add_argument("--package-dir", type=Path,
+                      help="Project-relative package selecting active AMD64 sources and ARM64 peers (mutually exclusive with --amd64/--arm64)")
+    p_fp.add_argument("--amd64", type=Path, action="append", default=[], help="Explicit relative .s file (repeatable)")
+    p_fp.add_argument("--arm64", type=Path, action="append", default=[], help="Explicit relative .s file (repeatable)")
+    p_fp.add_argument("--layout-dir", type=Path, action="append", default=[],
+                      help="Project-relative Go directory for AMD64 frames and go_asm.h offsets (repeatable, does not select other assembly)")
+    p_fp.add_argument("--extractor", type=Path,
+                      help="Prepared plan9-cfg executable; built or reused from cache when omitted")
+    p_fp.add_argument("--module")
+    p_fp.add_argument("--revision")
+    p_fp.add_argument("--go-version", help="Effective project Go version (default: project go env GOVERSION)")
+    p_fp.add_argument("--project-go", default="go", help="Project Go executable for version lookup")
+    p_fp.add_argument("--tags", default="", help="Comma-separated project build tags")
+    p_fp.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="GOAMD64 level (1-4)")
+    p_fp.add_argument("--cgo", action="store_true", help="Enable CGO in build constraint evaluation")
+    p_fp.add_argument("--baseline-tag", default=cfg_run.DEFAULT_BASELINE_TAG,
+                      help="Negative build tag for pure-Go baseline (pass '' to disable)")
+    p_fp.add_argument("--build-go", help="Explicit Go >= 1.23 launcher path used when preparing the extractor")
+    p_fp.add_argument("--goproxy", default="off", help="Helper-module GOPROXY (default: off)")
+    p_fp.add_argument("--gosumdb", default="off", help="Helper-module GOSUMDB (default: off)")
+    p_fp.add_argument("--target-assets", type=Path, default=None, help="Optional external L4 target-mapping assets directory")
+    p_fp.set_defaults(func=_cmd_for_plan)
 
     p_ana = sub.add_parser("analyze", help="Run full static analysis on one Go project or existing cpg.json")
     p_ana.add_argument("--project-root", type=Path, help="Go repository root")

@@ -2,7 +2,7 @@
 
 > 适用场景：宿主包按 `GOAMD64`/`ArchLevel`、`avx2/bmi2/avx512` 多变体分发或重构硬件特性探针时查阅。
 > 阶段 4 仍按算子先验直出单一档位；本篇的多档位与多候选对比只在阶段 5 ABBA 出现退化后进行。
-> 同族变体去重由 `scripts/plan9-cfg/brief.py` 自动完成，指令等价写法可用 `scripts/isa_lookup.py` 查询。
+> 同族变体去重由 `plan9_analyzer.py` 的摘要构建自动完成，指令等价写法可用 `scripts/isa_lookup.py` 查询。
 
 ## 1. AArch64 ISA 事实与安全降档链
 - ARMv8-A 强制包含 NEON（ASIMD），SVE 是叠加在 NEON 之上的可选扩展，不存在“有 SVE 无 NEON”的硬件；分派链 `纯 Go (L0) → NEON (L1) → SVE VLA (L2)` 单调安全。

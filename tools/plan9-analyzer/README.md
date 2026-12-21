@@ -64,7 +64,26 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py classify \
   --tags "" --amd64-level 1
 ```
 
-### 4. `analyze`：单项目分析或 `cpg.json` 重放
+### 4. `for-plan`：按包发布可重放 CPG、摘要与证据
+
+面向按包串行迁移：自动选择包内生效的 amd64 源与 arm64 对端，在 `<work-dir>/analysis/<tag>/` 发布 `cpg.json`、`briefs.json`、`briefs.md` 与 `index.json`，不渲染 CFG。必须传 `--tag`，且 `--package-dir` 与 `--amd64` 至少给一个（两者互斥）。省略 `--extractor` 时自动构建或复用 `prepare` 缓存的提取器。
+
+```bash
+python3 -B tools/plan9-analyzer/plan9_analyzer.py prepare \
+  --project-root /path/to/go-repo \
+  --work-dir /tmp/plan9-work
+
+python3 -B tools/plan9-analyzer/plan9_analyzer.py for-plan \
+  --project-root /path/to/go-repo \
+  --work-dir /tmp/plan9-work \
+  --package-dir internal/foo \
+  --tag foo \
+  --tags "" --amd64-level 1
+```
+
+多区域回查用 `query`；完整 CFG 用 `analyze --save-cpg` 加 `render-cfg`。
+
+### 5. `analyze`：单项目分析或 `cpg.json` 重放
 
 ```bash
 # 默认独立 L0-L3 模式，保留 cpg.json 供后续 query / render-cfg 使用
@@ -82,7 +101,7 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py analyze \
   --target-assets migration/source-migration/go-kunpeng-migration/assets/plan9-arm64
 ```
 
-### 5. `batch`：对本地开源项目语料只读批量扫描与缺口聚合
+### 6. `batch`：对本地开源项目语料只读批量扫描与缺口聚合
 
 只读扫描 `--corpus-root` 下的各 Go 仓库（兼容平铺单层目录与 `<owner>/<repo>` 双层目录，自动按 `owner__repo` 命名输出子目录避免同名仓库覆盖），或通过 `--project-list` 读取项目清单文件（忽略空行与 `#` 注释，支持绝对路径或相对 `--corpus-root` 的路径，按顺序去重）。可用 `--project` / `--projects` 按 `owner/repo`、`owner__repo` 或唯一目录名筛选（重名时报错）。
 
@@ -106,7 +125,7 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
   --audit
 ```
 
-### 6. `query`：查询函数与区域的数据流切片证据
+### 7. `query`：查询函数与区域的数据流切片证据
 
 ```bash
 python3 -B tools/plan9-analyzer/plan9_analyzer.py query \
@@ -116,7 +135,7 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py query \
   --json
 ```
 
-### 7. `audit`：查看规则依赖图、节点影响范围与缺口归因
+### 8. `audit`：查看规则依赖图、节点影响范围与缺口归因
 
 ```bash
 python3 -B tools/plan9-analyzer/plan9_analyzer.py audit graph
@@ -124,7 +143,7 @@ python3 -B tools/plan9-analyzer/plan9_analyzer.py audit impact --node rule:index
 python3 -B tools/plan9-analyzer/plan9_analyzer.py audit gaps --analysis-dir /tmp/plan9-out/repo
 ```
 
-### 8. `render-cfg`：渲染控制流 Mermaid Markdown
+### 9. `render-cfg`：渲染控制流 Mermaid Markdown
 
 ```bash
 python3 -B tools/plan9-analyzer/plan9_analyzer.py render-cfg \

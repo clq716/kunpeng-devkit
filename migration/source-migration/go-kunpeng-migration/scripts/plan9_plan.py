@@ -35,12 +35,18 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from script_common import ensure_plan9_analyzer  # noqa: E402
+
+ensure_plan9_analyzer()
+
+# 三库资产随 Skill 发布；工具侧的默认解析允许为空，因此这里显式传目录。
+ASSETS_DIR = _SCRIPT_DIR.parent / "assets" / "plan9-arm64"
+
 from asset_registry import (  # noqa: E402
     ADVISORY_INLINE,
     annotate_variant_families,
     binding_role,
     compare_go_signatures,
-    default_assets_dir,
     entry_review,
     fn_info_from_brief_row,
     load_registry,
@@ -100,7 +106,7 @@ def _read_json(path: Path, digests: Dict[Path, str]) -> Dict[str, Any]:
 
 def registry_digest(base: Optional[Path] = None) -> str:
     """对三库资产文件的内容取摘要；资产变化后旧计划与旧生成记录即失效。"""
-    root = Path(base or default_assets_dir())
+    root = Path(base or ASSETS_DIR)
     hasher = hashlib.sha256()
     for suffix in ASSET_SUFFIXES:
         for path in sorted(root.rglob(f"*{suffix}")):
@@ -660,7 +666,7 @@ def forward_template(kind="jump"):
     atom = {"jump": "structure-tail-forward", "address": "structure-entry-address"}.get(kind)
     if not atom:
         raise PlanError(f"unknown ABI entry type {kind!r}")
-    return default_assets_dir() / "atoms/abi-patterns" / atom / "kernel.s.tmpl"
+    return ASSETS_DIR / "atoms/abi-patterns" / atom / "kernel.s.tmpl"
 
 
 def _template_kinds(variants):
@@ -1160,7 +1166,7 @@ class _Validator:
         represented = {fn.get("file") for fn in functions.values()}
         self.amd64_inputs.update(Path(name) for name in cpg.get("source_sha256") or () if name not in represented)
         registry_sha256 = registry_digest()
-        self.registry = load_registry()
+        self.registry = load_registry(ASSETS_DIR)
         # 带 C 入口契约的整核和原语、骨架一起复算。即便站点被删除，也不能沿用旧候选。
         self.direct_kernels = {key for key, meta in self.registry["optimizations"]["kernels"].items()
                                if any("c_func" in tier for tier in meta["tiers"].values())}
@@ -1190,9 +1196,6 @@ class _Validator:
 
     def _rebuild_graph(self, cpg, rows):
         # 仅用摘要重算原语会漏掉被删掉的间接消费者。在放行前从原始指令图独立核对。
-        cfg_dir = str(_SCRIPT_DIR / "plan9-cfg")
-        if cfg_dir not in sys.path:
-            sys.path.insert(0, cfg_dir)
         from analysis_report import binding_mismatches
         from cpg import graph_for_analysis
         # CPG 只属于本次校验。入口检查已读过原图，后续只需源文件清单和重建后的函数。
@@ -1952,9 +1955,6 @@ def verify_layout_inputs(sources, declaration=None):
     paths = [Path(row["path"]) for k, row in sources.items() if k.startswith("layout:")]
     if not paths:
         return
-    cfg_dir = str(_SCRIPT_DIR / "plan9-cfg")
-    if cfg_dir not in sys.path:
-        sys.path.insert(0, cfg_dir)
     from run import _verify_package_files
 
     directory = paths[0].parent

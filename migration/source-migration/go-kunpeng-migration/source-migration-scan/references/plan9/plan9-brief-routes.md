@@ -70,6 +70,6 @@ Markdown 各列前 10 行冲突与候选，详见 `briefs.json` 的 `candidates`
 
 ## 4. 同族变体
 
-`brief.py` 与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
+`plan9_analyzer.py` 的摘要构建与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
 
 `redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组。单行或缺成员时不增加跳过结论，也不沿用旧角色。

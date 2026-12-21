@@ -16,7 +16,7 @@ metadata:
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
-6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`）。名称、ISA 与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py materialize` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
+6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `$PLAN9_ANALYZER/src/asset_registry.py`（顶层参数显式传 `--assets-dir "$SKILL_DIR/assets/plan9-arm64"`）匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`）。名称、ISA 与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py materialize` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
    `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据，严禁跳过计划校验另写未登记的整核。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。`--allow-partial` 只在设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
@@ -29,6 +29,7 @@ metadata:
 
 ```bash
 SKILL_DIR=<本 Skill 根目录绝对路径>
+PLAN9_ANALYZER="${PLAN9_ANALYZER_HOME:-$SKILL_DIR/../../../tools/plan9-analyzer}"   # 独立 plan9-analyzer 工具根目录，脚本按同一规则解析
 SOURCE_ROOT=<原始项目绝对路径>
 TASKS_ROOT=/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks
 TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
@@ -170,8 +171,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize --work-dir "$WORK_DIR"
    ```
 3. 按包串行迁移与单包快速校验（串行方式与验证次数见基本原则 5、7）：
-   先运行 1 次 `plan9-cfg/prepare.py`（复用阶段 3 已确认的 Go 启动器，要求 Go >= 1.23），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
-   - 按工作流运行 `plan9-cfg/run.py --for-plan`。由静态工具分析 amd64 汇编，先读 `briefs.md`，按函数核对绑定、剩余区域和缺口。只有 `full` 内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用。
+   先运行 1 次 `plan9_analyzer.py prepare`（复用阶段 3 已确认的 Go 启动器，要求 Go >= 1.23），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
+   - 按工作流运行 `plan9_analyzer.py for-plan`。由静态工具分析 amd64 汇编，先读 `briefs.md`，按函数核对绑定、剩余区域和缺口。只有 `full` 内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用。
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
      两个浮点切片逐元素运算先查[双输入读写顺序](source-migration-scan/references/plan9/plan9-fp-pair.md)，标量加、乘先查[站点与广播约束](source-migration-scan/references/plan9/plan9-fp-map.md)。逐位一致的浮点变换先核对[跨架构舍入与尾部](assets/plan9-arm64/optimizations/playbooks/numeric-vector-search.md)第 3 节。滚动哈希匹配须按[流式续调与差分](assets/plan9-arm64/optimizations/playbooks/lz77-hash-matcher.md)验证部分接收和刷新。
      缩放范数、矩阵运算或反向步进先查[跨步边界与逐位参考](source-migration-scan/references/plan9/plan9-float-stride.md)。

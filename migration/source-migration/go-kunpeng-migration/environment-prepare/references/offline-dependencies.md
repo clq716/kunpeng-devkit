@@ -8,7 +8,7 @@
 
 ## 2. 提取器构建（CPG，阶段 4）
 
-`scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），无需模块代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare.py` 校验最低版本 `go1.23.0`）；主机已有可用版本时直接复用，否则通过预下载 tarball 提供。
+`$PLAN9_ANALYZER/src/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），无需模块代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare` 校验最低版本 `go1.23.0`）；主机已有可用版本时直接复用，否则通过预下载 tarball 提供。
 
 国内环境常用中国镜像或国内代理（`mirrors.aliyun.com/golang/`、`goproxy.cn`、`ghfast.top` 等地址列表见 [build-tools-reference.md](build-tools-reference.md)），预下载示例：
 
@@ -20,7 +20,7 @@ curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz
 # 迁移机：解压到机器级目录并登记（每台机器一次，之后所有任务复用），再指向其 bin/go 构建提取器
 tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/tools/go1.23.12
 python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key go_cpg --path /opt/kunpeng-migration/tools/go1.23.12
-python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
+python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
   --build-go /opt/kunpeng-migration/tools/go1.23.12/bin/go
 

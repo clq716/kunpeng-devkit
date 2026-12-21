@@ -10,14 +10,14 @@ ARM64 汇编、逐包串行、单档直出和验证次数须遵守 `SKILL.md` �
 
 ```bash
 S="$SKILL_DIR/scripts"
-python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
-python3 -B "$S/plan9-cfg/run.py" --for-plan --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
+python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
+python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" for-plan \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --package-dir "$PACKAGE" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --tag "$TARGET_SLUG"
 ```
 
-`PACKAGE` 为项目相对包目录，根包用 `.`。按包设标签，自动选择两端汇编。[显式输入、共享文件与布局](plan9-layout-inputs.md)。读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。完整 CFG 改用显式输入并去掉 `--for-plan`。
+`PACKAGE` 为项目相对包目录，根包用 `.`。按包设标签，自动选择两端汇编。[显式输入、共享文件与布局](plan9-layout-inputs.md)。读 `analysis/<slug>/briefs.md` 及明细。失败停本包，禁用旧结果。`for-plan` 复用 `prepare` 缓存的提取器，无需再传 `--extractor`。完整 CFG 改用显式输入跑 `plan9_analyzer.py analyze --amd64 <文件> --save-cpg`，再由 `render-cfg` 渲染。
 
-多区域回查用 `brief.py --cpg <图> --function <ID>`，重复传 `--region`。
+多区域回查用 `plan9_analyzer.py query --cpg <图> --function <ID>`，重复传 `--region`。
 
 禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
