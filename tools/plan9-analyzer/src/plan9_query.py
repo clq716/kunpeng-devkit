@@ -51,6 +51,8 @@ class Rule:
     outputs: tuple
     types: tuple
     source: str = ""
+    canonical_id: str = ""
+    symmetric: tuple = ()
 
 
 def _unique(pairs):
@@ -72,7 +74,7 @@ def _name(value):
 def _read(path):
     doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
     keys = {"schema_version", "id", "emits", "match", "where", "emit"}
-    if not isinstance(doc, dict) or doc.keys() != keys:
+    if not isinstance(doc, dict) or not (keys <= doc.keys() <= (keys | {"symmetric"})):
         raise ValueError("missing or unknown fields, expected " + str(sorted(keys)))
     if type(doc["schema_version"]) is not int or doc["schema_version"] != 2:
         raise ValueError("expected schema_version 2")
@@ -85,6 +87,20 @@ def _read(path):
             _name(key)
     if not isinstance(doc["where"], list) or len(doc["where"]) > 64:
         raise ValueError("expected a list of at most 64 relations")
+    if "symmetric" in doc:
+        sym = doc["symmetric"]
+        if not isinstance(sym, list) or not 1 <= len(sym) <= 4:
+            raise ValueError("symmetric requires 1 to 4 [alias, field_a, field_b] entries")
+        seen_fields = set()
+        for item in sym:
+            if not isinstance(item, list) or len(item) != 3 or any(not isinstance(s, str) for s in item):
+                raise ValueError("each symmetric entry must be [alias, field_a, field_b]")
+            alias, field_a, field_b = _name(item[0]), _name(item[1]), _name(item[2])
+            if field_a == field_b:
+                raise ValueError(f"symmetric fields must differ: {item!r}")
+            if (alias, field_a) in seen_fields or (alias, field_b) in seen_fields:
+                raise ValueError(f"overlapping symmetric fields on {alias!r}")
+            seen_fields.update(((alias, field_a), (alias, field_b)))
     deps = {_name(k) for k in doc["match"].values()} - _BASE.keys()
     for clause in doc["where"]:
         if not isinstance(clause, list) or not clause or not isinstance(clause[0], str):
@@ -106,7 +122,7 @@ def _literal(value, typ):
     raise ValueError(f"invalid literal type for {typ}: {value!r}")
 
 
-def _compile(doc, level, schemas, *, source=""):
+def _compile(doc, level, schemas, *, source="", canonical_id="", symmetric=()):
     kinds = doc["match"]
     rank = {alias: i for i, alias in enumerate(kinds)}
     needed, joins, checks = defaultdict(set), defaultdict(list), defaultdict(list)
@@ -201,7 +217,43 @@ def _compile(doc, level, schemas, *, source=""):
     kind = doc["emits"]
     if schemas.setdefault(kind, schema) != schema:
         raise ValueError(f"inconsistent output schema or type for {kind}")
-    return Rule(doc["id"], kind, level, tuple(steps), tuple(outputs), tuple(schema.items()), source)
+    return Rule(doc["id"], kind, level, tuple(steps), tuple(outputs), tuple(schema.items()),
+                source, canonical_id or doc["id"], symmetric)
+
+
+def _expand_symmetric(doc, schemas):
+    sym = doc.get("symmetric")
+    if not sym:
+        return [(doc, ())]
+    kinds = doc["match"]
+    validated = []
+    for alias, field_a, field_b in sym:
+        if alias not in kinds:
+            raise ValueError(f"symmetric alias {alias!r} not in match")
+        schema = schemas[kinds[alias]]
+        if field_a not in schema or field_b not in schema:
+            raise ValueError(f"unknown symmetric field in {alias}: {field_a!r}, {field_b!r}")
+        if schema[field_a] != schema[field_b]:
+            raise ValueError(f"symmetric field type mismatch in {alias}: {field_a!r} vs {field_b!r}")
+        validated.append((alias, field_a, field_b))
+    sym_tuple = tuple(validated)
+    variants = []
+    for mask in range(1 << len(validated)):
+        swaps = {}
+        for bit, (alias, field_a, field_b) in enumerate(validated):
+            if mask & (1 << bit):
+                ref_a, ref_b = f"${alias}.{field_a}", f"${alias}.{field_b}"
+                swaps[ref_a], swaps[ref_b] = ref_b, ref_a
+        if not swaps:
+            variants.append((doc, sym_tuple))
+            continue
+        where = [
+            [clause[0], *(swaps.get(arg, arg) if isinstance(arg, str) else arg for arg in clause[1:])]
+            for clause in doc["where"]
+        ]
+        emit = {k: swaps.get(v, v) if isinstance(v, str) else v for k, v in doc["emit"].items()}
+        variants.append(({**doc, "id": f"{doc['id']}#sym{mask}", "where": where, "emit": emit}, sym_tuple))
+    return variants
 
 
 def load_patterns(root: Path):
@@ -238,7 +290,12 @@ def load_patterns(root: Path):
     for kind in order:
         for path, doc in producers[kind]:
             try:
-                program.append(_compile(doc, levels[kind], schemas, source=path.relative_to(root).as_posix()))
+                source = path.relative_to(root).as_posix()
+                for variant, sym_tuple in _expand_symmetric(doc, schemas):
+                    program.append(_compile(
+                        variant, levels[kind], schemas, source=source,
+                        canonical_id=doc["id"], symmetric=sym_tuple,
+                    ))
             except ValueError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
     return tuple(program)

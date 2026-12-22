@@ -1,27 +1,15 @@
 # AMD64 调用与访问边界
 
-阶段 4 按函数保留证据，不展开调用链。入口为 `scripts/plan9_calls.py` 和 `scripts/plan9-cfg/cpg.py`。
+阶段 4 面向「Go 侧调用栈完整且不含外部 `CALL`」的生效 amd64 函数保留单函数分析证据，不再跨过程展开普通被调函数的副作用与返回值。入口为 `tools/plan9-analyzer/src/plan9_frame.py`、`src/plan9-cfg/repo_callers.go` 与 `src/plan9-cfg/cpg.py`。
 
-## 直接调用
+## 函数准入与调用边界
 
-1. 对所有函数提取操作数和可达块，排除构建未生效的定义。按架构、目录、包、符号、链接范围、ABI 和文件私有标记解析目标。带偏移、多候选或间接目标不能缩小改写范围。
-2. `architecture/amd64.json` 的 `leaf_call` 声明必要标志、允许的附加标志和隐式改写单元。只有能确定局部帧大小、满足标志约束、没有其他调用、没有未决效果且能找到正常返回的同包 ABI0 叶函数才可使用。仅含一条直接跳转的零帧入口满足相同约束时，允许转发一次。`via` 记录入口，`callee` 记录最终叶函数。不得据此假定跨 ABI 调用保留 X15。
-3. `call_effect.may_write` 合并所有可达路径的显式和隐式改写。未列出的寄存器可沿用原定义。被调方的输入也要在调用方建立到达定义边。调用仍保留 `call-effects-require-summary`，阻止跨调用推断内存稳定。
-4. `return_definitions` 按正常出口收集可能来源。若任一出口可能沿用入口值，则该寄存器没有确定的返回定义。隐式改写单元不得参与。`return_dependencies` 按返回寄存器反查，列出它依赖的入口寄存器、入口标志、是否读取内存，以及在各来源之间做选择的分支。部分写、读改写和 SSE 窄写读到的旧值一并计入。反查路径上出现未定义标志输入，或结果以源非零为条件的指令时，只把该寄存器记入 `unproven_returns`。
-5. 调用方为可证的寄存器返回值分配新 ID。入口寄存器、标志或内存来源未决时，逐项撤回依赖它的证明并记入 `unknown_returns`，全部撤回才移除 `return_definitions`。撤回任一项都置 `unknown_inputs`。
-
-   即使没有寄存器返回，被调方仍用 `inputs` 关联调用点。写入的地址、数据和执行条件由 `write_dependencies` 记录。依赖未决时标记 `unknown_memory_writes`，后续读取按未知内存处理。反查超过 `DEPENDENCY_BUDGET` 时保留调用屏障。
-6. `used_by_caller` 标出调用方可能读取的出口定义。局部替换若将其作为中间值删除，必须保留原计算。重放时从类型化操作数和控制流重新计算，旧摘要没有链接范围时不据此收窄调用改写。
-
-`memory_accesses` 汇集叶函数的数据读写，排除预取。若调用前的不确定写入可能到达叶的读操作，只撤销读取内存的返回值的证明，被调方读改写后的写回也按未知处理。稀疏别名边经过中间访存和回边仍可传播风险，不能证明同址。调用的内存屏障始终保留。
-
-调用方对向量高位的观察需求可沿多层调用与尾跳转传递。该信息限制局部替换，不扩大可证返回值集合。完整覆盖可终止相应依赖。
-
-正例中，叶函数所有正常路径都写 DX 且从未改写 AX，调用后可继续使用原 AX。DX 只作为调用后新值使用。若一条分支直接返回且没有写 DX，则不能用另一条分支的定义证明所有返回路径。
-
-只有零帧叶函数且未显式改写 BP 时，才可能保留调用前的 BP。汇编器会扫描整个 TEXT 决定是否建立帧指针。不可达块含调用或未建模指令时仍按 BP 可能被改写处理。
-
-有栈帧时，序言可能先改写条件码。若被调方在本地定义前使用这些条件码，不能据此证明确定的出口值。无栈帧时仍要检查调用方所有到达定义。任一路径传入未定义的标志，都要保留依赖缺口。
+1. 对所有活动 amd64 `TEXT` 提取操作数与可达控制流，排除构建未生效的定义。通过 `--scope` 控制准入范围，默认 `repo-callstack`，另提供 `all-go-hosts` 与 `all`。
+2. `hosts.go` 与 `repo_callers.go` 合并采集同包及跨包非 `_test.go` 生产调用路径（直接调用、CPUID 函数变量分派与调用点词法守卫），单指令无帧同包 `JMP ·target(SB)` 包装入口继承同包直连目标的 Go 声明与调用上下文。
+3. 拦截可达路径上的跨函数 `CALL` 及隐式调用伪指令（`DUFFCOPY`、`DUFFZERO`），仅放行「块末尾单处直接 `CALL runtime·memmove(SB)` 后 `next` 直达纯 `RET`」的内置内存搬运特例。块内条件/无条件 `JMP` 与同包尾跳转发完整保留，`external_jump_targets` 显式标记外部跳入目标。
+4. `classify_function_scope` 将函数分流为 `in-scope`、`hw-probe`（包初始化或无调用无循环 CPUID/硬件寄存器读取）与 `out-of-scope`（`has-call`、`no-go-declaration`、`incomplete-go-frame`、`exported-no-repo-caller`、`no-repo-go-caller`、`function-value-only`）。`out-of-scope` 与 `hw-probe` 仅输出基础头信息与跳过原因，不进入重数据流、模式匹配及优化缺口统计。
+5. 当存在完整非 `_test.go` 调用方集合且无 `unknown_calls`、`function_value_uses` 时，`plan9_loop_opt.py` 计算同包及跨包调用点守卫条件的交集，写入 `go_preconditions.guaranteed` 并在行为视图头部展示。
+6. 无 `has-calls` 外的独立控制流分支、无局部缺口且入口 ABI0 帧完整时，栈与值流按单函数闭环核验，不再猜测跨调用保存寄存器或被调写回。
 
 ## 栈与访存
 
@@ -54,7 +42,7 @@
 
 ```bash
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-python3 -B -m pytest -q -p no:cacheprovider "$T"/testcases/test_scripts/test_analysis_{call_effects,call_inputs,call_memory,address_expr,isa,repeat,avx_lanes,mxcsr,vector_assets,hash_width,contracts}.py "$T"/testcases/test_scripts/test_zcode_b3.py
+python3 -B -m pytest -q -p no:cacheprovider tools-test/plan9-analyzer-selftest/test_repo_callstack_scope.py "$T"/testcases/test_scripts/test_analysis_{address_expr,isa,repeat,avx_lanes,mxcsr,vector_assets,hash_width,contracts}.py "$T"/testcases/test_scripts/test_zcode_b3.py
 ```
 
-应检查跨包同名、静态符号、未知目标、不同 ABI、条件写、多个出口、循环和未知输入。两个返回值依赖不同输入时，逐个污染输入并核对各自的返回定义与使用者。语料对比须同时复核绑定、缺口、剩余操作与可达范围。减少传播缺口只说明有更多操作可以继续分析。
+应检查同包与跨包直调、CPUID 分派、`runtime·memmove(SB)` 内置特例、`JMP` 保留、未知目标、条件写、多个出口、循环和未知输入。语料对比须同时复核绑定、缺口、剩余操作、准入范围与可达集合。

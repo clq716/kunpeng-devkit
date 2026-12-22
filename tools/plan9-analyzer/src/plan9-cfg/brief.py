@@ -31,7 +31,9 @@ from plan9_frame import (
     SCOPE_MODES, classify_function_scope, eligible_frame, external_jump_targets, go_jump_target, local_transfer,
 )  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
+import plan9_loop_opt  # noqa: E402
 import plan9_regions  # noqa: E402
+import static_ir  # noqa: E402
 from plan9_isa import data_index, integer_immediate, literal_immediate  # noqa: E402
 
 
@@ -744,6 +746,12 @@ def build_single_brief(
         row["source_file"] = fn["source_file"]
     if report is not None:
         detail = report.analyze(fn, host, row, flow)
+        row["optimization"] = plan9_loop_opt.analyze_optimization(
+            fn, detail[0], list(static_ir.regions(fn)), host,
+            callers=row["callers"], dispatches=row["dispatch"], sinks=sinks,
+            facts=detail[2], call_status=call_status,
+            unknown_calls=row["unknown_calls"], function_value_uses=row["function_value_uses"],
+        )
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)
     else:

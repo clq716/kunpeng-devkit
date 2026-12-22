@@ -23,5 +23,6 @@
     "result": "$acc.result",
     "start": "$madd.event",
     "event": "$acc.event"
-  }
+  },
+  "symmetric": [["acc", "lhs", "rhs"]]
 }

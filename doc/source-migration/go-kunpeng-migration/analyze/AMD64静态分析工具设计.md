@@ -2,13 +2,13 @@
 
 ## 入口
 
-阶段 4 由工具解析生效的 amd64 汇编，输出计算语义、算子候选、参数绑定、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[优化方案](AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
+阶段 4 由工具解析生效且符合准入边界的 amd64 汇编，输出计算语义、算子候选、参数绑定、优化结构证据、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[收敛与重构方案](AMD64静态分析收敛与重构方案.md)、[优化方案](AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
 
-路径相对 `migration/source-migration/go-kunpeng-migration/`。两个入口共用分析引擎。
+路径同时跨越独立引擎 `tools/plan9-analyzer/` 与迁移 Skill `migration/source-migration/go-kunpeng-migration/`。两个入口共用分析引擎，默认 `--scope` 为 `repo-callstack`。
 
 | 入口 | 输入与输出 |
 |---|---|
-| `scripts/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可指定函数。默认导出 `analysis/[tag]/`，`--summary-only` 复用同一判定，只向标准输出写筛查结果 |
+| `plan9_analyzer.py analyze` / `scripts/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可按 `--scope` 筛选并发导出 `analysis/[tag]/`，`--summary-only` 复用同一判定向标准输出写筛查结果 |
 | `scripts/plan9-cfg/brief.py --analysis-dir` | 阶段 4 的当前 CPG。保留摘要和计划接口，额外导出函数明细 |
 
 ## 区域查询
@@ -25,7 +25,7 @@
 |---|---|---|
 | L0 | `plan9-analysis/architecture/amd64.json` | `plan9_isa.py` 展开寄存器别名、位宽和条件码 |
 | L1 | `plan9-analysis/instructions/amd64.json` | `effects.py` 核对操作数形态，计算读写、扩展和标志。复杂向量复用 `avx_effects.py` |
-| L2 | `plan9-analysis/behaviors/*.json` | 识别清零、索引读、同块同址字节先读后写和掩码哈希等局部行为 |
+| L2 | `plan9-analysis/behaviors/*.json` | 识别清零、索引读、同块同址字节先读后写、掩码哈希与 `"symmetric"` 对称融合计算等局部行为 |
 | L3 | `plan9-analysis/patterns/*.json` | 组合行为，如同址先读后写、同块两字节交换、按查表结果再次索引 |
 | 区域与召回 | `plan9-analysis/recognition/*.json` | `plan9_regions.py` 分析跨块站点、访存来源、循环和出口。指令族信号只辅助召回 |
 | L4 | `plan9-arm64/operators/`、`plan9-arm64/atoms/primitives/` | `asset_registry.py` 核对签名、效果、站点和适用性。通过 `optimization_ref` 或原语清单定位实现 |
@@ -34,11 +34,11 @@
 
 ## 数据流
 
-1. `prepare.py` 用随附 vendor 离线构建 Go 前端。`run.py` 校验选中文件和构建条件。前端提取操作数、基本块、Go 声明和 ABI0 槽位。
-2. `cpg.py` 计算可达性、活跃集、到达定义、控制依赖和自然循环。`plan9_flow.py` 索引图边。`may_alias` 不能证明同址。
+1. `prepare.py` 用随附 vendor 离线构建 Go 前端。`run.py` 校验选中文件、构建条件与 `cross_package_call_sha256`。`hosts.go` 与 `repo_callers.go` 提取操作数、基本块、Go 声明、ABI0 槽位与仓内同包/跨包调用方。
+2. `cpg.py` 计算可达性、活跃集、到达定义、控制依赖和自然循环。`plan9_frame.py` 校验单函数 ABI0 帧、`runtime·memmove(SB)` 特例、单指令 `JMP` 转发与 `--scope` 准入分类；`plan9_flow.py` 索引图边，`may_alias` 不能证明同址。
 3. `static_ir.py` 从 CPG 提取逐条语义。操作 ID 如 `b003/i2`，定义值如 `b003/i2:AX`。合流保留全部到达定义。读改写拆成同源事件，加载的值与运算结果分开。
-4. `plan9_query.py` 编译带类型的查询。`plan9_patterns.py` 按索引连接。`plan9_provenance.py` 验证值流与合流来源。`plan9_relations.py` 检查控制路径和访存范围。各函数独立计费和缓存。
-5. 普通摘要和明细共用 `analysis_report.py`。重放 CPG 时从 AST 重建依赖。`asset_registry.py` 用站点和 `binding_facts` 复算绑定。明细先暂存，最后发布索引。
+4. `plan9_query.py` 编译带类型的查询并在编译期展开 `"symmetric"` 交换律规则。`plan9_patterns.py` 按索引连接并以规范 `id` 去重输出。`plan9_provenance.py` 验证值流与合流来源。`plan9_relations.py` 检查控制路径和访存范围。各函数独立计费和缓存。
+5. `plan9_loop_opt.py` 计算单函数 `optimization` 证据（循环角色、访存步长、多指针别名风险、跨调用方守卫交集与展开/跨 ISA 提示）。普通摘要和明细共用 `analysis_report.py`。`asset_registry.py`、`plan9_match.py` 与 `plan9_plan.py` 短路跳过 `out-of-scope` 与 `hw-probe` 条目并对 `in-scope` 函数复算绑定。
 
 例如指针加上内存中的偏移时，目标旧值仍是指针来源。经结构体字段取指针后写入则标记 `origin.indirect`。裸 SP 只有在可追到入口且访问完全落在已知局部帧内时才计入栈内读写。
 
@@ -64,12 +64,12 @@
 
 ## 交付文件
 
-`index.json` 记录构建条件、源码和资产摘要、诊断、未生效函数和 `functions[]`，`go_source_sha256` 含主构建与基线构建读取过的 Go 文件。按每项的 `directory` 定位明细。独立命令还写出 `briefs.json` 和 `briefs.md`。
+`index.json` 记录构建条件、源码/跨包调用/资产摘要、准入模式 `scope`、排除列表 `out_of_scope`、`hw_probes`、诊断、未生效函数和 `functions[]`，`go_source_sha256` 含主构建与基线构建读取过的 Go 文件。按每项的 `directory` 定位明细。独立命令还写出 `briefs.json` 和 `briefs.md`。
 
 | 函数文件 | 内容 |
 |---|---|
 | `summary.json` | 函数 ID、状态、事实数量、已绑定资产、覆盖与缺口；`lifted` 指向行为视图 |
-| `function.json` | 签名、帧、控制流、读写来源、出口与整体契约；汇编使用宏时带 `macro_templates`、`macro_calls`、`macro_incomplete` |
+| `function.json` | 签名、帧、控制流、读写来源、出口、整体契约与优化证据 `optimization`；汇编使用宏时带 `macro_templates`、`macro_calls`、`macro_incomplete` |
 | `lifted.txt` | 由下列事实排成的逐语句行为视图，每条语句以操作 ID 开头；读法与省略规则见[函数行为视图](AMD64函数行为视图.md) |
 | `regions.json` | 函数体、循环、基本块、出入口、活跃值和操作集合 |
 | `semantics.jsonl` | 可达操作、输入输出、访存事件及副作用；宏展开出的操作带 `macro_id` |

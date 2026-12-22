@@ -227,7 +227,7 @@ class _Matcher:
             status = getattr(self.graph(), op)(self.positions[left], self.positions[right], *check[3:])
         self.verdicts[op][status] += 1
         if status == "unknown" and len(self.unknown) < 32:
-            self.unknown.append({"rule": rule.id, "relation": op, "left": left, "right": right})
+            self.unknown.append({"rule": rule.canonical_id or rule.id, "relation": op, "left": left, "right": right})
         return status == "proven"
 
     def emit(self, rule, chosen, sources):
@@ -250,14 +250,17 @@ class _Matcher:
             anchors.add(fact["operations"][0])
         ids = [self.ops[i]["id"] for i in positions]
         evidence = sorted(inherited.union(sources))
-        key = rule.kind, tuple(positions), tuple(bindings.values()), tuple(evidence)
+        if getattr(rule, "symmetric", ()):
+            key = ("sym", rule.canonical_id or rule.id, rule.kind, tuple(positions), tuple(evidence))
+        else:
+            key = rule.kind, tuple(positions), tuple(bindings.values()), tuple(evidence)
         if key in self.emitted:
             return
         ident = f"{rule.kind}@{','.join(ids)}"
         ordinal = self.results_by_site[ident]
         self.results_by_site[ident] += 1
         fact = {
-            "id": ident if not ordinal else f"{ident}#{ordinal}", "rule": rule.id,
+            "id": ident if not ordinal else f"{ident}#{ordinal}", "rule": rule.canonical_id or rule.id,
             "level": rule.level, "kind": rule.kind, "operations": ids,
             "block": self.ops[next(iter(positions))]["block"], "bindings": bindings, "certainty": "observed",
         }
@@ -342,13 +345,13 @@ def match(program, operations, *, budget=250000, function=None, trace=None):
 
 def match_rule(program, rule_id, operations, *, facts=(), budget=250000, function=None, trace=None):
     """用固定输入独立执行一条已编译规则。生产匹配入口不接受预置事实。"""
-    rule = next((r for r in program if r.id == rule_id), None)
-    if rule is None:
+    rules = tuple(r for r in program if r.id == rule_id or (r.canonical_id or r.id) == rule_id)
+    if not rules:
         raise ValueError(f"unknown rule: {rule_id}")
-    inputs = {s.kind for s in rule.steps}
-    inputs.update(kind for s in rule.steps for kind in s.uniform_sources)
+    inputs = {s.kind for r in rules for s in r.steps}
+    inputs.update(kind for r in rules for s in r.steps for kind in s.uniform_sources)
     schemas = {r.kind: dict(r.types) for r in program if r.kind in inputs}
-    return _execute((rule,), operations, budget, function, trace, schemas, facts)
+    return _execute(rules, operations, budget, function, trace, schemas, facts)
 
 
 def _execute(program, operations, budget, function, trace, schemas=None, facts=()):
@@ -362,7 +365,7 @@ def _execute(program, operations, budget, function, trace, schemas=None, facts=(
             current = "inputs"
             matcher.add_inputs(schemas, facts)
         for rule in program:
-            current = rule.id
+            current = rule.canonical_id or rule.id
             matcher.run(rule)
     except _Limit:
         matcher.gaps.append({"reason": "budget-exhausted", "kind": current, "budget": budget})

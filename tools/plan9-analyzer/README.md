@@ -1,6 +1,6 @@
 # plan9-analyzer
 
-独立分析 Go 项目中的 AMD64 Plan 9 汇编。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存及区域模式。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
+独立分析 Go 项目中调用栈完整且不含外部调用的 AMD64 Plan 9 汇编。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存、区域模式与优化提示。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
 
 需要 Python 3.9+。本机首次构建提取器需要 Go 1.23+。提取器源码及依赖位于 `src/plan9-cfg/`，默认离线构建。省略项目根、只读取已有 CPG 时无须安装 Go。
 
@@ -40,7 +40,7 @@ python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK
 
 `--extractor` 指向已准备好的程序，跳过构建。省略时用 `--build-go` 指定构建启动器，默认从 PATH 查找。项目约束版本以 `--go-version` 为准，其次按 `--project-go` 查询。两者都省略时，自动构建使用构建版本，预构建提取器则查询 Go 启动器。跨版本分析应显式指定项目版本。
 
-`--tags`、`--amd64-level` 和 `--cgo` 必须与实际项目构建一致。`--baseline-tag` 默认 `noasmtest`，传空串关闭基线标签。
+`--tags`、`--amd64-level` 和 `--cgo` 必须与实际项目构建一致。`--baseline-tag` 默认 `noasmtest`，传空串关闭基线标签。`--scope` 控制函数准入范围，可选 `repo-callstack`（默认）、`all-go-hosts` 或 `all`。
 
 ## 输出与重放
 
@@ -55,27 +55,23 @@ python3 -B plan9_analyzer.py query --cpg "$OUT/cpg.json" --function pkg.Fn --reg
 python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/cfg.md"
 ```
 
-索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。按当前索引核对摘要及 CPG 的校验值。
+索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。索引另记录 `scope`、`out_of_scope`、`hw_probes` 及跨包调用哈希 `cross_package_call_sha256`；`function.json` 与 `briefs.json` 包含单函数优化证据 `optimization`。按当前索引核对摘要及 CPG 的校验值。
 
 `--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。带 `--project-root` 重放时复核构建条件、源码和图中已用的内置头摘要，必要时传原提取器对应的 `--build-go`。省略项目根时仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
 
 当 `--function` 裁掉其他汇编函数时，保存的 CPG 标记 `partial_assembly_scope=true`。重放时复核图内 TEXT 和 DATA 引用，并保留可能来自图外的已知内部入口。完整图根据当前引用重新判断。
 
-AMD64 的显式包名保留汇编拼写。例如 `example·org∕m∕p·T·Read(SB)` 的包是 `example·org∕m∕p`，成员是 `T·Read`。跨包直连须选中双方生效的汇编及 Go 包，并用同一根 `go.mod` 证明归属。CPG 的 `module_proof` 记录模块路径、文件摘要和已核验的目录。未指定 `--module` 时可从该证据获取模块名，单独指定该参数不能证明包归属。重放缺少证明的旧图时不建立 AMD64 跨包边。直连不代表已知调用的寄存器和内存效果。
+AMD64 的显式包名保留汇编拼写。例如 `example·org∕m∕p·T·Read(SB)` 的包是 `example·org∕m∕p`，成员是 `T·Read`。仓内跨包调用通过 `repo_callers.go` 离线扫描根 `go.mod` 下的非 `_test.go` 生产文件采集，记录 `cross_package_calls`、`cross_package_dispatches` 与 `cross_package_call_sha256`。默认 `repo-callstack` 模式拒绝含外部 `CALL` 或 `DUFFCOPY`/`DUFFZERO` 的函数，仅保留单处直接 `CALL runtime·memmove(SB)` 后立即 `RET` 的内置特例，并放行块内及同包单指令无帧 `JMP` 转发。
 
-Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2` 等重名，这时 `fp_name` 记录汇编实际槽名。无名的两个结果分别用 `ret`、`ret1`，显式声明为 `arg1` 和 `arg2` 的结果仍用原名。处理器查询与 ABI0 转调须同时核对名称、方向和偏移。转调还须逐项核对 Go 声明名。只有两端都声明为 `_` 且位置与已证空白参数偏移相同时，才允许搬运该空白槽。名称冲突或旧图无法区分占位名时，保留未证结论。重新提取可补全槽名证据。
+Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2` 等重名，这时 `fp_name` 记录汇编实际槽名。无名的两个结果分别用 `ret`、`ret1`，显式声明为 `arg1` 和 `arg2` 的结果仍用原名。跨包结构体参数帧布局仅依赖 `local_layout.go` 生成的完整帧结构证明，名称冲突或旧图无法区分占位名时保留未证结论。
 
 指针参数只证明指针本身占用一个机器字。目标结构体或数组含未解析的内联类型时，工具保留可证的输入槽和 GC 字段前缀，标记帧不完整。遇到指针字段时只计算该字段的布局，不递归解引用。
 
-标准库具名标量返回槽的候选由 `architecture/amd64.json` 的 `stdlib_scalar_returns` 登记。补帧要求 AMD64、关闭 cgo、构建版本与 SDK 相同。工具逐项复核当前 SDK 的生效声明、宿主导入、原始槽位与 GC 布局，同名本地定义不能代替导入证明。
+对含 `CALL` 或隐式调用伪指令的函数，仅当可达路径只包含单处直接 `CALL runtime·memmove(SB)` 后接正常 `RET` 时予以放行；其余跨函数 `CALL` 一律拦截。CPUID、XGETBV 与硬件寄存器读取叶函数及包初始化探测归入 `hw-probe`，跳过重数据流与缺口统计。
 
-带源码重放含 `frame.stdlib` 的结果时，必须能用对应 Go 工具链重建布局。可沿用原 `--work-dir`，工具重新核对构建指纹后复用提取器。SDK 摘要、槽位或宿主绑定不符时停止重放，核实输入后重新提取。
+对同包符号槽的间接调用（如 `CALL *·fnptr(SB)`），默认准入模式按含调用排除；显式使用 `--scope all` 时仍按类型化地址与未知调用效果标记缺口。
 
-同包 Go 转调与 SDK 补帧复用同一次核验。含 `call_body` 的图也需要对应工具链，重放时重新检查同包目标和汇编指令。旧图缺少对应的选择记录时，核实输入后重新提取。
-
-对同包符号槽的间接调用，如 `CALL *·fnptr(SB)`，工具记录读取 64 位指针，并保留 `indirect-target` 与 `call-effects-require-summary`。同名函数不能证明指针指向它。带偏移、变址或静态私有符号的目标不适用。旧图缺少间接访存证据时须从源码重新提取。
-
-同包 ABI0 单次转调需核对唯一 Go 实现、相同签名、逐槽复制以及入口参数图和无局部指针图。仅有 `abi0-frame-copy` 不能证明转调。未核对源码、可能从函数内部进入或含指针结果时保留调用缺口。
+带 `--project-root` 重放包含 `optimization` 与跨包调用证据的图时，工具同时校验 `cross_package_call_sha256`、`go_source_sha256` 和 `source_sha256`。任一摘要变化时需重新提取。
 
 Go 会按文本顺序调整 `PUSH`、`POP` 和 `ADJSP` 后的具名槽位移。直接写物理 SP 时，汇编器不会同步修正这些位移。从改写后的第一条指令起，若路径上的 SP 位置未证，具名 SP 和 FP 访问保留 `inconsistent-stack-offset`，不据此确认参数指针或返回槽。回边重新进入改写所在块时也须复核块首。
 
@@ -83,9 +79,9 @@ Go 会按文本顺序调整 `PUSH`、`POP` 和 `ADJSP` 后的具名槽位移。�
 
 具名 SP 位移加上局部帧大小和动态栈深。FP 还须计入返回地址和实际保存的 BP。调整后的位移超出有符号 32 位范围时保留同一缺口，允许截断的 `LEAL` 除外。
 
-普通 ABI0 函数若从入口直达返回，参数指针保存到帧内对齐的 8 字节裸 SP 槽后，再从同槽整字读回，可沿原定义确认访存来源。只有 SP 定义相同、其间无覆盖、指令和编码证据一致时才能转发。物理 SP 仅支持一对等量的 64 位立即数加减，此时裸 SP 偏移须加上实际位移。未恢复、越界、调用或绕入均保留缺口。
+普通 ABI0 函数若从入口直达返回，参数指针保存到帧内对齐的 8 字节裸 SP 槽后，再从同槽整字读回，可沿原定义确认访存来源。只有 SP 定义相同、其间无覆盖、指令和编码证据一致时才能转发。物理 SP 仅支持一对等量的 64 位立即数加减，此时裸 SP 偏移须加上实际位移。未恢复、越界或绕入均保留缺口。
 
-若参数中有一个空白整数形参，声明和被调方都必须以 `_` 忽略该位置。提取器用 `call_body.blank_param_offset` 记录该位置，转调分析逐槽复核。例如偏移为 8 时，`_+8(FP)` 仍须按原宽度复制到 `8(SP)`。`arg2+8(FP)` 不能代替空白名，重复空白名、指针、缺少复制或未核实的签名均保留缺口。
+`plan9_frame.py` 统一校验单函数 ABI0 入口帧、栈调整与单处 `runtime·memmove(SB)` 内置搬运特例。不再跨过程展开普通被调函数的 `CALL` 副作用、返回定义或栈上参数搬运。
 
 完整 ABI0 帧中，直接定宽 FP 访存越过声明槽边界时，`slot_overflows` 与 `gaps.json` 记录 `abi-slot-overflow`。例如单个 `uint64` 参数允许从偏移 0 读取 8 字节，从偏移 6 读取 4 字节则跨槽。读和读改写通过 `access` 区分，省略表示纯写。
 
@@ -95,9 +91,9 @@ Go 会按文本顺序调整 `PUSH`、`POP` 和 `ADJSP` 后的具名槽位移。�
 
 单层紧密排列的整数结构体在 `frame` 槽的 `fields` 中记录成员原名和绝对偏移。标量记录 `size`，定长数组只记录 `array_length` 和 `element_size`。例如 `x` 含 `A [2]uint32` 时，须逐一搬运 `x_A_0+0(FP)` 和 `x_A_1+4(FP)`。整槽 `MOVQ x+0(FP), AX` 不能证明转调。
 
-数组长度须用整数字面量或同包唯一且直接由整数字面量初始化的无类型常量。含数组的结构体按 ABI0 资产的 `max_array_struct_parts` 限制每槽展开数量。零长整数数组保留字段名和对齐约束，无须搬运。原名、数组父名和元素名冲突，或含填充、指针、嵌套数组时保留调用缺口。
+数组长度须用整数字面量或同包唯一且直接由整数字面量初始化的无类型常量。含数组的结构体按 ABI0 资产的 `max_array_struct_parts` 限制每槽展开数量。零长整数数组保留字段名和对齐约束，无须搬运。原名、数组父名和元素名冲突，或含填充、指针、嵌套数组时保留未证结论。
 
-`call_effect.abi0_forward` 记录按原状态调用 Go 目标的语义。调用仍可读写内存、改变寄存器和标志，只有正常返回时复制结果。原图保留通用缺口，报告用 `source_gaps` 追溯。该证据不能证明被调函数纯净或可省去调用。
+交换律对称的 L2 行为规则可在主 JSON 中声明 `"symmetric"`（最多 4 组 `[alias, field_a, field_b]`），由 `plan9_query.py` 在编译期展开对称变体并以规范 `id` 归因去重。
 
 头文件先查汇编入口所在目录。内置头按 `architecture/amd64.json` 的 `assembler_headers` 从构建工具链 GOROOT 加载，路径相对 GOROOT，布尔值表示是否必需。可选头不存在时不嵌入，使用该头的文件保留诊断。`go_asm.h` 仍按包布局生成。
 
@@ -151,15 +147,9 @@ AMD64 的 `go_register_aliases` 将小写 `g` 归入 `R14`，保留源码原文�
 
 合流基址和变址的跨块复用需核对控制流和到达定义，仅限无回边的唯一直连块且无改写。单块循环只在每次迭代都向同一入口地址纯写时向外传递。其他环及其后继只在块内按地址精确匹配。掩码、多地址或其他符号访存不据此推断。
 
-在完整图中，Linux AMD64 的同包直接调用按 `zero_frame_nosplit` 核对目标构建版本（如 `go1.26.10`）。零帧 ABI0 叶函数须有完整指令次序，无中间入口、栈元数据和未证指令。不可达块含调用也不推断。仅据此缩小寄存器改写范围。保留原始 TEXT 标志和调用缺口，尾跳与参数转交仍需各自验证。
+在循环、步长与优化准备阶段，`plan9_loop_opt.py` 为单函数输出 `optimization`（含 `loop_roles`、`memory_strides`、`alias_risks`、`go_preconditions` 与 `unroll_hints`），并在 `lifted.txt` 头部及各 `loop` 区块头摘要展示。
 
-若零帧叶函数含原始字节，只有逐字节复核成功的通用寄存器搬运或简单基址读取可以参加上述推断。所有块须顺序衔接并以源码 RET 结束。栈操作、跳入字节内部、填充或缺失后继均不适用。
-
-叶函数所有正常出口均写入同一 K 寄存器时，`return_definitions` 可记录该寄存器的定义。仍须核实输入和控制依赖。架构资产 `mask_registers` 同时供操作数和返回值判定使用。K0 可以保存数据，不能作写掩码。K 寄存器与同编号向量寄存器独立。
-
-同包直接调用的零帧叶函数若仅按入口基址做一次普通写入后返回，`call_effect.write_dependencies.store` 可记录基址、位移和位宽。调用方按字节追踪未证值，只有每条来路都覆盖对应字节时才消除旧依赖。基址不同不能证明内存不相交。重放按被调方指令重新计算范围。
-
-窄加载只定义它覆盖的位。后续写出低字节时，不依赖保留的高位。读高字节至少要求覆盖对应的 8 位。同一寄存器参与寻址时，地址仍依赖完整寄存器。无法定位写入或排序访存时，沿可能别名边保留显式未证写入和调用摘要中声明的写入，不将未决调用自动推定为该值的来源。
+窄加载只定义它覆盖的位。后续写出低字节时，不依赖保留的高位。读高字节至少要求覆盖对应的 8 位。同一寄存器参与寻址时，地址仍依赖完整寄存器。无法定位写入或排序访存时，沿可能别名边保留显式未证写入，不将未决写入自动推定为该值的来源。
 
 `memory_ordering` 描述实际执行到屏障时的访存可见性次序。已核实的指令在报告中保留 `source_gaps` 和排序依据，仍阻止跨越屏障推断内存不变。未知访存、指令串行化或非临时写的排序要求仍保留相应缺口。
 

@@ -23,5 +23,6 @@
     "result": "$tail.result",
     "start": "$head.event",
     "event": "$tail.event"
-  }
+  },
+  "symmetric": [["tail", "lhs", "rhs"]]
 }

@@ -875,11 +875,26 @@ class _Projector:
             self.line(f"{pad}  {op['id']}  L{op['line']} {op['opcode']}  {body}" + ("  ; " + "; ".join(notes) if notes else ""),
                       "statement", region, [op["id"]], [event["id"] for event in op.get("events", ())], values)
 
+    def _loop_summary(self, rid):
+        opt = self.fn.get("optimization") or {}
+        role_row = next((r for r in opt.get("loop_roles") or () if r.get("region_id") == rid), None)
+        strides = [s for s in opt.get("memory_strides") or () if s.get("loop_id") == rid]
+        hint = next((h for h in opt.get("unroll_hints") or () if h.get("loop_id") == rid), None)
+        tags = []
+        if role_row and role_row.get("role"):
+            tags.append(f"role={role_row['role']}")
+        if strides:
+            tags.append(f"stride={strides[0]['step_bytes']}B")
+        if hint and (hint.get("factor") or 1) > 1:
+            tags.append(f"unroll={hint['factor']}x")
+        return f"  [{' '.join(tags)}]" if tags else ""
+
     def _loop(self, loop, depth):
         header, rid, pad = loop["header"], "loop-" + loop["header"], self._pad(depth)
         direct = self.direct[header]
         nested = ["loop-" + child["header"] for child in self.children[header]]
-        self.line(f"{pad}loop {rid}  header {header}  direct {','.join(direct) or 'none'}  nested {','.join(nested) or 'none'}",
+        suffix = self._loop_summary(rid)
+        self.line(f"{pad}loop {rid}  header {header}  direct {','.join(direct) or 'none'}  nested {','.join(nested) or 'none'}{suffix}",
                   "loop", rid, blocks=direct)
         source = loop.get("source") or {}
         if source:
@@ -1070,6 +1085,14 @@ class _Projector:
             fields = " ".join(f"{field.get('param')}+{field.get('store_offset')} ({field.get('certainty')})"
                               for field in item.get("fields") or ())
             self.line(f"gc-pointer-write L{item.get('line')} {item.get('op')} {fields}", "risk", region)
+        opt = fn.get("optimization") or {}
+        guaranteed = (opt.get("go_preconditions") or {}).get("guaranteed") or ()
+        if guaranteed:
+            self.line("preconditions " + _list(guaranteed), "note", region)
+        alias_risks = opt.get("alias_risks") or ()
+        if alias_risks:
+            items = [f"{item['written_param']} vs {','.join(item['other_params'])}" for item in alias_risks]
+            self.line("alias-risks " + _list(items), "risk", region)
         for gap in self.open:
             detail = " ".join(f"{key}={value}" for key, value in sorted(gap.items()) if key not in ("reason", "traps"))
             self.line("open " + gap["reason"] + (f" {detail}" if detail else ""), "gap", region)

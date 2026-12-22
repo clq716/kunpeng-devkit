@@ -22,5 +22,6 @@
     "result": "$mix.result",
     "start": "$shuf.event",
     "event": "$mix.event"
-  }
+  },
+  "symmetric": [["mix", "lhs", "rhs"]]
 }

@@ -12,6 +12,7 @@ import asset_audit
 import asset_gaps
 import brief
 import plan9_frame
+import plan9_loop_opt
 import plan9_patterns
 import plan9_regions
 import plan9_whole
@@ -26,6 +27,7 @@ from plan9_frame import (
     SCOPE_MODES, abi0_move_effect, classify_function_scope, has_disallowed_calls,
     is_builtin_memmove_only, is_hw_probe_function,
 )
+from plan9_loop_opt import analyze_optimization
 from plan9_feature_query import feature_query_evidence
 from plan9_isa import COUNTER_READS, CPU_QUERIES, VECTOR_SEGMENTS
 from plan9_regions import symbol_returns

@@ -12,6 +12,7 @@ import lift
 import prepare
 import run
 import static_ir
+import plan9_loop_opt
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
 from plan9_frame import matches_arg_size, unknown_memory
@@ -510,6 +511,13 @@ class Report:
         }
         # 行为视图只读取上面已算出的事实。识别、覆盖和缺口都在它之前定下，它不回写任何一项。
         regions = list(static_ir.regions(fn))
+        function["optimization"] = row.get("optimization") or plan9_loop_opt.analyze_optimization(
+            fn, ops, regions, host,
+            callers=row.get("callers") or (), dispatches=row.get("dispatch") or (), sinks=sinks,
+            facts=facts, call_status=row.get("call_status") or "",
+            unknown_calls=row.get("unknown_calls") or (),
+            function_value_uses=row.get("function_value_uses") or (),
+        )
         view = lift.project(function, ops, edges, regions, gaps, facts)
         summary["lifted"] = {
             "file": "lifted.txt", "lines": len(view.lines), "bytes": len(view.text.encode("utf-8")),

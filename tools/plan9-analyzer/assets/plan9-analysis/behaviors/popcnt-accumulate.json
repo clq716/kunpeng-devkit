@@ -20,5 +20,6 @@
     "result": "$add.result",
     "start": "$pop.event",
     "event": "$add.event"
-  }
+  },
+  "symmetric": [["add", "src", "old"]]
 }

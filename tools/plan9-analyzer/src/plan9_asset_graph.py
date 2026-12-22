@@ -161,23 +161,31 @@ def _instructions(g):
 
 
 def _patterns(g, program):
+    grouped = defaultdict(list)
     for rule in program:
-        node = g.node("rule", rule.id, rule.level, source=rule.source)
-        fact = g.node("fact", rule.kind, rule.level, fields=dict(rule.types))
+        grouped[getattr(rule, "canonical_id", "") or rule.id].append(rule)
+    for canonical, variants in grouped.items():
+        first = variants[0]
+        extra = {"symmetric": [list(item) for item in first.symmetric]} if getattr(first, "symmetric", ()) else {}
+        node = g.node("rule", canonical, first.level, source=first.source, **extra)
+        fact = g.node("fact", first.kind, first.level, fields=dict(first.types))
         g.link(node, fact, "emits")
-        for step in rule.steps:
-            source = ("fact:" if "fact:" + step.kind in g.nodes else "operation:") + step.kind
-            g.link(source, node, "match", alias=step.alias, fields=list(step.required))
-            # 编译器把跨组件等值条件移入连接索引，其余关系仍由 checks 求证。
-            if any(isinstance(join[-1], str) and join[-1] != "interval" for join in step.joins):
-                g.link(g.node("predicate", "eq", "relation"), node, "where")
-            for check in step.checks:
-                key = check[0]
-                if key == "uniform_source":
-                    _, field, kind, result, agree = check
-                    g.link("fact:" + kind, node, key, field=".".join(field), result=result, agree=list(agree))
-                mode = {"mode": check[3]} if len(check) > 3 and isinstance(check[3], str) and key != "uniform_source" else {}
-                g.link(g.node("predicate", key, "relation"), node, "where", **mode)
+        for idx, step0 in enumerate(first.steps):
+            source = ("fact:" if "fact:" + step0.kind in g.nodes else "operation:") + step0.kind
+            required = sorted({field for variant in variants for field in variant.steps[idx].required})
+            g.link(source, node, "match", alias=step0.alias, fields=required)
+        for rule in variants:
+            for step in rule.steps:
+                # 编译器把跨组件等值条件移入连接索引，其余关系仍由 checks 求证。
+                if any(isinstance(join[-1], str) and join[-1] != "interval" for join in step.joins):
+                    g.link(g.node("predicate", "eq", "relation"), node, "where")
+                for check in step.checks:
+                    key = check[0]
+                    if key == "uniform_source":
+                        _, field, kind, result, agree = check
+                        g.link("fact:" + kind, node, key, field=".".join(field), result=result, agree=list(agree))
+                    mode = {"mode": check[3]} if len(check) > 3 and isinstance(check[3], str) and key != "uniform_source" else {}
+                    g.link(g.node("predicate", key, "relation"), node, "where", **mode)
 
 
 def _recognition(g, root):

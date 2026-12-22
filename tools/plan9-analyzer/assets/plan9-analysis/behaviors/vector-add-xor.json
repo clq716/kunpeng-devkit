@@ -21,5 +21,6 @@
     "width": "$add.width",
     "result": "$mix.result",
     "event": "$mix.event"
-  }
+  },
+  "symmetric": [["mix", "lhs", "rhs"]]
 }
