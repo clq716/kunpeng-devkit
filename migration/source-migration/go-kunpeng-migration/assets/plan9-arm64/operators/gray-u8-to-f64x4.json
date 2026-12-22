@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Counted byte expansion to four equal binary64 channels",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/gray-u8-to-f64x4",

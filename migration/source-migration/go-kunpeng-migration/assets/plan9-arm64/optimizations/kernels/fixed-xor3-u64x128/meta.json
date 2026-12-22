@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fixed-xor3-u64x128",
   "operator_id": "fixed-xor3-u64x128",
+  "tier_role": "fast-path",
   "go_sig": "func XorStore(dst, x, y, z *[128]uint64)",
   "same_array_params": true,
   "default_tier": "neon",

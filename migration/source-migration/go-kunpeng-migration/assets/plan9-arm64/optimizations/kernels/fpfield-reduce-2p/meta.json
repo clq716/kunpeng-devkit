@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-reduce-2p",
   "operator_id": "fpfield-reduce-2p",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldReduce2p(x, p []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

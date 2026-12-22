@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "ML-KEM (FIPS 203) NTT-domain pointwise Montgomery multiply over degree-2 pairs: for each coefficient pair (a0,a1)x(b0,b1) the even output is MontMul(a0,b0) + MontMul(MontMul(a1,b1), gammasMontgomery[pair]) and the odd output is MontMul(a0,b1) + MontMul(a1,b0), all reduced into [0, q); the accumulate form folds each pair delta into acc with one conditional subtract, and the keygen accumulate form first converts each delta from the Montgomery domain to the standard domain via MontMul(delta, rr=R^2 mod q) because the keygen accumulator holds standard-domain NTT values",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/mlkem-ntt-mulacc",

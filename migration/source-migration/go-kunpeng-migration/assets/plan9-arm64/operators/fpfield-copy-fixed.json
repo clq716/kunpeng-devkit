@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-limb-count macro wrapper skeleton over the shared full-width element copy: one compile-time binding per field width, bit-exact and representation-agnostic (gfpCopy-style fixed-width field-element family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-copy-fixed",

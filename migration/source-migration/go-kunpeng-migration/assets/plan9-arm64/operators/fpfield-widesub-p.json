@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Wide-domain double-width prime-field subtraction: z = x - y over 2n-limb little-endian 64-bit arrays with a branch-free conditional add of the n-limb prime into the upper half on final borrow (adds p * 2^(64*n), residue-preserving modulo p), over serial borrow and carry chains",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-widesub-p",

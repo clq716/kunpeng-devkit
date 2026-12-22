@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "wide-product-words",
   "operator_id": "wide-product-words",
+  "tier_role": "fast-path",
   "go_sig": "func WideProductWords(x, y uint64) (hi, lo uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

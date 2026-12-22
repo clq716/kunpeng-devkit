@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered binary64 prefix products into a destination prefix",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-prefix-mul-f64",

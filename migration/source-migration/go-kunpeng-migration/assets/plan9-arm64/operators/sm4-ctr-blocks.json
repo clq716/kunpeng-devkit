@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "SM4 CTR-mode block encryption: 1/2-block entries where the 128-bit big-endian counter (ivhi high limb, ivlo low limb) is SM4-encrypted into a keystream block and XORed into src; counter block bytes are BE64(ivhi) || BE64(ivlo), the two-block form increments the counter by one between blocks with uint64 wraparound on ivlo and carry into ivhi",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/sm4-ctr-blocks",

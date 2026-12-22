@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Select twelve words by a low 32-bit condition",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/select-12-words",

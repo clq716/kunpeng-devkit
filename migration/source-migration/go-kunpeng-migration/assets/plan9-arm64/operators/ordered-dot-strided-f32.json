@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered binary32 strided dot product with binary32 accumulation",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-dot-strided-f32",

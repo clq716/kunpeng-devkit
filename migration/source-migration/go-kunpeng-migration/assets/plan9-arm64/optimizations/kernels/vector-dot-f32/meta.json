@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-dot-f32",
   "operator_id": "vector-dot-f32",
+  "tier_role": "reference-only",
   "go_sig": "func DotF32(a, b []float32) float32",
   "default_tier": "neon",
   "default_tier_order": [

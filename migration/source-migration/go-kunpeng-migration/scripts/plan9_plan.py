@@ -44,6 +44,7 @@ ASSETS_DIR = _SCRIPT_DIR.parent / "assets" / "plan9-arm64"
 
 from asset_registry import (  # noqa: E402
     ADVISORY_INLINE,
+    MANAGED_REGION,
     annotate_variant_families,
     binding_role,
     compare_go_signatures,
@@ -54,6 +55,7 @@ from asset_registry import (  # noqa: E402
     match_function,
     parse_go_signature,
     primitive_applicability,
+    primitive_role,
     skeleton_site_applicability,
     skeleton_functions,
     strip_c_comments,
@@ -1940,9 +1942,21 @@ class _Validator:
                 self.fail(name, label, source, "`writes` covering the slice's store", "missing")
         self.check_overrides(name, label, source, row, region, function, declared, features, verdict)
 
+    def _redundant_override(self, row: Dict[str, Any], asset: str) -> bool:
+        """override 指向的是被召回的普通积木或可选原语：它本就不要求 override，写明放弃依据只是多余。"""
+        if not asset.partition(".")[2]:
+            return False
+        _, entry, _, _ = _primitive(self.registry, asset)
+        recalled = next((item for item in row["candidates"] if item["id"] == asset and item["kind"] == "primitive"), None)
+        return recalled is not None and entry is not None and primitive_role(entry) != MANAGED_REGION
+
     def check_overrides(self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
                         function: Optional[Dict[str, Any]], declared: List[str], features: Set[str], verdict: Dict[str, Any]) -> None:
-        """列出与本区域重叠、在目标 march 下局部适用的资产；每个要么已被本入口绑定，要么有写明依据与证据的 override。"""
+        """列出与本区域重叠、在目标 march 下局部适用的受管资产；每个要么已被本入口绑定，要么有写明依据与证据的 override。
+
+        只有带分析契约的受管原语要求 override：可选内联的原语只提示站点，没有分析契约的普通积木由 C 源直接
+        `#include` 调用，都不必为自写区域写绕过依据。
+        """
         region_id = str(region.get("region") or "")
         blocks = self.region_blocks(row, function, region_id, declared)
         sites = [site for site in _sites(row) if site["anchor"].split("/")[0] in blocks]
@@ -1955,11 +1969,10 @@ class _Validator:
                 _, entry, _, _ = _primitive(self.registry, item["id"])
                 if not entry or TIER_FEATURES.get(entry.get("tier"), set()) - features:
                     continue
-                # 可选角色只提示站点，自写区域不必为它写绕过依据；受管项仍按区域、目标 ISA 和资产 ID 逐个核对。
-                if binding_role(entry) == ADVISORY_INLINE:
+                # 受管项按区域、目标 ISA 和资产 ID 逐个核对；可选内联与普通积木不要求绕过依据。
+                if primitive_role(entry) != MANAGED_REGION:
                     continue
-                applicable = (_bound_sites(item) if entry.get("analysis_binding") else
-                              {s["site_id"] for s in item["sites"] if s["applicability"] == "partial"})
+                applicable = _bound_sites(item)
                 if applicable & region_sites:
                     overlapping.append(item)
                 continue
@@ -1982,7 +1995,8 @@ class _Validator:
                 continue
             asset = str(item.get("asset") or "")
             named.add(asset)
-            if asset not in applicable_ids:
+            # 按旧规则给普通积木或可选原语写过的 override 是多余的，不是错的：计划仍然有效。
+            if asset not in applicable_ids and not self._redundant_override(row, asset):
                 self.fail(name, label, source, "`override` with asset naming an applicable asset of this region",
                           f"{asset} is not applicable to {region_id}", sorted(applicable_ids))
             cited = [str(value) for value in (item.get("evidence") or [])]

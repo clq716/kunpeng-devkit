@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "compact src bytes != drop into dst and return written count",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-compress-filter",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "vector-dot-u8",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-dot-u8",

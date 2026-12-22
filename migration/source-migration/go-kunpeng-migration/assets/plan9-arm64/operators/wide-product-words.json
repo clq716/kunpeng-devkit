@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Unsigned 64-bit product returning high and low words",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/wide-product-words",

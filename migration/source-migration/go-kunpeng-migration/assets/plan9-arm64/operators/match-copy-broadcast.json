@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "distance==1 RLE match copy (single-byte broadcast fill)",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

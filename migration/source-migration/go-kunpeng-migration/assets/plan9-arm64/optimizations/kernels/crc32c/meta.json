@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "crc32c",
   "operator_id": "crc32c",
+  "tier_role": "fast-path",
   "go_sig": "func UpdateCRC32C(crc uint32, p []byte) uint32",
   "default_tier": "hw_crc32_3way",
   "default_tier_order": [

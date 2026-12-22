@@ -30,51 +30,31 @@ from script_common import ensure_plan9_analyzer  # noqa: E402
 
 ensure_plan9_analyzer()
 
-from asset_registry import CHANNEL_B_SEEDS, load_registry, reference_sources, weak_hint  # noqa: E402
+from asset_registry import CHANNEL_B_SEEDS, load_registry, primitive_catalogue, reference_sources  # noqa: E402
 from plan9_api import evidence, run  # noqa: E402
 from plan9_binding import registry_digest  # noqa: E402
 
 CONTEXT_SCHEMA = 1
-# 按算法信号召回的参考内核与手册最多列出这么多项，完整候选仍在 migration-briefs.json。
-TOP_K = 5
 USAGE = (
     "Reading material for writing freestanding C/ACLE. The Go reference is a specification and a differential "
     "oracle only: never ship it, and never translate it as the deliverable without the differential."
 )
-_ORDER = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
 
 
-def _primitives(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """原子库原语索引：每个头文件的标识、领域与函数签名，供按名称或信号查用。"""
-    return [
-        {
-            "id": pid, "header": header.get("header"), "domain": header.get("domain", ""),
-            "replaces_x86": header.get("replaces_x86") or [],
-            "functions": [{key: function.get(key) for key in ("name", "signature", "tier") if function.get(key) is not None}
-                          for function in header.get("functions") or []],
-        }
-        for pid, header in sorted((registry.get("atoms") or {}).get("primitives", {}).items())
-    ]
+def _recalled(row: Dict[str, Any], registry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """按名称、指令信号、魔数与领域标签召回的参考（内核、骨架、手册），附资产目录里的位置。
 
-
-def _recalled(row: Dict[str, Any], registry: Dict[str, Any]) -> Dict[str, Any]:
-    """按算法信号召回的参考：手册、候选内核与骨架各取前 TOP_K 项，并给出资产目录里的位置。"""
+    清单来自匹配结果的 `references`，已在匹配时取过前几项；这里不再排序或截断。
+    """
     optimizations = registry.get("optimizations") or {}
-    playbooks = [
-        {"id": pid, "path": (optimizations.get("playbooks", {}).get(pid) or {}).get("_path"),
-         "uses_atoms": (optimizations.get("playbooks", {}).get(pid) or {}).get("uses_atoms") or []}
-        for pid in row.get("matched_playbooks") or []
-    ]
-    candidates = [
-        {"id": item["id"], "kind": item["kind"], "applicability": item["applicability"], "score": item.get("score", 0),
-         "recall": list(item.get("recall") or [])[:4],
-         "path": (optimizations.get("kernels" if item["kind"] == "kernel" else "skeletons", {}).get(item["id"]) or {}).get("_dir")}
-        for item in sorted(
-            (item for item in row.get("candidates") or [] if item.get("kind") in ("kernel", "skeleton") and not weak_hint(item)),
-            key=lambda item: (_ORDER.get(item["applicability"], 9), -item.get("score", 0), item["id"]),
-        )[:TOP_K]
-    ]
-    return {"playbooks": playbooks, "candidates": candidates}
+    located = []
+    for item in row.get("references") or []:
+        if item.get("kind") == "playbook":
+            path = (optimizations.get("playbooks", {}).get(item["id"]) or {}).get("_path")
+        else:
+            path = (optimizations.get("kernels" if item.get("kind") == "kernel" else "skeletons", {}).get(item["id"]) or {}).get("_dir")
+        located.append({**item, "path": path})
+    return located
 
 
 def build_context(
@@ -121,7 +101,8 @@ def build_context(
             "callers": row.get("callers") or [], "dispatch": row.get("dispatch") or [],
         },
         "primitives": {
-            "headers": _primitives(registry),
+            # 精简目录按角色区分：managed-region 须走受控注入，advisory-inline 与 building-block 可直接 #include。
+            "headers": primitive_catalogue(registry),
             "recalled": {
                 "bindable": row.get("bindable") or [], "manual_candidates": row.get("manual_candidates") or [],
                 "advisory": [item.get("id") for item in row.get("advisory_sites") or []],

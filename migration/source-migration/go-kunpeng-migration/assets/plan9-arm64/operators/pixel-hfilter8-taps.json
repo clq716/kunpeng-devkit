@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "8-tap fixed-point horizontal resampler: out[k] = clamp_u8(round_right_shift_16(sum_t w[k*8+t] * mid[start[k]+t])), int16 samples and int16 weights widened to per-lane int32 sums, rounding shift by 16 with explicit 0..255 clamp, one output byte per start index, gathered rows of 8 contiguous int16 mid samples",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/pixel-hfilter8-taps",

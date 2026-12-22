@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-l2-f64",
   "operator_id": "vector-l2-f64",
+  "tier_role": "reference-only",
   "go_sig": "func L2SqF64(a, b []float64) float64",
   "default_tier": "neon",
   "default_tier_order": [

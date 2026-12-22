@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Add a binary64 scalar into a slice",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/inplace-add-constant-f64",

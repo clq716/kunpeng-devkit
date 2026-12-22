@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-shift-right-words",
   "operator_id": "ordered-shift-right-words",
+  "tier_role": "fast-path",
   "go_sig": "func ShiftRightWords(z, x []uint64, s uint) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

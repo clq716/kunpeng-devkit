@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Byte-wise equality comparison",
   "domain": "codec-parse",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-equal",

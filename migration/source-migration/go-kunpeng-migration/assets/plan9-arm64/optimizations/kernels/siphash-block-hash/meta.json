@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "siphash-block-hash",
  "operator_id": "siphash-block-hash",
+ "tier_role": "reference-only",
  "go_sig": "func Hash(k0 uint64, k1 uint64, b []byte) uint64",
  "default_tier": "scalar",
  "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "copy-tag-emit",
   "operator_id": "copy-tag-emit",
+  "tier_role": "reference-only",
   "go_sig": "func EmitCopyTag(dst []byte, offset, length int) int",
   "default_tier": "scalar",
   "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "simd-bitset-ops",
   "operator_id": "simd-bitset-ops",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "numeric-vector",
   "traits": [

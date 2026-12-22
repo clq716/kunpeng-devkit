@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-two-dot-f32-256",
   "operator_id": "ordered-two-dot-f32-256",
+  "tier_role": "fast-path",
   "go_sig": "func DotTwo256F32(x, y []float32) float32",
   "default_tier": "neon",
   "default_tier_order": [

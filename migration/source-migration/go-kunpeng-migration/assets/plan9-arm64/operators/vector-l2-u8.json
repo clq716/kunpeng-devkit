@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Unsigned 8-bit squared L2 Euclidean distance",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-l2-u8",

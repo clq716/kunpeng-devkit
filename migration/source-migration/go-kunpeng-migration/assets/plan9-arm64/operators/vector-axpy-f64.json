@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Binary64 fused multiply-add vector kernel (BLAS DAXPY)",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-axpy-f64",

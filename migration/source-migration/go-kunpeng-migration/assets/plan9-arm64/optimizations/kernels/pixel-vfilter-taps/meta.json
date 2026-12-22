@@ -4,6 +4,7 @@
  "type": "kernel",
  "id": "pixel-vfilter-taps",
  "operator_id": "pixel-vfilter-taps",
+ "tier_role": "reference-only",
  "entry_scalar": "kp_vfilter_taps_scalar",
  "entry_neon": "kp_vfilter_taps_neon",
  "go_signature": "func verticalNEON(mid []int16, src []byte, stride int, w []int16, taps int, n16 int)",

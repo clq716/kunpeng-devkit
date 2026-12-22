@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "<concise generic algorithm description>",
   "domain": "<byte-search|bit-ops|codec-parse|compression|crypto-storage|hashing|numeric-vector>",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/<domain>-<operation>",

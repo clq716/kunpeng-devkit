@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "lzblock-decode",
  "operator_id": "lzblock-decode",
+ "tier_role": "reference-only",
  "asset_id": "lzblock-decode",
  "type": "kernel",
  "go_signature": "func s2Decode(dst, src []byte) int",

@@ -7,6 +7,7 @@
   ],
   "title": "length of the common prefix of two byte streams",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bounded-first-difference",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Add two binary64 slices into the destination",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/inplace-add-f64",

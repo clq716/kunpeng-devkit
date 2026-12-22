@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "fma-4way, l2-distance, cosine-single-pass, micro-gemv",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/simd-fp-reduction",

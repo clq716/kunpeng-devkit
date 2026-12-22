@@ -6,6 +6,7 @@
   ],
   "title": "Poseidon2 permutation over the 31-bit KoalaBear prime 2^31 - 2^24 + 1 at state width 16: external MDS then n_full/2 full rounds (add 16 round keys, x^3 s-box on all lanes, external MDS), n_partial partial rounds (add one round key to lane 0, x^3 s-box on lane 0, internal diagonal MDS), then n_full/2 full rounds",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/poseidon2-kb16-permute",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "pixel-gray-f64",
   "operator_id": "pixel-gray-f64",
+  "tier_role": "reference-only",
   "go_sig": "func PixelGrayF64(dst []float64, src []byte)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "rej-sample-12bit",
   "operator_id": "rej-sample-12bit",
+  "tier_role": "reference-only",
   "go_sig": "func RejSample12Bit(out []uint16, start int, buf []byte, q uint16) int",
   "default_tier": "scalar",
   "default_tier_order": [

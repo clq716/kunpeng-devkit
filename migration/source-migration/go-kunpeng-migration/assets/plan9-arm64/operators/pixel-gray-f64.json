@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Grayscale 8-bit pixel to RGBA float64 quad expansion: v = f64(src[i] * 257), dst[4i..4i+3] = v, n = min(len(src), len(dst)/4), the 0x101 factor maps 8-bit channels onto the full [0, 65535] RGBA64 range before the exact f64 conversion",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/pixel-gray-f64",

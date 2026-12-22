@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "words-bswap",
   "operator_id": "words-bswap",
+  "tier_role": "reference-only",
   "go_sig": "func Bswap32(dst, src []uint32)",
   "default_tier": "neon",
   "default_tier_order": [

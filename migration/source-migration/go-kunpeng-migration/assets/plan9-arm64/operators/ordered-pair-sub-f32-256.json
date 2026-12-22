@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Sub binary32 slices with 256-bit source groups",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-pair-sub-f32-256",

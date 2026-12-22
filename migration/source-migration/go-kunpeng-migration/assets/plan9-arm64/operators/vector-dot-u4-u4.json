@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Packed 4-bit x 4-bit nibble dot product",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-dot-u4-u4",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-div-pair",
   "operator_id": "vector-fp-div-pair",
+  "tier_role": "fast-path",
   "header": "vector-fp-div-pair.h",
   "entry_points": [
     "kp_div_pair_f32",

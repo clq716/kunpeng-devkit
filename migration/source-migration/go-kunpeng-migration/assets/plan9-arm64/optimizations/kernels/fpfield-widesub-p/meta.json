@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-widesub-p",
   "operator_id": "fpfield-widesub-p",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldWidesubP(z, x, y, p []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

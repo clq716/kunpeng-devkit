@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "YCbCr fixed-point to RGBA 8-bit conversion, 8-bit planes to interleaved 8-bit output: per pixel R = y*65537 + 91881*(cr-128), G = y*65537 - 22554*(cb-128) - 46802*(cr-128), B = y*65537 + 116130*(cb-128) in int32 arithmetic, rounded by (v + 0x8000) >> 16 arithmetic shift, saturated to 0..255, alpha forced to 255, one 4-byte RGBA group per pixel",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/pixel-ycc2rgba-u8",

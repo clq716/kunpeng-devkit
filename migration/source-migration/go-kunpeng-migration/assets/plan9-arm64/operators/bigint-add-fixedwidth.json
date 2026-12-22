@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-limb-count wrapper skeleton over the shared wide-add carry chain: one compile-time binding per limb count, top carry discarded when adding into double-width limb buffers (adl<width> field-element family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/bigint-add-fixedwidth",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "short-table Huffman entry decode (peek, lookup, split)",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

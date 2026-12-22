@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "locked-xor-update",
   "operator_id": "locked-xor-update",
+  "tier_role": "fast-path",
   "header": "locked-xor-update.h",
   "entry_points": [
     "kp_update_xor_u32",

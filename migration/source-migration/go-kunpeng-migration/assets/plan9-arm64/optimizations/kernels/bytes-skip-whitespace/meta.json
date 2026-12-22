@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-skip-whitespace",
   "operator_id": "bytes-skip-whitespace",
+  "tier_role": "reference-only",
   "go_sig": "func SkipWhitespace(src []byte) int64",
   "default_tier": "neon",
   "default_tier_order": [

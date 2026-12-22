@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-xor-bytes",
   "operator_id": "ordered-xor-bytes",
+  "tier_role": "fast-path",
   "go_sig": "func XorWindows(dst, a, b *byte, n int)",
   "default_tier": "neon",
   "default_tier_order": [

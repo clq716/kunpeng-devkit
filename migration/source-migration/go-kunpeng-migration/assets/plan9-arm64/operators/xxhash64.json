@@ -6,6 +6,7 @@
   ],
   "title": "xxhash64",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/xxhash64",

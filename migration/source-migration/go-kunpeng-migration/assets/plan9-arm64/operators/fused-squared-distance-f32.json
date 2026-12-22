@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fused binary32 squared-distance",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fused-squared-distance-f32",

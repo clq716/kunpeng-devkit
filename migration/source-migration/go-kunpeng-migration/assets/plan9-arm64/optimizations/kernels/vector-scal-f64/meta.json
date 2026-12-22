@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-scal-f64",
   "operator_id": "vector-scal-f64",
+  "tier_role": "reference-only",
   "go_sig": "func ScalF64(dst, src []float64, alpha float64)",
   "default_tier": "sve",
   "default_tier_order": [

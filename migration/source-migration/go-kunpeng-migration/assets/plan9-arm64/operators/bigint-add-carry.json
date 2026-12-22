@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Wide addition over 64-bit limbs with a serial carry chain, z = x + y + carry, returning the carry out of the top limb (variable-length wide-add family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bigint-add-carry",

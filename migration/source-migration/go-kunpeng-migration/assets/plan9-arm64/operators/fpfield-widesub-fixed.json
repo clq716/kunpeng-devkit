@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-width wrapper skeleton over the wide-domain double-width prime-field subtraction: one compile-time binding per limb count and caller-owned prime constant, fully unrolled into one straight-line borrow chain plus a masked prime add-back into the upper half",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-widesub-fixed",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "mem-and-atomic",
   "operator_id": "mem-and-atomic",
+  "tier_role": "reference-only",
   "go_sig": "func AndU64(cell *[1]uint64, mask uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

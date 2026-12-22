@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "SipHash-2-4 keyed PRF: 16-byte key, one-shot Hash (64-bit) and Hash128 (two 64-bit halves) over little-endian 8-byte message words; final partial word carries the length byte in the top byte (len<<56); per word v3^=m, 2 rounds, v0^=m; 64-bit finalization v2^=0xff then 4 rounds, return v0^v1^v2^v3; 128-bit variant v1^=0xee at init, v2^=0xee then 4 rounds gives first half, v1^=0xdd then 4 rounds gives second half; state init k0^0x736f6d6570736575, k1^0x646f72616e646f6d, k0^0x6c7967656e657261, k1^0x7465646279746573; digest blocks/once/finalize folded into the one-shot entries; scalar-only kernel",
  "domain": "crypto-storage",
+ "tier_role": "reference-only",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/siphash-block-hash",

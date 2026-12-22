@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Minimum of two binary64 numbers with preferred infinity",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/min-infinity-first-f64",

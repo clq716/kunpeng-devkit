@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "dispatch-byte-count",
   "operator_id": "dispatch-byte-count",
+  "tier_role": "fast-path",
   "go_sig": "func CountByte(data []byte, value byte) int",
   "default_tier": "neon",
   "default_tier_order": [

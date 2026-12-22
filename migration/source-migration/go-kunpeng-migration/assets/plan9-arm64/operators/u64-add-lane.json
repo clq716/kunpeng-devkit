@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "register-resident lane-wise 64-bit accumulation (element-wise add, not horizontal reduction)",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

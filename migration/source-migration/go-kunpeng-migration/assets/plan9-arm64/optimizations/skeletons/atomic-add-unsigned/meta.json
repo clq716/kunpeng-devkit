@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-add-unsigned",
   "operator_id": "atomic-add-unsigned",
+  "tier_role": "fast-path",
   "header": "atomic-add-unsigned.h",
   "entry_points": [
     "kp_add_unsigned_u32",

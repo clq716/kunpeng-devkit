@@ -6,6 +6,7 @@
   ],
   "title": "Index of last byte matching either target c0 or c1, else -1",
   "domain": "codec-parse",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/byte-last-any2",

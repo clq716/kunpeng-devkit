@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Full two-operand GF(p^2) product scaled by the quadratic extension generator u (u^2 = k = -2, the twist-generator constant of the GF(p)[u]/(u^2+2) family): for a = (ax, ay) and b = (bx, by) stored as two n-limb little-endian coordinates each, c = a * b * u gives c.x = ay*by - 2*ax*bx mod p and c.y = -2*(ax*by + ay*bx) mod p, computed Karatsuba-style with three base-field products each fused with a parameterized Montgomery wide reduction, so the operation is Montgomery-domain consistent (aR, bR in gives (a*b*u)*R out)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fp2-mulab-u",

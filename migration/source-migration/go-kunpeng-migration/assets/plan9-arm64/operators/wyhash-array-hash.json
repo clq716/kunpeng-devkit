@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "Element-wise keyed wyhash over strided arrays: per element two mum rounds where mix(a,b) is lo^hi of the 64x64-to-128 product, inner mix(value^m2, value^seed^m1) with secrets m1=0xa0761d6478bd642f / m2=0xe7037ed1a0b428db, outer mult m5^width-bytes (m5=0x1d8e4e27c47d124f, widths 4/8/16); 128-bit elements feed lo on the inner-left and hi on the inner-right; scalar-only kernel walking the byte stride and hoisting seed^m1",
  "domain": "crypto-storage",
+ "tier_role": "reference-only",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/wyhash-array-hash",

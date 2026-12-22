@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Scale four byte channels to four binary64 values",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/channels-u8-to-f64x4",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "pixel-rgba-f64",
   "operator_id": "pixel-rgba-f64",
+  "tier_role": "reference-only",
   "go_sig": "func PixelRGBAF64(dst []float64, src []byte)",
   "default_tier": "neon",
   "default_tier_order": [

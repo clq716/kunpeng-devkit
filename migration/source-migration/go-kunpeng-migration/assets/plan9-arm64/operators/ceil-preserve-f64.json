@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Round binary64 toward positive infinity preserving NaN bits",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ceil-preserve-f64",

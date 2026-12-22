@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-add-map",
   "operator_id": "vector-fp-add-map",
+  "tier_role": "fast-path",
   "header": "vector-fp-add-map.h",
   "entry_points": ["kp_add_scalar_f32", "kp_add_scalar_f64", "kp_add_grouped_f32", "kp_add_grouped_f64"],
   "domain": "numeric-vector",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Counted byte XOR with ordered overlapping windows",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-xor-bytes",

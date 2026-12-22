@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-cswap",
   "operator_id": "fpfield-cswap",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldCswap(x, y []uint64, choice uint8)",
   "default_tier": "scalar",
   "default_tier_order": [

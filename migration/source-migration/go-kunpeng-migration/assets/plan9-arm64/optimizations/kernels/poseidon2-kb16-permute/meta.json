@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "poseidon2-kb16-permute",
  "operator_id": "poseidon2-kb16-permute",
+ "tier_role": "reference-only",
  "go_sig": "func permutation16x16x512(state []uint32, roundKeys []uint32, result []uint32)",
  "default_tier": "neon",
  "default_tier_order": [

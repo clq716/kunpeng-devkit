@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "sm3-block-compress",
  "operator_id": "sm3-block-compress",
+ "tier_role": "reference-only",
  "go_sig": "func blockSM3NI(h []uint32, p []byte, t []uint32) uint64",
  "default_tier": "scalar",
  "default_tier_order": [

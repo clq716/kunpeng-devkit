@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-sub-pair",
   "operator_id": "vector-fp-sub-pair",
+  "tier_role": "fast-path",
   "header": "vector-fp-sub-pair.h",
   "entry_points": [
     "kp_sub_pair_f32",

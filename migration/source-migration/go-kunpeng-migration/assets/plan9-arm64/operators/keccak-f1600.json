@@ -6,6 +6,7 @@
   ],
   "title": "Keccak-f[1600] 24-round cryptographic permutation",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/keccak-f1600",

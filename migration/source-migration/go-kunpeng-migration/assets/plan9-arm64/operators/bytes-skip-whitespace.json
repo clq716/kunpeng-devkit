@@ -7,6 +7,7 @@
   ],
   "title": "Skip leading ASCII whitespace bytes (SP, HT, LF, CR)",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-skip-whitespace",

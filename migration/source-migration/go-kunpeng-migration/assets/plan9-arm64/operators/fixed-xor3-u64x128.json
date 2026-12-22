@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-size array XOR of three uint64 inputs overwriting the destination",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fixed-xor3-u64x128",

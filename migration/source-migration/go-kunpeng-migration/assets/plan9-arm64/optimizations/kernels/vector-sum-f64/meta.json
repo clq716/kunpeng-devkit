@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-sum-f64",
   "operator_id": "vector-sum-f64",
+  "tier_role": "reference-only",
   "go_sig": "func SumF64(src []float64) float64",
   "default_tier": "sve",
   "default_tier_order": [

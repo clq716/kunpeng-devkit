@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-two-sum-f64-128",
   "operator_id": "ordered-two-sum-f64-128",
+  "tier_role": "fast-path",
   "go_sig": "func SumTwo128F64(x []float64) float64",
   "default_tier": "neon",
   "default_tier_order": [

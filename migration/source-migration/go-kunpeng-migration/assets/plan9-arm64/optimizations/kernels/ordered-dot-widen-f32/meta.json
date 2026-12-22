@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-dot-widen-f32",
   "operator_id": "ordered-dot-widen-f32",
+  "tier_role": "fast-path",
   "go_sig": "func WideDot(x, y []float32) float64",
   "default_tier": "neon",
   "default_tier_order": [

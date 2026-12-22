@@ -8,6 +8,7 @@
   ],
   "title": "mem-and-atomic",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/mem-and-atomic",

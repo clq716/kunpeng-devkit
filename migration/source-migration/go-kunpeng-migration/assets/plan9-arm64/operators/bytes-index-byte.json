@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "bytes-index-byte",
   "domain": "codec-parse",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-index-byte",

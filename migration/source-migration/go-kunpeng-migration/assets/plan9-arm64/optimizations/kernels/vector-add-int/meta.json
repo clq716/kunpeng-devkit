@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-add-int",
   "operator_id": "vector-add-int",
+  "tier_role": "reference-only",
   "go_sig": "func VaddInt(dst, a, b []byte, elemBits int)",
   "default_tier": "neon",
   "default_tier_order": [

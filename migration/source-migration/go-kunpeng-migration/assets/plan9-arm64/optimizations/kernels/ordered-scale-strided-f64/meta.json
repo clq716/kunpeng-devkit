@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-scale-strided-f64",
   "operator_id": "ordered-scale-strided-f64",
+  "tier_role": "fast-path",
   "go_sig": "func StepScale(alpha float64, x []float64, n, dx uintptr)",
   "default_tier": "neon",
   "default_tier_order": [

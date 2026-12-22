@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "simd-lut-codec",
   "operator_id": "simd-lut-codec",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "codec-parse",
   "traits": [

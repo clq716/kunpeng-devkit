@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time conditional swap of two n-limb prime-field arrays via the XOR-mask trick: a normalized selector exchanges both arrays limb-wise, 0 leaves both unchanged",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-cswap",

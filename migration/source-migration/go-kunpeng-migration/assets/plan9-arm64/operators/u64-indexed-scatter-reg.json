@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "register-resident scatter into a private output window",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

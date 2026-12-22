@@ -6,6 +6,7 @@
   ],
   "title": "Running prefix sum of unsigned 32-bit integers with initial seed",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/prefix-sum-u32",

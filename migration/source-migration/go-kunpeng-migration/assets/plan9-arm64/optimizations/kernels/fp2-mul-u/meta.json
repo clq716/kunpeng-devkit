@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fp2-mul-u",
   "operator_id": "fp2-mul-u",
+  "tier_role": "reference-only",
   "go_sig": "func Fp2MulU(c, a, p []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

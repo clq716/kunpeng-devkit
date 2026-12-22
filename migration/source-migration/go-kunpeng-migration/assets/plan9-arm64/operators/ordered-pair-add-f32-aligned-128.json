@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Add binary32 slices with 128-bit source groups",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-pair-add-f32-aligned-128",

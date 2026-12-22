@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "mem-or-atomic",
   "operator_id": "mem-or-atomic",
+  "tier_role": "reference-only",
   "go_sig": "func OrU32(cell *[1]uint32, val uint32) uint32",
   "default_tier": "scalar",
   "default_tier_order": [

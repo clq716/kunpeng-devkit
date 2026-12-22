@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-map-add-f32-128",
   "operator_id": "ordered-map-add-f32-128",
+  "tier_role": "fast-path",
   "go_sig": "func AddScalar128F32(c float32, x, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "pixel-swizzle-br-u8x16",
  "operator_id": "pixel-swizzle-br-u8x16",
+ "tier_role": "fast-path",
  "go_sig": "func PermuteBlocks(p []byte)",
  "default_tier": "neon",
  "default_tier_order": [

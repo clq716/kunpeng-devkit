@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "FP32/FP64 binary add with ordered reads and vector writeback",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/vector-fp-add-pair",

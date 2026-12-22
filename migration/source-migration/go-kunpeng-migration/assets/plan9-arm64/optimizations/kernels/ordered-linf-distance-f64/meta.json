@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-linf-distance-f64",
   "operator_id": "ordered-linf-distance-f64",
+  "tier_role": "fast-path",
   "go_sig": "func LinfDist(s, t []float64) float64",
   "default_tier": "neon",
   "default_tier_order": [

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "vector-indexed scatter of unsigned 64-bit values through 64-bit indices",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

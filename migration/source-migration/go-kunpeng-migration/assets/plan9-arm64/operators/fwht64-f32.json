@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Normalized in-place 64-point binary32 Walsh-Hadamard transform",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fwht64-f32",

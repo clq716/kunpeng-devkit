@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "In-place swap of bytes 0 and 2 per four-byte pixel, applied only over whole 16-byte vector blocks. Invalid lengths cause no accesses. Every byte of each 16-byte block is rewritten.",
  "domain": "numeric-vector",
+ "tier_role": "fast-path",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/pixel-swizzle-br-u8x16",

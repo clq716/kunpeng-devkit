@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time general multiplication of two GF(p^2) elements over the tower GF(p)[u]/(u^2 + 2) (u^2 = k = -2): for a = (a0, a1) and b = (b0, b1) stored as two consecutive n-limb little-endian Montgomery representatives (R = 2^(64*n)), c = a * b gives c0 = a0*b0 - 2*a1*b1 (mod p) and c1 = a0*b1 + a1*b0 (mod p), computed in Karatsuba shape as r00 = a0*b0, r11 = a1*b1, c1 = (a0+a1)*(b0+b1) - r00 - r11, c0 = r00 - 2*r11, with each coordinate product a Montgomery multiplication (wide schoolbook product then REDC then canonical conditional subtract) and every cross-term sum/difference a masked semi-reduced modular correction",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fp2-mul",

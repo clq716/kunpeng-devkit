@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fp2-mulab-u",
   "operator_id": "fp2-mulab-u",
+  "tier_role": "reference-only",
   "go_sig": "func Fp2MulAbU(c, a, b, p, w []uint64, p0inv uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

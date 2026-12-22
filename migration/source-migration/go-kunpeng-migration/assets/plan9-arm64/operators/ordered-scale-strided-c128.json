@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Scale interleaved binary64 pairs by a complex factor with an explicit stride",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-scale-strided-c128",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Big-integer in-place multiply-accumulate z[i] += x[i]*y over 64-bit limbs with a serial carry chain, returning the final carry (addMulVVW family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bigint-addmul-carry",

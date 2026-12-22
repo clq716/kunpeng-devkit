@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Shift unsigned 64-bit values left with zero fill",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

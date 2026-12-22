@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-index-byte",
   "operator_id": "bytes-index-byte",
+  "tier_role": "fast-path",
   "go_sig": "func IndexByte(p []byte, needle byte) int64",
   "default_tier": "neon",
   "default_tier_order": [

@@ -1,6 +1,6 @@
 # Go 源码迁移 Skill 演进优化步骤
 
-对照目标流程架构与当前仓库（`tools/plan9-analyzer/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，阶段一（P0）已于提交 `416ef91f`、阶段二（步骤 2.0 至 2.4）于提交 `056ea723` 完成落地，阶段三（步骤 3.1 至 3.4）也已落地，均通过外置自测回归。后续阶段四起按「三库分层瘦身与语料晋升」展开，步骤 2.0 的非阻断基线度量已给出完整仓分布，不设交互审批卡点，全程保持外置自测同步回归。
+对照目标流程架构与当前仓库（`tools/plan9-analyzer/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，阶段一（P0）已于提交 `416ef91f`、阶段二（步骤 2.0 至 2.4）于提交 `056ea723`、阶段三（步骤 3.1 至 3.4）于提交 `c8c3440f` 完成落地，阶段四（步骤 4.1 至 4.3）也已落地，均通过外置自测回归。后续阶段五起按「多模块、前提归一化、预算分片与文档同步」展开，步骤 2.0 的非阻断基线度量已给出完整仓分布，不设交互审批卡点，全程保持外置自测同步回归。
 
 ## 1. 现状基线与核心差距
 
@@ -9,14 +9,14 @@
 | 静态优化提示与常量解码 | **阶段一已完成（`416ef91f`）**：已落地 [readonly.go](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/readonly.go) 同文件静态（`name<>` 与当前包 `·name<>`）`<=64B` RODATA 表解码、[plan9_loop_opt.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9_loop_opt.py) CFG 可达偏序角色/`LEAQ`/分支步长区间/共享变址展开，以及 [plan9_routes.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_routes.py) `refine_strategy` 消费 | 保持阶段一产出稳定；依据完整仓实证决定是否继续扩展 `>64B` 或非静态只读表支持 | 基本满足阶段 4 C/ACLE 合成所需结构简报；仅超大表与非静态表暂留在观察边界（[plan9_regions.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9_regions.py)、[brief.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/brief.py)、[lift.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/lift.py)、[plan9_match.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_match.py)） |
 | 阶段 4 输入定位与无 C 兜底 | [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 将 `go-pure-fallback` 仅记作参考线索；[brief.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/brief.py#L484-L497) 把 CPUID 同族 Go 对照拦在 `pure_go_fallback` 之外；`c2plan9-isa-synthesize` 缺少两阶段标量验证流与 `needs-human-signoff` 门禁阻断；`out-of-scope` 缺少 Skill 侧受控引导 | 并列建设通道 B 与通道 C：同包/同族 Go 基线经 `oracle_consistency` 核验后进入通道 B；无可用基线或分歧入口走通道 C `scalar.c` 对拍，缺预言机写入 `needs-human-signoff` 阻断 [state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) `gate`；为同包 `has-call` 与屏障/时钟原语提供受控降级 | 伪孤岛拉高通道 C 占比，真孤岛缺少对拍与阻断机制（[asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py)、[plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py)、[preflight_scan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/preflight_scan.py)、[state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py)） |
 | 差分验证与反例收敛 | **阶段三已完成**：[go_diff_matrix.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/go_diff_matrix.py) 按分级生成矩阵，[go_oracle.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/go_oracle.py) 三档预言机输出带 `failure_class` 的最小反例并在 3 轮内分流，`quick-verify` 给出 `cutoff`，`state_manager.py` 的 `_apply_target_updates`、`_check_target_abba` 与最终验收已支持退化披露与三锁 `perf-justified-pure-go` | 输出带 `failure_class` 最小反例在 3 轮内分流修复；复用 `cutoff_applied` 支持短长分流；同步改造 `_apply_target_updates`、`_check_target_abba` 与最终验收以支持退化披露与三锁 `perf-justified-pure-go`，严禁生成后手改 `.s` | 越界误差缺少分流，退化场景与现有 SHA-256 溯源和门禁直接冲突（[go_verify_gate.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/go_verify_gate.py)、[plan9_verify_entries.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_verify_entries.py)、[state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py)） |
-| 三库匹配与资产体系 | `atoms/primitives/` 共 219 函数仅 33 个有 `analysis_binding`（其中 20 个 `managed-region`）；[plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py#L1872-L1883) 对无绑定原语仍会触发 `override` 约束；`operators/` 272 个；`optimizations/` 含 205 整核（88 无 `applicability`）等 | `managed-region` 保留受控生成，普通积木原语与 `advisory-inline` 按 `#include` 自由调用且免除 AST 调用检查与 `override` 要求；优化库分 Tier-A 与 Tier-B，按真实语料统计动态晋升 | 无约束核产生 `insufficient` 噪声，普通积木原语存在无谓计划声明摩擦（[asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py)、[plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py)、[go-kunpeng-asset-harvester](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester)） |
+| 三库匹配与资产体系 | **阶段四已完成**：算子带 `tier_role`，139 个直出层、133 个参考层；参考层只按信号召回，不再产生 `insufficient` 候选；原语分 20 个 `managed-region`、13 个 `advisory-inline` 与 186 个普通积木，普通积木直接 `#include`，只有受管原语要求 `override`；`validate --strict` 拒绝壳算子、分层漂移与未入锁的分析契约。存量事实：`atoms/primitives/` 219 函数中 33 个有 `analysis_binding`，`operators/` 272 个，`optimizations/` 含 205 整核 | `managed-region` 保留受控生成，普通积木原语与 `advisory-inline` 按 `#include` 自由调用且免除 AST 调用检查与 `override` 要求；优化库分 Tier-A 与 Tier-B，按真实语料统计动态晋升 | 无约束核产生 `insufficient` 噪声，普通积木原语存在无谓计划声明摩擦（[asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py)、[plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py)、[go-kunpeng-asset-harvester](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester)） |
 | 跨包前提与大图预算 | [repo_callers.go](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/repo_callers.go) 仅认仓库根单 `go.mod`；`go_preconditions` 仅字符交集；[plan9_patterns.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9_patterns.py) 单函数共享 250000 固定预算 | 支持 `go.work`/子模块、调用点条件归一化与单跳包装传递，以及按区域优先分片预算调度 | 多模块仓漏采跨包调用、大函数触发 `budget-exhausted` 丢失核心事实（[repo_callers.go](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/repo_callers.go)、[plan9_patterns.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9_patterns.py)） |
 
 ```mermaid
 flowchart LR
     P0A["阶段一 P0 (已完成 416ef91f): 静态缺陷修复与 DATA 表解码接入"] --> P2_0["步骤 2.0 (非阻断度量): c_seed_route 主口径加 roles/reason 二次拆桶"]
     P0A --> P0B["阶段二 P0 (并行双主线): 通道 B 同族 Go 扩编加通道 C 两阶段与门禁阻断"]
-    P2_0 --> P1B["阶段四 P1: 三库分层瘦身、原语简化与语料晋升"]
+    P2_0 --> P1B["阶段四 P1 (已完成): 三库分层瘦身、原语简化与语料晋升"]
     P0B --> P1A["阶段三 P1 (已完成): 归因反例矩阵、三档多长度择优与 state_manager 门禁改造"]
     P0B --> P1B
     P1A --> P2["阶段五 P2: 多模块、前提归一化、预算分片与文档同步"]
@@ -123,24 +123,36 @@ flowchart LR
 - 全量回归（阶段三最终代码，外置自测 `testcases/` 三个阶段全部用例：`test_scripts` 213 个用例文件加 `test_assets`、`test_evals`，单进程 43 分钟）：4584 通过、78 失败、19 跳过。78 条失败逐条归因：77 条是既有失败，其中 36 条与阶段二的基线一致，另 41 条落在阶段二回归未覆盖的 12 个文件里，用阶段二之前的提交 `8e4d4035` 的独立工作树复跑确认为既有；剩余 1 条 `test_zcode_ib.py::test_summary_keeps_the_entry_reference_next_to_the_managed_binding[ordinary]` 由阶段二引入：夹具里的纯 Go 基线不写汇编入口会写的 `table` 参数，按写回一致性规则被判为语义分歧。判定本身正确，已把夹具基线改为写同一个参数，两种参数化都通过。阶段三没有引入新的失败。
 - 未验证范围：真实鲲鹏目标机、真实的 `qemu-x86_64` 模拟与真机性能；主 `SKILL.md` 流程正文与新架构的统一修订留待步骤 5.4。
 
-## 5. 阶段四（P1，优化项 d）：三库（原子库、算子库、算子优化库）分层瘦身与语料晋升
+## 5. 阶段四（P1，优化项 d，已完成）：三库分层瘦身与语料晋升
 
-### 步骤 4.1：重定位原子库 `atoms/primitives/` 与兼容受控生成
-1. 通过 [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 从 9 个头文件与元数据提取精简机器可读目录供通道 B/C 查阅；保留现有 20 个 `managed-region` 原语在 [plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py#L2177-L2243) 中的证据绑定与 `/* @kp-call <region id> */` 受控注入。
-2. 冻结为剩余未绑定原语扩写 `analysis_binding`；无 `analysis_binding` 的普通积木原语与 `advisory-inline` 在通道 B/C 中通过标准 `#include` 直接调用，免除 `plan.json` 逐项 `primitive` region 声明与 Clang AST 调用可达检验，同步修改 [plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py#L1872-L1883) 的 `check_overrides`，使其只对 `managed-region` 原语要求 `override`，同时继续把实际 `#include` 的非系统头文件 SHA-256 记入生成记录。
+本阶段已落地。分层与治理规则只在 [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 维护一份，收割工具入库时调用同一条规则；`tools/plan9-analyzer` 仍未改动。
 
-### 步骤 4.2：划分优化库 `optimizations/` 为 Tier-A 与 Tier-B
-1. 在 `optimizations/kernels/*/meta.json`（及对应 `operators/*.json`）增设 `tier_role`（`"fast-path"` vs `"reference-only"`）：
-   - Tier-A（规模不预设机械上限，由阶段 2.0 完整仓实证统计与真实项目复用数据共同确定）：仅保留具备可机检 `applicability`、独立正反验收样例与无缺陷实测记录的高频稳定核走通道 A 直出。
-   - Tier-B（包括 88 个缺 `applicability` 整核、26 个缺 `applicability` 骨架及全部 63 份 `playbooks`）：退出自动打分与 `insufficient` 噪声报告，改为依据领域标签、指令信号与魔数常量 Top-K 召回给通道 B/C 参考。
+### 步骤 4.1（已完成）：重定位原子库与兼容受控生成
+1. 新增 `primitive_catalogue` 与 `catalog --primitives`：从 9 个头文件及其清单提取精简的机器可读目录，每个函数给出签名、档位、`requires` 与角色。通道 B 的上下文包直接用这份目录。
+2. 原语分三种角色，由 `primitive_role` 判定：有分析契约且未声明为可选的是 `managed-region`，保留 [plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py) 里的证据绑定与 `/* @kp-call <region id> */` 受控注入；`advisory-inline` 只提示站点；没有 `analysis_binding` 的是普通积木 `building-block`，通道 B/C 的 C 源直接 `#include` 调用，不声明 `primitive` 区域，也不做 Clang AST 调用可达检查。实测 219 个函数里受管 20、可选内联 13、普通积木 186。
+3. `check_overrides` 只对受管原语要求 `override`。按旧规则给普通积木或可选原语写过的 `override` 视为多余而非错误，既有计划继续有效。实际 `#include` 的非系统头文件摘要本来就由 `c2plan9.py` 记入生成记录的 `dependencies`，普通积木也不例外。
+4. 分析契约冻结在 [analysis-bindings.lock.json](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/maintenance/analysis-bindings.lock.json)：带契约的 33 个原语与锁文件不一致时 `validate --strict` 拒绝，增删须在同一提交里改锁。读法见 [plan9-asset-tiers.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-asset-tiers.md)。
 
-### 步骤 4.3：算子库 `operators/` 瘦身与语料驱动晋升协议
-1. 在 [go-kunpeng-asset-harvester](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester) 与 `asset_registry.py validate --strict` 中明确治理规则：禁止为偶发长尾函数编写刚性 `plan9_whole.py` 模板与无可用约束的 `operators/*.json` 壳文件。
-2. 依据真实语料统计与通道 B/C 线上表现设定四项晋升标准：多仓真实复用频次达标（由语料统计标定而非固定常数）；线上合成历史返工率、编译失败率或性能波动偏高从而具备明显固化收益；Go 签名及副作用契约稳定且能编写不依赖函数名的 L2/L3 `applicability` 与正反验收样例；维护开销可控且鲲鹏实机对比通用 C 合成与纯 Go 具稳定加速。
+### 步骤 4.2（已完成）：划分优化库为 Tier-A 与 Tier-B
+1. 272 个算子与对应的 `meta.json` 写入 `tier_role`。Tier-A（`fast-path`）是已实现且声明了可机检 `applicability` 的 117 个整核与 22 个骨架；Tier-B（`reference-only`）是没有适用性的 88 个整核、26 个骨架、全部 63 份手册与 19 个待回填契约。外置自测要求每个声明语义条件的核都有真实正例，所以分层以适用性为准。
+2. Tier-B 退出适用性打分：不再评估 `_kernel_applicability` 与 `_structure_applicability`，不再作为 `insufficient` 候选。匹配结果新增 `references`，按名称词元、指令信号与魔数常量打分，领域标签只给已召回的参考加分，取前 10 项。简报新增 `References` 行，上下文包的参考清单来自同一份结果。
+3. 收割工具的第 4 道门禁随之调整：参考层资产以出现在参考清单里为准，被挤掉或被别的算子直出都算抢占，新入库的参考层算子以被召回为通过。
+4. 边界：139 个直出层资产里，来源账本只有 13 个带 920B 实测记录，其余未记录而非有缺陷（账本最后一次审计早于多数核入库）。按现有验收用例保持直出；新晋升资产须三项证据齐备。
 
-### 阶段四验收方式与成功条件
-- 运行 `python3 -B migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py validate --strict` 与 `plan9_target_graph.py` 全量通过。
-- 回归 [test_analysis_acceptance.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_analysis_acceptance.py) 与全部相关分析测试，确认 Tier-A 正常直出，Tier-B 可按领域稳定召回且不再输出未绑定噪声。
+### 步骤 4.3（已完成）：算子库瘦身与语料驱动晋升协议
+1. 实测 272 个算子里没有壳文件：88 个缺适用性的整核与 26 个缺适用性的骨架都带有可用的召回规则，所以没有删除任何资产。治理规则落在 `validate --strict`：已实现的算子既无 `applicability`、`match_rules` 又只有 `priority` 即拒绝。
+2. 收割工具 [go-kunpeng-asset-harvester](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester)：模板带 `tier_role`；第 1 道门禁给影子目录里的负载盖上规则推出的角色；第 4 道门禁记录每个算子的正反路由样例数；`asset_promoter.py` 入库时核对可机检适用性、正反样例与 920B 实测，角色仍只由登记表的规则推出：缺任一项时把适用性草案移到不参与匹配的 `applicability_pending`，算子按 `reference-only` 入库；负载里的算子与 `meta.json` 一起盖角色后才落盘，证据与缺项写入来源账本的 `tier_role` 与 `tier_evidence`。
+3. 新增 [promotion_report.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester/scripts/promotion_report.py)：读取语料运行目录、来源账本与登记表，按四项标准给出复核建议，不自动改角色。复用下限由语料标定：取已直出内核复用仓库数的下四分位且不低于 2。145 个项目的语料上，114 个参考层资产里 28 个进入晋升复核（如 `bytes-xor` 在 16 个仓库被召回），35 个保留为参考，51 个从未被召回也无手册关联，列为退役复核。
+4. 治理规则与晋升协议写在收割工具的 [asset-abstraction-rules.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/go-kunpeng-asset-harvester/references/asset-abstraction-rules.md)：禁止为偶发长尾函数写整核模板或壳算子，低于复用下限的函数族交给通道 C 的通用合成。
+
+### 阶段四验收与已落地测试（含边界备注）
+- `asset_registry.py validate --strict` 通过，`errors=0`，统计 `kernels_fast_path=117`、`kernels_reference_only=88`；`plan9_target_graph.py graph` 退出码 0。
+- 新增外置自测 [test_stage4_libraries.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_stage4_libraries.py) 共 12 条：登记表分层与规则一致、参考层只召回不打分、参考清单排序与上限与领域加分、原语角色与目录、`catalog --primitives`、严格校验与分层统计、四类治理问题、绑定锁、`check_overrides` 只管受管原语、简报与上下文包、真实提取加 `plan9_target_graph.py gaps`。
+- 收割工具新增 [test_tier_governance.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools-test/go-kunpeng-asset-harvester-selftest/testcases/test_scripts/test_tier_governance.py) 共 7 条：按行写入角色、盖章、晋升三项标准、晋升报告的复用下限与决策、命令行、模板、新旧摘要形态。
+- 既有用例按分层语义调整：`test_a2_incompatible_signature_never_enables_direct_compile` 改为参考层按参考清单计召回；`test_overrides_only_cover_primitives_available_at_target` 只对受管原语要求 `override`；两条仅凭信号召回骨架的用例改为骨架只进参考清单；三个匹配入口的比对加入 `references`。
+- 定向回归（外置自测里涉及登记表、匹配与路由的 117 个用例文件，加 `test_assets`、`test_evals`，共 2716 条）：2656 通过、49 失败、11 跳过。49 条失败全部在阶段三记录的既有失败集合里，阶段四没有引入新的失败。首轮跑到约九成时 `/tmp` 写满，尾部 46 个文件报出 404 条带 `No space left on device` 的假失败；把这 46 个文件换到大盘、用新的临时目录重跑（750 条），未通过项与既有集合逐条一致。期间修掉新用例自身的两处错误：缺少 `extractor` 夹具；把 `gaps` 指向了源端目录而不是匹配目录。
+- 收割工具自测：`test_scripts` 10 条与 `test_evals` 2 条全过；`test_pipeline` 5 条端到端里 3 条通过、2 条失败。导出 `PLAN9_ANALYZER_HOME` 后，第 4、5 道门禁与晋升回滚的两条端到端用例暴露出 promoter 的缺陷：证据不全时直接把角色覆盖成 `reference-only`，与登记表规则推出的角色不一致，`meta.json` 也没有盖角色，晋升后严格校验失败并回滚。修正为步骤 4.3 的做法后这两条通过。另 2 条（`test_dual_arch_scan_diff_and_cross_repo_clustering`、`test_long_run_refresh_prune_cpg_and_batch_gate`）在阶段四之前的提交 `c8c3440f` 的独立工作树里复跑，失败在相同的断言（语料聚类对 `crc32c` 的覆盖判定与 `covered_families`），是既有失败，本阶段没有修。
+- 未验证范围：收割工具第 5 道门禁与晋升流程没有真实 920B 环境可跑，入库判定只用构造的验证报告核对；线上合成历史（返工率、编译失败率、性能波动）没有数据源，晋升报告记为未记录。
 
 ## 6. 阶段五（P2，优化项 e）：跨仓扩展、大图预算、条件表扩容与文档同步
 
@@ -167,5 +179,5 @@ flowchart LR
 | 阶段 2.0 | P0（已完成，非阻断） | `report_channel_baseline.py` 复用 `c_seed_route` 主口径，按参考构成与 `scope_reason` 二次拆桶，输出[三通道基线度量报告](file:///home/ashes/Workspace/kunpeng-devkit_dev/doc/source-migration/go-kunpeng-migration/Go源码迁移Skill三通道基线度量报告.md) | 阶段一 | 1111 个可实施目标：A 10.1%、B 6.9%、C 83.0%；用于校准阶段四 Tier-A 与阶段五表扩容需求 |
 | 阶段二 | P0（已完成） | `oracle_consistency` 准入与 `go-family-reference`、`plan9_context.py` 上下文包、`scalar_oracle` 记录与 `signoff` 命令、`gate` 阻断、受控降级、QEMU 探测 | 阶段一 | 同入口与同族 Go 准确分级；`state_manager.py gate` 拦截未签收；`test_stage2_channels.py`、`test_analysis_export.py`、`test_plan9_for_plan.py`、`test_plan9_optimization_brief.py` 与 `test_state_manager_gate.py` 通过 |
 | 阶段三 | P1（已完成） | `go_diff_matrix.py` 差分矩阵、`go_oracle.py` 三档预言机与最小反例、`quick-verify` 长度画像与 `cutoff`、`state_manager.py` 退化披露与三锁 `perf-justified-pure-go` | 阶段二 | `failure_class` 分流与 3 轮拦截正常；`SIGILL` 降级正常；三锁与 `output.sha256` 校验在 `test_stage3_oracle.py`、`test_opt_verify.py` 及 `test_state_manager_gate.py` 通过 |
-| 阶段四 | P1 | `managed-region` 与普通积木原语分层解耦、`optimizations` 分 Tier-A/Tier-B、基于真实语料的晋升规则 | 阶段 2.0、阶段二 | `asset_registry.py validate --strict`、`test_plan9_for_plan.py` 与 `test_analysis_acceptance.py` 全通过 |
+| 阶段四 | P1（已完成） | `tier_role` 分层与参考层召回、原语三种角色与绑定冻结、`validate --strict` 治理规则、收割工具入库判定与晋升报告 | 阶段 2.0、阶段二 | `asset_registry.py validate --strict`、`plan9_target_graph.py` 与 `test_analysis_acceptance.py` 通过，`test_stage4_libraries.py` 覆盖分层与治理 |
 | 阶段五 | P2 | `repo_callers.go` 多模块支持、前置条件归一化、预算分片、按需只读表扩展与主 Skill 文档全量同步 | 阶段二至四 | 全量 `plan9-analyzer-selftest` 与 `migration/source-migration-test` 通过且 `SKILL.md` 无规则冲突 |

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Divide a binary64 slice in place by a second slice",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/inplace-divide-f64",

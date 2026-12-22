@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-pair-sub-f32-256",
   "operator_id": "ordered-pair-sub-f32-256",
+  "tier_role": "fast-path",
   "go_sig": "func WideSubPair32(x, y, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

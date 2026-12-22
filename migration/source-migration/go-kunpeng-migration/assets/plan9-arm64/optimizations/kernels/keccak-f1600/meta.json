@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "keccak-f1600",
   "operator_id": "keccak-f1600",
+  "tier_role": "reference-only",
   "go_sig": "func KeccakF1600(state *[25]uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

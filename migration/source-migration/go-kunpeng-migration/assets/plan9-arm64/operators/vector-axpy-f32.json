@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Binary32 fused multiply-add vector kernel (BLAS SAXPY)",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-axpy-f32",

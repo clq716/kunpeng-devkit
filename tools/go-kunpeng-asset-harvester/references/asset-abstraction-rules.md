@@ -31,3 +31,36 @@
 
 - Good Case：签名 `func FindPair(src []byte, a, b byte) int`，`payload/optimizations/kernels/byte-find-any2/neon.c` 仅引入 `<stdint.h>` 和 `<arm_neon.h>`，不包含任何项目名注释。
 - Bad Case：签名 `func FooCompress(enc *ProjEncoder, dst []byte)`，C 文件注释写入具体仓库 URL 或 `offsetof(ProjEncoder, table) == 48`。
+
+## 5. 分层、治理与晋升协议
+
+三库资产分两层，由算子的 `tier_role` 标明，规则见目标 Skill 的 `asset_registry.py`：
+
+| 角色 | 条件 | 用法 |
+| --- | --- | --- |
+| `fast-path` | 已实现且声明了可机检 `applicability` | 匹配时判适用性，`full` 即通道 A 直出 |
+| `reference-only` | 没有适用性的内核与骨架、全部手册、待回填契约 | 不判适用性，按名称词元、指令信号、魔数与领域标签召回，只作阅读材料 |
+
+入库时 `asset_promoter.py` 核对三项证据并记入账本 `tier_evidence`：可机检适用性、`routing_test_cases` 正反样例各至少一条、第 5 道门禁的 920B 实测通过。角色仍由上述规则推出：缺任一项时把适用性草案移到不参与匹配的 `applicability_pending`，按 `reference-only` 入库，`--allow-unverified-arm64` 入库的资产因此不会直出。
+
+治理规则：
+
+1. 禁止为偶发长尾函数编写刚性的整核模板或整核识别规则。先用 `promotion_report.py` 看该函数族出现在多少个仓库，低于语料标定下限的交给通道 C 通用合成。
+2. 禁止提交没有可用约束的 `operators/*.json`：既无 `applicability`、`match_rules` 又只有 `priority` 的是壳文件，`validate --strict` 拒绝。只记语义契约的条目明示 `family: contract-only` 与 `optimization_status: backlog`。
+3. 原语的分析契约已冻结：受管原语保持证据绑定与受控注入，其余是普通积木，C 源直接 `#include` 调用。
+
+四项晋升标准由 `promotion_report.py` 汇总证据；缺证据的只给复核建议，不改角色：
+
+| 标准 | 证据来源 |
+| --- | --- |
+| 多仓真实复用频次达标 | 分析运行目录里召回或选中该资产的不同仓库数；下限取已直出内核复用数的下四分位且不低于 2 |
+| 线上合成的返工率、编译失败率或性能波动偏高 | `--evidence` 提供的线上记录，缺省记为未记录 |
+| 签名与副作用契约稳定，能写出不依赖函数名的适用性与正反样例 | 算子的 `applicability` 与 `semantic_contract`，路由样例取自账本 |
+| 维护开销可控，且鲲鹏实测相对通用 C 合成与纯 Go 有稳定加速 | 账本的 920B 记录；与通用 C、纯 Go 的对比需人工补测 |
+
+```bash
+python3 -B scripts/promotion_report.py --target-skill <TARGET> --run <分析运行目录>... [--evidence <线上记录.json>]
+```
+
+- Good Case：`bytes-xor` 在 16 个仓库被召回。补正反路由样例、再测 920B，齐备后把草案移回 `applicability` 并改 `fast-path`。
+- Bad Case：为只在 1 个仓库出现的函数写整核模板；或手改 `tier_role` 绕过实测。

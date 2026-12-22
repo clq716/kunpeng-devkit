@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "lz-hash-encode, rolling-hash, u32-table-width",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/lz-hash-block-encode",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bitstream-1x-decode",
   "operator_id": "bitstream-1x-decode",
+  "tier_role": "fast-path",
   "header": "skeleton.h",
   "domain": "compression",
   "traits": [

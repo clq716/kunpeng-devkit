@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "pmovmskb-replacement, nibble-mask, sve-predicate-scan",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/simd-mask-scan-loop",

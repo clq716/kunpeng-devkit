@@ -6,6 +6,7 @@
   ],
   "title": "words-reverse32",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/words-bswap",

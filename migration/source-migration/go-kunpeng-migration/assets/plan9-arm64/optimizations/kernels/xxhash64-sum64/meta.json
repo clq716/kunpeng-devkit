@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "xxhash64-sum64",
   "operator_id": "xxhash64-sum64",
+  "tier_role": "fast-path",
   "go_sig": "func Sum64XXH64(p []byte) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

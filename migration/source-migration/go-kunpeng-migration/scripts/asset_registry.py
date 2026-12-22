@@ -61,6 +61,15 @@ OPERATION_EVIDENCE = "operation evidence: no extracted operation proves the algo
 EXIT_EVIDENCE = "exits: per-exit return writes were not analyzed"
 # 原语在匹配中的角色只来自声明：managed-region 参与自动绑定和冲突裁决，advisory-inline 只提示已核对的站点。
 MANAGED_REGION, ADVISORY_INLINE = "managed-region", "advisory-inline"
+# 没有分析契约的原语是普通积木：通道 B/C 的 C 源直接 #include 调用，不进计划区域，也不要求 override。
+BUILDING_BLOCK = "building-block"
+# 优化库分层：实现了且声明了可机检适用性的走通道 A 自动直出，其余只作阅读参考，按信号召回。
+FAST_PATH, REFERENCE_ONLY = "fast-path", "reference-only"
+TIER_ROLES = (FAST_PATH, REFERENCE_ONLY)
+# 参考清单按分数取前几项，领域信号命中的加分低于名称与魔数命中。
+REFERENCE_LIMIT = 10
+DOMAIN_SIGNAL_BONUS = 10
+BINDING_LOCK = "maintenance/analysis-bindings.lock.json"
 BINDING_ROLES = (MANAGED_REGION, ADVISORY_INLINE)
 # 切片外的值使用者里，这个记号表示调用方经返回值观察到该值。
 OBSERVED_BY_CALLER = "@caller"
@@ -606,6 +615,54 @@ def binding_role(entry: Optional[Dict[str, Any]]) -> str:
     return role
 
 
+def primitive_role(entry: Optional[Dict[str, Any]]) -> str:
+    """原语的有效角色：有分析契约的受管原语、显式可选的原语，或没有分析契约的普通积木。"""
+    if not (entry or {}).get("analysis_binding"):
+        return BUILDING_BLOCK
+    return binding_role(entry)
+
+
+def derived_tier_role(operator: Dict[str, Any]) -> str:
+    """分层规则只维护这一处：实现了且声明了可机检适用性才是 fast-path，其余都是 reference-only。"""
+    implemented = operator.get("optimization_status") == "implemented"
+    return FAST_PATH if implemented and operator.get("applicability") else REFERENCE_ONLY
+
+
+def tier_role(operator: Dict[str, Any]) -> str:
+    """算子的分层角色。资产里声明的值优先（校验时须与规则推出的一致），未声明时按规则推出。"""
+    role = operator.get("tier_role")
+    return role if role in TIER_ROLES else derived_tier_role(operator)
+
+
+def usable_constraints(operator: Dict[str, Any]) -> bool:
+    """算子是否有可用的约束：声明了适用性，或带有优先级之外的召回规则。两者都没有的算子只是壳。"""
+    if operator.get("applicability"):
+        return True
+    return any(value for key, value in (operator.get("match_rules") or {}).items() if key != "priority")
+
+
+def primitive_catalogue(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """供通道 B/C 查阅的原子库精简目录：每个头文件的标识、领域与替代的 x86 指令，以及函数的签名、档位和角色。"""
+    catalogue: List[Dict[str, Any]] = []
+    for hid, manifest in sorted(((registry.get("atoms") or {}).get("primitives") or {}).items()):
+        catalogue.append({
+            "id": hid,
+            "header": manifest.get("header"),
+            "domain": manifest.get("domain", ""),
+            "replaces_x86": list(manifest.get("replaces_x86") or []),
+            "tiers": list(manifest.get("tiers") or []),
+            "functions": [
+                {
+                    "name": entry.get("name"), "signature": entry.get("signature"), "tier": entry.get("tier"),
+                    "guard_page_safe": entry.get("guard_page_safe"), "requires": dict(entry.get("requires") or {}),
+                    "role": primitive_role(entry),
+                }
+                for entry in manifest.get("functions") or []
+            ],
+        })
+    return catalogue
+
+
 def _observed(site: Dict[str, Any]) -> bool:
     """操作类别本身不能证明站点存在，须能回查指令。"""
     evidence = site.get("evidence")
@@ -852,13 +909,75 @@ def _recall_operators(
         score = (evaluated[1] if evaluated[0] else int((op.get("match_rules") or {}).get("priority", 50))) + (
             40 if any(r.startswith("operation:") for r in reasons) else 0
         )
-        if family in ("kernel", "skeleton") and status == "implemented":
+        # 参考层不做适用性打分，由 _recall_references 另行召回。
+        if family in ("kernel", "skeleton") and status == "implemented" and tier_role(op) == FAST_PATH:
             buckets[family].append((score, oid, op, reasons))
         elif status == "backlog":
             buckets["contract"].append((score, oid, op, reasons))
     for bucket in buckets.values():
         bucket.sort(key=lambda x: (-x[0], x[1]))
     return buckets["kernel"], buckets["skeleton"], buckets["contract"]
+
+
+def _domain_signals(operators: Dict[str, Dict[str, Any]]) -> Dict[str, Set[str]]:
+    """由算子自己的声明得出每个指令信号指向的领域，供参考层按领域标签召回，不另写映射表。"""
+    domains: Dict[str, Set[str]] = {}
+    for op in operators.values():
+        domain = op.get("domain")
+        for signal in (op.get("match_rules") or {}).get("amd64_signals_any") or []:
+            domains.setdefault(str(signal), set()).add(str(domain))
+    return domains
+
+
+def _recall_references(
+    operators: Dict[str, Dict[str, Any]],
+    playbooks: Dict[str, Dict[str, Any]],
+    name_words: _Words,
+    name_l: str,
+    fn_words: _Words,
+    isa_tags: Set[str],
+    amd64_signals: Set[str],
+    magic_names: Set[str],
+    opcodes: Set[str],
+    has_simd: bool,
+    loop_count: int,
+) -> List[Dict[str, Any]]:
+    """召回参考层的内核、骨架与手册：只按名称词元、指令信号、魔数常量和领域标签打分，不判适用性。"""
+    domain_signals = _domain_signals(operators)
+    hits: List[Tuple[int, str, Dict[str, Any], List[str]]] = []
+    for oid, op in operators.items():
+        if op.get("optimization_status") != "implemented" or tier_role(op) != REFERENCE_ONLY:
+            continue
+        ok, score, reasons = _eval_match_rules(
+            op.get("match_rules") or {}, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+            has_simd, loop_count, allow_signal_only=True, aliases=op.get("aliases"),
+        )
+        # 领域标签只给已召回的参考加分，不单独召回：否则一个信号会把整个领域的参考都列出来。
+        domains = sorted({
+            domain for signal in amd64_signals for domain in domain_signals.get(signal, ())
+            if domain == op.get("domain")
+        }) if reasons else []
+        if domains:
+            reasons = [*reasons, *(f"domain:{domain}" for domain in domains)]
+            score += DOMAIN_SIGNAL_BONUS
+        if reasons:
+            hits.append((score, oid, op, reasons))
+    for pid, pb in playbooks.items():
+        ok, score, reasons = _eval_match_rules(
+            pb.get("match_rules") or {}, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+            has_simd, loop_count, allow_signal_only=False,
+        )
+        if ok:
+            hits.append((score, pid, pb, reasons))
+    hits.sort(key=lambda x: (-x[0], x[1]))
+    return [
+        {
+            "id": oid, "kind": "playbook" if oid in playbooks else str(op.get("family")), "tier_role": REFERENCE_ONLY,
+            "score": score, "recall": reasons, "domain": op.get("domain"),
+            "traits": list(op.get("traits") or []) if oid in playbooks else [],
+        }
+        for score, oid, op, reasons in hits[:REFERENCE_LIMIT]
+    ]
 
 
 def _eval_playbooks(
@@ -2218,6 +2337,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         playbooks, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
     )
     primitives = _recall_primitives(registry, isa_tags, opcodes, facts)
+    references = _recall_references(
+        operators, playbooks, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
+    )
 
     matched_standard_kernel: Optional[str] = None
     std_sources: Optional[Dict[str, Any]] = None
@@ -2295,6 +2417,11 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         for a in (playbooks.get(pid) or {}).get("uses_atoms") or []:
             if a not in matched_atoms:
                 matched_atoms.append(a)
+    # 参考清单排在前面的内核与骨架用到的积木也列出来，写 C 时可直接 #include。
+    for reference in [item for item in references if item["kind"] in ("kernel", "skeleton")][:2]:
+        for a in (operators.get(reference["id"]) or {}).get("uses_atoms") or []:
+            if a not in matched_atoms:
+                matched_atoms.append(a)
     for item in primitives:
         if item["applicability"] == "partial" and item["header"] not in matched_atoms:
             matched_atoms.append(item["header"])
@@ -2370,6 +2497,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "oracle_consistency": consistency,
         "degradation": None,
         "candidates": kernel_items + skeleton_items + contract_items + primitives,
+        # 参考层只作阅读材料：不判适用性，按名称、信号、魔数与领域标签召回，取前 REFERENCE_LIMIT 项。
+        "references": references,
     }
 
 
@@ -2564,6 +2693,21 @@ def _validate_operators(
             if not isinstance(tc, dict) or not tc.get("differential_oracle"):
                 errors.append(f"Operator `{oid}` missing test_contract.differential_oracle")
             _validate_applicability(oid, doc.get("applicability"), errors)
+            if doc.get("applicability_pending") is not None:
+                # 入库时证据不全的适用性草案不参与匹配，结构仍须合法，且不得与生效的适用性并存。
+                _validate_applicability(oid, doc["applicability_pending"], errors)
+                if doc.get("applicability"):
+                    errors.append(f"Operator `{oid}` declares both applicability and applicability_pending")
+            # 分层角色必须声明，且与规则推出的一致：实现了且带可机检适用性的才是 fast-path。
+            role = doc.get("tier_role")
+            if role not in TIER_ROLES:
+                errors.append(f"Operator `{oid}` tier_role must be one of {', '.join(TIER_ROLES)}: {role!r}")
+            elif role != derived_tier_role(doc):
+                errors.append(f"Operator `{oid}` tier_role is {role!r} but its status and applicability make it {derived_tier_role(doc)}")
+            if status == "implemented" and ref and (base / ref / "meta.json").is_file():
+                meta = check_json(base / ref / "meta.json")
+                if isinstance(meta, dict) and meta.get("tier_role") != role:
+                    errors.append(f"Operator `{oid}` tier_role {role!r} != {ref}/meta.json tier_role {meta.get('tier_role')!r}")
             for pat in (doc.get("match_rules") or {}).get("regex_any") or []:
                 try:
                     re.compile(pat)
@@ -2621,6 +2765,30 @@ def _scan_banned_tokens(base: Path, errors: List[str]) -> None:
                     errors.append(f"Banned project token `{bad}` found in {fp.relative_to(base)}")
 
 
+def _check_binding_lock(base: Path, errors: List[str]) -> None:
+    """原语的分析契约已冻结：带 analysis_binding 的原语集合须与锁文件一致，增删都要在同一提交里改锁。"""
+    lock_path = base / BINDING_LOCK
+    if not lock_path.is_file():
+        errors.append(f"Missing {BINDING_LOCK}")
+        return
+    try:
+        locked = set(json.loads(lock_path.read_text(encoding="utf-8")).get("bound") or [])
+    except (OSError, ValueError, AttributeError) as exc:
+        errors.append(f"Invalid {BINDING_LOCK}: {exc}")
+        return
+    bound = set()
+    for jf in sorted((base / "atoms/primitives").glob("*.json")):
+        try:
+            doc = _load_json(jf)
+        except (OSError, ValueError):
+            continue
+        bound.update(f"{jf.stem}.{entry.get('name')}" for entry in (doc.get("functions") or []) if entry.get("analysis_binding"))
+    for added in sorted(bound - locked):
+        errors.append(f"Primitive `{added}` declares analysis_binding but is not in {BINDING_LOCK}; unbound primitives are building blocks")
+    for removed in sorted(locked - bound):
+        errors.append(f"Primitive `{removed}` is locked as bound but declares no analysis_binding")
+
+
 def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -> Tuple[bool, List[str], Dict[str, Any]]:
     """校验三库资产的结构完整性、ID 双向一致性与交叉引用，返回 `(是否通过, 错误列表, 统计)`。"""
     base = Path(assets_dir or default_assets_dir()).resolve()
@@ -2642,6 +2810,15 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
     _validate_operators(base, _check_json_file, kernel_ops_seen, skel_ops_seen, errors)
     if strict:
         _scan_banned_tokens(base, errors)
+        # 治理规则：实现了的算子必须带有可用约束，没有适用性也没有召回规则的只是壳文件。
+        for jf in sorted((base / "operators").glob("*.json")) if (base / "operators").is_dir() else []:
+            doc = _load_json(jf)
+            if isinstance(doc, dict) and doc.get("optimization_status") == "implemented" and not usable_constraints(doc):
+                errors.append(
+                    f"Operator `{doc.get('id')}` is a shell without usable constraints: declare applicability "
+                    "or recall rules other than priority, or keep it out of the library"
+                )
+        _check_binding_lock(base, errors)
 
     # 容错汇总统计，避免前文已登记损坏 JSON 时此处再次抛 JSONDecodeError 中断返回。
     reg = load_registry(base, tolerate_errors=True)
@@ -2660,6 +2837,8 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
         "operators_implemented": sum(1 for o in reg["operators"].values() if o.get("optimization_status") == "implemented"),
         "operators_backlog": sum(1 for o in reg["operators"].values() if o.get("optimization_status") == "backlog"),
         "kernels": len(reg["optimizations"]["kernels"]),
+        "kernels_fast_path": sum(1 for o in reg["operators"].values() if o.get("family") == "kernel" and tier_role(o) == FAST_PATH),
+        "kernels_reference_only": sum(1 for o in reg["operators"].values() if o.get("family") == "kernel" and tier_role(o) != FAST_PATH),
         "skeletons": len(reg["optimizations"]["skeletons"]),
         "playbooks": len(reg["optimizations"]["playbooks"]),
     }
@@ -2693,13 +2872,18 @@ def _cmd_catalog(reg: Dict[str, Any], args: argparse.Namespace) -> int:
             "domain": doc.get("domain"),
             "family": doc.get("family"),
             "optimization_status": doc.get("optimization_status"),
+            "tier_role": tier_role(doc),
             "optimization_ref": doc.get("optimization_ref"),
             "playbook_ref": doc.get("playbook_ref"),
         })
     payload = {
         "atoms": {
             "isa_mapping_rows": reg["atoms"]["isa_mapping_rows"],
-            "primitives": sorted(reg["atoms"]["primitives"].keys()),
+            # --primitives 给出可查阅的函数目录，否则只列头文件标识。
+            "primitives": (
+                [header for header in primitive_catalogue(reg) if not args.domain or header["domain"] == args.domain]
+                if args.primitives else sorted(reg["atoms"]["primitives"].keys())
+            ),
             "abi_patterns": sorted(reg["atoms"]["abi_patterns"].keys()),
         },
         "operators": ops,
@@ -2795,12 +2979,14 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_val = sub.add_parser("validate", help="Validate 3-library schema, files, and cross-references")
-    p_val.add_argument("--strict", action="store_true", help="Also scan for banned project-specific names")
+    p_val.add_argument("--strict", action="store_true",
+                       help="Also scan for banned project-specific names, operator shells and the analysis-binding lock")
     p_val.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
     p_cat = sub.add_parser("catalog", help="List atoms, operators, and optimizations")
     p_cat.add_argument("--domain", help="Filter operators by domain")
     p_cat.add_argument("--status", choices=["implemented", "backlog"], help="Filter operators by optimization_status")
+    p_cat.add_argument("--primitives", action="store_true", help="List primitive functions with signature, tier and role")
     p_cat.add_argument("--json", action="store_true", help="Emit JSON catalog")
 
     p_mat = sub.add_parser("match", help="Match a function profile or briefs/cpg JSON against operators & playbooks")

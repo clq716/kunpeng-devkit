@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bigint-addmul-carry",
   "operator_id": "bigint-addmul-carry",
+  "tier_role": "reference-only",
   "go_sig": "func BigintAddmulCarry(z, x []uint64, y uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

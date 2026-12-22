@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "xxhash64",
   "operator_id": "xxhash64",
+  "tier_role": "reference-only",
   "go_sig": "func WriteBlocksXXH64(v *[4]uint64, p []byte) int",
   "default_tier": "scalar",
   "default_tier_order": [

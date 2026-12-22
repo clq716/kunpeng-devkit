@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "RGBA 8-bit pixel block to float64 quad conversion, byte order preserving: dst[4i+j] = f64(src[4i+j] * 257) for j = 0..3, n = min(len(src), len(dst))/4 pixels, RGBA/BGRA/NRGBA byte streams share the kernel since channels are copied as-is",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/pixel-rgba-f64",

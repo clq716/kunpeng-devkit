@@ -6,6 +6,7 @@
   ],
   "title": "NIST SP 800-38D GHASH multi-block PMULL reduction over GF(2^128)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/crypto-pmull-fold",

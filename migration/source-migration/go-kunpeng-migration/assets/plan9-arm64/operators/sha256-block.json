@@ -6,6 +6,7 @@
   ],
   "title": "FIPS 180-4 SHA-256 64-byte block compression",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/sha256-block",

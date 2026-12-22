@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "dtable-build, simd-seed, unrolled-stride-scatter",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/entropy-dtable-build",

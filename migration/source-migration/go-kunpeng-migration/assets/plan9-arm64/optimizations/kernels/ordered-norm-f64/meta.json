@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-norm-f64",
   "operator_id": "ordered-norm-f64",
+  "tier_role": "fast-path",
   "go_sig": "func Norm(x []float64) (norm float64)",
   "default_tier": "scalar",
   "default_tier_order": [

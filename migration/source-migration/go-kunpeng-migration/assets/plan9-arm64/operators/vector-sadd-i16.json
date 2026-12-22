@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "In-place element-wise saturating addition of signed 16-bit lanes: dst[i] = sat_s16(dst[i] + src[i]), n = min(len(dst), len(src)), sums widened to 32 bits then clamped to [-32768, 32767], vector body via base NEON SQADD",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-sadd-i16",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Emit a literal header with up to two length bytes, then move the body with overlap",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/lz-emit-literal-move16",

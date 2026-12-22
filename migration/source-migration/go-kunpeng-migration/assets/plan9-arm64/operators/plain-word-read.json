@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Single aligned integer load",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/plain-word-read",

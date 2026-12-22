@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "XXH64 of a byte slice with seed zero",
   "domain": "crypto-storage",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/xxhash64-sum64",

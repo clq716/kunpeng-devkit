@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Two-component Euclidean norm with scaled operands",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/scaled-norm-f64",

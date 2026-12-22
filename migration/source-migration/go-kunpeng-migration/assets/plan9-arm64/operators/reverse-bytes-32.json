@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Reverse exactly 32 bytes after reading the complete source",
   "domain": "codec-parse",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/reverse-bytes-32",

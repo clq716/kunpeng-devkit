@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-map-mul-f32-256",
   "operator_id": "ordered-map-mul-f32-256",
+  "tier_role": "fast-path",
   "go_sig": "func MulScalar256F32(c float32, x, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

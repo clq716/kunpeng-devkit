@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-add-f32",
   "operator_id": "vector-add-f32",
+  "tier_role": "reference-only",
   "go_sig": "func AddF32(dst, a, b []float32)",
   "default_tier": "neon",
   "default_tier_order": [

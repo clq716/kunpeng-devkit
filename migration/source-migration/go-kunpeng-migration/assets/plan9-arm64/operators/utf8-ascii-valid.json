@@ -7,6 +7,7 @@
   ],
   "title": "utf8-ascii-valid",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/utf8-ascii-valid",

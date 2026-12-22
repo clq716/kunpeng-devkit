@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "utf8-ascii-valid",
   "operator_id": "utf8-ascii-valid",
+  "tier_role": "reference-only",
   "go_sig": "func IsASCII(p []byte) bool",
   "default_tier": "neon",
   "default_tier_order": [

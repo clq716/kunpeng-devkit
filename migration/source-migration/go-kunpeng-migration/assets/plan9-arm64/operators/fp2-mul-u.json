@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time multiply of a GF(p^2) element by the quadratic extension generator u (u^2 = k = -2, the twist-generator constant of the GF(p)[u]/(u^2+2) family): for a = (ax, ay) stored as two n-limb little-endian coordinates, c = a * u gives c.x = ay (untouched coordinate pass-through) and c.y = (-2 * ax) mod p computed as modular self-double of ax (carry-aware, canonical 0 <= t < p) followed by modular negation of t (subtract from implicit zero with masked modulus add-back)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fp2-mul-u",

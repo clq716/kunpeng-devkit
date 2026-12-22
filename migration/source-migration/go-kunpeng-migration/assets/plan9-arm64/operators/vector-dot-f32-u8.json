@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Mixed-precision binary32 x unsigned 8-bit asymmetric dot product",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-dot-f32-u8",

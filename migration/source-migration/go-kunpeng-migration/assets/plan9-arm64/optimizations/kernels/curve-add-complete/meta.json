@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "curve-add-complete",
   "operator_id": "curve-add-complete",
+  "tier_role": "reference-only",
   "go_sig": "func CurvePointAddComplete(c, a, b, b3, p, scratch []uint64, p0inv uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

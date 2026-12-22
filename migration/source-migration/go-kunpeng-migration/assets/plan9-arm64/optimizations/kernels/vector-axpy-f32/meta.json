@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-axpy-f32",
   "operator_id": "vector-axpy-f32",
+  "tier_role": "reference-only",
   "go_sig": "func AxpyF32(dst, x, y []float32, alpha float32)",
   "default_tier": "sve",
   "default_tier_order": [

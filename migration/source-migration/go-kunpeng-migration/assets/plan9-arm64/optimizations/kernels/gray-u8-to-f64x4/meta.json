@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "gray-u8-to-f64x4",
   "operator_id": "gray-u8-to-f64x4",
+  "tier_role": "fast-path",
   "go_sig": "func Expand(dst *float64, src *byte, n int)",
   "default_tier": "neon",
   "default_tier_order": [

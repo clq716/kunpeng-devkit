@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-copy-n",
   "operator_id": "fpfield-copy-n",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldCopyN(dst, src []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

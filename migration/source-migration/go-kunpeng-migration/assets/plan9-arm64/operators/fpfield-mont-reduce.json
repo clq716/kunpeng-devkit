@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Parameterized Montgomery wide reduction (REDC) over 64-bit limbs: z[0..n) = x[0..2n) * R^-1 mod p with R = 2^(64*n), column-wise comba over a three-word carry with the wide input consumed read-only, semi-reduced output 0 <= z < 2p for a downstream final reduction",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-mont-reduce",

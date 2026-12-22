@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "raster-coverage-accum",
   "operator_id": "raster-coverage-accum",
+  "tier_role": "reference-only",
   "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int)",
   "default_tier": "neon",
   "default_tier_order": [

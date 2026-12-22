@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Byte equality to a 16-bit mask",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/byte-equality-mask-16",

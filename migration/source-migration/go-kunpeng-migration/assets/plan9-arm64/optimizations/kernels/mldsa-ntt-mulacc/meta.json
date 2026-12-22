@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "mldsa-ntt-mulacc",
  "operator_id": "mldsa-ntt-mulacc",
+ "tier_role": "reference-only",
  "go_sig": "func nttMulBaseNEON(lhs []int32, rhs []int32, out []int32)",
  "default_tier": "scalar",
  "default_tier_order": [

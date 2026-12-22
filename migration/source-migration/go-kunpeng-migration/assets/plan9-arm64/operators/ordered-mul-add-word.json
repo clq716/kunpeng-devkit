@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered word multiplication with a full initial carry",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-mul-add-word",

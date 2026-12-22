@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-add-signed",
   "operator_id": "atomic-add-signed",
+  "tier_role": "fast-path",
   "header": "atomic-add-signed.h",
   "entry_points": [
     "kp_add_signed_u32",

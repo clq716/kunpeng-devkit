@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "hex-encode",
   "operator_id": "hex-encode",
+  "tier_role": "reference-only",
   "go_sig": "func HexEncode(dst, src []byte) int",
   "default_tier": "neon",
   "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-two-dot-f64-256",
   "operator_id": "ordered-two-dot-f64-256",
+  "tier_role": "fast-path",
   "go_sig": "func DotTwo256F64(x, y []float64) float64",
   "default_tier": "neon",
   "default_tier_order": [

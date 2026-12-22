@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "u64-sum",
   "operator_id": "u64-sum",
+  "tier_role": "fast-path",
   "go_sig": "func SumU64(a []uint64) uint64",
   "default_tier": "neon",
   "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "locked-or-update",
   "operator_id": "locked-or-update",
+  "tier_role": "fast-path",
   "header": "locked-or-update.h",
   "entry_points": [
     "kp_update_or_u8",

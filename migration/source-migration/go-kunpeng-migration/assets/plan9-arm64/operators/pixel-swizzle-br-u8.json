@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "In-place swap of bytes 0 and 2 per four-byte pixel. Invalid lengths cause no accesses. Read and write only the two exchanged bytes per pixel.",
  "domain": "numeric-vector",
+ "tier_role": "fast-path",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/pixel-swizzle-br-u8",

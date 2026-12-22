@@ -83,6 +83,7 @@ python3 -B scripts/remote_arm64_verify.py \
 - 默认审查模式：`python3 -B scripts/asset_promoter.py stage --work-dir <WORK_DIR> --target-skill <TARGET>`，生成 `reports/REVIEW_SUMMARY.md` 与 `reports/harvest_metrics.json`，不改动目标三库。
 - 显式合入或自动合入：执行 `asset_promoter.py promote --apply` 或 `--auto-promote`；写入前自动在 `<WORK_DIR>/rollback/<batch-id>/` 保存备份，写入后自动去重合并 `isa-mapping.csv`、同步 `BACKLOG.md`、复跑 `asset_registry.py validate --strict`，并调用 `provenance_report.py` 更新 `doc/source-migration/go-kunpeng-migration/asset-provenance-ledger.json` 与 `资产沉淀报告.md`。之后执行 `cluster_queue.py complete`、`arch_pair_diff.py --refresh-coverage`、`cluster_queue.py sync` 与 `progress` 刷新看板。
 - 异常回滚：执行 `asset_promoter.py rollback --work-dir <WORK_DIR> --batch-id <batch-id> --target-skill <TARGET>`，原子恢复目标三库与溯源报告。
+- 晋升复核：执行 `python3 -B scripts/promotion_report.py --target-skill <TARGET> --run <分析运行目录>`，按语料复用、实测记录与分层角色给出复核建议；分层、治理规则与四项晋升标准见[分层与晋升](references/asset-abstraction-rules.md#5-分层治理与晋升协议)。
 
 ## 异常降级规则
 

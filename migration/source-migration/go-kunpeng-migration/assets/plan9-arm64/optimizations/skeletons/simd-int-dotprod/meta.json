@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "simd-int-dotprod",
   "operator_id": "simd-int-dotprod",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "numeric-vector",
   "traits": [

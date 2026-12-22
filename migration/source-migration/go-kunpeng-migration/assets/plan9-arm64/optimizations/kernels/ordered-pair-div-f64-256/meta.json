@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-pair-div-f64-256",
   "operator_id": "ordered-pair-div-f64-256",
+  "tier_role": "fast-path",
   "go_sig": "func WideDivPair64(x, y, dst []float64)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time full-width copy of an n-limb prime-field element: dst[0..n) = src[0..n) over little-endian 64-bit limbs, bit-exact and independent of the numeric representation",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-copy-n",

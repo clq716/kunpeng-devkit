@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-xor",
   "operator_id": "bytes-xor",
+  "tier_role": "reference-only",
   "go_sig": "func XorBytes(dst, a, b []byte)",
   "default_tier": "neon",
   "default_tier_order": [

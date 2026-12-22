@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-limb-count macro wrapper skeleton over the shared conditional swap: one compile-time binding per field width, both field elements swapped in place (cswapP<width> field-element family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-cswap-fixed",

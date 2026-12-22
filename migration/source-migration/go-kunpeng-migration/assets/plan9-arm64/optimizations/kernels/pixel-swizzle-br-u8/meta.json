@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "pixel-swizzle-br-u8",
  "operator_id": "pixel-swizzle-br-u8",
+ "tier_role": "fast-path",
  "go_sig": "func bgra4(p []byte)",
  "default_tier": "scalar",
  "default_tier_order": [

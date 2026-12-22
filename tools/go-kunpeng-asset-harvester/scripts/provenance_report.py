@@ -230,6 +230,10 @@ def record_promotion(
                 aentry["variant_triage"] = triage
             if hw_summary:
                 aentry["arm64_920b"] = hw_summary
+        # 分层角色与得出它的三项证据（适用性、路由样例、远端实测）随资产入库，晋升报告据此复核。
+        if item.get("tier_role"):
+            aentry["tier_role"] = item["tier_role"]
+            aentry["tier_evidence"] = dict(item.get("tier_evidence") or {})
 
         batch_record["items"].append(
             {

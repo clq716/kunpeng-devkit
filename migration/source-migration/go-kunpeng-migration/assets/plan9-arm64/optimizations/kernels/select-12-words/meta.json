@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "select-12-words",
   "operator_id": "select-12-words",
+  "tier_role": "fast-path",
   "go_sig": "func Select12(dst, a, b []uint64, cond int)",
   "default_tier": "neon",
   "default_tier_order": [

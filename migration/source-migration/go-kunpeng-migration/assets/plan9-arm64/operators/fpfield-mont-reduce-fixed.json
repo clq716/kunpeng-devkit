@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-width wrapper skeleton over the Montgomery wide reduction (REDC): one compile-time binding per limb count with caller-owned modulus and reduction constants, fully unrolled into straight-line MUL/UMULH plus ADDS/ADCS/ADC column chains",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-mont-reduce-fixed",

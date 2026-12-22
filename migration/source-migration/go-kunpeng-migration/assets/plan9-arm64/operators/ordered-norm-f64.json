@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered scaled Euclidean norm of a binary64 slice",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-norm-f64",

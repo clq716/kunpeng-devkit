@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "mlkem-ntt-mulacc",
  "operator_id": "mlkem-ntt-mulacc",
+ "tier_role": "reference-only",
  "go_sig": "func internalNTTMulAccBaseNEON(acc []int32, lhs []int32, rhs []int32)",
  "default_tier": "scalar",
  "default_tier_order": [

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Rejection-uniform sampling of polynomial coefficients in [0, q) from a uniform byte stream: packed little-endian 12-bit fields are read 3 bytes at a time (low candidate = LE16@0 masked to 12 bits, high candidate = LE16@1 shifted right 4), each candidate is rejected when it is not below the unsigned threshold q (canonical instance q = 3329 on a 12-bit stream), accepted candidates are appended as uint16 into a caller-owned array at a caller-supplied write position, and the accepted count is returned; two stop conditions (input groups exhausted, output full) are checked around every store and a 24-byte straight-line block decodes all 16 candidates once capacity for the whole block is pre-checked",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/rej-sample-12bit",

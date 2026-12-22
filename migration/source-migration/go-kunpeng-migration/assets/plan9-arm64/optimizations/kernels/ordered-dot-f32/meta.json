@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-dot-f32",
   "operator_id": "ordered-dot-f32",
+  "tier_role": "fast-path",
   "go_sig": "func Dot(x, y []float32) float32",
   "default_tier": "neon",
   "default_tier_order": [

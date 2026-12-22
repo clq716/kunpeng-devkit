@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "copy a match chunk with 16-byte vector moves across the distance",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

@@ -131,6 +131,65 @@ def overlay_payload_onto_assets(payload_dir: Path, dst_assets: Path) -> List[str
     return touched
 
 
+FAST_PATH, REFERENCE_ONLY = "fast-path", "reference-only"
+
+
+def upsert_json_line(path: Path, anchor: str, key: str, value: Any) -> None:
+    """按行插入或替换一个顶层键，保留文件原有排版、缩进与换行符。"""
+    raw = path.read_bytes()
+    crlf = b"\r\n" in raw
+    lines = raw.decode("utf-8").replace("\r\n", "\n").split("\n")
+    first = next((re.match(r'^(\s*)"', line) for line in lines if line.lstrip().startswith('"')), None)
+    if not first:
+        raise ValueError(f"{path}: no top-level JSON key line")
+    indent = first.group(1)
+    literal = f'{indent}"{key}": {json.dumps(value, ensure_ascii=False)}'
+    pattern = re.compile(rf'^{re.escape(indent)}"{re.escape(key)}":.*$')
+    existing = next((i for i, line in enumerate(lines) if pattern.match(line)), None)
+    if existing is not None:
+        lines[existing] = literal + ("," if lines[existing].rstrip().endswith(",") else "")
+    else:
+        at = next((i for i, line in enumerate(lines) if line.startswith(f'{indent}"{anchor}":')), None)
+        if at is None:
+            raise ValueError(f"{path}: top-level `{anchor}` line not found")
+        last = not lines[at].rstrip().endswith(",")
+        if last:
+            lines[at] = lines[at].rstrip() + ","
+        lines.insert(at + 1, literal + ("" if last else ","))
+    text = "\n".join(lines)
+    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+
+
+def stamp_tier_roles(asset_reg_mod: Any, operator_files: List[Path]) -> Dict[str, str]:
+    """给负载里的算子与对应 meta.json 盖上分层角色，返回 {算子 ID: 角色}。
+
+    角色由目标 Skill 的同一条规则推出（实现了且带可机检适用性才是 fast-path），作者不必手填；
+    晋升时 promoter 再按路由样例与远端实测把不够格的降为 reference-only。
+    """
+    roles: Dict[str, str] = {}
+    for path in operator_files:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        role = asset_reg_mod.derived_tier_role(doc)
+        upsert_json_line(path, "domain", "tier_role", role)
+        ref = doc.get("optimization_ref")
+        meta = path.parent.parent / ref / "meta.json" if ref else None
+        if meta and meta.is_file():
+            upsert_json_line(meta, "operator_id", "tier_role", role)
+        roles[path.stem] = role
+    return roles
+
+
+def _reference_ids(result: Dict[str, Any]) -> List[str]:
+    """匹配结果里的参考清单；目标 Skill 的登记表还没有分层时退化为候选里的内核与骨架。"""
+    references = result.get("references")
+    if references is None:
+        references = [
+            item for item in result.get("candidates") or []
+            if item.get("kind") in ("kernel", "skeleton") and item.get("applicability") != "incompatible"
+        ]
+    return [str(item["id"]) for item in references]
+
+
 def _synthesize_probe_for_operator(op_doc: Dict[str, Any]) -> Dict[str, Any]:
     rules = op_doc.get("match_rules") or {}
     go_sig = op_doc.get("go_sig") or ""
@@ -203,13 +262,22 @@ def _run_routing_collision_gate(
         if oid in modified_op_ids:
             continue
         probe = _synthesize_probe_for_operator(odoc)
+        reference_only = asset_reg_mod.tier_role(odoc) != FAST_PATH
         before = asset_reg_mod.match_function(probe, base_reg)
-        if before.get("matched_operator") != oid:
+        if reference_only:
+            # 参考层资产不会被选为 matched_operator：以它出现在参考清单里为准，被挤掉或被别的算子直出都算抢占。
+            if oid not in _reference_ids(before):
+                continue
+        elif before.get("matched_operator") != oid:
             # Skip operators whose synthetic probe doesn't deterministically match even in baseline
             continue
         checked_existing += 1
         after = asset_reg_mod.match_function(probe, shadow_reg)
-        if after.get("matched_operator") != oid or after.get("migration_route") != before.get("migration_route"):
+        if reference_only:
+            hijacked = oid not in _reference_ids(after) or after.get("fast_path") is True
+        else:
+            hijacked = after.get("matched_operator") != oid or after.get("migration_route") != before.get("migration_route")
+        if hijacked:
             hijacks.append(
                 {
                     "existing_operator": oid,
@@ -243,18 +311,29 @@ def _run_routing_collision_gate(
         for case in probes_for_op:
             pr = case.get("probe", case)
             res = asset_reg_mod.match_function(pr, shadow_reg)
-            if res.get("matched_operator") != oid:
+            # 参考层算子以被召回为准；直出层仍以被选中为准。
+            hit = oid in _reference_ids(res) if asset_reg_mod.tier_role(odoc) != FAST_PATH else res.get("matched_operator") == oid
+            if not hit:
                 new_op_failures.append(
                     {"expected": oid, "probe": pr, "got": res.get("matched_operator"), "route": res.get("migration_route")}
                 )
 
     ok = not hijacks and not neg_failures and not new_op_failures
+    # 每个算子的路由样例数：正例是期望命中它的用例，负例是期望不命中任何算子的用例（整批共用）。
+    routing_samples = {
+        oid: {
+            "positive": sum(1 for case in custom_cases if case.get("expected_operator") == oid),
+            "negative": len(negatives),
+        }
+        for oid in sorted(modified_op_ids)
+    }
     return {
         "ok": ok,
         "checked_existing_operators": checked_existing,
         "hijacks": hijacks,
         "negative_probe_failures": neg_failures,
         "new_operator_failures": new_op_failures,
+        "routing_samples": routing_samples,
     }
 
 
@@ -370,6 +449,9 @@ def _run_local_gates(
         shadow_assets = td_path / "plan9-arm64"
         shutil.copytree(base_assets, shadow_assets)
         touched = overlay_payload_onto_assets(payload_dir, shadow_assets)
+        stamped = stamp_tier_roles(
+            asset_reg_mod, [shadow_assets / rel for rel in touched if rel.startswith("operators/") and rel.endswith(".json")]
+        )
 
         # Gate 1: Shadow Registry validate --strict + sanitize audit
         val_res = target_bridge.run_asset_validate(target_skill, assets_dir=shadow_assets, strict=True)
@@ -378,6 +460,7 @@ def _run_local_gates(
             "ok": bool(val_res.get("ok") and san_res.get("ok")),
             "validate": val_res,
             "sanitize": san_res,
+            "tier_roles": stamped,
         }
 
         # Gate 2: Compile all candidate kernel tiers (c2plan9 + go tool asm) AND

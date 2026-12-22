@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "crypto-arx-4way",
   "operator_id": "crypto-arx-4way",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "crypto-storage",
   "traits": [

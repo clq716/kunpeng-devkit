@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time final reduction of a semi-reduced prime-field element: x congruent to x (mod p) with x moved in place from [0, 2p) into [0, p) via subtract the modulus, expand the borrow into an all-ones mask, then masked add-back over an n-limb serial chain",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-reduce-2p",

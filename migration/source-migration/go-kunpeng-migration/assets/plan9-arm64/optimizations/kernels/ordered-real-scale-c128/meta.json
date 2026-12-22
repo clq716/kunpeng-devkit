@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-real-scale-c128",
   "operator_id": "ordered-real-scale-c128",
+  "tier_role": "fast-path",
   "go_sig": "func RealScaleComplex(alpha float64, x []complex128)",
   "default_tier": "neon",
   "default_tier_order": [

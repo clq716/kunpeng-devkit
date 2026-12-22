@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bounded-byte-fill",
   "operator_id": "bounded-byte-fill",
+  "tier_role": "fast-path",
   "go_sig": "func Fill(dst []byte, value byte)",
   "default_tier": "neon",
   "default_tier_order": [

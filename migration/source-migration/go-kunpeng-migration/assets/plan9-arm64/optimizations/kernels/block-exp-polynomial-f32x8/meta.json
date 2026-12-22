@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "block-exp-polynomial-f32x8",
   "operator_id": "block-exp-polynomial-f32x8",
+  "tier_role": "fast-path",
   "go_sig": "func ExpPolynomial8(x, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "1x-bitstream, table-decode, packed-writeback",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/bitstream-1x-decode",

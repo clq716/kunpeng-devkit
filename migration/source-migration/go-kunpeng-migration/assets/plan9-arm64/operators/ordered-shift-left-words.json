@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered descending word shift left",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-shift-left-words",

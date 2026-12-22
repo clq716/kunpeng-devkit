@@ -59,7 +59,7 @@
 
 ## 3. 默认列表与隐藏的候选
 
-Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `candidates` 和匹配目录的 `matches.json`。
+Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `candidates` 和匹配目录的 `matches.json`。参考层不判适用性，列于 `References` 行，见[分层与治理](plan9-asset-tiers.md)。
 
 - `Key conflicts`：语义召回且判为 `incompatible` 的候选，不得使用。
 - `Candidates`：先列可执行绑定，再列可用站点与可补证的候选，同级按适用性、分数、ID 排序，与输入顺序无关。

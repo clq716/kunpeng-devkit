@@ -6,6 +6,7 @@
   ],
   "title": "Index of highest set bit (leading zeros complement)",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/u64-highest-set-index",

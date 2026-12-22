@@ -6,6 +6,7 @@
   ],
   "title": "Streaming block update of a 130-bit polynomial message authentication code over the prime 2^130 - 5: h = ((h + m + 2^128) * r) mod 2^130 - 5 per full 16-byte block plus one zero-padded 0x01-terminated final partial block, state passed as a 5-limb uint64 pointer (accumulator h in limbs 0..2, pre-clamped key r in limbs 3..4)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/poly1305-mac-update",

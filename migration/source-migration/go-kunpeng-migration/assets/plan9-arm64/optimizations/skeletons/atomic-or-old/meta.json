@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-or-old",
   "operator_id": "atomic-or-old",
+  "tier_role": "fast-path",
   "header": "atomic-or-old.h",
   "entry_points": [
     "kp_return_or_u32",

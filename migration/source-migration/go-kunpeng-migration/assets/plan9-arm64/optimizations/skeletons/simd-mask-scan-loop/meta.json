@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "simd-mask-scan-loop",
   "operator_id": "simd-mask-scan-loop",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "codec-parse",
   "traits": [

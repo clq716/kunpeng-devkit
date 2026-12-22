@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "Integer ramp fill dst[i] = base + i over int32 lanes with Go wraparound on overflow; scalar tier loops one index at a time with uint32 internal arithmetic, NEON tier writes 8 int32 (32 bytes) per iteration from an index table plus a base broadcast and steps the carried vector by 8; scalar tail covers the final 1..7 elements",
  "domain": "numeric-vector",
+ "tier_role": "reference-only",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/vector-ramp-i32",

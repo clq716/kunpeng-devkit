@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-scale-c128",
   "operator_id": "ordered-scale-c128",
+  "tier_role": "fast-path",
   "go_sig": "func ScaleComplex(alpha complex128, x []complex128)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Grouped scalar mul and binary32 slice, 256-bit source vectors",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-map-mul-f32-256",

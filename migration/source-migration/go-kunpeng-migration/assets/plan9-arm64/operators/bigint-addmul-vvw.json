@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-width wrapper skeleton over the shared big-integer multiply-accumulate carry chain: one compile-time binding per limb count (addMulVVW<width> family)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/bigint-addmul-vvw",

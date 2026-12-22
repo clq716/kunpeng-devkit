@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "words-reverse64",
   "operator_id": "words-reverse64",
+  "tier_role": "reference-only",
   "go_sig": "func Bswap64(dst, src []uint64)",
   "default_tier": "neon",
   "default_tier_order": [

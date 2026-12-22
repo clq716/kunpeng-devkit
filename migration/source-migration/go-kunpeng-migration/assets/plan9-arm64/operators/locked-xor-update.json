@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Atomic XOR update without a returned value",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/locked-xor-update",

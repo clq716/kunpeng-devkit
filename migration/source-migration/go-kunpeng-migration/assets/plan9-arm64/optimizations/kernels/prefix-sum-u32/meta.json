@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "prefix-sum-u32",
   "operator_id": "prefix-sum-u32",
+  "tier_role": "reference-only",
   "go_sig": "func PrefixSumU32(dst, src []uint32, init uint32)",
   "default_tier": "neon",
   "default_tier_order": [

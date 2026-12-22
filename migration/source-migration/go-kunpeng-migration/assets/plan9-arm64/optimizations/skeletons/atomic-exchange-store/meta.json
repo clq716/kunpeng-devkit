@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-exchange-store",
   "operator_id": "atomic-exchange-store",
+  "tier_role": "fast-path",
   "header": "atomic-exchange-store.h",
   "entry_points": [
     "kp_store_exchange_u8",

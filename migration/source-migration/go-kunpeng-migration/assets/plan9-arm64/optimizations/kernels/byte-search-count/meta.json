@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "byte-search-count",
   "operator_id": "byte-search-count",
+  "tier_role": "reference-only",
   "go_sig": "func CountByte(p []byte, needle byte) int64",
   "default_tier": "neon",
   "default_tier_order": [

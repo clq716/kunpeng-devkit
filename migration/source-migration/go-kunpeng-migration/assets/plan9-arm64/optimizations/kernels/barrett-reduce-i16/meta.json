@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "barrett-reduce-i16",
   "operator_id": "barrett-reduce-i16",
+  "tier_role": "reference-only",
   "go_sig": "func BarrettReduceI16(p []int16, q, m, k int32)",
   "default_tier": "neon",
   "default_tier_order": [

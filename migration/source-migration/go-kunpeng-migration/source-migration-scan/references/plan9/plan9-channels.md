@@ -34,7 +34,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_context.py" --work-dir "$WORK_DIR" \
   --analysis-dir "analysis/$TARGET_SLUG" --package "$PACKAGE" --project-root "$PROJECT_ROOT"
 ```
 
-为包内每个通道 B 入口写 `build/csrc/<包>/<入口>.context.json`，合并五类材料：Go 参考的完整函数体、Go 签名与 ABI0 帧、`optimization` 与 `data_tables`、原语索引与召回的原语、召回的参考内核与手册。`--symbol` 只出指定入口。匹配结果早于当前分析或三库时报错，先重跑 `plan9_match.py`。
+为包内每个通道 B 入口写 `build/csrc/<包>/<入口>.context.json`，合并五类材料：Go 参考的完整函数体、Go 签名与 ABI0 帧、`optimization` 与 `data_tables`、带角色的原语目录与召回的原语、按信号召回的参考清单。`--symbol` 只出指定入口。匹配结果早于当前分析或三库时报错，先重跑 `plan9_match.py`。
 
 参考只作规格与差分对照，禁止作为交付件。
 

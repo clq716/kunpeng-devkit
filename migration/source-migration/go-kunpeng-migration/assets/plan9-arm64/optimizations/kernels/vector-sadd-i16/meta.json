@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-sadd-i16",
   "operator_id": "vector-sadd-i16",
+  "tier_role": "reference-only",
   "go_sig": "func VSaddI16(dst, src []int16)",
   "default_tier": "neon",
   "default_tier_order": [

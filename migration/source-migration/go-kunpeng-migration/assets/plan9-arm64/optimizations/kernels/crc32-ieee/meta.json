@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "crc32-ieee",
   "operator_id": "crc32-ieee",
+  "tier_role": "fast-path",
   "go_sig": "func UpdateCRC32IEEE(crc uint32, p []byte) uint32",
   "default_tier": "hw_crc32",
   "default_tier_order": [

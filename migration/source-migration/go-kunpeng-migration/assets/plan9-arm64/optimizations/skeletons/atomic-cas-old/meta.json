@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-cas-old",
   "operator_id": "atomic-cas-old",
+  "tier_role": "fast-path",
   "header": "atomic-cas-old.h",
   "entry_points": [
     "kp_return_cas_u32",

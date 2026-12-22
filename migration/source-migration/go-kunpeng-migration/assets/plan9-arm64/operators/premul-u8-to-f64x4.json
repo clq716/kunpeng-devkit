@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Premultiply three byte channels by their byte alpha and expand to binary64",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/premul-u8-to-f64x4",

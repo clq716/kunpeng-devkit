@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-dot-i8",
   "operator_id": "vector-dot-i8",
+  "tier_role": "reference-only",
   "go_sig": "func DotI8(a, b []int8) int64",
   "default_tier": "dotprod",
   "default_tier_order": [

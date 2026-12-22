@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-hamming",
   "operator_id": "bytes-hamming",
+  "tier_role": "fast-path",
   "go_sig": "func HammingBytes(a, b []byte) uint64",
   "default_tier": "neon",
   "default_tier_order": [

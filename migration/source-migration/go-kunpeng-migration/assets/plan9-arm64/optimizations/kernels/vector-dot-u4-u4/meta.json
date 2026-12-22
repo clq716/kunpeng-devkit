@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-dot-u4-u4",
   "operator_id": "vector-dot-u4-u4",
+  "tier_role": "reference-only",
   "go_sig": "func DotU4U4(a, b []byte) uint64",
   "default_tier": "dotprod",
   "default_tier_order": [

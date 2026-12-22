@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Binary64 vector horizontal sum reduction",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-sum-f64",

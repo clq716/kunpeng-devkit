@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-pair-sub-f32-aligned-128",
   "operator_id": "ordered-pair-sub-f32-aligned-128",
+  "tier_role": "fast-path",
   "go_sig": "func AlignedSubPair32(x, y, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

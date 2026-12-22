@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "premul-u8-to-f64x4",
   "operator_id": "premul-u8-to-f64x4",
+  "tier_role": "fast-path",
   "go_sig": "func Premultiply(dst *float64, src *byte, n int)",
   "default_tier": "neon",
   "default_tier_order": [

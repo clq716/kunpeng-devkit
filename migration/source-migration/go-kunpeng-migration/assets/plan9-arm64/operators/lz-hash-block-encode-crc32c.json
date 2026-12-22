@@ -6,6 +6,7 @@
   ],
   "title": "lz-hash-encode with CRC32C position hash",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/lz-hash-block-encode-crc32c",

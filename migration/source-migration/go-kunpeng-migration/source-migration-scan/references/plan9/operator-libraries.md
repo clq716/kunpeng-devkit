@@ -1,6 +1,6 @@
 # ARM64 Plan 9 三库资产结构与维护规范
 
-`$SKILL_DIR/assets/plan9-arm64/` 采用原子库、算子库、优化库三层结构，由 `$SKILL_DIR/scripts/asset_registry.py` 统一加载、校验与匹配，调用时显式传 `--assets-dir "$SKILL_DIR/assets/plan9-arm64"`。
+`$SKILL_DIR/assets/plan9-arm64/` 采用原子库、算子库、优化库三层结构，由 `$SKILL_DIR/scripts/asset_registry.py` 统一加载、校验与匹配，调用时显式传 `--assets-dir` 指向它。
 
 ## 1. 三库目录与用途
 
@@ -40,14 +40,14 @@
 - 分析库的局部关系由 `requires_patterns` 引用，仍需核对读写范围和别名。要证明无额外路径或副作用，按[完整函数形态](whole-kernel-shapes.md)核对。
 - 算子的 `applicability`：`requires_isa`（源函数必须出现的 ISA 标签）、`requires_operations`（必须具备的操作事实）、`conflict_operations`（出现即冲突）、`operations`（只用于召回）、`table_elem_bits`（哈希索引的表项位宽，如 `{"min": 32}`）、`requires_facts`（事实属性必须取某值，如 `{"scan": "forward"}`）、`coverage`（`full` 或 `partial`）、`forbids`（`gc-pointer-writes`、`calls`、`indirect-jump`）。
 - 原语函数的 `operations` 列出操作事实，`requires` 约束属性，`analysis_binding` 指定模式及其输入输出，其 `site_parameters` 把参数与同一站点的属性对应，如 `{"mask":"masks"}`。ARM64 的 `kp_hash4_crc32c` 需要 `crc`，`kp_crc32c_3way_hw` 同时需要 `crc` 和 `crypto`。
-- `binding_role` 与 `analysis_binding` 同级，缺省 `managed-region`。`advisory-inline` 只提示已核对的站点：证据在同候选的 `advisory_sites`，不进 `bindable`、`manual_candidates` 和 `primitive:` 路线，不占用操作。多个提示共享操作时按候选和站点顺序保留不重叠的完整窗口，其余列入 `pending_bindings`（`overlap`），不影响受管绑定。
+- `binding_role` 与 `analysis_binding` 同级，缺省 `managed-region`；无契约的是普通积木，角色用法见[分层与治理](plan9-asset-tiers.md)。`advisory-inline` 只提示已核对的站点：证据在同候选的 `advisory_sites`，不进 `bindable`、`manual_candidates` 和 `primitive:` 路线，不占用操作。多个提示共享操作时按候选和站点顺序保留不重叠的完整窗口，其余列入 `pending_bindings`（`overlap`），不影响受管绑定。
 
 - 正例（Good）：LZ 骨架声明 `"table_elem_bits": {"min": 32}`，源函数的哈希表是 16 位时判为 `incompatible`，摘要给出表宽冲突。
 - 反例（Bad）：只凭函数名里有 `lz77` 就把骨架当作可以整体实例化；在 `applicability` 里使用上面没有列出的键；按助记符或指令条数推断角色。
 
 ## 4. 资产工具入口与扩展规范
 
-- 校验三库完整性（schema、文件名与 `id` 一致性、`uses_atoms` 引用、`applicability` 键名、`binding_role` 取值与无契约的可选声明、无具体开源仓名）：
+- 校验三库完整性（schema、文件名与 `id`、`uses_atoms` 引用、`applicability` 键名、`binding_role`、分层角色、无具体开源仓名）：
   ```bash
   python3 -B "$SKILL_DIR/scripts/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" validate --strict
   python3 -B "$SKILL_DIR/scripts/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" catalog --json

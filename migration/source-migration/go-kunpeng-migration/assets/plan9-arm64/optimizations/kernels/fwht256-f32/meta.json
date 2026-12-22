@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fwht256-f32",
   "operator_id": "fwht256-f32",
+  "tier_role": "fast-path",
   "go_sig": "func F256(x *float32)",
   "default_tier": "neon",
   "default_tier_order": [

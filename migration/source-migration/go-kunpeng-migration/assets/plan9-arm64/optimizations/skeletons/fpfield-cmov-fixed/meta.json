@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-cmov-fixed",
   "operator_id": "fpfield-cmov-fixed",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "crypto-storage",
   "traits": [

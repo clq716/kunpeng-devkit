@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-equal",
   "operator_id": "bytes-equal",
+  "tier_role": "fast-path",
   "go_sig": "func EqualBytes(a, b []byte) bool",
   "default_tier": "neon",
   "default_tier_order": [

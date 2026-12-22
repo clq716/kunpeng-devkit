@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-axpy-strided-f32",
   "operator_id": "ordered-axpy-strided-f32",
+  "tier_role": "fast-path",
   "go_sig": "func StepUpdate(alpha float32, x, y []float32, n, dx, dy, ix, iy uintptr)",
   "default_tier": "neon",
   "default_tier_order": [

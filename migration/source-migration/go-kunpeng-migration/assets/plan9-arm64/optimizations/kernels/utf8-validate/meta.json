@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "utf8-validate",
   "operator_id": "utf8-validate",
+  "tier_role": "reference-only",
   "go_sig": "func ValidateUTF8(src []byte) bool",
   "default_tier": "neon",
   "default_tier_order": [

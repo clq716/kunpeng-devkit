@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "atomic-cas-bool",
   "operator_id": "atomic-cas-bool",
+  "tier_role": "fast-path",
   "header": "atomic-cas-bool.h",
   "entry_points": [
     "kp_success_cas_u32",

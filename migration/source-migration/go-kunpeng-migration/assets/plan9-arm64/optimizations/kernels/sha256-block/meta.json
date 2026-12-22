@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "sha256-block",
   "operator_id": "sha256-block",
+  "tier_role": "reference-only",
   "go_sig": "func Sha256Block(state *[8]uint32, src []byte)",
   "default_tier": "hw_sha2",
   "default_tier_order": [

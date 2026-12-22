@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Internet checksum (16-bit ones-complement sum)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-internet-sum",

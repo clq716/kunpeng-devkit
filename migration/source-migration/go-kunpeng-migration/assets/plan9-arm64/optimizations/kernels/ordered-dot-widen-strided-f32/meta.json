@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-dot-widen-strided-f32",
   "operator_id": "ordered-dot-widen-strided-f32",
+  "tier_role": "fast-path",
   "go_sig": "func WideStepDot(x, y []float32, n, dx, dy, ix, iy uintptr) float64",
   "default_tier": "neon",
   "default_tier_order": [

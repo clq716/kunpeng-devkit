@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "lz-hash-block-encode-crc32c",
   "operator_id": "lz-hash-block-encode-crc32c",
+  "tier_role": "fast-path",
   "header": "skeleton.h",
   "domain": "compression",
   "traits": [

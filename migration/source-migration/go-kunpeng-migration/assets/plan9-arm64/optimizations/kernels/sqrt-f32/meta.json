@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "sqrt-f32",
   "operator_id": "sqrt-f32",
+  "tier_role": "fast-path",
   "go_sig": "func Root32(x float32) float32",
   "default_tier": "scalar",
   "default_tier_order": [

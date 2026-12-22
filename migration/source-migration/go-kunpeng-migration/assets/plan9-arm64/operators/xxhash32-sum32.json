@@ -6,6 +6,7 @@
   ],
   "title": "xxhash32-sum32",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/xxhash32-sum32",

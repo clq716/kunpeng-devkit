@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bounded-first-difference",
   "operator_id": "bounded-first-difference",
+  "tier_role": "fast-path",
   "go_sig": "func MatchLen(a, b []byte) int",
   "default_tier": "neon",
   "default_tier_order": [

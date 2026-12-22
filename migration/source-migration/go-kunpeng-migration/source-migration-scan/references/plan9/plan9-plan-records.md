@@ -52,7 +52,7 @@
 | `c_func`、`c_file` | [直调短计划](plan9-direct-entry.md)自动补入口名。其他局部复用须填源路径 |
 | `result`、`consumer` | 原语和骨架必填结果去向。单站点直调省略 |
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`，有循环携带值须写 `carried` |
-| `override` | 放弃适用资产须填资产、依据和指令 |
+| `override` | 放弃适用的受管资产须填资产、依据和指令；普通积木与可选原语免填 |
 
 整核须 `full` 且独占，骨架须 `partial` 或 `full`。受管原语须命中本站 `bindings`，可选须命中复算的 `advisory_sites`，放弃免填 `override`。每站限绑一区域，挂起或未列出禁绑。
 

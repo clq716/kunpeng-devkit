@@ -6,6 +6,7 @@
   ],
   "title": "Fused bitwise AND and population count of two bounded byte slices",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bitset-and-popcount",

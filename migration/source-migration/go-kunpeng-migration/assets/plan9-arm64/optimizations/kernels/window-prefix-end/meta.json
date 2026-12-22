@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "window-prefix-end",
   "operator_id": "window-prefix-end",
+  "tier_role": "fast-path",
   "go_sig": "func WindowPrefixEnd(src []byte, i, j int) int",
   "default_tier": "scalar",
   "default_tier_order": ["scalar"],

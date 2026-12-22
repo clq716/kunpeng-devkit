@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-scale-f64",
   "operator_id": "ordered-scale-f64",
+  "tier_role": "fast-path",
   "go_sig": "func Scale(alpha float64, x []float64)",
   "default_tier": "neon",
   "default_tier_order": [

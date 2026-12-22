@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-add-pair",
   "operator_id": "vector-fp-add-pair",
+  "tier_role": "fast-path",
   "header": "vector-fp-add-pair.h",
   "entry_points": [
     "kp_add_pair_f32",

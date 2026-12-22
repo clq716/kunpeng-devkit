@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "sm4-ctr-blocks",
  "operator_id": "sm4-ctr-blocks",
+ "tier_role": "reference-only",
  "go_sig": "func ctrBlocks1Asm(xk []uint32, dst []byte, src []byte, ivlo uint64, ivhi uint64) int64",
  "default_tier": "scalar",
  "default_tier_order": [

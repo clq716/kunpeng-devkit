@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-sub-word",
   "operator_id": "ordered-sub-word",
+  "tier_role": "fast-path",
   "go_sig": "func SubWord(z, x []uint64, y uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

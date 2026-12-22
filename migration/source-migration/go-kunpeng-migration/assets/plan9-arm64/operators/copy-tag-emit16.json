@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Emit two- and three-byte copy tokens with signed low-word comparisons",
   "domain": "compression",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/copy-tag-emit16",

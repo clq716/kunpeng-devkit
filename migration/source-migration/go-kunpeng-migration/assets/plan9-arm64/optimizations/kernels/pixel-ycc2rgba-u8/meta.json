@@ -4,6 +4,7 @@
  "type": "kernel",
  "id": "pixel-ycc2rgba-u8",
  "operator_id": "pixel-ycc2rgba-u8",
+ "tier_role": "reference-only",
  "entry_scalar": "kp_ycc2rgba_u8_scalar",
  "entry_neon": "kp_ycc2rgba_u8_neon",
  "go_signature": "func toRGBANEON(row []byte, y []byte, cb []byte, cr []byte)",

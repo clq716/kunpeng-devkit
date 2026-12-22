@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "block-log-polynomial-f32x4",
   "operator_id": "block-log-polynomial-f32x4",
+  "tier_role": "fast-path",
   "go_sig": "func LogPolynomial4(x, dst []float32)",
   "default_tier": "neon",
   "default_tier_order": [

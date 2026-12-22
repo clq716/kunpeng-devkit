@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "4x-bitstream, multi-stream, independent-gprs",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/bitstream-4x-decode",

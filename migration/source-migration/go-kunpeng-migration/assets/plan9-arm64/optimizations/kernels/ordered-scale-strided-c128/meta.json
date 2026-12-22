@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-scale-strided-c128",
   "operator_id": "ordered-scale-strided-c128",
+  "tier_role": "fast-path",
   "go_sig": "func StepScaleComplex(alpha complex128, x []complex128, n, dx uintptr)",
   "default_tier": "neon",
   "default_tier_order": [

@@ -27,6 +27,45 @@ import provenance_report  # noqa: E402
 import target_bridge  # noqa: E402
 
 
+def _payload_operators(bundle: Dict[str, Any]) -> List[Path]:
+    operators_dir = bundle["dir"] / "payload" / "operators"
+    return sorted(operators_dir.glob("*.json")) if operators_dir.is_dir() else []
+
+
+def _tier_evidence(bundle: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """晋升时核对三项证据：可机检适用性、路由正反样例与远端实测，返回每个算子的证据与缺项。
+
+    证据取自该包的验证报告与 `manifest.json` 的 `routing_test_cases`。分层角色不在这里定，仍由目标 Skill 的
+    同一条规则推出：实现了且带可机检适用性才是 fast-path。所以适用性草案齐备但另两项缺任一项时，草案从
+    `applicability` 移到不参与匹配的 `applicability_pending`，算子按 reference-only 入库；
+    `promotion_report.py` 在补齐证据后给出晋升建议。
+    """
+    verify = bundle.get("verify_report") or {}
+    samples = ((verify.get("gates") or {}).get("gate4_routing_collision") or {}).get("routing_samples") or {}
+    measured = bool(verify.get("arm64_runtime_verified"))
+    decisions: Dict[str, Dict[str, Any]] = {}
+    for path in _payload_operators(bundle):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        draft = doc.get("applicability") or doc.get("applicability_pending")
+        positive = int((samples.get(path.stem) or {}).get("positive", 0))
+        negative = int((samples.get(path.stem) or {}).get("negative", 0))
+        missing = [
+            name for name, met in (
+                ("applicability", bool(draft)), ("routing_samples", positive > 0 and negative > 0), ("measured_920b", measured),
+            ) if not met
+        ]
+        if draft:
+            doc.pop("applicability", None)
+            doc.pop("applicability_pending", None)
+            doc["applicability" if not missing else "applicability_pending"] = draft
+            path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        decisions[path.stem] = {
+            "applicability": bool(draft), "routing_positive": positive, "routing_negative": negative,
+            "measured_920b": measured, "missing": missing,
+        }
+    return decisions
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -332,9 +371,15 @@ def promote_bundles(
 
     promoted_records: List[Dict[str, Any]] = []
     promoted_op_ids: List[str] = []
+    asset_reg_mod = target_bridge.import_asset_registry(target_skill)
     for b in eligible:
         # Determine added vs upgraded
         existed = any((assets_dir / rel).is_file() for rel in b["payload_files"] if not rel.endswith(("isa-mapping.csv", "index.json")))
+        decisions = _tier_evidence(b)
+        # 负载里的算子与对应 meta.json 按目标 Skill 的规则盖上角色，两处一致才过得了晋升后的严格校验。
+        roles = asset_verify_gate.stamp_tier_roles(asset_reg_mod, _payload_operators(b))
+        for oid, decision in decisions.items():
+            decision["tier_role"] = roles[oid]
         asset_verify_gate.overlay_payload_onto_assets(b["dir"] / "payload", assets_dir)
         for rel in b["payload_files"]:
             if rel.startswith("operators/") and rel.endswith(".json"):
@@ -363,6 +408,10 @@ def promote_bundles(
                 "source_projects": b["source_projects"],
                 "summary": b["summary"],
                 "arm64_920b": hw_summary,
+                # 分层角色与三项证据随晋升记录写入来源账本。
+                "tier_role": (decisions[b["asset_id"]]["tier_role"] if b["asset_id"] in decisions
+                              else asset_verify_gate.REFERENCE_ONLY),
+                "tier_evidence": decisions,
             }
         )
 

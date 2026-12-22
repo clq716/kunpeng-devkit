@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "copy-tag-emit16",
   "operator_id": "copy-tag-emit16",
+  "tier_role": "fast-path",
   "go_sig": "func EmitCopy16(dst []byte, offset, length int) int",
   "default_tier": "scalar",
   "default_tier_order": ["scalar"],

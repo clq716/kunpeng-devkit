@@ -6,6 +6,7 @@
   ],
   "title": "Check whether all bytes are printable ASCII (0x20..0x7E)",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-ascii-printable",

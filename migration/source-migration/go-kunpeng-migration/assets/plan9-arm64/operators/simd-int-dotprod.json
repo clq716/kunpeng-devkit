@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "quantized-u8-i8-dot, asimddp-vdotq, chunked-u32-overflow-guard",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/simd-int-dotprod",

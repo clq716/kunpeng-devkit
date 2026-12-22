@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Element-wise binary64 vector addition",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-add-f64",

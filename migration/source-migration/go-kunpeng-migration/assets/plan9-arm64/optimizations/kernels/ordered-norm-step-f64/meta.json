@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-norm-step-f64",
   "operator_id": "ordered-norm-step-f64",
+  "tier_role": "fast-path",
   "go_sig": "func NormStep(x []float64, n, incX uintptr) (norm float64)",
   "default_tier": "scalar",
   "default_tier_order": [

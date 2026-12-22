@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-compare",
   "operator_id": "bytes-compare",
+  "tier_role": "reference-only",
   "go_sig": "func CompareBytes(a, b []byte) int",
   "default_tier": "neon",
   "default_tier_order": [

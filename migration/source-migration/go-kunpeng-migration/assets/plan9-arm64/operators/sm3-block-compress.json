@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "SM3 (GB/T 32905-2016) message block compression: 64-byte big-endian blocks into an 8-word chaining state; message expansion W[0..67] with P1 (rotl 15/23) and W'[j]=W[j]^W[j+4]; 64 rounds split by Tj (j<16 uses 0x79cc4519, j>=16 uses 0x7a879d8a, per-round constants pre-rotated K[j]=rotl(Tj,j)); FFj XOR/majority and GGj XOR/choose booleans; SS1=rotl(rotl(A,12)+E+Tj,7); E update applies P0 (rotl 9/17); final state h[i]^=round state; optional per-round T table pointer (NULL = standard K table); scalar-only kernel, big-endian block words",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/sm3-block-compress",

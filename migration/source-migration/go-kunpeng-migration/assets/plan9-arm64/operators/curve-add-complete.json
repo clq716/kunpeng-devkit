@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Complete projective point addition c = a + b on short Weierstrass curves with j-invariant 0 (a = 0): points are (x, y, z) triples of n-limb little-endian field elements sharing one Montgomery encoding (value * R mod p, R = 2^(64*n)); the curve identity enters only as parameters (p, b3 = 3*curve_b in the same encoding, p0inv = -p[0]^-1 mod 2^64). One uniform branch-free path handles every input pair including a == b, a == -b (result at infinity, z == 0) and operands at infinity, with every intermediate kept canonical (0 <= v < p) and no top-limb slack required",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/curve-add-complete",

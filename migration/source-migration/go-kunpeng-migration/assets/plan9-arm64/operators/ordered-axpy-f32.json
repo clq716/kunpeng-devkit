@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Ordered binary32 multiply and add into y",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-axpy-f32",

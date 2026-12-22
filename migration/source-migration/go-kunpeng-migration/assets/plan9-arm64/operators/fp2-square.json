@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time squaring of one GF(p^2) element over the tower GF(p)[u]/(u^2 + 2) (u^2 = k = -2): for a = (a0, a1) stored as two consecutive n-limb little-endian Montgomery representatives (R = 2^(64*n)), c = a^2 gives c0 = a0^2 - 2*a1^2 (mod p) and c1 = 2*a0*a1 (mod p), computed in the complex-squaring shape of the reference oracle t_sum = a0 + a1, t_diff = a0 - 2*a1, t3 = t_sum*t_diff, t0 = a0*a1, c0 = t3 + t0, c1 = 2*t0, with each coordinate product a Montgomery multiplication (wide schoolbook product then REDC then canonical conditional subtract) and every cross-term sum/difference a masked semi-reduced modular correction; two field multiplies replace the three of a general GF(p^2) product",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fp2-square",

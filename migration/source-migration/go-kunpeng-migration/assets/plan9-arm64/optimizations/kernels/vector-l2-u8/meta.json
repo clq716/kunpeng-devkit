@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-l2-u8",
   "operator_id": "vector-l2-u8",
+  "tier_role": "reference-only",
   "go_sig": "func L2SqU8(a, b []byte) uint64",
   "default_tier": "dotprod",
   "default_tier_order": [

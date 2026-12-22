@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "LZ77 hash-chain input position tracking (table update + position store)",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

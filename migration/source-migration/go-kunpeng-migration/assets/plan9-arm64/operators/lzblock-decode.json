@@ -4,6 +4,7 @@
  "aliases": [],
  "title": "LZ/s2 block-format decode loop: tag dispatch, literal escapes, back-reference copy with byte-wise overlap",
  "domain": "codec-parse",
+ "tier_role": "reference-only",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/lzblock-decode",

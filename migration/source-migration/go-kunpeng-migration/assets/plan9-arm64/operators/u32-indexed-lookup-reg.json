@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "register-resident indexed lookup (byte-zero-extended index vector + gather)",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

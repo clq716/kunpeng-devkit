@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time modular subtraction over semi-reduced prime-field elements: z congruent to x - y (mod p), result semi-reduced in [0, 2p), via subtract, expand the final borrow into an all-ones mask, then masked add-back of the doubled modulus over an n-limb serial borrow chain",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-modsub-2p",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-add-words",
   "operator_id": "ordered-add-words",
+  "tier_role": "fast-path",
   "go_sig": "func AddWords(z, x, y []uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

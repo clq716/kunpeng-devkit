@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "byte-find-any2",
   "operator_id": "byte-find-any2",
+  "tier_role": "fast-path",
   "go_sig": "func FindAny2(p []byte, c0, c1 byte) int64",
   "default_tier": "neon",
   "default_tier_order": [

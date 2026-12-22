@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "<skeleton-id>",
   "operator_id": "<skeleton-id>",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "<compression|codec-parse|crypto-storage|byte-search|numeric-vector>",
   "traits": [],

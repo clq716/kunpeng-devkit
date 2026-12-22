@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Atomic exchange returning the old value",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/atomic-exchange-old",

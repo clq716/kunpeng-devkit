@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "expand a 2..15 byte match distance in place until the period is >= 8 bytes, then copy with 8-byte moves",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

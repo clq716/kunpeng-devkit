@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Constant-time modular addition over semi-reduced prime-field elements: z congruent to x + y (mod p), result semi-reduced in [0, 2p), via add, subtract the doubled modulus, then masked add-back over an n-limb serial carry chain",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fpfield-modadd-2p",

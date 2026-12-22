@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "lz-emit-literal-move16",
   "operator_id": "lz-emit-literal-move16",
+  "tier_role": "fast-path",
   "go_sig": "func Put(dst, src []byte) int",
   "default_tier": "neon",
   "default_tier_order": [

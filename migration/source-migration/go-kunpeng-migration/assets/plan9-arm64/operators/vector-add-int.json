@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Element-wise integer wraparound add over byte-backed buffers: dst[i] = a[i] + b[i] per lane, two's-complement wraparound, signedness-agnostic at a fixed width, elemBits in {16, 32}, n = min(len(dst), len(a), len(b))/elemBytes; merged parameterized kernel for the i16 (lattice-PKE poly add) and u32 (ML-DSA poly add) exemplar widths",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-add-int",

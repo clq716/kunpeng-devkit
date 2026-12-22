@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-pair-add-f64-aligned-128",
   "operator_id": "ordered-pair-add-f64-aligned-128",
+  "tier_role": "fast-path",
   "go_sig": "func AlignedAddPair64(x, y, dst []float64)",
   "default_tier": "neon",
   "default_tier_order": [

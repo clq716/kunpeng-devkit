@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "u32-max",
   "operator_id": "u32-max",
+  "tier_role": "reference-only",
   "go_sig": "func MaxU32(a []uint32) uint32",
   "default_tier": "neon",
   "default_tier_order": [

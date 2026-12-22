@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "extract an n-bit field from the bit buffer and consume it",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

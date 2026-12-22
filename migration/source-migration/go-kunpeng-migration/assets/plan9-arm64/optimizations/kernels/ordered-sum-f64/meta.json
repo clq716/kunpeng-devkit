@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-sum-f64",
   "operator_id": "ordered-sum-f64",
+  "tier_role": "fast-path",
   "go_sig": "func Sum(x []float64) float64",
   "default_tier": "neon",
   "default_tier_order": [

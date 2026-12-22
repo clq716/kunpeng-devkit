@@ -6,6 +6,7 @@
   ],
   "title": "vector-distance-squared-f32",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-l2-f32",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "byte-equality-mask-16",
   "operator_id": "byte-equality-mask-16",
+  "tier_role": "fast-path",
   "go_sig": "func Mask16(p *[16]int8, key int8) uint16",
   "default_tier": "neon",
   "default_tier_order": [

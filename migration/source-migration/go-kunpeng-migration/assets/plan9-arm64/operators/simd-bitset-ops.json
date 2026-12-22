@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "bitset-and-or, fused-and-popcount, hamming-vcnt",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/simd-bitset-ops",

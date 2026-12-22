@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "vector-indexed lookup of unsigned 32-bit table entries (gather)",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

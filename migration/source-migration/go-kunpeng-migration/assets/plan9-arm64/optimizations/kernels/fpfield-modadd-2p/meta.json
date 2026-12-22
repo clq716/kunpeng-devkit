@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-modadd-2p",
   "operator_id": "fpfield-modadd-2p",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldModadd2p(z, x, y, p2 []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

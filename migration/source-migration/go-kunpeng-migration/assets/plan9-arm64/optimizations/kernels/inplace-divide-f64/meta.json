@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "inplace-divide-f64",
   "operator_id": "inplace-divide-f64",
+  "tier_role": "fast-path",
   "go_sig": "func Div(dst, s []float64)",
   "default_tier": "neon",
   "default_tier_order": [

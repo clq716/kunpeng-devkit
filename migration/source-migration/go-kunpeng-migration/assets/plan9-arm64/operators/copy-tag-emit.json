@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Copy-tag token emitter for byte-aligned line formats: writes tag bytes plus 2/3/5-byte little-endian offset fields, chunking long back-references into maximum-length tokens and returning the number of bytes written",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/copy-tag-emit",

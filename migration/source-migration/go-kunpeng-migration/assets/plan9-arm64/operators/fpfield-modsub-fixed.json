@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-width wrapper skeleton over the semi-reduced prime-field modular subtraction: one compile-time binding per limb count and caller-owned doubled-modulus constant, fully unrolled into one straight-line borrow chain with masked add-back",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-modsub-fixed",

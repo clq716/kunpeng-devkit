@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-internet-sum",
   "operator_id": "bytes-internet-sum",
+  "tier_role": "reference-only",
   "go_sig": "func InternetSum(p []byte) uint16",
   "default_tier": "neon",
   "default_tier_order": [

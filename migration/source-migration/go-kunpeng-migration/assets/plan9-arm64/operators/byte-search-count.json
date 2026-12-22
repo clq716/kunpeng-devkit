@@ -7,6 +7,7 @@
   ],
   "title": "count of bytes equal to one target byte",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/byte-search-count",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fp2-square",
   "operator_id": "fp2-square",
+  "tier_role": "reference-only",
   "go_sig": "func Fp2Square(c, a, p []uint64, p0inv uint64, scratch []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

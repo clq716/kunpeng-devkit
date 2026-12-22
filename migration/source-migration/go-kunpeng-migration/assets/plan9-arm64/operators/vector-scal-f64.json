@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Scale binary64 vector by scalar constant (BLAS DSCAL)",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/vector-scal-f64",

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-axpy-to-f32",
   "operator_id": "ordered-axpy-to-f32",
+  "tier_role": "fast-path",
   "go_sig": "func UpdateTo(dst []float32, alpha float32, x, y []float32)",
   "default_tier": "neon",
   "default_tier_order": [

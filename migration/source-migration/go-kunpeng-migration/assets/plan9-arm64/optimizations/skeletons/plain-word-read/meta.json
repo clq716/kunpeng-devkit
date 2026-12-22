@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "plain-word-read",
   "operator_id": "plain-word-read",
+  "tier_role": "fast-path",
   "header": "plain-word-read.h",
   "entry_points": [
     "kp_read_u32",

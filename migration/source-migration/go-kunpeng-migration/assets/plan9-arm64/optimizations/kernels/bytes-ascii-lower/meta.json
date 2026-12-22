@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-ascii-lower",
   "operator_id": "bytes-ascii-lower",
+  "tier_role": "reference-only",
   "go_sig": "func ASCIILower(dst, src []byte)",
   "default_tier": "neon",
   "default_tier_order": [

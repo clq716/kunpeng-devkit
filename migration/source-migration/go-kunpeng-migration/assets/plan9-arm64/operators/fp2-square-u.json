@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Unary GF(p^2) square scaled by the quadratic extension generator u (u^2 = k = -2, the twist-generator constant of the GF(p)[u]/(u^2 + 2) family): for a = (ax, ay) stored as two n-limb little-endian coordinates (x = the u^1 coordinate, y = the u^0 coordinate), c = a^2 * u gives c.x = ay^2 - 2*ax^2 mod p and c.y = -4*ax*ay mod p, computed in the complex-squaring shape ta = ax + ay, tb = ay - 2*ax with two base-field products each fused with a parameterized Montgomery wide reduction, so the operation is Montgomery-domain consistent (aR in gives (a^2*u)*R out)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/fp2-square-u",

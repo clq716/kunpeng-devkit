@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Vertical multi-tap resample filter, unsigned 8-bit rows to signed 16-bit intermediate: per 16-pixel column block acc[k] = sum over t of w[t] * src[t*stride + k] with u8 widened to int32, output sat_i16((acc + 0x200) >> 10) via signed rounding saturating shift right 10, 16 int16 (32 bytes) written per block, stride selects the row offset per tap",
   "domain": "numeric-vector",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/pixel-vfilter-taps",

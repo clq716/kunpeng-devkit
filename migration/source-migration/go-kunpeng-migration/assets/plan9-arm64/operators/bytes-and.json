@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Byte-wise bitwise AND",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-and",

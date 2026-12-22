@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "ML-DSA (FIPS 204) NTT-domain pointwise Montgomery multiply: lane-independent out[i] = MontMul(lhs[i], rhs[i]) over 256 coefficients with R=2^32 and qNegInv=4236238847; the accumulate form folds each product into out with one conditional subtract, and the matrix-row times vector entry computes, per coefficient position, the len-term dot product of vec[j][i] and matRow[j][i] with each partial sum reduced once, assigning the result into dst (full overwrite, not accumulation)",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/mldsa-ntt-mulacc",

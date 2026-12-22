@@ -343,6 +343,13 @@ def _site_count(item: Dict[str, Any], with_sites: bool = True) -> str:
             + (f" from {', '.join(f'`{site}`' for site in item['site_ids'][:2])}" if with_sites and item["site_ids"] else ""))
 
 
+def _describe_reference(item: Dict[str, Any]) -> str:
+    """把一条参考渲染成一行：类别、标识、领域、分数与召回依据。参考不判适用性，不能直接编译。"""
+    recall = ", ".join(str(x) for x in (item.get("recall") or [])[:4])
+    domain = f" domain=`{item['domain']}`" if item.get("domain") else ""
+    return f"  - `{item['id']}` {item['kind']}{domain} score={item.get('score', 0)} recall: {recall or '-'}"
+
+
 def _describe_candidate(candidate: Dict[str, Any]) -> str:
     """把一个候选资产渲染成一行：类别、标识、适用性、召回依据，以及冲突或待补证据。"""
     verdict = candidate["applicability"]
@@ -626,6 +633,10 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             )
         lines.append(f"- **Candidates** ({total}):")
         lines.extend(_describe_candidate(candidate) for candidate in shown)
+        # 参考层只作阅读材料：不判适用性，按名称、指令信号、魔数与领域标签召回。
+        if b.get("references"):
+            lines.append(f"- **References** ({len(b['references'])}; reading material only, never compiled directly):")
+            lines.extend(_describe_reference(item) for item in b["references"])
         sp = b.get("simd_profile") or {}
         # 没有命中习语但策略已升级（如仅凭向量主循环升为 direct-simd-port）时同样要打出策略行。
         if sp.get("amd64_idioms") or sp.get("refactor_strategy") not in (None, "", "scalar-or-eval"):

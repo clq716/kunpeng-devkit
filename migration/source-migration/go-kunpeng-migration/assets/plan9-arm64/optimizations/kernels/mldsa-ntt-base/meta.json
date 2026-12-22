@@ -2,6 +2,7 @@
  "schema_version": 1,
  "id": "mldsa-ntt-base",
  "operator_id": "mldsa-ntt-base",
+ "tier_role": "reference-only",
  "go_sig": "func internalNTT(f []int32, zetas []int32)",
  "default_tier": "scalar",
  "default_tier_order": [

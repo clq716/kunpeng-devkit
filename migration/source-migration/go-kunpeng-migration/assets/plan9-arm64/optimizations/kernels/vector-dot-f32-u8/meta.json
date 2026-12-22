@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-dot-f32-u8",
   "operator_id": "vector-dot-f32-u8",
+  "tier_role": "reference-only",
   "go_sig": "func DotF32U8(a []float32, b []byte) float32",
   "default_tier": "sve",
   "default_tier_order": [

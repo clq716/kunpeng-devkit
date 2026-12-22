@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Scale interleaved binary64 pairs by a real factor in order",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-real-scale-c128",

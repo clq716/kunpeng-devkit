@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "exact-tail forward copy (fixed-step floor loop closed by one overlapping final step)",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

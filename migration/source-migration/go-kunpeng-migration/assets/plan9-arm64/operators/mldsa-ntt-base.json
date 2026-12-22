@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "ML-DSA (FIPS 204) forward and inverse number-theoretic transform over a degree-256 polynomial modulo q = 8380417: eight Cooley-Tukey stages consume Montgomery-form zetas zetas_mont[k] = zeta_k * 2^32 mod q (k = 1..255, increasing) with butterfly t = mulMont(zeta, f[i+len]), f[i+len] = f[i] - t reduced, f[i] = f[i] + t reduced; eight Gentleman-Sande stages walk the negated table qminus_mont[k] = q - zetas_mont[k] (k = 255 down to 1) with even' = even + odd reduced, odd' = mulSubMont(zeta, even, odd), and a final Montgomery multiply of every coefficient by 41978 = (256^-1 mod q) * (2^32)^2 mod q keeps the output in the Montgomery domain; every product reduces through the FIPS 204 Algorithm 49 idiom t = lo32(a*b) * 4236238847 (which is -q^-1 mod 2^32), result = (a*b + t*q) >> 32 with one conditional subtract of q",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/mldsa-ntt-base",

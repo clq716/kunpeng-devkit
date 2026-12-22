@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Fixed-width constant-time conditional overwrite of prime-field elements: z = choice ? x : z over n 64-bit limbs, selector normalized to an all-ones/all-zeros mask so any nonzero choice fully selects",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/fpfield-cmov-fixed",

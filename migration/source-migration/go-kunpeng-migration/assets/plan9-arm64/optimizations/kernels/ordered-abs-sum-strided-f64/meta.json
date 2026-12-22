@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-abs-sum-strided-f64",
   "operator_id": "ordered-abs-sum-strided-f64",
+  "tier_role": "fast-path",
   "go_sig": "func L1NormInc(x []float64, n, incX int) (sum float64)",
   "default_tier": "neon",
   "default_tier_order": [

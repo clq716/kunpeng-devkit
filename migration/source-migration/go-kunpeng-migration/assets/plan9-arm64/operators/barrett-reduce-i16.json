@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "In-place int16 Barrett reduction with parameterized constants, faithful to the truncating high-multiply asm idiom: t = floor(v * m / 2^(16+k)) via arithmetic shift, p[i] = v - t*q; canonical lattice-PKE triple (q=3329, m=20159=0x4EBF, k=10) maps every v >= 0 to [0, q) and a negative multiple of q to q; Montgomery reduction and 2q conditional subtraction are separate operators",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/barrett-reduce-i16",

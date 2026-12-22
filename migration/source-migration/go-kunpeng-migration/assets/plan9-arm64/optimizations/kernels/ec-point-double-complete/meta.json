@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ec-point-double-complete",
   "operator_id": "ec-point-double-complete",
+  "tier_role": "reference-only",
   "go_sig": "func CurvePointDoubleComplete(c, a, threeB, p, scratch []uint64, p0inv uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

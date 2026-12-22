@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-mul-add-word",
   "operator_id": "ordered-mul-add-word",
+  "tier_role": "fast-path",
   "go_sig": "func MulAddWord(z, x []uint64, factor, carry uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

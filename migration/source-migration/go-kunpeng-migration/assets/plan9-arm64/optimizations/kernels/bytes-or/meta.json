@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bytes-or",
   "operator_id": "bytes-or",
+  "tier_role": "reference-only",
   "go_sig": "func OrBytes(dst, a, b []byte)",
   "default_tier": "neon",
   "default_tier_order": [

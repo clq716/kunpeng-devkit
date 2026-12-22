@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Split each unsigned 32-bit word at a bit boundary into two zero-extended fields",
   "domain": "codec-parse",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

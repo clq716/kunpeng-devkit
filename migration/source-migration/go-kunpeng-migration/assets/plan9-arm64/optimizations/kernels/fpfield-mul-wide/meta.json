@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-mul-wide",
   "operator_id": "fpfield-mul-wide",
+  "tier_role": "reference-only",
   "go_sig": "func FpfieldMulWide(z, x, y []uint64)",
   "default_tier": "scalar",
   "default_tier_order": [

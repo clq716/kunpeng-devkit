@@ -7,6 +7,7 @@
  ],
  "title": "Fold signed span coverage deltas into a saturated 8-bit coverage buffer",
  "domain": "numeric-vector",
+ "tier_role": "reference-only",
  "family": "kernel",
  "optimization_status": "implemented",
  "optimization_ref": "optimizations/kernels/raster-coverage-accum",

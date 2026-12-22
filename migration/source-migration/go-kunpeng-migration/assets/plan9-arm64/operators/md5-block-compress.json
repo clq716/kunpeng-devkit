@@ -7,6 +7,7 @@
   ],
   "title": "State-parameterized MD5 RFC 1321 64-byte block compression function",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/md5-block-compress",

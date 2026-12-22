@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Single block of 4 binary32 lanes, log polynomial without contraction",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/block-log-polynomial-f32x4",

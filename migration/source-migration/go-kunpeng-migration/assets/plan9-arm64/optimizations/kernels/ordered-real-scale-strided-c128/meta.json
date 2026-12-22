@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-real-scale-strided-c128",
   "operator_id": "ordered-real-scale-strided-c128",
+  "tier_role": "fast-path",
   "go_sig": "func RealStepScaleComplex(alpha float64, x []complex128, n, dx uintptr)",
   "default_tier": "neon",
   "default_tier_order": [

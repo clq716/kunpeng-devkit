@@ -3,6 +3,7 @@
  "asset_id": "pixel-hfilter8-taps",
  "id": "pixel-hfilter8-taps",
  "operator_id": "pixel-hfilter8-taps",
+ "tier_role": "reference-only",
  "type": "kernel",
  "entry_scalar": "kp_pixel_hfilter8_scalar",
  "entry_neon": "kp_pixel_hfilter8_neon",

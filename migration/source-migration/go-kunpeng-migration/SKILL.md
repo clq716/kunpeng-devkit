@@ -251,6 +251,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 手动下载安装工具前确认版本、真实资产名、架构与校验和，或要增改下载源 | [download-verification.md](environment-prepare/references/download-verification.md)、[tool-sources.json](environment-prepare/assets/tool-sources.json) |
 | 骨架候选提供唯一 `entry_point`，需要验证整个入口并生成适配 C | [单站点直调](source-migration-scan/references/plan9/plan9-direct-entry.md) |
 | 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）、候选适用性与资产的适用条件字段 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
+| 要判断参考层资产能否直接用、原语该受控注入还是直接 `#include`，或要维护与晋升资产 | [plan9-asset-tiers.md](source-migration-scan/references/plan9/plan9-asset-tiers.md) |
 | 入口不能由内核整核替换、多个源符号要归并成一个入口，或要写 `plan.json`、读生成记录、按源符号登记 | [plan9-plan-records.md](source-migration-scan/references/plan9/plan9-plan-records.md) |
 | 阶段 4 的计划校验、受控生成、按源符号登记或差分清单报错，或需要确认某个入口是否仍需迁移 | [plan9-failure-handling.md](source-migration-scan/references/plan9/plan9-failure-handling.md) |
 | 差分失败要归因分流、调优后重测、长度阈值分派，或按性能理由交付纯 Go | [差分预言机与交付策略](source-migration-scan/references/plan9/plan9-diff-oracle.md) |

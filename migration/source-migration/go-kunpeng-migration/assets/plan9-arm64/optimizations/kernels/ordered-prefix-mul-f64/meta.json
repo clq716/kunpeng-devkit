@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-prefix-mul-f64",
   "operator_id": "ordered-prefix-mul-f64",
+  "tier_role": "fast-path",
   "go_sig": "func CumProd(dst, s []float64) []float64",
   "default_tier": "neon",
   "default_tier_order": [

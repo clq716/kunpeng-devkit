@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "64-bit bit buffer refill from the input stream",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

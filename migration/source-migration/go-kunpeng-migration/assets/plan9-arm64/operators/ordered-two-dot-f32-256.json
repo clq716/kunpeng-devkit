@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Two 256-bit accumulators for binary32 dot",
   "domain": "numeric-vector",
+  "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/ordered-two-dot-f32-256",

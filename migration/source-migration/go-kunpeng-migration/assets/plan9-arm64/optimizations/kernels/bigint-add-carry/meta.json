@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bigint-add-carry",
   "operator_id": "bigint-add-carry",
+  "tier_role": "reference-only",
   "go_sig": "func BigintAddCarry(z, x, y []uint64, carry uint64) uint64",
   "default_tier": "scalar",
   "default_tier_order": [

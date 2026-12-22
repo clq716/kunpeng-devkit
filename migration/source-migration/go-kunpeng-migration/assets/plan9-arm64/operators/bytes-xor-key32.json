@@ -6,6 +6,7 @@
   ],
   "title": "Repeating 32-bit key byte stream XOR masking",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/bytes-xor-key32",

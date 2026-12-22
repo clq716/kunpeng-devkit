@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "ordered-dot-strided-f64",
   "operator_id": "ordered-dot-strided-f64",
+  "tier_role": "fast-path",
   "go_sig": "func StepDot(x, y []float64, n, dx, dy, ix, iy uintptr) float64",
   "default_tier": "neon",
   "default_tier_order": [

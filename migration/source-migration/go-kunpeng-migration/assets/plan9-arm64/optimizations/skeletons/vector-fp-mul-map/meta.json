@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-mul-map",
   "operator_id": "vector-fp-mul-map",
+  "tier_role": "fast-path",
   "header": "vector-fp-mul-map.h",
   "entry_points": ["kp_mul_scalar_f32", "kp_mul_scalar_f64", "kp_mul_grouped_f32", "kp_mul_grouped_f64"],
   "domain": "numeric-vector",

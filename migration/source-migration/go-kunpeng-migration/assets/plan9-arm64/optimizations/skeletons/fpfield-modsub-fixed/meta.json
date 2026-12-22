@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "fpfield-modsub-fixed",
   "operator_id": "fpfield-modsub-fixed",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "crypto-storage",
   "traits": [

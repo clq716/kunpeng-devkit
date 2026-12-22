@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "rfc1071-16bit-fold, vpadalq-u16, odd-byte-safe",
   "domain": "crypto-storage",
+  "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/net-internet-checksum",

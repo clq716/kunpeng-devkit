@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "xxhash32-sum32",
   "operator_id": "xxhash32-sum32",
+  "tier_role": "reference-only",
   "go_sig": "func Sum32XXH32(p []byte) uint32",
   "default_tier": "scalar",
   "default_tier_order": [

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "bitset-and-popcount",
   "operator_id": "bitset-and-popcount",
+  "tier_role": "reference-only",
   "go_sig": "func BitsetAndPopcount(a, b []byte) uint64",
   "default_tier": "neon",
   "default_tier_order": [

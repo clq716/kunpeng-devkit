@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "vector-fp-mul-pair",
   "operator_id": "vector-fp-mul-pair",
+  "tier_role": "fast-path",
   "header": "vector-fp-mul-pair.h",
   "entry_points": [
     "kp_mul_pair_f32",

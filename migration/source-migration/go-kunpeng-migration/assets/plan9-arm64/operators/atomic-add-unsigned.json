@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Atomic add returning the new value with unsigned delta",
   "domain": "memory",
+  "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/skeletons/atomic-add-unsigned",

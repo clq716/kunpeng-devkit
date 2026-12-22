@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "decode a distance symbol and synthesize the back-reference source pointer",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

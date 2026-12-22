@@ -2,6 +2,7 @@
   "schema_version": 1,
   "id": "net-internet-checksum",
   "operator_id": "net-internet-checksum",
+  "tier_role": "reference-only",
   "header": "skeleton.h",
   "domain": "crypto-storage",
   "traits": [

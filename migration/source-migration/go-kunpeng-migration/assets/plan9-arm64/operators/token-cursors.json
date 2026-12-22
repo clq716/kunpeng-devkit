@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Token stream cursor tracking (litLen/dist/extra field extraction)",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "contract-only",
   "optimization_status": "backlog",
   "optimization_ref": null,

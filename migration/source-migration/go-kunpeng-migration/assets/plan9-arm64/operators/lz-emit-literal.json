@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Emit a disjoint LZ literal with low tag bits 00 and a six-bit length field (len-1 for 1..60, otherwise 60..63 followed by 1..4 little-endian bytes of len-1). Return bytes written or zero without writing for invalid length or insufficient space.",
   "domain": "compression",
+  "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",
   "optimization_ref": "optimizations/kernels/lz-emit-literal",
