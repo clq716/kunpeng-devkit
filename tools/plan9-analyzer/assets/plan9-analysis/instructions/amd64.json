@@ -173,7 +173,6 @@
     "fill": {"source": "AX", "widths": {"STOSB": 8, "STOSW": 16, "STOSL": 32, "STOSQ": 64}},
     "scan": {"source": "AX", "widths": {"SCASB": 8, "SCASW": 16, "SCASL": 32, "SCASQ": 64}}
   },
-  "mask_unpack": {"KUNPCKBW": [8, 16], "KUNPCKWD": [16, 32], "KUNPCKDQ": [32, 64]},
   "mxcsr_operations": [
     "float-add", "float-sub", "float-mul", "float-div", "float-min", "float-max", "float-sqrt",
     "float-compare", "float-unordered-compare", "scalar-compare", "float-addsub", "float-hadd", "float-round",
@@ -232,6 +231,7 @@
     "scalar-fmadd-231-f64": {"source_order": [1, 0, 2], "fused": true, "rounding": "mxcsr", "exceptions": "mxcsr"},
     "scalar-fmadd-231-f32": {"source_order": [1, 0, 2], "fused": true, "rounding": "mxcsr", "exceptions": "mxcsr"},
     "scalar-fnmadd-231-f64": {"source_order": [1, 0, 2], "fused": true, "rounding": "mxcsr", "exceptions": "mxcsr", "negate_product": true},
+    "mask-unpack": {"low_operand": 0, "high_operand": 1},
     "packed-funnel-right": {"low_operand": 2, "high_operand": 1}
   },
   "operand_classes": {
@@ -379,7 +379,8 @@
     "broadcast": {"shapes": [["xmm-mem", "vector"]], "roles": ["read", "write"]},
     "broadcast-integer": {"shapes": [["xmm-mem", "vector"], ["native-reg", "vector"]], "roles": ["read", "write"]},
     "broadcast-sd": {"shapes": [["xmm-mem", "yz"]], "roles": ["read", "write"]},
-    "broadcast-128": {"legacy_vectors": true, "shapes": [["mem", "ymm"]], "roles": ["read", "write"]}
+    "broadcast-128": {"legacy_vectors": true, "shapes": [["mem", "ymm"]], "roles": ["read", "write"]},
+    "mask-unpack": {"shapes": [["mask", "mask", "mask"]], "roles": ["read", "read", "write"]}
   },
   "families": [
     {"operations": {"J": "branch"}, "conditional": true, "form": "branch"},
@@ -736,7 +737,10 @@
     {"operations": {"VPMOVZXWD": "zero-extend"}, "form": "avx-extend-y", "width_bits": 128, "lane_bits": 32, "write_width_bits": 256, "extension": "zero"},
     {"operations": {"VCVTDQ2PD": "convert-s32-f64"}, "form": "avx-extend-y", "width_bits": 128, "lane_bits": 64, "write_width_bits": 256},
     {"operations": {"VPMOVZXWD": "zero-extend"}, "form": "avx-extend-z", "width_bits": 256, "lane_bits": 32, "write_width_bits": 512, "extension": "zero"},
-    {"operations": {"VCVTDQ2PD": "convert-s32-f64"}, "form": "avx-extend-z", "width_bits": 256, "lane_bits": 64, "write_width_bits": 512}
+    {"operations": {"VCVTDQ2PD": "convert-s32-f64"}, "form": "avx-extend-z", "width_bits": 256, "lane_bits": 64, "write_width_bits": 512},
+    {"operations": {"KUNPCKBW": "mask-unpack"}, "form": "mask-unpack", "width_bits": 8, "write_width_bits": 16, "lane_bits": 1},
+    {"operations": {"KUNPCKWD": "mask-unpack"}, "form": "mask-unpack", "width_bits": 16, "write_width_bits": 32, "lane_bits": 1},
+    {"operations": {"KUNPCKDQ": "mask-unpack"}, "form": "mask-unpack", "width_bits": 32, "write_width_bits": 64, "lane_bits": 1}
   ],
   "register_writemasks": [
     "VPDPBUSD", "VPSHUFLW", "VPSHUFHW", "VPADDUSB", "VPADDUSW", "VPADDSB", "VPADDSW", "VPAVGB", "VPAVGW",

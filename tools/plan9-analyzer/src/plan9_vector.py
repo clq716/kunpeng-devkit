@@ -31,15 +31,7 @@ MASK_MOVES = frozenset("KMOV" + suffix for suffix in SUFFIX)
 
 
 def condition_mask(op, args):
-    """建模 AVX-512 `K*` 掩码寄存器的传送、测试、位运算、解包与移位语义。"""
-    if op in isa.MASK_UNPACK:
-        in_bits, out_bits = isa.MASK_UNPACK[op]
-        if len(args) == 3 and all(mask(a) for a in args):
-            return ["read", "read", "write"], out_bits, lane_effect(
-                "mask-unpack", 1, out_bits, [0, 1], 2,
-                low_operand=0, high_operand=1, source_lane_bits=in_bits, zero_upper=True,
-            )
-        return
+    """建模 AVX-512 `K*` 掩码寄存器的传送、测试、位运算与移位语义。"""
     if not op.startswith("K") or op[-1:] not in SUFFIX:
         return
     width = SUFFIX[op[-1]]

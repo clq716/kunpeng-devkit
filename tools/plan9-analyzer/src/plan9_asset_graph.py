@@ -150,9 +150,6 @@ def _instructions(g):
     g.link("architecture:thread_local_load", tls_load, "operand-class")
     for role in ("tls-setup", "tls-load"):
         g.link(tls_load, "operation:" + role, "models", resolution="runtime")
-    for op, (in_bits, out_bits) in isa.MASK_UNPACK.items():
-        _, ins = declare(op, "mask/unpack", in_bits=in_bits, out_bits=out_bits)
-        g.link(ins, "operation:mask-unpack", "models")
     prefix = g.node("opcode", isa.REPEAT["prefix"], "L1")
     g.link(root, prefix, "architecture")
     g.link(prefix, "operation:repeat-prefix", "prefix")
@@ -163,14 +160,15 @@ def _instructions(g):
         if mode in isa.SINGLE_STEP_STRING_MODES:
             g.link(ins, "operation:string-" + mode, "models")
         g.link(ins, memory, "may-access", resolution="runtime")
-    sys_scope = g.node("scope-rule", "x86-system-primitive", "L1", source="instructions/amd64.json")
+    sys_scope = g.node("scope-rule", "x86-system-primitive", "scope", source="instructions/amd64.json")
     for arch_key in ("system_registers", "segment_registers", "thread_local_load"):
         g.link("architecture:" + arch_key, sys_scope, "scope-input")
-    for op in sorted(isa.SYSTEM_PRIMITIVE_OPS | isa.SYSTEM_FLAGS_STACK_OPS
-                     | isa.SYSTEM_BARE_BARRIERS | isa.SYSTEM_NONSTANDARD_TLS_OPS):
-        code = g.node("opcode", op, "L1")
+    for op in sorted(isa.SYSTEM_PRIMITIVE_OPS):
+        code = g.node("system-opcode", op, "scope", source="instructions/amd64.json")
         g.link(root, code, "architecture")
         g.link(code, sys_scope, "scope-input")
+    for op in sorted(isa.SYSTEM_FLAGS_STACK_OPS | isa.SYSTEM_BARE_BARRIERS | isa.SYSTEM_NONSTANDARD_TLS_OPS):
+        g.link("opcode:" + op, sys_scope, "scope-input")
 
 
 def _patterns(g, program):

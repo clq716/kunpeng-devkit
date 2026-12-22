@@ -374,15 +374,20 @@ def _compile(data):
                     # 比较和符号掩码每个输入元素只写一位，K 目的的其余位清零。
                     mask_output = shape[-1:] == ("K",)
                     lane_width = width if mask_output or operation == "extract-mask" else out
-                    if lane and (lane not in (8, 16, 32, 64, 128) or lane_width < lane or lane_width % lane):
-                        raise ValueError(f"非法通道宽度 {op}")
-                    if "K" in shape:
-                        if (not mask_output or not lane
-                                or operation not in ("packed-float-compare", "packed-compare",
-                                                     "mask-test-nonzero", "mask-test-zero")
-                                or shape.count("K") != 1 or roles[-1] != "write"):
-                            raise ValueError(f"非法掩码目的 {op}")
-                        out = width // lane
+                    if operation == "mask-unpack":
+                        if (shape != ("K", "K", "K") or roles != ("read", "read", "write")
+                                or lane != 1 or width not in (8, 16, 32) or out != width * 2):
+                            raise ValueError(f"非法掩码解包形态 {op}")
+                    else:
+                        if lane and (lane not in (8, 16, 32, 64, 128) or lane_width < lane or lane_width % lane):
+                            raise ValueError(f"非法通道宽度 {op}")
+                        if "K" in shape:
+                            if (not mask_output or not lane
+                                    or operation not in ("packed-float-compare", "packed-compare",
+                                                         "mask-test-nonzero", "mask-test-zero")
+                                    or shape.count("K") != 1 or roles[-1] != "write"):
+                                raise ValueError(f"非法掩码目的 {op}")
+                            out = width // lane
                     if "float" in shape and (shape != ("float", "X") or width not in (32, 64)
                                              or lane != width or roles[0] != "read"):
                         raise ValueError(f"非法浮点立即数形态 {op}")
@@ -501,21 +506,6 @@ def _repeat(spec, existing):
                     or type(width) is not int or width not in (8, 16, 32, 64)):
                 raise ValueError("重复或非法字符串指令形态")
             table[name] = (mode, width, group["source"])
-    return table
-
-
-def _mask_unpack(spec, existing):
-    """校验掩码解包表。键为 KUNPCK*，值为 `[输入半宽, 输出位宽]`。"""
-    if not isinstance(spec, dict) or not spec:
-        raise ValueError("缺少掩码解包表")
-    table = {}
-    for name, widths in spec.items():
-        if (not isinstance(name, str) or not name.startswith("KUNPCK") or not re.fullmatch(r"[A-Z0-9]+", name)
-                or name in existing or not isinstance(widths, list) or len(widths) != 2
-                or any(type(w) is not int for w in widths) or widths[0] not in (8, 16, 32)
-                or widths[1] != widths[0] * 2):
-            raise ValueError(f"非法掩码解包指令 {name}")
-        table[name] = tuple(widths)
     return table
 
 
@@ -1117,7 +1107,6 @@ try:
     REPEAT = _TABLE["repeat"]
     REPEATED = _repeat(REPEAT, _OPERATIONS)
     SINGLE_STEP_STRING_MODES = frozenset(REPEAT["single_step_modes"])
-    MASK_UNPACK = _mask_unpack(_TABLE["mask_unpack"], _OPERATIONS)
     SYSTEM_REGISTERS = _system_registers(_ARCH["system_registers"], disallowed=GPRS | SEGMENT_REGISTERS)
     _SYSTEM_PRIMITIVES = _system_primitives(_TABLE["system_primitives"], set(_OPERATIONS))
     SYSTEM_PRIMITIVE_OPS = _SYSTEM_PRIMITIVES["opcodes"]
@@ -1128,7 +1117,7 @@ except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
     "ordered-string-index", "terminal-trap", "cpu-register-read", "counter-read", "tls-setup", "tls-load",
-    "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "mask-unpack",
+    "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan",
     "expand", "compress", "truncate", "extract", "masked-load"} | {
     f"string-{mode}" for mode in SINGLE_STEP_STRING_MODES}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
@@ -1789,6 +1778,8 @@ def lanes(rule, operands):
     elif operation in ("zero-extend", "sign-extend", "convert-s32-f64", "convert-f32-f64",
                        "packed-madd-s16", "packed-madd-u8-s8-saturate"):
         detail["source_lane_bits"] = bits // 2
+    elif operation == "mask-unpack":
+        detail.update(source_lane_bits=rule.width_bits, zero_upper=True)
     elif rule.predicate:
         detail["predicate"] = rule.predicate
     return detail
