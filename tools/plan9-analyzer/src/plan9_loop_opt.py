@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 
 from plan9_isa import GPRS, VECTOR_UNITS, VECTOR_WIDTHS
+from plan9_regions import store_params
 
 CROSS_ISA_PRIMITIVE_KINDS = frozenset({
     "aes-dec-pair",
@@ -248,12 +249,12 @@ def _alias_risks(host, sinks):
 
     write_counts = Counter()
     for write in (sinks or {}).get("state_writes") or ():
-        through = write.get("through_param")
-        if not isinstance(through, str) or not through:
-            continue
-        root = through.split(".", 1)[0]
-        if root in seen:
-            write_counts[root] += 1
+        for through in store_params(write):
+            if not isinstance(through, str) or not through:
+                continue
+            root = through.split(".", 1)[0]
+            if root in seen:
+                write_counts[root] += 1
 
     out = []
     for pname in sorted(write_counts):

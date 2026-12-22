@@ -449,7 +449,8 @@ def _key_regions(regions: List[Dict[str, Any]], function_id: str) -> Tuple[List[
             "operations": sorted(set(region["operations"])),
             "abi_returns": len(region["sinks"]["abi_returns"]),
             "state_writes": len(region["sinks"]["state_writes"]),
-            "write_params": sorted({str(item["through_param"]) for item in region["sinks"]["state_writes"] if item["through_param"]}),
+            "write_params": sorted({p for item in region["sinks"]["state_writes"]
+                                    for p in plan9_regions.store_params(item)}),
             "gaps": len(region["gaps"]),
             "source": region["source"],
         })
@@ -664,7 +665,7 @@ def build_single_brief(
     body = next((region for region in fn.get("regions") or [] if region.get("kind") == "function"), {})
     gaps = body.get("gaps") or []
     sinks = analysis["sinks"]
-    state_params = sorted({str(item["through_param"]) for item in sinks["state_writes"] if item["through_param"]})
+    state_params = sorted({p for item in sinks["state_writes"] for p in plan9_regions.store_params(item)})
 
     row: Dict[str, Any] = {
         "function_id": fn["id"],

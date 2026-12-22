@@ -14,7 +14,7 @@ from pathlib import Path
 
 from plan9_frame import (
     direct_predecessors, eligible_frame, frame_bytes, matches_arg_size,
-    plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
+    plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_clobber, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
 from plan9_vnni import encoding_context, verified_instruction
@@ -38,12 +38,14 @@ def _load_rules(path):
             group = rules["operations"][key]
             if not isinstance(group, list) or not group or set(group) - OPERATIONS - {"ktest", "kortest"}:
                 raise ValueError(f"invalid operations.{key}")
-        for key in ("combine", "hash_index_ops", "byte_search_edges", "ascending_index_guards"):
+        for key in ("combine", "hash_index_ops", "byte_search_edges", "ascending_index_guards", "countdown_index_guards"):
             if not isinstance(rules[key], dict) or not rules[key]:
                 raise ValueError(f"invalid {key}")
         if (set(rules["hash_index_ops"]) - OPERATIONS or set(rules["combine"]) - OPERATIONS
                 or set(rules["hash_index_ops"].values()) - {"copy", "shift", "mask"}
-                or set(rules["byte_search_edges"].values()) - {"taken", "fallthrough"}):
+                or set(rules["byte_search_edges"].values()) - {"taken", "fallthrough"}
+                or any(operation_of(branch) != "branch" or edge not in ("taken", "fallthrough")
+                       for branch, edge in rules["countdown_index_guards"].items())):
             raise ValueError("invalid operation or branch mapping")
         for branch, guard in rules["ascending_index_guards"].items():
             if (operation_of(branch) != "branch" or not isinstance(guard, list) or len(guard) != 2
@@ -521,8 +523,148 @@ def _resolved_result_slot(flow, frame, ident, address):
     return slots_by_name[name], fp_off
 
 
+_MASK64 = (1 << 64) - 1
+
+
+def _proven_nonzero_known_bits(block_ops, op_idx, op):
+    """在单块前向轨迹上追踪每路通用寄存器的确定 0/1 位，核验 BSF/BSR 输入是否必含置位比特。"""
+    args = op.get("operands") or ()
+    src = args[0] if args else {}
+    if src.get("kind") != "register" or uses_high_byte(op):
+        return False
+    src_reg = unit(src.get("register"))
+    src_width = op.get("width")
+    if src_reg not in GPRS or src_width not in (16, 32, 64):
+        return False
+    known = {reg: (0, 0) for reg in GPRS}
+    for item in block_ops[:op_idx]:
+        if item.get("gaps") or item.get("traps") or item["kind"] == "call" or unknown_memory(item) or unknown_clobber(item):
+            if unknown_memory(item) or unknown_clobber(item) or item["kind"] == "call":
+                known = {reg: (0, 0) for reg in GPRS}
+            else:
+                for reg in item.get("writes") or ():
+                    if reg in known:
+                        known[reg] = (0, 0)
+            continue
+        written_gprs = [reg for reg in item.get("writes") or () if reg in GPRS]
+        if not written_gprs:
+            continue
+        w = item.get("write_width") or 0
+        if len(written_gprs) != 1 or uses_high_byte(item) or w not in (8, 16, 32, 64):
+            for reg in written_gprs:
+                known[reg] = (0, 0)
+            continue
+        dst = written_gprs[0]
+        oo, oz = known[dst]
+        m = (1 << w) - 1
+        kind = item["kind"]
+        operands = item.get("operands") or ()
+
+        def _update(new_o, new_z):
+            if w >= 32:
+                return new_o & m, (new_z & m) | (_MASK64 ^ m)
+            return (oo & ~m) | (new_o & m), (oz & ~m) | (new_z & m)
+
+        if type(item.get("constant_result")) is int:
+            c = item["constant_result"] & m
+            known[dst] = _update(c, ~c)
+        elif kind == "extract-mask":
+            lanes = (item.get("lane_effect") or {}).get("lanes")
+            if w in (32, 64) and type(lanes) is int and 1 <= lanes <= 64:
+                known[dst] = (0, _MASK64 & ~((1 << lanes) - 1))
+            else:
+                known[dst] = (0, 0)
+        elif kind == "copy" and len(operands) == 2:
+            arg0 = operands[0]
+            if arg0.get("kind") == "immediate" and type(item.get("constant")) is int:
+                c = item["constant"] & m
+                known[dst] = _update(c, ~c)
+            elif arg0.get("kind") == "register" and arg0.get("register"):
+                sreg = unit(arg0["register"])
+                if sreg in known and (item.get("width") == w or (item.get("extension") == "zero" and item.get("width") in (8, 16, 32))):
+                    so, sz = known[sreg]
+                    if item.get("extension") == "zero":
+                        sm = (1 << item["width"]) - 1
+                        lo_o, lo_z = so & sm, (sz & sm) | (_MASK64 ^ sm)
+                        known[dst] = (lo_o, lo_z) if w >= 32 else ((oo & ~m) | lo_o, (oz & ~m) | (lo_z & m))
+                    else:
+                        known[dst] = _update(so, sz)
+                else:
+                    known[dst] = (0, 0)
+            else:
+                known[dst] = (0, 0)
+        elif kind == "bts" and w in (16, 32, 64) and len(operands) == 2 and operands[0].get("kind") == "immediate":
+            bit = item.get("constant")
+            if type(bit) is int and 0 <= bit < w:
+                mask = 1 << bit
+                known[dst] = _update(oo | mask, oz & ~mask)
+            else:
+                known[dst] = (0, 0)
+        elif kind == "or" and len(operands) == 2:
+            arg0 = operands[0]
+            if arg0.get("kind") == "immediate" and type(item.get("constant")) is int:
+                c = item["constant"] & m
+                known[dst] = _update(oo | c, oz & ~c)
+            elif arg0.get("kind") == "register" and item.get("width") == w and unit(arg0.get("register")) in known:
+                so, sz = known[unit(arg0["register"])]
+                known[dst] = _update(oo | so, oz & sz)
+            else:
+                known[dst] = (0, 0)
+        elif kind == "and" and len(operands) == 2 and operands[0].get("kind") == "immediate" and type(item.get("constant")) is int:
+            c = item["constant"] & m
+            known[dst] = _update(oo & c, oz | ~c)
+        elif kind == "not" and len(operands) == 1:
+            known[dst] = _update(oz, oo)
+        elif kind in ("shl", "shr") and w in (32, 64) and len(operands) == 2 and operands[0].get("kind") == "immediate":
+            s = item.get("constant")
+            if type(s) is int and 0 <= s < w:
+                if kind == "shl":
+                    known[dst] = _update((oo & m) << s, ((oz & m) << s) | ((1 << s) - 1))
+                else:
+                    known[dst] = _update((oo & m) >> s, ((oz & m) >> s) | (m ^ (m >> s) if s else 0))
+            else:
+                known[dst] = (0, 0)
+        else:
+            known[dst] = (0, 0)
+    return bool(known[src_reg][0] & ((1 << src_width) - 1))
+
+
+def _proven_cmoveq_overwrite(block_ops, op_idx, zf_val, dest_reg, dest_val):
+    """核验同块内 BSF/BSR 后是否紧随在 ZF==1 时整写覆盖目的寄存器的 CMOV* 条件传送。"""
+    for item in block_ops[op_idx + 1:]:
+        if item.get("gaps") or item.get("traps") or item["kind"] == "call":
+            return False
+        opcode = item.get("opcode", "")
+        operands = item.get("operands") or ()
+        if (item["kind"] == "select" and opcode.startswith("CMOV") and len(opcode) > 5
+                and opcode[4] in ("L", "Q") and item.get("write_width", 0) >= 32
+                and len(operands) == 2 and operands[1].get("kind") == "register"
+                and unit(operands[1].get("register")) == dest_reg and not uses_high_byte(item)
+                and not item.get("undefined_flag_inputs")):
+            code = opcode[5:]
+            _, flags = CONDITIONS.get(code, (None, ()))
+            src0 = operands[0]
+            src_reads_dest = (
+                (src0.get("kind") == "register" and (
+                    unit(src0.get("register")) == dest_reg
+                    or dest_val in item["reads"].get(unit(src0.get("register")), ())
+                ))
+                or (src0.get("kind") == "memory" and any(
+                    dest_val in item["reads"].get(unit(src0.get(k)), ()) for k in ("base", "index") if src0.get(k)
+                ))
+            )
+            if (flags == ("ZF",) and condition_holds(code, {"ZF": 1}) is True
+                    and condition_holds(code, {"ZF": 0}) is False
+                    and item["reads"].get("ZF") == [zf_val] and not src_reads_dest):
+                return True
+        if ("ZF" in item["writes"] or dest_reg in item["writes"]
+                or any(dest_val in vals for vals in item["reads"].values())):
+            return False
+    return False
+
+
 def proven_nonzero_source(fn, ops, op):
-    """核验 BSF/BSR 是否在后置 ZF 保护下执行：目的寄存器仅在 ZF==0 分支后被读取，ZF==1 路径不可见。"""
+    """核验 BSF/BSR 输入非零，或目的寄存器在 ZF==1 时不可观察/被同块无条件覆盖。"""
     if (op.get("gaps") or op.get("kind") not in ("bsf", "bsr")
             or op.get("width") not in (16, 32, 64) or not op.get("operands")
             or fn.get("possible_interior_entry")):
@@ -542,8 +684,10 @@ def proven_nonzero_source(fn, ops, op):
     op_idx = next((i for i, item in enumerate(block_ops) if item["id"] == op["id"]), -1)
     if op_idx < 0:
         return False
+    if _proven_nonzero_known_bits(block_ops, op_idx, op):
+        return True
 
-    # 后置保护：ZF 未改写且紧跟仅读本指令 ZF 的分支，目的值在 ZF==1 路径及分支前均不可见。
+    # 后置保护：ZF 未改写且紧跟仅读本指令 ZF 的分支或 CMOV 覆盖，目的值在 ZF==1 时不可见。
     zf_val = op["writes"].get("ZF")
     dest_regs = [name for name in op["writes"] if name not in FLAGS and name != "SP"]
     if not zf_val or len(dest_regs) != 1 or dest_regs[0] not in GPRS or len(op["operands"]) < 2:
@@ -552,6 +696,8 @@ def proven_nonzero_source(fn, ops, op):
     dest_val = op["writes"][dest_reg]
     if any(dest_val in vals for item in block_ops[:op_idx] for vals in item["reads"].values()):
         return False
+    if _proven_cmoveq_overwrite(block_ops, op_idx, zf_val, dest_reg, dest_val):
+        return True
     if len(block_ops) < op_idx + 2:
         return False
     branch = block_ops[-1]
@@ -1432,10 +1578,20 @@ def _global_symbol(symbol):
     return symbol.get("pseudo") == "SB" and bool(symbol.get("name"))
 
 
-def has_write_origin(store):
-    """区分参数及具名全局写入。"""
+def store_params(store):
+    """返回写入或读取目标归属的全部已证指针参数名；封闭纯多指针合流取 `through_params`。"""
+    if store.get("through_param") is not None:
+        return [store["through_param"]]
     origin = store.get("origin") or {}
-    return store.get("through_param") is not None or (
+    if origin.get("kind") == "multi-param" and store.get("through_params"):
+        return list(store["through_params"])
+    return []
+
+
+def has_write_origin(store):
+    """区分参数、封闭多指针参数及具名全局写入。"""
+    origin = store.get("origin") or {}
+    return bool(store_params(store)) or (
         origin.get("kind") == "global" and _global_symbol(origin.get("symbol") or {})
         and origin.get("indirect") is False and origin.get("ambiguous") is False
     )
@@ -1625,11 +1781,18 @@ def _address_origin(flow, ident, address, frame, reloads=None):
         unresolved |= any(not _integer_source(flow, frame, site, arg, 64, field_base) for site, arg in addends)
         unresolved |= any(_pointer_offset(flow, frame, site, reg, field_base=field_base)
                           for site, reg in indices if reg)
+    all_pointers = bool(origins) and all(kind in _POINTER_KINDS for _, kind, _ in origins)
+    indirect = any(via for _, _, via in origins)
+    if not unresolved and all_pointers and len(pointers) >= 2:
+        return None, {
+            "kind": "multi-param", "candidates": pointers, "offsets": sorted(offsets),
+            "indirect": indirect, "ambiguous": True,
+        }
     ambiguous = len(origins) > 1 or bool(origins and unresolved)
     kind = next(iter(origins))[1] if origins and not ambiguous else "unknown"
     return (pointers[0] if pointers and not ambiguous else None), {
         "kind": kind, "candidates": candidates, "offsets": sorted(offsets),
-        "indirect": any(via for _, _, via in origins), "ambiguous": ambiguous,
+        "indirect": indirect, "ambiguous": ambiguous,
     }
 
 
@@ -2482,14 +2645,103 @@ def _countdown_slots(flow, loops, single, size):
     return slots
 
 
+def _bounded_countdown_index_slots(flow, loops, size):
+    """固定帧内递减计数（DECQ/SUBQ $1 + JNS/JGE 等）与比例变址 `offset(SP)(idx*scale)` 栈局部访问。"""
+    fn = flow.function
+    guards = _RULES["countdown_index_guards"]
+    slots = {}
+    for loop in loops:
+        header = loop["header"]
+        entries, backs = loop.get("entries") or (), loop.get("back_edges") or ()
+        if header == fn["entry"] or len(entries) != 1 or len(backs) != 1:
+            continue
+        pred, latch = entries[0]["from"], backs[0]["from"]
+        body = set(loop["blocks"])
+        if pred not in flow.reachable or pred in body or latch not in body:
+            continue
+        if (any(e.get("unresolved_reason") for e in fn["edges"] if e["from"] in body)
+                or any(i["gaps"] or "SP" in i["writes"] or _operation(i) == "call" or i["op"] in IMPLICIT_CALL_PSEUDOS
+                       for b in body for i in flow.blocks[b]["instructions"])):
+            continue
+        latch_ins = flow.blocks[latch]["instructions"]
+        if len(latch_ins) < 2:
+            continue
+        dec, branch = latch_ins[-2], latch_ins[-1]
+        if (dec["gaps"] or uses_high_byte(dec) or dec.get("width_bits") != 64 or dec.get("write_width_bits") != 64):
+            continue
+        idx = flow.single_register_write(dec["id"])
+        if not idx or idx not in GPRS or idx == "SP":
+            continue
+        dec_op = _operation(dec)
+        dec_args = dec.get("operands") or ()
+        is_dec = (dec_op == "dec" and len(dec_args) == 1 and dec_args[0].get("kind") == "register"
+                  and flow.unit(dec_args[0]["register"]) == idx)
+        is_sub1 = (_stack_addend(dec) == -1 and len(dec_args) == 2
+                   and dec_args[1].get("kind") == "register" and flow.unit(dec_args[1]["register"]) == idx)
+        if not (is_dec or is_sub1):
+            continue
+        guard_edge = guards.get(branch["op"])
+        succs = flow.successors(latch)
+        if (not guard_edge or branch["gaps"] or branch.get("undefined_flag_inputs")
+                or len(succs) != 2 or {k for _, k in succs} != {"taken", "fallthrough"}
+                or any((dest in body) != (kind == guard_edge and dest == header) for dest, kind in succs)):
+            continue
+        flag_reads = [f for f in branch["reads"] if f in FLAGS]
+        if (not flag_reads or any(f not in dec["writes"] or f in dec.get("undefined_flags", ())
+                                  or flow.flow.defs(branch["id"], f) != {dec["id"]} for f in flag_reads)):
+            continue
+        if any(idx in i["writes"] and i["id"] != dec["id"] for b in body for i in flow.blocks[b]["instructions"]):
+            continue
+        defs = flow.flow.defs(dec["id"], idx)
+        if len(defs) != 2 or dec["id"] not in defs:
+            continue
+        init_id, = defs - {dec["id"]}
+        init_ins = flow.code.get(init_id)
+        if (not init_ins or flow.block_of.get(init_id) != pred or init_ins["gaps"] or uses_high_byte(init_ins)
+                or flow.single_register_write(init_id) != idx or _operation(init_ins) != "copy"
+                or init_ins.get("width_bits") not in (32, 64) or init_ins.get("write_width_bits") not in (32, 64)):
+            continue
+        init_args = init_ins.get("operands") or ()
+        if len(init_args) != 2 or init_args[0].get("kind") != "immediate":
+            continue
+        init_val = integer_immediate(init_args[0], init_ins)
+        init_raw = init_args[0].get("raw", "")
+        lit = literal_immediate(init_raw) if isinstance(init_raw, str) and init_raw.strip() else None
+        if type(init_val) is not int or (lit is not None and lit != init_val) or not 0 <= init_val <= 0x7fffffff:
+            continue
+        for b in body:
+            for ins in flow.blocks[b]["instructions"]:
+                if b == latch and flow.position[ins["id"]] >= flow.position[dec["id"]]:
+                    continue
+                if len(ins["memory"]) != 1:
+                    continue
+                access = ins["memory"][0]
+                address = access["address"]
+                scale = address.get("scale", 1)
+                offset = address.get("offset", 0)
+                ident = ins["id"]
+                if (address.get("base") != "SP" or address.get("index") != idx or scale not in (1, 2, 4, 8)
+                        or address.get("symbol") or address.get("shift") or "stack_delta" in access
+                        or access.get("lanes") or access["width_bits"] <= 0
+                        or access["access"] not in ("read", "write", "read-write")
+                        or type(offset) is not int or offset < 0
+                        or flow.flow.defs(ident, idx) != defs or _stack_depth(flow, ident) != 0):
+                    continue
+                high = offset + init_val * scale
+                if high * 8 + access["width_bits"] <= size * 8:
+                    slots[ident] = {"offset_min": offset, "offset_max": high}
+    return slots
+
+
 def _indexed_frame_slots(flow, loops, size):
-    """固定帧内的递增地址与裸 SP 变址。每处地址独立核对完整访问宽度。"""
+    """固定帧内的递增、递减计数及裸 SP 变址。每处地址独立核对完整访问宽度。"""
     if not size or flow.arch != "amd64" or flow.function.get("possible_interior_entry"):
         return {}
+    slots = _bounded_countdown_index_slots(flow, loops, size)
     single = {row["header"]: row for row in loops if len(row["blocks"]) == 1}
     if not single:
-        return {}
-    slots = _countdown_slots(flow, loops, single, size)
+        return slots
+    slots.update(_countdown_slots(flow, loops, single, size))
     if (not any("SP" in i["reads"] and i["memory"] for i in flow.code.values())
             or any("SP" in i["writes"] for i in flow.code.values())
             or any(e.get("unresolved_reason") and e["from"] in flow.reachable for e in flow.function["edges"])):
@@ -2781,10 +3033,13 @@ def _sinks(flow, frame, loops=()):
                         if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame, reloads)
+                multi = (list(origin["candidates"])
+                         if origin.get("kind") == "multi-param" and origin.get("candidates") else None)
+                extra_origin = {"through_params": multi} if multi else {}
                 if "read" in access["access"]:
                     result.setdefault("data_reads", []).append({
                         "instruction": flow.short(ident), "width_bits": access["width_bits"],
-                        "through_param": through, "origin": origin, **variable,
+                        "through_param": through, **extra_origin, "origin": origin, **variable,
                     })
             if "write" in access["access"] and stack is not None:
                 # 栈上局部暂存既不是 ABI 结果，也不是外部状态。
@@ -2797,6 +3052,7 @@ def _sinks(flow, frame, loops=()):
                     "instruction": flow.short(ident),
                     "width_bits": access["width_bits"],
                     "through_param": through,
+                    **extra_origin,
                     "origin": origin, **variable,
                 })
     return result

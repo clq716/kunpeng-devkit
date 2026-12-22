@@ -286,8 +286,71 @@ def _terminal_copy(fn, row, by_id):
     row["observable"]["terminal_call"] = effect
 
 
+def _prove_post_nt_store_fences(fn, row, by_id):
+    """核验每条非暂存写是否在到达普通内存写或退出函数前，沿全部控制路径必经 store+store 屏障。"""
+    if (fn.get("macro_incomplete") or fn.get("possible_interior_entry")
+            or any(unknown_memory(op) or op["kind"] == "call" for op in by_id.values())):
+        return
+    store_fences = {
+        op["id"] for op in by_id.values()
+        if (mo := op.get("memory_ordering")) and "store" in mo["before"] and "store" in mo["after"]
+    }
+    if not store_fences:
+        return
+    block_ops = defaultdict(list)
+    for op in by_id.values():
+        block_ops[op["block"]].append(op)
+    out_edges = defaultdict(list)
+    for edge in fn.get("edges") or ():
+        src = edge["from"]
+        if src in block_ops:
+            if edge.get("unresolved_reason") or edge["kind"] == "unresolved":
+                return
+            out_edges[src].append(edge)
+
+    nt_ordering = []
+    for bid, ops_in_block in block_ops.items():
+        for idx, nt in enumerate(ops_in_block):
+            if nt["kind"] != "store-non-temporal" or nt["gaps"] != ["non-temporal-store-requires-ordering"]:
+                continue
+            work, visited, fenced_by, safe = [(bid, idx + 1)], {(bid, idx + 1)}, set(), True
+            while work and safe:
+                cur_block, start = work.pop()
+                hit_fence = False
+                for cur in block_ops[cur_block][start:]:
+                    if cur["id"] in store_fences:
+                        fenced_by.add(cur["id"])
+                        hit_fence = True
+                        break
+                    if any("write" in (a.get("access") or "") and not a.get("non_temporal")
+                           for a in (cur.get("accesses") or ())):
+                        safe = False
+                        break
+                if not safe or hit_fence:
+                    continue
+                edges = out_edges[cur_block]
+                if not edges:
+                    safe = False
+                    break
+                for edge in edges:
+                    dst = edge.get("to")
+                    if edge["kind"] in ("return", "trap") or not dst or dst not in block_ops:
+                        safe = False
+                        break
+                    state = (dst, 0)
+                    if state not in visited:
+                        visited.add(state)
+                        work.append(state)
+            if safe and fenced_by:
+                nt["source_gaps"], nt["gaps"] = list(nt["gaps"]), []
+                nt["non_temporal_ordering"] = {"fenced_by": sorted(fenced_by), "before_exit": True}
+                nt_ordering.append({"instruction": nt["id"], **nt["non_temporal_ordering"]})
+    if nt_ordering:
+        row["observable"]["non_temporal_ordering"] = nt_ordering
+
+
 def _fence_ordering(fn, row, by_id):
-    """仅说明实际执行该指令时的可见性次序。不推断其他路径、写入配对或整段访存顺序。"""
+    """仅说明实际执行该指令时的可见性次序。对全路径必经 store 屏障的非暂存写核销排序缺口。"""
     fences = [g for g in fn["regions"][0]["gaps"]
               if g.get("reason") == "memory-ordering-barrier" and "instruction" in g]
     # 未建模调用或指令可能包含其他可观察访存，不能仅用已知的访问类别说明其排序。
@@ -306,6 +369,7 @@ def _fence_ordering(fn, row, by_id):
         ordering.append({"instruction": op["id"], **op["memory_ordering"]})
     if ordering:
         row["observable"]["memory_ordering"] = ordering
+    _prove_post_nt_store_fences(fn, row, by_id)
 
 
 def _argument_size_gap(fn, frame):

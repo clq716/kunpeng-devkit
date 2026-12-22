@@ -12,6 +12,7 @@ import re
 
 from plan9_frame import stack_change
 from plan9_provenance import absolute_address
+from plan9_regions import store_params
 from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, MEMORY_ORDERING, SEGMENT_REGISTERS, VECTOR_WIDTHS, effective_address
 
 
@@ -623,9 +624,12 @@ class _Projector:
         for item, label in ((self.stores.get(op["id"]), "state-write"), (self.data_reads.get(op["id"]), "read")):
             if item:
                 origin, through = item.get("origin") or {}, item.get("through_param")
-                parts = [f"via {through}" if through else "", f"origin {origin.get('kind') or 'unknown'}"]
+                through_list = store_params(item)
+                via = through or ",".join(through_list)
+                parts = [f"via {via}" if via else "", f"origin {origin.get('kind') or 'unknown'}"]
+                expected_candidates = [through] if through else through_list
                 parts.append("candidates " + ",".join(origin["candidates"])
-                             if origin.get("candidates") and origin["candidates"] != [through] else "")
+                             if origin.get("candidates") and origin["candidates"] != expected_candidates else "")
                 parts.append("symbol " + _symbol(origin["symbol"]) if origin.get("symbol") else "")
                 parts += [name for name in ("ambiguous", "indirect") if origin.get(name)]
                 if origin.get("offsets"):
@@ -703,6 +707,8 @@ class _Projector:
             notes.append(f"source == 0 replaced by #{op['zero_value']} at {op['zero_write']}")
         if op.get("nonzero_guards"):
             notes.append("source != 0 proven by branches " + ", ".join(op["nonzero_guards"]))
+        if nt_order := op.get("non_temporal_ordering"):
+            notes.append("non-temporal store fenced before exit by " + ", ".join(nt_order["fenced_by"]))
         notes += self._flags(op, shown, set(op.get("undefined_flags", ())))
         notes += [f"{flag} unknown here" for flag in op.get("unknown_flags", ())]
         if op.get("undefined_flag_inputs"):

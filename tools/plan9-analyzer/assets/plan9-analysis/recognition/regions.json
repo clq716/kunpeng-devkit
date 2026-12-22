@@ -52,6 +52,10 @@
     "JEQ": ["fallthrough", 0], "JNE": ["taken", 0]
   },
   "byte_search_edges": {"JEQ": "taken", "JE": "taken", "JZ": "taken", "JNE": "fallthrough", "JNZ": "fallthrough"},
+  "countdown_index_guards": {
+    "JNS": "taken", "JPL": "taken", "JGE": "taken", "JNL": "taken",
+    "JS": "fallthrough", "JMI": "fallthrough", "JL": "fallthrough", "JLT": "fallthrough"
+  },
   "frame_copy_moves": ["MOVB", "MOVW", "MOVL", "MOVQ"],
   "scalar_types": ["uint8", "uint16", "uint32", "int8", "int16", "int32", "byte"]
 }
