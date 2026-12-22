@@ -6,8 +6,10 @@ from pathlib import PurePosixPath
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
     CPU_QUERIES, CPU_REGISTER_READS, COUNTER_READS, FLAGS, FRAME_POINTER, GPRS,
-    IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_REQUIRED, MEMORY_ORDERING, RETURN_BYTES, STACK_ALIGNMENT,
-    integer_immediate, literal_immediate, simple_load_address,
+    IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_REQUIRED, MEMORY_ORDERING, RETURN_BYTES, SEGMENT_REGISTERS,
+    STACK_ALIGNMENT, SYSTEM_BARE_BARRIERS, SYSTEM_FLAGS_STACK_OPS, SYSTEM_NONSTANDARD_TLS_OPS,
+    SYSTEM_PRIMITIVE_OPS, SYSTEM_REGISTERS, THREAD_LOCAL_LOAD, integer_immediate, literal_immediate,
+    simple_load_address,
 )
 
 _LEAF_IMPLICIT_CLOBBERS = frozenset({"SP", FRAME_POINTER, "R14", "R15", "MXCSR", "DF", *FLAGS})
@@ -587,10 +589,11 @@ def has_disallowed_calls(function):
     return has_call and not is_builtin_memmove_only(function)
 
 
-def is_hw_probe_function(function, host, call_status):
-    """Return True for package-init CPUID probes and call-free, loop-free hardware register/CPUID readers."""
-    if call_status in ("package-init-call", "package-init-call-candidate"):
-        return True
+_NON_EFFECT_RETURN_OPS = frozenset({"RET", "RETQ", "NOP", "NOPW", "NOPL"})
+
+
+def _is_acyclic_leaf(function):
+    """Return True and reachable blocks when an amd64 function has no CALLs, loops, or back-edges."""
     blocks = _reachable_blocks(function)
     has_call = any(
         ins.get("op") == "CALL"
@@ -600,15 +603,60 @@ def is_hw_probe_function(function, host, call_status):
         for ins in block.get("instructions") or ()
     )
     if has_call:
-        return False
+        return False, blocks
     if any(r.get("kind") == "loop" for r in function.get("regions") or ()):
-        return False
+        return False, blocks
     order = {b.get("id"): idx for idx, b in enumerate(blocks) if b.get("id")}
     for edge in function.get("edges") or ():
         src, dst = edge.get("from"), edge.get("to")
-        if src in order and dst in order and order[dst] <= order[src] and edge.get("kind") in ("jump", "taken", "next", "fallthrough"):
-            return False
+        if src in order and dst in order and order[dst] <= order[src] and edge.get("kind") in (
+                "jump", "taken", "next", "fallthrough"):
+            return False, blocks
+    return True, blocks
+
+
+def is_hw_probe_function(function, host, call_status):
+    """Return True for package-init CPUID probes and call-free, loop-free hardware register/CPUID readers."""
+    if call_status in ("package-init-call", "package-init-call-candidate"):
+        return True
+    acyclic, blocks = _is_acyclic_leaf(function)
+    if not acyclic:
+        return False
     return any(ins.get("op") in _HW_PROBE_OPS for block in blocks for ins in block.get("instructions") or ())
+
+
+def is_x86_system_primitive(function):
+    """Return True for non-compute x86 privileged/port/MSR/system-reg/TLS-32/leaf-flags/bare-barrier wrappers."""
+    if not function or function.get("goarch") != "amd64":
+        return False
+    acyclic, blocks = _is_acyclic_leaf(function)
+    tls_name = THREAD_LOCAL_LOAD["register"]
+    opcodes = []
+    for block in blocks:
+        for ins in block.get("instructions") or ():
+            op = ins.get("op", "")
+            opcodes.append(op)
+            if op in SYSTEM_PRIMITIVE_OPS:
+                return True
+            for arg in ins.get("operands") or ():
+                kind = arg.get("kind")
+                if kind == "register":
+                    name = arg.get("register")
+                    if name in SYSTEM_REGISTERS or name in SEGMENT_REGISTERS:
+                        return True
+                elif kind == "symbol":
+                    sym = arg.get("symbol") or {}
+                    name = sym.get("name")
+                    if not sym.get("pseudo") and (name in SYSTEM_REGISTERS or name in SEGMENT_REGISTERS):
+                        return True
+                    if op in SYSTEM_NONSTANDARD_TLS_OPS and sym == {"name": tls_name}:
+                        return True
+    if not acyclic:
+        return False
+    if any(op in SYSTEM_FLAGS_STACK_OPS for op in opcodes):
+        return True
+    non_ret = [op for op in opcodes if op not in _NON_EFFECT_RETURN_OPS]
+    return bool(non_ret) and all(op in SYSTEM_BARE_BARRIERS for op in non_ret)
 
 
 def classify_function_scope(function, host, call_status, *, scope="repo-callstack", forwarded_host=None):
@@ -624,6 +672,8 @@ def classify_function_scope(function, host, call_status, *, scope="repo-callstac
         default_status, default_reason = "out-of-scope", "incomplete-go-frame"
     elif is_hw_probe_function(function, eff_host, call_status):
         default_status, default_reason = "hw-probe", "hw-probe"
+    elif is_x86_system_primitive(function):
+        default_status, default_reason = "out-of-scope", "x86-system-primitive"
     elif call_status in _ADMITTED_CALL_STATUSES:
         default_status, default_reason = "in-scope", "repo-callstack"
     elif call_status == "function-value-only":

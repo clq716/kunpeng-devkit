@@ -15,6 +15,7 @@
   "bare_tail_immediate": ["CMPPD", "CMPPS", "CMPSD", "CMPSS"],
   "sib_scales": [1, 2, 4, 8],
   "segment_registers": {"flat": ["ES", "CS", "SS", "DS"], "runtime": ["FS", "GS"]},
+  "system_registers": ["CR0", "CR2", "CR3", "CR4", "CR8", "DR0", "DR1", "DR2", "DR3", "DR6", "DR7", "IDTR", "GDTR", "LDTR", "TR"],
   "modrm_registers": ["AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"],
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
   "x87_stack": ["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"],

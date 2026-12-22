@@ -744,5 +744,19 @@
     "VMOVSLDUP", "VMOVSHDUP", "VPMADD52LUQ", "VPMADD52HUQ", "VPERMB", "VPERMI2B",
     "VPERMI2D", "VPERMI2Q", "VALIGND", "VALIGNQ", "VPSHRDQ", "VPSRAQ"
   ],
-  "zeroing": ["SUBL", "SUBQ", "XORL", "XORQ"]
+  "zeroing": ["SUBL", "SUBQ", "XORL", "XORQ"],
+  "system_primitives": {
+    "opcodes": [
+      "INB", "INW", "INL", "OUTB", "OUTW", "OUTL",
+      "RDMSR", "WRMSR", "FXSAVE", "FXSAVE64", "FXRSTOR", "FXRSTOR64",
+      "SYSCALL", "SYSRET", "SYSRETQ", "SYSENTER", "SYSEXIT", "HLT",
+      "CLI", "STI", "INVLPG", "WBINVD",
+      "LIDT", "SIDT", "LGDT", "SGDT", "LLDT", "SLDT", "LTR", "STR",
+      "LMSW", "SMSW", "SWAPGS", "IRET", "IRETQ",
+      "VMCALL", "VMXON", "VMXOFF", "VMLAUNCH", "VMRESUME"
+    ],
+    "flags_stack": ["PUSHFQ", "POPFQ"],
+    "bare_barrier_wrappers": ["LFENCE"],
+    "nonstandard_tls_opcodes": ["MOVL"]
+  }
 }

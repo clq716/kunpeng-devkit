@@ -163,6 +163,14 @@ def _instructions(g):
         if mode in isa.SINGLE_STEP_STRING_MODES:
             g.link(ins, "operation:string-" + mode, "models")
         g.link(ins, memory, "may-access", resolution="runtime")
+    sys_scope = g.node("scope-rule", "x86-system-primitive", "L1", source="instructions/amd64.json")
+    for arch_key in ("system_registers", "segment_registers", "thread_local_load"):
+        g.link("architecture:" + arch_key, sys_scope, "scope-input")
+    for op in sorted(isa.SYSTEM_PRIMITIVE_OPS | isa.SYSTEM_FLAGS_STACK_OPS
+                     | isa.SYSTEM_BARE_BARRIERS | isa.SYSTEM_NONSTANDARD_TLS_OPS):
+        code = g.node("opcode", op, "L1")
+        g.link(root, code, "architecture")
+        g.link(code, sys_scope, "scope-input")
 
 
 def _patterns(g, program):

@@ -25,7 +25,7 @@ from go_signature import compare_go_signatures, is_identifier, parse_go_signatur
 from plan9_asset_graph import build_declarations, impact, unconsumed
 from plan9_frame import (
     SCOPE_MODES, abi0_move_effect, classify_function_scope, has_disallowed_calls,
-    is_builtin_memmove_only, is_hw_probe_function,
+    is_builtin_memmove_only, is_hw_probe_function, is_x86_system_primitive,
 )
 from plan9_loop_opt import analyze_optimization
 from plan9_feature_query import feature_query_evidence

@@ -519,6 +519,38 @@ def _mask_unpack(spec, existing):
     return table
 
 
+def _system_registers(entries, *, disallowed):
+    """校验架构声明的控/调/表系统寄存器集合，避免与通用或段寄存器混淆。"""
+    if (not isinstance(entries, list) or not entries or len(set(entries)) != len(entries)
+            or any(not isinstance(r, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", r) for r in entries)):
+        raise ValueError("非法系统寄存器表")
+    regs = frozenset(entries)
+    if regs & disallowed:
+        raise ValueError("系统寄存器不得与通用或段寄存器重叠")
+    return regs
+
+
+def _system_primitives(spec, existing):
+    """校验特权/系统原语分类表：未建模系统指令不得重复普通 ISA，修饰组必须已声明。"""
+    keys = {"opcodes", "flags_stack", "bare_barrier_wrappers", "nonstandard_tls_opcodes"}
+    if not isinstance(spec, dict) or set(spec) != keys:
+        raise ValueError("非法系统原语表")
+    parsed = {}
+    for key in keys:
+        items = spec[key]
+        if (not isinstance(items, list) or not items or len(set(items)) != len(items)
+                or any(not isinstance(op, str) or not re.fullmatch(r"[A-Z][A-Z0-9]*", op) for op in items)):
+            raise ValueError(f"非法系统原语分组 {key}")
+        group = frozenset(items)
+        if key == "opcodes":
+            if group & existing:
+                raise ValueError(f"系统原语指令与已有指令冲突: {sorted(group & existing)}")
+        elif group - existing:
+            raise ValueError(f"系统原语引用了未声明指令 {key}: {sorted(group - existing)}")
+        parsed[key] = group
+    return parsed
+
+
 def _wide_products(layouts, rules):
     """按低半、高半顺序声明两处目的。隐式乘数复用指令族的唯一读取寄存器。"""
     if not isinstance(layouts, dict):
@@ -1086,6 +1118,12 @@ try:
     REPEATED = _repeat(REPEAT, _OPERATIONS)
     SINGLE_STEP_STRING_MODES = frozenset(REPEAT["single_step_modes"])
     MASK_UNPACK = _mask_unpack(_TABLE["mask_unpack"], _OPERATIONS)
+    SYSTEM_REGISTERS = _system_registers(_ARCH["system_registers"], disallowed=GPRS | SEGMENT_REGISTERS)
+    _SYSTEM_PRIMITIVES = _system_primitives(_TABLE["system_primitives"], set(_OPERATIONS))
+    SYSTEM_PRIMITIVE_OPS = _SYSTEM_PRIMITIVES["opcodes"]
+    SYSTEM_FLAGS_STACK_OPS = _SYSTEM_PRIMITIVES["flags_stack"]
+    SYSTEM_BARE_BARRIERS = _SYSTEM_PRIMITIVES["bare_barrier_wrappers"]
+    SYSTEM_NONSTANDARD_TLS_OPS = _SYSTEM_PRIMITIVES["nonstandard_tls_opcodes"]
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
