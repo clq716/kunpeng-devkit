@@ -73,6 +73,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
      --diff-manifest "$WORK_DIR/build/verify/${TEST_NAME}_diff_manifest.json"
    ```
    差分驱动、命中计数与 `KP_DIFF_MANIFEST` 见[失败处理](plan9-failure-handling.md)，按需用 `render-bench`、`render-guard`。
+   矩阵差分与失败分流见[差分预言机](plan9-diff-oracle.md)。
 2. 语义与质量差分。候选和 `-tags noasmtest` 基线必须都退出 0，指标不得超差。仅需逐字节一致时加 `--require-identical`。
    ```bash
    python3 -B "$S/go_dual_build_diff.py" \

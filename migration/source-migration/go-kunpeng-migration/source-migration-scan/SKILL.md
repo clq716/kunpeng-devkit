@@ -112,6 +112,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
     可直调的整核或骨架可用 [`plan9_plan.py suggest`](references/plan9/plan9-suggest.md) 起草，逐项核实后补齐未解决的来源。每个入口先写入 `plan.json`，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先做与 `validate` 相同的完整校验，校验失败或存在 pending 项即中止且不写清单），成功后才用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译（串行约束见主 SKILL.md 基本原则 7）。
   - 按 [查询函数登记条件](references/plan9/plan9-source-disposition.md) 复核整文件空探测。计算与查询共用一个文件时，须逐个核实查询符号。严禁整文件跳过计算入口。
   - 定宽读写或掩码须按[调用方与数据布局](references/plan9/plan9-fixed-width-calls.md)补上层对照。窄整数或双返回核对 [ABI0 写宽和布局](references/plan9/go-runtime-abi.md)第 7 节。
+  - 每个入口生成后跑 1 次 `go_oracle.py verify` 做差分：失败按 `next_action` 修改 C/ACLE、重新物化后再跑，同一入口默认最多 3 次；通道 C 入口把通过的回执登记为 `--oracle-receipt`。矩阵、三档预言机与分流见[差分预言机](references/plan9/plan9-diff-oracle.md)。
   - 包内各 `.s` 完成后跑 1 次 `go_verify_gate.py pkg --stage quick --build-record <生成记录>` 做编译与 `.abi0` 校验，随即用 `entry --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执>` 落盘；全仓 `repo` 与轻量 `quick-verify` ABBA 在阶段 5 统一运行。
 
 ## 5. 残留检查（阶段 5 由 `state_manager.py gate` 自动校验）

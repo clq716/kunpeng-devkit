@@ -1,0 +1,723 @@
+#!/usr/bin/env python3
+"""三档预言机调度与有界修复主循环：选对照、跑差分、出回执，失败时收缩出最小反例并按失败类别分流。
+
+三档预言机依次降级：
+1. `pure-go`：有通过准入的纯 Go 参考时，在目标机同一进程里对拍候选入口与参考；
+2. `qemu-golden`：没有纯 Go 参考而预检显示装有 `qemu-x86_64` 时，交叉编译静态测试桩，在模拟器里用原版 `amd64`
+   实现导出黄金输入输出，再在目标机原生回放比对；捕获 `SIGILL` 等模拟错误即降到第 3 档；
+3. `pkg-tests-only`：只跑仓内既有 `go test` 与不变式核对，结论记为等待人工签收，由状态门禁拦截。
+
+每次 `verify` 按差分矩阵生成临时差分驱动 `<入口>_oracle_test.go`，跑完即删除；同一包同时只保留一个驱动。
+失败类别三种：`local_boundary_or_alias` 修补守卫或指针分支，`compile_or_lowering` 换 ACLE 写法或降档，
+`whole_semantic_mismatch` 退回通道 C 复查。同一入口的失败尝试默认最多 3 次，用尽即停机转人工。
+
+用法：
+  python3 -B go_oracle.py verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package <包> \\
+      --signature "<Go 签名>" [--reference <参考函数> [--reference-method] [--reference-import <路径>]] \\
+      [--context <上下文包>] [--function-json <function.json>] [--invariant "<Go 布尔表达式>"] \\
+      [--asm-file <候选汇编> ...] [--preflight reports/preflight.json] [--oracle-mode <档>] \\
+      [--max-attempts 3]
+  python3 -B go_oracle.py counterexample --receipt <oracle.json> --work-dir "$WORK_DIR" [--dry-run]
+
+退出码：0 有运行期预言机并通过，或只有包单测而等待人工签收（`status` 为 `needs-signoff`）；1 参数或环境错误；
+2 候选有失败并已记录最小反例；3 尝试次数用尽，停机转人工。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import go_diff_matrix  # noqa: E402
+from go_verify_gate import PLACEHOLDER_RE, SKILL_DIR, build_go_env, run_step  # noqa: E402
+from script_common import RUNTIME_ORACLES, atomic_write_json, hash_file_sha256, now_iso, slugify  # noqa: E402
+
+ORACLE_SCHEMA = 1
+ORACLE_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "oracle_test.go.tmpl"
+TIERS = ("pure-go", "qemu-golden", "pkg-tests-only")
+PKG_TESTS_ONLY = "pkg-tests-only"
+FAILURE_CLASSES = ("local_boundary_or_alias", "compile_or_lowering", "whole_semantic_mismatch")
+DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_TIMEOUT = 600
+# 常规规模用例：`bulk` 长度，或任何不小于这个长度的用例。常规规模通过而别的用例失败才是局部边界问题。
+# 差异字节占比不超过这个值的失败算稀疏：只有末尾、守卫区或个别元素不对，是局部边界问题。
+SPARSE_SHARE = 0.05
+QEMU_ENV = {"GOMAXPROCS": "1", "GODEBUG": "asyncpreemptoff=1"}
+_SIGNAL_TEXT = re.compile(
+    r"\bSIGILL\b|\bSIGSEGV\b|\bSIGBUS\b|\bSIGTRAP\b|illegal instruction|segmentation violation|"
+    r"invalid opcode|uncaught target signal"
+)
+_BUILD_FAIL_TEXT = re.compile(
+    r"\[build failed\]|cannot find package|undefined: |syntax error|too many errors|setup failed|build constraints exclude"
+)
+# 工具链自身的问题（找不到模块、缺 go.sum、权限）不是候选的失败。
+_RUNTIME_CRASH = re.compile(r"fatal error:|panic: |goroutine \d+ \[running\]", re.M)
+_TOOL_FAIL_TEXT = re.compile(
+    r"^go: |go\.mod file not found|missing go\.sum entry|cannot find module|no required module provides|"
+    r"permission denied|executable file not found", re.M
+)
+_KIND_ORDER = {"length": 0, "misaligned": 1, "overlap": 2, "extreme": 3, "crash": 4, "process": 5}
+_IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
+_QUALIFIED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?$")
+_PACKAGE_LINE = re.compile(r"^package\s+([A-Za-z_]\w*)\s*$", re.M)
+ACTIONS = {
+    "local_boundary_or_alias": "Patch the C/ACLE guard or the pointer branch for the failing case; keep the algorithm.",
+    "compile_or_lowering": "Switch the ACLE formulation or drop a tier (SVE to NEON to scalar); do not change the algorithm.",
+    "whole_semantic_mismatch": "Stop vector-level tuning; return to channel C and re-check scalar.c or the baseline consistency.",
+}
+STOP_ACTION = "Attempts exhausted: stop and hand the entry over to a human; raising --max-attempts is the human's decision."
+
+
+# ---------------------------------------------------------------- 渲染差分驱动
+
+def test_name_for(entry: str) -> str:
+    return f"Test{entry}Oracle"
+
+
+def _go_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _case_lines(cases: Sequence[Dict[str, Any]]) -> str:
+    return "".join(
+        '\t{Name: "%s", Kind: "%s", Length: %d, Residue: %d, Overlap: "%s", Pair: %d, Shift: %d, Seed: %d, '
+        "Extreme: %d, InContract: %s},\n" % (
+            case["name"], case["kind"], case["length"], case["residue"], case["overlap"], case["pair"], case["shift"],
+            case["seed"], case["extreme"], _go_bool(case["in_contract"]),
+        )
+        for case in cases
+    )
+
+
+def _call_text(name: str, params: Sequence[Dict[str, Any]], results: Sequence[Dict[str, Any]], *, method: bool) -> str:
+    """按参数位置拼出调用：变参展开，结果按位置赋给 `out.R<n>`；方法调用以首参数为接收者。"""
+    arguments = [f"a.P{p['index']}..." if p.get("variadic") else f"a.P{p['index']}" for p in params]
+    call = f"a.P0.{name}({', '.join(arguments[1:])})" if method else f"{name}({', '.join(arguments)})"
+    if not results:
+        return f"\t\t{call}\n"
+    return "\t\t%s = %s\n" % (", ".join(f"out.R{r['index']}" for r in results), call)
+
+
+def render_driver(
+    matrix: Dict[str, Any], *, package: str, entry: str, test_name: str,
+    reference: Optional[Dict[str, Any]] = None, invariant: Optional[str] = None,
+) -> str:
+    """用差分矩阵填出差分驱动的 Go 源码。没有参考时参考调用与候选调用相同，供导出黄金数据。"""
+    params, results = matrix["params"], matrix["results"]
+    candidate = _call_text(entry, params, results, method=False)
+    reference_call = _call_text(reference["name"], params, results, method=bool(reference.get("method"))) if reference else candidate
+    kinds = "".join('\t"%s",\n' % slot["kind"] for slot in params) or '\t"scalar",\n'
+    values = {
+        "PACKAGE": package,
+        "ENTRY": entry,
+        "COMPARISON": matrix["comparison"],
+        "ULP_TOLERANCE": str(int(matrix.get("ulp_tolerance") or 0)),
+        "PARAM_KINDS": kinds,
+        "CASES": _case_lines(matrix["cases"]),
+        "PAIRS": "".join("\t{Written: %d, Other: %d},\n" % (pair["written"], pair["other"]) for pair in matrix["alias_pairs"]),
+        "ARGS_FIELDS": "".join("\tP%d %s\n" % (slot["index"], "[]%s" % slot["elem"] if slot.get("variadic") else slot["type"])
+                               for slot in params),
+        "OUT_FIELDS": "".join("\tR%d %s\n" % (slot["index"], slot["type"]) for slot in results),
+        "CALL_CANDIDATE": candidate,
+        "CALL_REFERENCE": reference_call,
+        "ROUND_TRIP": '\t\treturn (%s), %s\n' % (invariant, json.dumps(invariant)) if invariant else '\t\treturn true, ""\n',
+        "TEST_NAME": test_name,
+    }
+    rendered = PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], ORACLE_TEMPLATE.read_text(encoding="utf-8"))
+    leftover = PLACEHOLDER_RE.findall(rendered)
+    if leftover:
+        raise ValueError(f"unresolved template placeholders: {leftover}")
+    return rendered
+
+
+def go_package_name(package_dir: Path) -> str:
+    """从包内非测试源文件读 Go 包名；读不到时用目录名。"""
+    for source in sorted(package_dir.glob("*.go")):
+        if source.name.endswith("_test.go"):
+            continue
+        match = _PACKAGE_LINE.search(source.read_text(encoding="utf-8", errors="ignore"))
+        if match:
+            return match.group(1)
+    return slugify(package_dir.name, "pkg")
+
+
+# ---------------------------------------------------------------- 调度
+
+def _admitted(consistency: Optional[Dict[str, Any]]) -> bool:
+    return bool(consistency) and consistency.get("admission") == "admitted"
+
+
+def _installed(qemu: Optional[Dict[str, Any]]) -> bool:
+    return bool(qemu) and qemu.get("status") in ("available", "limited") and bool(qemu.get("path"))
+
+
+def schedule(
+    consistency: Optional[Dict[str, Any]], qemu: Optional[Dict[str, Any]], *, reference: bool = False,
+    forced: Optional[str] = None,
+) -> List[Dict[str, str]]:
+    """返回按尝试顺序排列的档位；跳过的档位以 `skipped` 记录原因。指定档位时只跑该档，前提不满足直接报错。"""
+    if forced:
+        if forced not in TIERS:
+            raise ValueError(f"--oracle-mode must be one of {', '.join(TIERS)}: {forced!r}")
+        if forced == "pure-go" and not reference:
+            raise ValueError("pure-go needs the pure-Go reference: --reference, or a context package with an admitted one")
+        if forced == "qemu-golden" and not _installed(qemu):
+            raise ValueError("qemu-golden needs qemu-x86_64 in the preflight host tools or --qemu")
+        return [{"mode": forced}]
+    plan: List[Dict[str, str]] = []
+    if _admitted(consistency) and reference:
+        plan.append({"mode": "pure-go"})
+    else:
+        plan.append({"skipped": "pure-go", "reason": "no pure-Go reference was given" if not reference
+                     else "the reference did not pass oracle_consistency admission"})
+    if _installed(qemu):
+        plan.append({"mode": "qemu-golden"})
+    else:
+        plan.append({"skipped": "qemu-golden", "reason": "qemu-x86_64 is not installed (preflight host.tools.qemu_x86_64)"})
+    plan.append({"mode": PKG_TESTS_ONLY})
+    return plan
+
+
+def qemu_probe(preflight: Optional[Path], override: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """预检里的模拟器探测记录；`--qemu` 给出路径时视为已安装且支持 `-cpu max`。"""
+    if override:
+        return {"status": "available", "path": override, "version": "", "cpu_max": True, "reason": "--qemu"}
+    if not preflight or not preflight.is_file():
+        return None
+    try:
+        return ((json.loads(preflight.read_text(encoding="utf-8")).get("host") or {}).get("tools") or {}).get("qemu_x86_64")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+# ---------------------------------------------------------------- 结论与归因
+
+def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def outcome(step: Dict[str, Any], result_path: Path) -> Dict[str, Any]:
+    """把一步执行的返回码、输出和结果文件归成一种结论。
+
+    完整的结果文件给出 `passed`、`mismatch`（契约内有失败）或 `environment`（驱动自身报错）。结果不完整时：
+    超时、信号、编译失败各归其类，其余非零退出只要不是工具链报错就按 `crashed` 处理，因为进程死在候选里。
+    """
+    result = _read_json(result_path)
+    if step.get("timed_out"):
+        return {"status": "timed-out", "result": result}
+    if result and result.get("complete"):
+        if result.get("passed"):
+            return {"status": "passed", "result": result}
+        if result.get("in_contract_failed"):
+            return {"status": "mismatch", "result": result}
+        errors = "; ".join(item.get("detail", "") for item in result.get("cases") or [] if item.get("status") == "error")
+        return {"status": "environment", "result": result, "reason": ("the driver reported errors: " + errors)[:600]}
+    text = step.get("output_tail") or ""
+    rc = int(step.get("rc") or 0)
+    if rc == 0 and result is None:
+        return {"status": "environment", "result": None, "reason": "exit code 0 without a result file"}
+    if _BUILD_FAIL_TEXT.search(text):
+        return {"status": "build-failed", "result": result}
+    if _TOOL_FAIL_TEXT.search(text) and result is None and rc == 1:
+        return {"status": "environment", "result": None, "reason": text[-600:]}
+    if _SIGNAL_TEXT.search(text) or rc < 0 or rc >= 128 or result is not None or _RUNTIME_CRASH.search(text):
+        return {"status": "crashed", "result": result}
+    return {"status": "environment", "result": None, "reason": text[-600:] or f"exit code {rc} without a result file"}
+
+
+def _sparse(case: Dict[str, Any]) -> bool:
+    compared = int(case.get("compared_bytes") or 0)
+    return compared > 0 and int(case.get("diff_bytes") or 0) <= SPARSE_SHARE * compared
+
+
+def failure_class(verdict: Dict[str, Any]) -> str:
+    """`mismatch` 之外的失败都是进程级问题，归 `compile_or_lowering`。
+
+    `mismatch` 时先看常规规模用例（`bulk` 长度，没有就取最长的长度用例）：它通过而别的用例失败是
+    `local_boundary_or_alias`。否则看最长的失败长度用例：它的差异稀疏（占比不超过 5%）是局部问题，
+    大面积不一致才是 `whole_semantic_mismatch`。短用例的切片外守卫区会稀释占比，所以不用它们判断。
+    """
+    if verdict.get("status") != "mismatch":
+        return "compile_or_lowering"
+    cases = (verdict.get("result") or {}).get("cases") or []
+    seeded = [case for case in cases if case.get("kind") == "length" and case.get("extreme", -1) < 0]
+    bulk = next((case for case in seeded if case.get("length") == go_diff_matrix.BULK_LENGTH), None)
+    regular = bulk or (max(seeded, key=lambda case: int(case.get("length", 0))) if seeded else None)
+    if regular is not None and regular.get("status") == "passed":
+        return "local_boundary_or_alias"
+    failing = [case for case in seeded if case.get("status") == "failed"]
+    if not failing:
+        return "local_boundary_or_alias"
+    return "local_boundary_or_alias" if _sparse(max(failing, key=lambda case: int(case.get("length", 0)))) else "whole_semantic_mismatch"
+
+
+def _rank(case: Dict[str, Any]) -> Tuple[int, int, int, int, int, str]:
+    shrunk = case.get("shrunk") or {}
+    return (
+        int(shrunk.get("length", case.get("length", 0))), int(case.get("overlap", "none") != "none"),
+        int(case.get("residue", 0) != 0), int(case.get("extreme", -1) >= 0),
+        _KIND_ORDER.get(case.get("kind"), 9), str(case.get("name", "")),
+    )
+
+
+def minimal_counterexample(verdict: Dict[str, Any], kind: str) -> Dict[str, Any]:
+    """从失败用例里收缩出最小的一个：长度最短，其次无重叠、对齐、非极值；驱动二分出的更短长度优先。
+
+    进程死在某个用例上时取那个用例的输入；编译失败或超时没有任何用例输出。
+    """
+    cases = (verdict.get("result") or {}).get("cases") or []
+    failed = [case for case in cases if case.get("status") == "failed"]
+    if not failed:
+        running = next((case for case in cases if case.get("status") == "running"), None) if kind == "compile_or_lowering" else None
+        if running is None:
+            return _counterexample("process", case=None)
+        return _counterexample("crash", case=running, input_hex=running.get("input_hex", ""))
+    best = min(failed, key=_rank)
+    record = _counterexample(best.get("kind", ""), case=best, input_hex=best.get("input_hex", ""),
+                             expected_hex=best.get("expected_hex", ""), actual_hex=best.get("actual_hex", ""),
+                             first_diff_offset=int(best.get("first_diff_offset", -1)), detail=best.get("detail", ""))
+    shrunk = best.get("shrunk") or {}
+    if shrunk and int(shrunk.get("length", record["length"])) < record["length"]:
+        record.update(
+            length=int(shrunk["length"]), input_hex=shrunk.get("input_hex", ""), expected_hex=shrunk.get("expected_hex", ""),
+            actual_hex=shrunk.get("actual_hex", ""), first_diff_offset=int(shrunk.get("first_diff_offset", -1)),
+            shrunk_from=best.get("length"),
+        )
+    return record
+
+
+def _counterexample(
+    case_kind: str, *, case: Optional[Dict[str, Any]], input_hex: str = "", expected_hex: str = "", actual_hex: str = "",
+    first_diff_offset: int = -1, detail: str = "",
+) -> Dict[str, Any]:
+    return {
+        "case_kind": case_kind, "case": (case or {}).get("name"), "length": int((case or {}).get("length", 0)),
+        "overlap": (case or {}).get("overlap", "none"), "residue": int((case or {}).get("residue", 0)),
+        "seed": int((case or {}).get("seed", 0)), "input_hex": input_hex, "expected_hex": expected_hex,
+        "actual_hex": actual_hex, "first_diff_offset": first_diff_offset,
+        "compared_bytes": int((case or {}).get("compared_bytes") or 0), "diff_bytes": int((case or {}).get("diff_bytes") or 0),
+        "part_layout": (case or {}).get("part_layout") or [], "detail": detail, "shrunk_from": None,
+    }
+
+
+# ---------------------------------------------------------------- 尝试历史
+
+def history_path(out_dir: Path, package: str, entry: str) -> Path:
+    return out_dir / f"{slugify(package)}__{entry}.counterexample.json"
+
+
+def load_history(path: Path, package: str, entry: str) -> Dict[str, Any]:
+    """一个入口的失败尝试历史：`attempts` 按时间排列，每条带 `attempt` 序号。"""
+    document = _read_json(path) or {}
+    return {
+        "schema_version": ORACLE_SCHEMA, "entry": entry, "package": package,
+        "max_attempts": int(document.get("max_attempts") or DEFAULT_MAX_ATTEMPTS),
+        "attempts": list(document.get("attempts") or []), "resolved_at": document.get("resolved_at"),
+    }
+
+
+def attempts_exhausted(history: Dict[str, Any], max_attempts: int) -> bool:
+    attempts = history.get("attempts") or []
+    return bool(attempts) and int(attempts[-1].get("attempt") or 0) >= max_attempts
+
+
+def _fingerprint(record: Dict[str, Any]) -> Tuple[Any, ...]:
+    return (record.get("failure_class"), record.get("case"), record.get("first_diff_offset"), record.get("detail"))
+
+
+def record_attempt(
+    history: Dict[str, Any], counterexample: Dict[str, Any], candidate: List[Dict[str, Any]], max_attempts: int,
+) -> Dict[str, Any]:
+    """把一次失败记入历史并给出尝试序号。
+
+    候选与失败特征都没变时只刷新最后一条，不消耗次数；候选变了才记新的一次。是否停机由调用方按序号判断。
+    """
+    attempts = history.setdefault("attempts", [])
+    last = attempts[-1] if attempts else None
+    history["max_attempts"] = max_attempts
+    history.pop("resolved_at", None)
+    counterexample = dict(counterexample, candidate=candidate, at=now_iso(), max_attempts=max_attempts)
+    if last and last.get("candidate") == candidate and _fingerprint(last) == _fingerprint(counterexample):
+        counterexample["attempt"] = int(last.get("attempt") or 0)
+        last.update(counterexample)
+        return last
+    counterexample["attempt"] = int(last.get("attempt") or 0) + 1 if last else 1
+    attempts.append(counterexample)
+    return counterexample
+
+
+def counterexample_from_verdict(
+    verdict: Dict[str, Any], *, entry: str, oracle_mode: Optional[str], candidate: List[Dict[str, Any]],
+    history: Dict[str, Any], record: bool = True,
+) -> Dict[str, Any]:
+    """由一轮差分的结论归因并收缩出最小反例；`record` 时写入尝试历史。"""
+    kind = failure_class(verdict)
+    counterexample = dict(
+        entry=entry, oracle_mode=oracle_mode, failure_class=kind, next_action=ACTIONS[kind],
+        **minimal_counterexample(verdict, kind),
+    )
+    counterexample["detail"] = counterexample["detail"] or verdict.get("reason") or ""
+    if not record:
+        return counterexample
+    return record_attempt(history, counterexample, candidate, history.get("max_attempts") or DEFAULT_MAX_ATTEMPTS)
+
+
+# ---------------------------------------------------------------- 执行
+
+class _Context:
+    """一轮验证共用的路径与环境。"""
+
+    def __init__(self, spec: Dict[str, Any], matrix: Dict[str, Any], entry: str, test: str, out_dir: Path, stem: str,
+                 qemu: Optional[Dict[str, Any]], invariant: Optional[str]):
+        self.work_dir = Path(spec["work_dir"]).resolve()
+        self.tree = Path(spec["tree"]).resolve(strict=True)
+        self.package = str(spec["package"] or ".")
+        self.package_dir = self.tree / self.package
+        self.pkg_arg = "." if self.package in ("", ".") else "./" + self.package
+        self.entry, self.test, self.out_dir, self.stem = entry, test, out_dir, stem
+        self.go = str(spec.get("go") or "go")
+        self.timeout = int(spec.get("timeout") or DEFAULT_TIMEOUT)
+        self.tag_args = ["-tags", ",".join(spec["tags"])] if spec.get("tags") else []
+        self.native_env = dict(os.environ)
+        self.qemu, self.matrix, self.invariant = qemu, matrix, invariant
+
+
+def _run_go(ctx: _Context, arguments: List[str], env: Dict[str, str], timeout: int, name: str) -> Dict[str, Any]:
+    return run_step(name, [ctx.go, *arguments], ctx.tree, env, timeout, tail_chars=6000)
+
+
+def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """原生跑一次差分驱动，返回结论、步骤记录和附加信息。"""
+    result_path = ctx.out_dir / f"{ctx.stem}.{mode}.result.json"
+    result_path.unlink(missing_ok=True)
+    env = {
+        **ctx.native_env, "KP_ORACLE_MODE": mode, "KP_ORACLE_RESULT": str(result_path),
+        **({"KP_ORACLE_GOLDEN": str(golden)} if golden else {}),
+    }
+    step = _run_go(ctx, ["test", "-count=1", f"-timeout={ctx.timeout}s", "-run", f"^{ctx.test}$", *ctx.tag_args, ctx.pkg_arg],
+                   env, ctx.timeout + 30, f"oracle-{mode}")
+    return outcome(step, result_path), step, {"result_path": result_path}
+
+
+_EXPORT_REASONS = {
+    "crashed": "the original amd64 entry crashed under emulation (SIGILL or another signal)",
+    "timed-out": "the golden export timed out",
+    "build-failed": "the amd64 test binary failed to build",
+    "mismatch": "the reference failed while exporting the golden file",
+}
+
+
+def _export_problem(step: Dict[str, Any], export_result: Path, golden_path: Path, expected_cases: int) -> Optional[str]:
+    """导出步骤须正常退出并写出完整、通过的黄金文件，否则给出降级原因。"""
+    verdict = outcome(step, export_result)
+    if verdict["status"] != "passed":
+        reason = _EXPORT_REASONS.get(verdict["status"], "the golden export did not produce a usable result")
+        tail = (step.get("output_tail") or "").strip()[-300:]
+        return f"{reason}: {verdict.get('reason') or tail}"
+    golden = _read_json(golden_path)
+    if not golden or not golden.get("complete"):
+        return "the golden file is missing or incomplete"
+    if not golden.get("passed"):
+        return "the reference failed while exporting the golden file"
+    if len(golden.get("cases") or []) != expected_cases:
+        return f"the golden file holds {len(golden.get('cases') or [])} cases, the matrix has {expected_cases}"
+    return None
+
+
+def _run_qemu_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """交叉编译 amd64 测试桩，在模拟器里导出黄金数据，再原生回放比对。"""
+    qemu = ctx.qemu or {}
+    golden, binary = ctx.out_dir / f"{ctx.stem}.golden.json", ctx.out_dir / f"{ctx.stem}.amd64.test"
+    golden.unlink(missing_ok=True)
+    env = build_go_env(ctx.work_dir, "linux", "amd64")
+    env["CGO_ENABLED"] = "0"
+    step = _run_go(ctx, ["test", "-c", "-o", str(binary), *ctx.tag_args, ctx.pkg_arg], env, ctx.timeout, "oracle-cross-compile")
+    if not step["passed"]:
+        return {"status": "environment", "result": None,
+                "reason": "cross-compiling the amd64 test binary failed: " + (step.get("output_tail") or "")[-300:]}, step, {}
+    command = [qemu["path"], *(["-cpu", "max"] if qemu.get("cpu_max", True) else []), str(binary),
+               f"-test.run=^{ctx.test}$", "-test.count=1", f"-test.timeout={ctx.timeout}s"]
+    export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
+    env = {**ctx.native_env, **QEMU_ENV, "KP_ORACLE_MODE": "export", "KP_ORACLE_RESULT": str(export_result),
+           "KP_ORACLE_GOLDEN": str(golden)}
+    step = run_step("oracle-golden-export", command, ctx.tree, env, ctx.timeout, tail_chars=20000)
+    problem = _export_problem(step, export_result, golden, len(ctx.matrix["cases"]))
+    if problem:
+        return {"status": "environment", "result": _read_json(export_result), "reason": problem}, step, {}
+    verdict, replay_step, extra = _driver_run(ctx, "replay", golden=golden)
+    extra.update(cross_compile=step, golden=golden)
+    return verdict, replay_step, extra
+
+
+def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """只跑仓内既有测试；比对方式是往返不变量且有表达式时一并核对不变式。"""
+    step = _run_go(ctx, ["test", "-count=1", f"-timeout={ctx.timeout}s", *ctx.tag_args, ctx.pkg_arg], ctx.native_env,
+                   ctx.timeout + 30, "oracle-pkg-tests")
+    extra: Dict[str, Any] = {"pkg_tests_passed": step["passed"]}
+    passed, reasons = step["passed"], [] if step["passed"] else ["the package tests failed"]
+    if ctx.invariant:
+        verdict, invariant_step, _ = _driver_run(ctx, "invariant")
+        extra["invariant_passed"] = verdict["status"] == "passed"
+        if not extra["invariant_passed"]:
+            reasons.append("the round-trip invariant failed: " + str(verdict.get("reason") or "see the invariant result"))
+        step = {"pkg_tests": step, "invariant": invariant_step}
+    return {"status": "passed" if passed else "environment", "result": None, "reason": "; ".join(reasons)}, step, extra
+
+
+def _run_tier(ctx: _Context, mode: str) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    if mode == "pure-go":
+        return _driver_run(ctx, "in-process")
+    if mode == "qemu-golden":
+        return _run_qemu_golden(ctx)
+    if mode == PKG_TESTS_ONLY:
+        return _run_pkg_tests(ctx)
+    raise ValueError(f"unknown oracle mode {mode!r}")
+
+
+def _admission(consistency: Optional[Dict[str, Any]], reference: Optional[Dict[str, Any]]) -> Optional[str]:
+    """参考的准入来源：上下文包里的静态准入，或命令行直接给出的参考。"""
+    if _admitted(consistency):
+        return "admitted"
+    if consistency:
+        return "rejected"
+    return "operator-forced" if reference else None
+
+
+def _reference_spec(spec: Dict[str, Any], consistency: Optional[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """参考调用：命令行给出时按命令行，否则取上下文包里通过准入的参考函数。"""
+    name = spec.get("reference")
+    method, imported = bool(spec.get("reference_method")), spec.get("reference_import") or ""
+    if not name and _admitted(consistency):
+        reference = consistency.get("reference") or {}
+        name, method = reference.get("function") or "", bool(reference.get("receiver"))
+    if not name:
+        return None, False
+    if not _QUALIFIED.match(name):
+        raise ValueError(f"--reference must be a Go function name such as sumGeneric or pkg.Name: {name!r}")
+    if imported and "." not in name:
+        name = f"{spec.get('reference_alias') or imported.rstrip('/').rsplit('/', 1)[-1]}.{name}"
+    return {"name": name, "method": method, "import": imported}, True
+
+
+def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """跑一轮三档预言机：生成矩阵与驱动，按档位尝试，写回执；失败时记录最小反例并判断是否停机。
+
+    `spec` 的键对应命令行参数（`function_json`、`context`、`preflight` 是路径）。返回的字典多出 `status`、
+    `stop`、`receipt_path`、`counterexample` 与 `next_action`。
+    """
+    work_dir = Path(spec["work_dir"]).resolve()
+    out_dir = work_dir / str(spec.get("out_dir") or "build/verify/oracle")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    evidence = go_diff_matrix.load_evidence(spec.get("function_json"), spec.get("context"))
+    signature = spec.get("signature") or evidence["signature"]
+    if not signature:
+        raise ValueError("pass --signature, or --context (the context package carries the entry signature)")
+    matrix = go_diff_matrix.build_matrix(
+        signature, evidence["optimization"], evidence["consistency"],
+        max_length=int(spec.get("max_length") or 4096), vector_bytes=spec.get("vector_bytes"),
+    )
+    entry = str(spec.get("entry") or matrix["entry"]).lstrip("·")
+    if not entry or not _IDENTIFIER.match(entry):
+        raise ValueError("the signature names no entry; pass --entry <Go function name>")
+    invariant = spec.get("invariant")
+    if matrix["comparison"] == "round-trip" and not invariant:
+        raise ValueError('the comparison is round-trip: pass --invariant "<Go boolean expression over a and candidate>"')
+    if invariant and matrix["comparison"] != "round-trip":
+        raise ValueError("--invariant applies only when the comparison is round-trip")
+    reference, has_reference = _reference_spec(spec, evidence["consistency"])
+    qemu = qemu_probe(Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json",
+                      spec.get("qemu"))
+    plan = schedule(evidence["consistency"], qemu, reference=has_reference, forced=spec.get("oracle_mode"))
+    max_attempts = DEFAULT_MAX_ATTEMPTS if spec.get("max_attempts") is None else int(spec["max_attempts"])
+    if max_attempts < 1:
+        raise ValueError("--max-attempts must be at least 1")
+    package = str(spec["package"] or ".")
+    history_file = history_path(out_dir, package, entry)
+    history = load_history(history_file, package, entry)
+    if attempts_exhausted(history, max_attempts):
+        return {
+            "status": "stopped", "stop": True, "passed": False, "entry": entry, "oracle_mode": None,
+            "attempts": history["attempts"][-1]["attempt"], "max_attempts": max_attempts, "next_action": STOP_ACTION,
+            "history": str(history_file),
+        }
+    stem = history_file.name[: -len(".counterexample.json")]
+    test = test_name_for(entry)
+    matrix_path = out_dir / f"{stem}.matrix.json"
+    atomic_write_json(matrix_path, matrix)
+    driver = Path(spec["tree"]).resolve(strict=True) / package / f"{entry}_oracle_test.go"
+    if driver.exists():
+        raise ValueError(f"{driver} already exists; keep one oracle driver per package at a time (remove it first)")
+    candidate = [{"file": name, "sha256": hash_file_sha256(driver.parent.parent / name)} for name in spec.get("asm_files") or []]
+    receipt: Dict[str, Any] = {
+        "schema_version": ORACLE_SCHEMA, "entry": entry, "symbol": entry, "package": package,
+        "function_ids": sorted({*(spec.get("function_ids") or []), *([evidence["function_id"]] if evidence["function_id"] else [])}),
+        "comparison": matrix["comparison"], "reference": reference, "admission": _admission(evidence["consistency"], reference),
+        "candidate": candidate, "qemu": qemu, "matrix": str(matrix_path.relative_to(work_dir)), "matrix_counts": matrix["counts"],
+        "tiers": [], "downgrades": [], "generated_at": now_iso(),
+    }
+    ctx = _Context(spec, matrix, entry, test, out_dir, stem, qemu, invariant)
+    driver.write_text(render_driver(matrix, package=go_package_name(ctx.package_dir), entry=entry, test_name=test,
+                                    reference=reference, invariant=invariant), encoding="utf-8")
+    verdict: Dict[str, Any] = {"status": "environment", "result": None, "reason": "no oracle tier was run"}
+    last_mode: Optional[str] = None
+    try:
+        for tier in plan:
+            if "skipped" in tier:
+                receipt["tiers"].append(tier)
+                continue
+            last_mode = tier["mode"]
+            verdict, step, extra = _run_tier(ctx, tier["mode"])
+            receipt["tiers"].append({
+                "mode": tier["mode"], "status": verdict["status"], "reason": verdict.get("reason", ""), "step": step,
+                **{key: (str(value) if isinstance(value, Path) else value) for key, value in extra.items()},
+            })
+            if verdict["status"] in ("passed", "mismatch", "crashed", "build-failed", "timed-out"):
+                break
+            # 其余结论说明这一档在当前环境里得不到对照，降到下一档。
+            receipt["downgrades"].append({"from": tier["mode"], "reason": verdict.get("reason") or verdict["status"]})
+    finally:
+        if not spec.get("keep_driver"):
+            driver.unlink(missing_ok=True)
+    receipt.update(
+        oracle_mode=last_mode, passed=bool(last_mode) and verdict["status"] == "passed",
+        result=_relative(extra.get("result_path"), work_dir) if last_mode else None,
+        verdict={key: value for key, value in verdict.items() if key != "result"},
+    )
+    return _finish(receipt, verdict, history, history_file, work_dir, out_dir, stem, max_attempts)
+
+
+def _relative(path: Optional[Path], work_dir: Path) -> Optional[str]:
+    return str(Path(path).relative_to(work_dir)) if path else None
+
+
+def _finish(
+    receipt: Dict[str, Any], verdict: Dict[str, Any], history: Dict[str, Any], history_file: Path, work_dir: Path,
+    out_dir: Path, stem: str, max_attempts: int,
+) -> Dict[str, Any]:
+    """写回执与尝试历史：通过即清空历史，失败记一次最小反例并判断是否停机。"""
+    mode = receipt.get("oracle_mode")
+    verified = bool(receipt.get("passed")) and mode in RUNTIME_ORACLES
+    receipt.update(verification_status="verified" if verified else "needs-human-signoff",
+                   review_required=not verified, scalar_verified=verified)
+    receipt_path = out_dir / f"{stem}.oracle.json"
+    atomic_write_json(receipt_path, receipt)
+    summary: Dict[str, Any] = dict(receipt, receipt_path=str(receipt_path.relative_to(work_dir)))
+    if receipt.get("passed"):
+        # 只有包单测时等价性未被证明：结论是等待签收，不是通过。
+        summary["status"] = "passed" if verified else "needs-signoff"
+        if history["attempts"]:
+            history.update(attempts=[], resolved_at=now_iso())
+            atomic_write_json(history_file, history)
+        return dict(summary, stop=False, counterexample=None, next_action=None, history=str(history_file),
+                    **({} if verified else {"note": "no runtime oracle ran: the gate blocks this entry until a human signs it off"}))
+    history["max_attempts"] = max_attempts
+    counterexample = counterexample_from_verdict(
+        verdict, entry=receipt["entry"], oracle_mode=mode, candidate=receipt.get("candidate") or [], history=history,
+    )
+    atomic_write_json(history_file, history)
+    stop = attempts_exhausted(history, max_attempts)
+    shown = {key: value for key, value in counterexample.items() if key not in ("input_hex", "expected_hex", "actual_hex")}
+    return dict(summary, status="stopped" if stop else "failed", stop=stop, counterexample=shown, history=str(history_file),
+                next_action=STOP_ACTION if stop else counterexample["next_action"])
+
+
+# ---------------------------------------------------------------- 命令行
+
+def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--tree", required=True, type=Path, help="working copy that holds the candidate (PROJECT_ROOT)")
+    parser.add_argument("--package", required=True, help="project-relative Go package directory of the entry")
+    parser.add_argument("--signature", help="Go signature of the candidate entry")
+    parser.add_argument("--entry", help="entry symbol (default: the name in the signature)")
+    parser.add_argument("--reference", help="pure-Go reference: a Go function name, or a method name with --reference-method")
+    parser.add_argument("--reference-method", action="store_true", help="the reference is a method called on the first parameter")
+    parser.add_argument("--reference-import", help="import path of the reference package")
+    parser.add_argument("--reference-alias", help="package qualifier when it differs from the import path's last element")
+    parser.add_argument("--context", type=Path, help="channel B context package (oracle_consistency, signature, reference)")
+    parser.add_argument("--function-json", type=Path, help="analysis/<tag>/.../function.json (reads optimization)")
+    parser.add_argument("--invariant", help='round-trip comparison: a Go boolean expression over a (inputs) and candidate (results)')
+    parser.add_argument("--asm-file", action="append", default=[], help="candidate assembly file, project relative (repeatable)")
+    parser.add_argument("--function-id", action="append", default=[],
+                        help="analyzer function ID this entry verifies (repeatable; channel C entries have no context package)")
+    parser.add_argument("--go", default="go")
+    parser.add_argument("--preflight", type=Path, help="preflight.json (default: <work-dir>/reports/preflight.json)")
+    parser.add_argument("--qemu", help="qemu-x86_64 path; overrides the preflight probe")
+    parser.add_argument("--oracle-mode", choices=list(TIERS), help="run one tier only (default: try the tiers in order)")
+    parser.add_argument("--tags", action="append", default=[], help="Go build tags of the project (repeatable)")
+    parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="failed attempts before stopping (default: 3)")
+    parser.add_argument("--max-length", type=int, default=4096, help="drop matrix cases longer than this (default: 4096)")
+    parser.add_argument("--vector-bytes", type=int, help="source vector width in bytes (default: unroll_hints)")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="per step, seconds (default: 600)")
+    parser.add_argument("--out-dir", default="build/verify/oracle", help="work-dir relative output directory")
+    parser.add_argument("--keep-driver", action="store_true", help="leave <entry>_oracle_test.go in the package for debugging")
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """一轮验证：输出结论 JSON；退出码 0 通过、2 失败、3 停机。"""
+    spec = {key: getattr(args, key) for key in (
+        "work_dir", "tree", "package", "signature", "entry", "reference", "reference_method", "reference_import",
+        "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight", "qemu",
+        "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes", "timeout", "out_dir", "keep_driver",
+    )}
+    spec["asm_files"] = spec.pop("asm_file")
+    spec["function_ids"] = spec.pop("function_id")
+    result = verify(spec)
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    return {"passed": 0, "needs-signoff": 0, "failed": 2, "stopped": 3}[result["status"]]
+
+
+def cmd_counterexample(args: argparse.Namespace) -> int:
+    """从已有回执重新归因；不重跑差分，`--dry-run` 时不记入尝试历史。"""
+    receipt = _read_json(Path(args.receipt))
+    if not receipt or "verdict" not in receipt:
+        raise ValueError(f"--receipt must be a receipt written by go_oracle.py verify: {args.receipt}")
+    work_dir = Path(args.work_dir).resolve()
+    package, entry = str(receipt.get("package") or ""), str(receipt.get("entry") or "")
+    history_file = history_path(Path(args.receipt).parent, package, entry)
+    history = load_history(history_file, package, entry)
+    result_path = work_dir / str(receipt.get("result") or "") if receipt.get("result") else None
+    verdict = dict(receipt["verdict"], result=_read_json(result_path) if result_path else None)
+    counterexample = counterexample_from_verdict(
+        verdict, entry=entry, oracle_mode=receipt.get("oracle_mode"), candidate=receipt.get("candidate") or [],
+        history=history, record=not args.dry_run,
+    )
+    if not args.dry_run:
+        atomic_write_json(history_file, history)
+    stop = attempts_exhausted(history, counterexample.get("max_attempts") or DEFAULT_MAX_ATTEMPTS) if not args.dry_run else None
+    print(json.dumps(dict(counterexample, history=str(history_file), stop=stop), ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def main() -> int:
+    """命令行入口：`verify` 跑一轮三档预言机，`counterexample` 从回执重新归因。"""
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    _add_verify_arguments(sub.add_parser("verify"))
+    counter = sub.add_parser("counterexample")
+    counter.add_argument("--receipt", required=True, type=Path, help="oracle receipt written by go_oracle.py verify")
+    counter.add_argument("--work-dir", required=True, type=Path, help="to locate the result file named by the receipt")
+    counter.add_argument("--dry-run", action="store_true", help="print the counterexample without recording an attempt")
+    args = parser.parse_args()
+    try:
+        return cmd_counterexample(args) if args.command == "counterexample" else cmd_verify(args)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

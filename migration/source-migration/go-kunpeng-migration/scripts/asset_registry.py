@@ -1612,14 +1612,13 @@ def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     checks["call_guards"] = guards["verdict"]
     findings.extend(guards["findings"])
     rejected = bool({"incompatible", "mismatch", "continuation"} & set(checks.values()))
-    floating = bool(_FLOAT_TYPE.search(fn_info.get("go_sig") or "")) or "fp_vec_arith" in (fn_info.get("amd64_signals") or [])
     probe = fn_info.get("oracle_probe") or {}
     if rejected:
         grade, basis = MISMATCH, "static"
     elif probe.get("grade") in GRADES + (MISMATCH,):
         grade, basis = probe["grade"], "probe"
     else:
-        grade, basis = ("float-ulp" if floating else "bit-exact"), "static"
+        grade, basis = static_grade(fn_info.get("go_sig"), "fp_vec_arith" in (fn_info.get("amd64_signals") or []))
     return {
         "kind": kind,
         "admission": "admitted" if grade != MISMATCH else "rejected",
@@ -1638,7 +1637,13 @@ _INDIRECTION = re.compile(r"^(?:\*|\[\d*\])")
 _METHOD = re.compile(r"^\s*func\s*\(\s*(?:[A-Za-z_]\w*\s+)?([^)]+?)\s*\)\s*[A-Za-z_]\w*\s*\(", re.S)
 
 
-def _as_function(signature: Any) -> str:
+def static_grade(go_sig: Optional[str], fp_vector: bool = False) -> Tuple[str, str]:
+    """静态分级：签名含浮点或指令含浮点向量运算用 ULP 容差，其余逐位。探针记录可以改判。"""
+    floating = bool(_FLOAT_TYPE.search(go_sig or "")) or bool(fp_vector)
+    return ("float-ulp" if floating else "bit-exact"), "static"
+
+
+def as_function(signature: Any) -> str:
     """把方法签名改写成以接收者为首参数的函数签名；函数签名原样返回。
 
     接收者补一个占位名：解析器遇到无名指针参数后跟有名参数时会把 `*` 当作参数名。
@@ -1662,7 +1667,7 @@ def _signature_relation(reference: Any, entry: Any) -> Dict[str, str]:
     参数与结果的个数须相同。个数相同而只有间接层不同（切片、数组、指针，或方法接收者）时判为 `adapter`：
     差分时按位置传入同一块内存即可。基础类型不同才是 `incompatible`。
     """
-    reference, entry = _as_function(reference), _as_function(entry)
+    reference, entry = as_function(reference), as_function(entry)
     theirs, mine = parse_go_signature(reference), parse_go_signature(entry)
     if not theirs or not mine:
         return {"verdict": "unknown", "detail": "signature missing or not a single Go signature"}

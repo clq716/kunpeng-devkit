@@ -49,6 +49,10 @@ MODE_DEFAULTS = {
     "final": {"rounds": 3, "benchtime": "50ms", "budget": 45.0, "min_rounds": 2, "max_rounds": 30, "max_workloads": 6},
 }
 CANDIDATE_MIGRATIONS = {"asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"}
+# 按长度画像：从基准名的最后一段读出数据长度，读不出长度的负载不进画像。
+LENGTH_UNITS = {"B": 1, "KB": 1024, "KIB": 1024, "MB": 1024**2, "MIB": 1024**2, "GB": 1024**3, "GIB": 1024**3}
+_LENGTH_NAME = re.compile(r"^(?:(?:size|n|len|length|bytes|count)[-_]?=?)?(\d+)([KMG]?I?B)?$", re.IGNORECASE)
+REGRESSION_SCOPES = ("whole-range", "partial", "winning", "unclear", "unknown")
 TUNING_HINTS = (
     "热字段进局部标量",
     "64-bit tail64 续装",
@@ -106,6 +110,8 @@ def load_variant(root, entry, row, baseline=False):
         tests=row.get("dispatch_tests", []),
         migration="baseline" if baseline else row.get("migration"),
         tier=None if baseline else row.get("tier"),
+        files=[] if baseline else list(row.get("files") or []),
+        tree=tree,
     )
     variant["dispatch_flags"] = (
         ["-tags=" + ",".join(dict.fromkeys(options + trace_tags))] if options or trace_tags else []
@@ -697,6 +703,71 @@ def vector_evidence(data, winner, candidates):
     return evidence
 
 
+def length_of(workload):
+    """基准名最后一段表示的数据长度：`64B`、`16KB`、`size=1024`、`n=1000` 或纯数字；读不出返回 None。"""
+    match = _LENGTH_NAME.fullmatch(str(workload).rsplit("/", 1)[-1].strip())
+    if not match:
+        return None
+    return int(match.group(1)) * LENGTH_UNITS[(match.group(2) or "B").upper()]
+
+
+def length_profile(measurements):
+    """逐负载结果按长度排成画像 `[{workload, length, ratio, effect}]`。"""
+    points = [
+        {"workload": workload, "length": length_of(workload), "ratio": row.get("paired_median_ratio"), "effect": row.get("effect")}
+        for workload, row in (measurements or {}).items()
+        if isinstance(row, dict) and length_of(workload) is not None
+    ]
+    return sorted(points, key=lambda point: (point["length"], point["workload"]))
+
+
+def regression_scope(measurements):
+    """候选相对基线的退化范围：每个长度都更慢是 `whole-range`，有慢有快是 `partial`，没有慢是 `winning`。"""
+    profile = length_profile(measurements)
+    if not profile:
+        return "unknown"
+    effects = {point["effect"] for point in profile}
+    if "slower" in effects:
+        return "partial" if "faster" in effects else ("whole-range" if effects == {"slower"} else "unclear")
+    return "winning" if "faster" in effects else "unclear"
+
+
+def length_segments(profile):
+    """把画像按长度切成连续同结论的段 `[{from, to, effect}]`，同长度的负载结论一致才成段。"""
+    by_length = defaultdict(set)
+    for point in profile:
+        by_length[point["length"]].add(point["effect"])
+    segments = []
+    for length in sorted(by_length):
+        effect = next(iter(by_length[length])) if len(by_length[length]) == 1 else "mixed"
+        if segments and segments[-1]["effect"] == effect:
+            segments[-1]["to"] = length
+        else:
+            segments.append({"from": length, "to": length, "effect": effect})
+    return segments
+
+
+def cutoff_length(profile):
+    """长度阈值：从它起每个长度都更快，且它之前存在不更快的长度；不需要切分时返回 None。"""
+    profile = list(profile or [])
+    lengths = sorted({point["length"] for point in profile})
+    for length in lengths[1:]:
+        if (all(point["effect"] == "faster" for point in profile if point["length"] >= length)
+                and any(point["effect"] != "faster" for point in profile if point["length"] < length)):
+            return {"length": length, "regressed_below": sorted({p["length"] for p in profile if p["length"] < length and p["effect"] != "faster"})}
+    return None
+
+
+def candidate_digest(variant):
+    """候选文件在受测树里的摘要，供门禁核对两次回执之间候选是否变过。"""
+    files = []
+    for name in variant.get("files") or []:
+        path = Path(variant["tree"]) / name
+        if path.is_file():
+            files.append({"file": name, "sha256": sha(path)})
+    return files
+
+
 def _geomean(values):
     """计算正实数列表的几何均值；空列表返回 1.0。"""
     if not values:
@@ -785,6 +856,8 @@ def _select_winner(active, base_id, data, tested, screen_mode, outcome):
             geomean_ratio=round(gm, 4),
             selection_reason=sel_reason,
             measurements=differences,
+            regression_scope=regression_scope(differences),
+            length_profile=length_profile(differences),
         )
         if micro_regs:
             tested[ident]["micro_regressions"] = micro_regs
@@ -803,6 +876,12 @@ def _select_winner(active, base_id, data, tested, screen_mode, outcome):
     tested[base_id]["performance"] = "已采用" if winner == base_id else "已测未采用"
     tested[winner]["performance"] = "已采用"
     outcome["selected"] = winner
+    if winner != base_id:
+        profile = tested[winner].get("length_profile") or []
+        outcome["segments"] = length_segments(profile)
+        outcome["cutoff"] = cutoff_length(profile)
+        if tested[winner].get("geomean_ratio"):
+            outcome["geomean_speed"] = round(1 / tested[winner]["geomean_ratio"], 4)
     outcome["selected_tier"] = tested[winner].get("tier")
     if winner != base_id and tested[winner].get("tier") == "scalar":
         evidence = vector_evidence(data, winner, active[1:])
@@ -845,6 +924,8 @@ def verify(
 
     for v in ([base] if base else []) + candidates:
         row = {k: v[k] for k in ("migration", "features", "tier") if k in v}
+        if v is not base:
+            row["candidate"] = candidate_digest(v)
         tested[v["id"]] = row
         row.update(tests=[], benchmark_logs=[])
         row["performance"] = "待验证" if v is base or v["id"] in entry["performance"] else "无需性能测试"
@@ -1278,7 +1359,8 @@ def _build_scaffold_entry(
         for name in cand["files"]:
             _install_file(tree / name, cand_tree / name)
         first_tree = first_tree or cand_tree
-        rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
+        rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"],
+                     "files": list(cand["files"])})
 
     override_tests = tests_map.get((package_dir, entry))
     override_benches = benches_map.get((package_dir, entry))
@@ -1525,6 +1607,9 @@ def _run_verify_batch(
             cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
             f"quick-verify needs {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
         )
+    if getattr(args, "retune_of", None):
+        # 来历先核对：上一轮对不上就不开始测量。
+        retune_lineage(args.retune_of, entries)
     gocache_dir = args.gocache or _infer_gocache(out_dir)
     cache_doc = read(args.test_cache) if (args.test_cache and args.test_cache.exists()) else {}
     results = []
@@ -1543,17 +1628,17 @@ def _run_verify_batch(
                     bin_dir=bin_tmp, gocache=gocache_dir,
                 )
             )
-            atomic_write_json(
-                output,
-                {
-                    "schema_version": 1,
-                    "spec_sha256": spec_hash,
-                    "mode": mode,
-                    "rounds": rounds,
-                    "benchtime": benchtime,
-                    "entries": results,
-                },
-            )
+            document = {
+                "schema_version": 1,
+                "spec_sha256": spec_hash,
+                "mode": mode,
+                "rounds": rounds,
+                "benchtime": benchtime,
+                "entries": results,
+            }
+            if getattr(args, "retune_of", None):
+                document["retune_of"] = retune_lineage(args.retune_of, entries)
+            atomic_write_json(output, document)
     if args.test_cache and cache_doc is not None:
         args.test_cache.parent.mkdir(parents=True, exist_ok=True)
         args.test_cache.write_text(json.dumps(cache_doc, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1597,8 +1682,23 @@ def _build_parser():
     p.add_argument("--baseline-tags", default="", help="scaffold/quick-verify: build tags for the baseline row (e.g. noasmtest); keeps the candidate files in the baseline tree instead of stripping them")
     p.add_argument("--no-perf", action="store_true", help="scaffold: functional-only verification (candidates get perf=false)")
     p.add_argument("--input", action="append", default=[], type=Path, help="merge: results.json to merge (repeatable)")
+    p.add_argument("--retune-of", type=Path, default=None,
+                   help="run/quick-verify: results.json of the round before this retune; recorded for the gate to verify")
     p.add_argument("--entry", help="feedback: only this entry (package_dir/entry or entry name)")
     return p
+
+
+def retune_lineage(path, entries):
+    """核对上一轮回执：同为 final、含本轮每个入口，返回写入 `results.json` 的来历记录。"""
+    if not path:
+        return None
+    previous = read(Path(path))
+    check(previous.get("mode") == "final" and isinstance(previous.get("entries"), list),
+          f"--retune-of must point at a final results.json: {path}")
+    known = {(str(e.get("package_dir") or ""), str(e.get("entry") or "")) for e in previous["entries"] if isinstance(e, dict)}
+    missing = [f"{e['package_dir']}/{e['entry']}" for e in entries if (e["package_dir"], e["entry"]) not in known]
+    check(not missing, f"--retune-of {path} has no previous round for: {', '.join(missing)}")
+    return {"receipt": str(Path(path).resolve()), "sha256": sha(Path(path))}
 
 
 def main():

@@ -253,6 +253,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）、候选适用性与资产的适用条件字段 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
 | 入口不能由内核整核替换、多个源符号要归并成一个入口，或要写 `plan.json`、读生成记录、按源符号登记 | [plan9-plan-records.md](source-migration-scan/references/plan9/plan9-plan-records.md) |
 | 阶段 4 的计划校验、受控生成、按源符号登记或差分清单报错，或需要确认某个入口是否仍需迁移 | [plan9-failure-handling.md](source-migration-scan/references/plan9/plan9-failure-handling.md) |
+| 差分失败要归因分流、调优后重测、长度阈值分派，或按性能理由交付纯 Go | [差分预言机与交付策略](source-migration-scan/references/plan9/plan9-diff-oracle.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](source-migration-scan/references/plan9/go-runtime-abi.md) |

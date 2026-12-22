@@ -63,5 +63,6 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多个入口的测试或基准面不同时，用 `--entry-tests <pkg>:<Symbol>=T1,T2` 与 `--entry-benchmarks <pkg>:<Symbol>=B1,B2` 按入口覆盖，一次跑完，不必分批再 `merge`；剥离候选文件会破坏双架构标签互斥时，用 `--baseline-tags noasmtest` 让基线行带标签并保留候选文件。仍需 `merge` 时，各输入的 `mode`、`rounds`、`benchtime` 必须一致，否则合并会被拒绝；合并结果带 `merged: true`，`spec_sha256` 仅在唯一时保留。状态里 `rounds_per_entry` 是每条目轮数，`rounds_total` 是各条目之和。
-2. 执行 `state_manager.py gate` 放行：自动读取 `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、各目标 `arm64_file` 的 `TEXT` 符号与双标签，并复核生成器溯源、`operator_id`、修复记录或 `--fix-note`、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）与 `reports/eval_report.json`（存在时），结果写入 `migration_state.json` 的 `gate`（进入阶段 6）。放行后复评必须传 `--rerun`。
+   结果带每个候选的 `regression_scope`、`segments` 与 `cutoff`：短慢长快时把 `cutoff.length` 落到 Go 分派并登记 `--cutoff-applied`；全区间退化时调优后带 `--retune-of <上一轮 results.json>` 重测，`gate` 核对两轮回执后才把它降为报告里的披露项。
+2. 执行 `state_manager.py gate` 放行：自动读取 `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、各目标 `arm64_file` 的 `TEXT` 符号与双标签，并复核生成器溯源、`operator_id`、修复记录或 `--fix-note`、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）与 `reports/eval_report.json`（存在时），结果写入 `migration_state.json` 的 `gate`（进入阶段 6）。放行后复评必须传 `--rerun`。按性能理由交付纯 Go 须三把锁齐全：`delivery_policy` 决策、候选全区间退化的回执、人工确认，见[差分预言机](../source-migration-scan/references/plan9/plan9-diff-oracle.md)。
 3. 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

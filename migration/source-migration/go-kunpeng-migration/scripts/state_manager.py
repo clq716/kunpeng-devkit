@@ -50,6 +50,7 @@ from script_common import (
     oracle_receipt_problem,
     oracle_record_problem,
     parse_go_semver,
+    signoff_complete,
     parse_sve_vl_choice,
     required_go_version,
     scalar_oracle_record,
@@ -706,7 +707,7 @@ def _refresh_target_status(
     t: Dict[str, Any], project_root: Optional[Path] = None, *, covered: Optional[set] = None,
 ) -> None:
     """混合包传入同轮核验的交付与处置并集，普通目标沿用记录链校验。"""
-    if t.get("status") in ("na", "pending") or not (t.get("symbol_map") or t.get("source_dispositions")):
+    if t.get("status") in ("na", "pending", PERF_JUSTIFIED_PURE_GO) or not (t.get("symbol_map") or t.get("source_dispositions")):
         return
     if covered is None:
         covered = _verified_delivery_sources(t, project_root, [])
@@ -1533,6 +1534,111 @@ def _merge_note(old_note: str, new_note: str, replace: bool) -> str:
 ACCEPTED_SELECTION_REASONS = ("strict_win", "geomean_win_with_micro_outlier")
 VECTOR_ISA_TAGS = ("SSE", "AVX2", "AVX512")
 DEFAULT_ABBA_NOISE_BAND = 0.03
+# 交付策略：`strict` 强制汇编交付，`perf-first` 允许在证据齐全时登记 `perf-justified-pure-go`。
+DELIVERY_POLICIES = ("strict", "perf-first")
+POLICY_DECISION = "delivery_policy"
+PERF_JUSTIFIED_PURE_GO = "perf-justified-pure-go"
+WHOLE_RANGE = "whole-range"
+
+
+def delivery_policy(doc: Dict[str, Any]) -> str:
+    """交付策略取自状态里的 `delivery_policy` 决策；没有登记或取值未知时按严格汇编模式。"""
+    choice = str(((doc.get("decisions") or {}).get(POLICY_DECISION) or {}).get("choice") or "")
+    return choice if choice in DELIVERY_POLICIES else "strict"
+
+
+def _is_perf_justified(route: Any) -> bool:
+    return str(route or "").strip().lower() == PERF_JUSTIFIED_PURE_GO
+
+
+def _regression_scope(measurements: Any) -> str:
+    """候选相对基线的退化范围由测速模块按长度画像判定；不可导入时记为未知。"""
+    try:
+        from plan9_verify_entries import regression_scope  # type: ignore
+
+        return str(regression_scope(measurements) or "unknown")
+    except (ImportError, ValueError, TypeError, AttributeError):
+        return "unknown"
+
+
+def _regressed_candidates(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """功能通过、实测过、在每个实测长度上都慢于基线的 ARM64 汇编候选。"""
+    return [
+        item for item in evidence.get("candidates") or []
+        if item.get("functional") and item.get("regression_scope") == WHOLE_RANGE
+    ]
+
+
+def _candidate_digest(item: Dict[str, Any]) -> List[str]:
+    return sorted(f"{entry.get('file')}:{entry.get('sha256')}" for entry in item.get("candidate") or [])
+
+
+def perf_justified_problem(
+    policy: str, evidence: Optional[Dict[str, Any]], signoff: Optional[Dict[str, Any]], label: str,
+) -> Optional[str]:
+    """`perf-justified-pure-go` 的三把锁，缺一把即阻断；放行时返回 None。
+
+    - 交付策略是 `perf-first`；
+    - 有一份 final ABBA 回执：功能通过的 ARM64 汇编候选在每个实测长度上都退化；
+    - 有人工确认记录（`state_manager.py signoff --kind perf-justified-pure-go`）。
+    """
+    if policy != "perf-first":
+        return (f"{label}: {PERF_JUSTIFIED_PURE_GO} needs delivery_policy perf-first "
+                "(state_manager.py decision --id delivery_policy --choice perf-first)")
+    if not evidence:
+        return f"{label}: {PERF_JUSTIFIED_PURE_GO} needs a final ABBA receipt of a functionally passing ARM64 assembly candidate"
+    if not _regressed_candidates(evidence):
+        return f"{label}: no functionally passing ARM64 assembly candidate regressed over the whole measured range"
+    if not signoff:
+        return f"{label}: {PERF_JUSTIFIED_PURE_GO} needs a human confirmation (state_manager.py signoff --kind {PERF_JUSTIFIED_PURE_GO})"
+    return signoff_complete(signoff)
+
+
+def _retune_problem(evidence: Dict[str, Any], retune: Dict[str, Any]) -> Tuple[Optional[str], Dict[str, Any]]:
+    """核对「调优后补交的一轮重测」，返回阻断原因与披露所需的证据。
+
+    上一轮回执须仍在且未改，同一入口在上一轮已有功能通过、全区间退化的候选，候选文件摘要在两轮之间变过，
+    本轮测量的就是当前交付的汇编文件。生成后手改 `.s` 另由生成记录的 `output.sha256` 校验拒绝。
+    """
+    label = f"Target {retune.get('label', '<unknown>')}"
+    lineage = evidence.get("retune_of") or {}
+    path = Path(str(lineage.get("receipt") or ""))
+    if not lineage or not path.is_file():
+        return (f"{label} lost to the pure Go baseline over the whole measured range without a retune and re-test; "
+                "tune through C/ACLE, compile flags or c2plan9.py, rerun plan9_verify_entries.py quick-verify "
+                "--retune-of <this results.json> and re-register the entry"), {}
+    try:
+        previous = _load_abba_receipt(str(path), "final")
+    except (OSError, ValueError, TypeError) as exc:
+        return f"{label} previous ABBA round is unreadable: {exc}", {}
+    if lineage.get("sha256") != _sha256_cached(path):
+        return f"{label} previous ABBA round {path} changed since the retune was recorded", {}
+    before = next((item for item in previous["entries"]
+                   if item["package_dir"] == evidence.get("package_dir") and item["entry"] == evidence.get("entry")), None)
+    if before is None:
+        return f"{label} previous ABBA round {path} does not cover this entry", {}
+    current = {item["id"]: item for item in _regressed_candidates(evidence)}
+    earlier = {item["id"]: item for item in _regressed_candidates(before)}
+    changed = [ident for ident in sorted(current) if ident in earlier and _candidate_digest(current[ident]) != _candidate_digest(earlier[ident])]
+    if not changed:
+        return (f"{label} whole-range regression is not a retune: the candidate did not change since {path}, or the previous "
+                "round was not a whole-range regression; tune through C/ACLE, compile flags or c2plan9.py and re-test"), {}
+    measured = {entry.get("sha256") for ident in changed for entry in current[ident].get("candidate") or []}
+    delivered = {digest for digest in retune.get("asm_digests") or [] if digest}
+    if delivered and not measured & delivered:
+        return f"{label} the re-test did not measure the current assembly file; rerun quick-verify on the delivered candidate", {}
+    return None, {
+        "changed": changed,
+        "previous_receipt": str(path),
+        "candidates": [
+            {
+                "id": ident, "tier": current[ident].get("tier"), "geomean_ratio": current[ident].get("geomean_ratio"),
+                "regressed_lengths": sorted({point.get("length") for point in current[ident].get("length_profile") or []
+                                             if point.get("effect") == "slower"}),
+            }
+            for ident in changed
+        ],
+    }
 
 
 def _abba_noise_band() -> float:
@@ -1576,6 +1682,22 @@ def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
         "scalar_beats_vector": any(
             bool(v.get("scalar_dominates")) for v in vector_vs.values() if isinstance(v, dict)
         ),
+        "candidates": [
+            {
+                "id": ident, "tier": variant.get("tier"),
+                "functional": variant.get("functional") == "passed",
+                "measured": bool(variant.get("measurements")),
+                "geomean_ratio": variant.get("geomean_ratio"),
+                "regression_scope": _regression_scope(variant.get("measurements")) if variant.get("measurements") else "unknown",
+                "length_profile": variant.get("length_profile") or [],
+                "candidate": list(variant.get("candidate") or []),
+            }
+            for ident, variant in variants.items()
+            if isinstance(variant, dict) and ident != entry.get("baseline")
+        ],
+        "cutoff": entry.get("cutoff"),
+        "segments": entry.get("segments"),
+        "geomean_speed": entry.get("geomean_speed"),
     }
 
 
@@ -1599,6 +1721,7 @@ def _load_abba_receipt(path: str, mode: str) -> Dict[str, Any]:
             **row, "receipt": str(path), "mode": mode,
             "rounds": int(entry.get("rounds_run") or doc.get("rounds") or 0),
             "elapsed_s": float(entry.get("elapsed_s") or 0.0),
+            "retune_of": doc.get("retune_of") or None,
         }
     total = sum(item["rounds"] for item in summaries.values())
     return {
@@ -1606,6 +1729,7 @@ def _load_abba_receipt(path: str, mode: str) -> Dict[str, Any]:
         "rounds_per_entry": doc.get("rounds"), "spec_sha256": doc.get("spec_sha256"),
         "elapsed_s": round(sum(item["elapsed_s"] for item in summaries.values()), 1),
         "merged": bool(doc.get("merged")), "entries": list(summaries.values()),
+        "retune_of": doc.get("retune_of") or None,
     }
 
 
@@ -1708,6 +1832,10 @@ def _sync_entry_ledger(
     if not indexes:
         _attach_scalar_oracle(doc, args, record_info, args.work_dir)
         return
+    if _is_perf_justified(args.route):
+        problem = _perf_justified_registration_problem(doc, args, sources, abba_for_target, args.work_dir)
+        if problem:
+            raise ValueError(f"entry {args.symbol}: {problem}")
     for position in indexes:
         t = targets[position]
         # 跨文件一次登记按文件分组：每个目标只写本文件列出的源符号，入口汇总再取并集。
@@ -1741,6 +1869,29 @@ def _sync_entry_ledger(
             rec["build_records"] = records
             rec["build_record"] = records[0] if len(records) == 1 else ""
     _attach_scalar_oracle(doc, args, record_info, args.work_dir)
+
+
+def _perf_justified_registration_problem(
+    doc: Dict[str, Any], args: argparse.Namespace, sources: set, abba_for_target: Dict[str, Any], work_dir: Path,
+) -> Optional[str]:
+    """登记 `perf-justified-pure-go` 前核对三把锁，证据一律重读当前回执。"""
+    if args.status != "done":
+        return f"{PERF_JUSTIFIED_PURE_GO} delivers the pure Go path: register it with --status done"
+    if not sources:
+        return f"{PERF_JUSTIFIED_PURE_GO} registers per source symbol: pass --source-symbol for every symbol it covers"
+    evidence = abba_for_target.get("final")
+    if evidence:
+        # 与门禁同一口径：按回执路径重读，不沿用命令行解析出的摘要。
+        try:
+            summary = _load_abba_receipt(str(evidence["receipt"]), "final")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return f"final ABBA receipt unreadable: {exc}"
+        fresh = _abba_entry_evidence(summary, _norm_pkg(args.pkg), args.symbol)
+        if fresh is None:
+            return "the final ABBA receipt does not cover this entry"
+        evidence = fresh
+    signoff = (doc.get("signoffs") or {}).get(f"{_norm_pkg(args.pkg)}/{args.symbol}#{PERF_JUSTIFIED_PURE_GO}")
+    return perf_justified_problem(delivery_policy(doc), evidence, signoff, f"entry {args.symbol}")
 
 
 def _verify_registration(
@@ -1790,13 +1941,29 @@ def _verify_registration(
     return record_info
 
 
-def _scalar_receipt_problem(record: Dict[str, Any], symbol: str, package: str, work_dir: Path) -> Optional[str]:
-    """已验证的记录须附仍然存在的通过回执，且回执覆盖该入口。"""
+def _scalar_receipt_problem(
+    record: Dict[str, Any], symbol: str, package: str, work_dir: Path, asm_path: Optional[Path] = None,
+) -> Optional[str]:
+    """已验证的记录须附仍然存在的通过回执，且回执覆盖该入口。
+
+    回执里记了受测候选文件的摘要时，再核对该摘要就是当前登记的汇编：别的候选跑出的回执不能放行改过的文件。
+    """
     if record.get("verification_status") != "verified":
         return None
     path = Path(str(record.get("oracle_receipt") or ""))
-    return oracle_receipt_problem(path if path.is_absolute() else work_dir / path, record, function_ids=record.get("function_ids") or (),
-                                  symbol=symbol, package=package)
+    path = path if path.is_absolute() else work_dir / path
+    problem = oracle_receipt_problem(path, record, function_ids=record.get("function_ids") or (), symbol=symbol, package=package)
+    if problem:
+        return problem
+    if asm_path is None:
+        return None
+    try:
+        measured = {str(item.get("sha256") or "") for item in (json.loads(path.read_text(encoding="utf-8")).get("candidate") or [])}
+    except (OSError, ValueError, AttributeError):
+        return None
+    if measured and _sha256_cached(asm_path) not in measured:
+        return (f"oracle receipt {path} was produced for another candidate file; rerun go_oracle.py verify "
+                "on the current assembly")
 
 
 def _entry_scalar_oracle(
@@ -1832,7 +1999,9 @@ def _entry_scalar_oracle(
         record["function_ids"] = list(fixed.get("sources") or [])
     if record["verification_status"] == "signed-off":
         record["signoff"] = signoff
-    problem = oracle_record_problem(record, signoff) or _scalar_receipt_problem(record, symbol, package, work_dir)
+    asm_path = _declared_asm_file(str(args.asm_file or ""), args.project_root if args.project_root else None)
+    problem = (oracle_record_problem(record, signoff)
+               or _scalar_receipt_problem(record, symbol, package, work_dir, asm_path))
     must_release = record["verification_status"] in ("verified", "signed-off") or (fixed and args.status == "done")
     if problem and must_release:
         raise ValueError(f"entry {symbol}: {problem}")
@@ -1851,10 +2020,19 @@ def _attach_scalar_oracle(
         rec["scalar_oracle"] = record
 
 
-def _check_scalar_oracles(doc: Dict[str, Any], work_dir: Path, failures: List[str]) -> None:
+def _declared_asm_file(declared: str, proj: Optional[Path]) -> Optional[Path]:
+    """把登记的汇编路径解析成磁盘路径；没有声明或没有工程目录时返回 None。"""
+    if not declared:
+        return None
+    path = Path(declared)
+    return path if path.is_absolute() else (proj / path if proj else None)
+
+
+def _check_scalar_oracles(doc: Dict[str, Any], work_dir: Path, failures: List[str], proj: Optional[Path] = None) -> None:
     """通道 C 入口的标量还原记录：等待人工签收的入口阻断发布，已验证的复核回执，已签收的复核签收记录。
 
-    签收记录取状态文件里由 `signoff` 命令写入的那一份，登记在入口记录里的只是它的副本。
+    签收记录取状态文件里由 `signoff` 命令写入的那一份，登记在入口记录里的只是它的副本。回执记了受测候选的摘要时，
+    与该入口登记的汇编逐文件核对。
     """
     for entry in doc.get("entries") or []:
         record = entry.get("scalar_oracle")
@@ -1862,7 +2040,12 @@ def _check_scalar_oracles(doc: Dict[str, Any], work_dir: Path, failures: List[st
             continue
         symbol, package = entry.get("symbol", ""), _norm_pkg(entry.get("package", ""))
         signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
-        problem = oracle_record_problem(record, signoff) or _scalar_receipt_problem(record, symbol, package, work_dir)
+        declared = ""
+        for target in doc.get("required_targets") or []:
+            if _norm_pkg(target.get("package")) == package and symbol in (target.get("symbol_map") or {}):
+                declared = _declared_asm(target, symbol)
+        problem = (oracle_record_problem(record, signoff)
+                   or _scalar_receipt_problem(record, symbol, package, work_dir, _declared_asm_file(declared, proj)))
         if problem:
             failures.append(
                 f"Entry {entry.get('package')}/{entry.get('symbol')} is not released: {problem} "
@@ -1883,7 +2066,8 @@ def _apply_target_updates(
 ) -> None:
     """将入口更新写入单个 required_targets 条目：状态、汇编检验、回执、标记与入口映射。"""
     t_status = args.target_status
-    if t.get("kernel_kind") != "hw-probe":
+    justified = _is_perf_justified(args.route)
+    if t.get("kernel_kind") != "hw-probe" and not justified:
         if (
             args.status == "na"
             or t_status in ("na", "pure-go-verified")
@@ -1892,10 +2076,12 @@ def _apply_target_updates(
         ):
             raise ValueError(
                 f"Forbidden: actionable amd64 Plan 9 target {t['id']} cannot use Go fallback or na status; "
-                "implement and verify *_arm64.s"
+                f"implement and verify *_arm64.s ({PERF_JUSTIFIED_PURE_GO} is admitted only with its three locks)"
             )
     if not t_status:
-        if args.status == "na":
+        if justified:
+            t_status = PERF_JUSTIFIED_PURE_GO
+        elif args.status == "na":
             t_status = "na"
         elif args.status == "done":
             t_status = "migrated"
@@ -2172,6 +2358,9 @@ def cmd_signoff(args: argparse.Namespace) -> int:
         raise ValueError("signoff needs a non-empty --by and --note")
     doc = load_state(args.work_dir)
     key = f"{_norm_pkg(args.pkg)}/{args.symbol}"
+    kind = getattr(args, "kind", None) or "scalar-oracle"
+    if kind == PERF_JUSTIFIED_PURE_GO:
+        return _record_pure_go_confirmation(doc, args, key)
     rec = next((e for e in doc["entries"] if _norm_pkg(e["package"]) == _norm_pkg(args.pkg) and e["symbol"] == args.symbol), None)
     record = (rec or {}).get("scalar_oracle")
     if rec is None or not record:
@@ -2192,10 +2381,29 @@ def cmd_signoff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _record_pure_go_confirmation(doc: Dict[str, Any], args: argparse.Namespace, key: str) -> int:
+    """录入「按性能理由交付纯 Go」的人工确认：确认先于登记，登记与门禁据此核对；确认只录一次。"""
+    stored = doc.setdefault("signoffs", {})
+    if key + "#" + PERF_JUSTIFIED_PURE_GO in stored:
+        raise ValueError(f"{key} was already confirmed for {PERF_JUSTIFIED_PURE_GO}; a confirmation is recorded once")
+    if not any(_norm_pkg(t.get("package")) == _norm_pkg(args.pkg) for t in doc.get("required_targets") or []):
+        raise ValueError(f"no required target in package {args.pkg!r}; confirm the package and symbol of the amd64 entry")
+    confirmation = {"by": args.by.strip(), "at": now_iso(), "note": args.note.strip(), "kind": PERF_JUSTIFIED_PURE_GO}
+    stored[key + "#" + PERF_JUSTIFIED_PURE_GO] = confirmation
+    save_state(args.work_dir, doc)
+    print(json.dumps({"status": "confirmed", "entry": key, "confirmation": confirmation}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _check_target_abba(
     t: Dict[str, Any], failures: List[str], warnings: List[str], *, require_measurements: bool = False,
+    retune: Optional[Dict[str, Any]] = None, disclosures: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """校验已迁移目标是否携带合规的 final ABBA 实测证据、胜出档位与小输入退化处置。"""
+    """校验已迁移目标是否携带合规的 final ABBA 实测证据、胜出档位与小输入退化处置。
+
+    候选在每个实测长度上都输给纯 Go 基线时，只有经核对属实的「调优后重测」（见 `_retune_problem`）才把这项退化
+    从失败降为警告并写入 `disclosures` 供报告披露；否则照旧阻断。
+    """
     tid = t.get("id", "<unknown>")
     evidence = (t.get("abba") or {}).get("final")
     no_bench = t.get("has_benchmarks") is False and not require_measurements
@@ -2223,6 +2431,21 @@ def _check_target_abba(
         return
     baseline, selected = evidence.get("baseline"), evidence.get("selected")
     ratio = evidence.get("geomean_ratio")
+    if not selected or selected == baseline and _regressed_candidates(evidence):
+        problem, proof = _retune_problem(evidence, dict(retune or {}, label=tid))
+        if not problem:
+            warnings.append(
+                f"Target {tid} regressed over the whole measured range and still does after the retune and re-test "
+                f"({', '.join(proof['changed'])}); delivered under the strict assembly policy and disclosed in the report"
+            )
+            (disclosures if disclosures is not None else []).append({
+                "kind": "whole-range-regression", "target": tid, "entry": evidence.get("entry"),
+                "package": evidence.get("package_dir"), "policy": "strict",
+                "previous_receipt": proof["previous_receipt"], "candidates": proof["candidates"],
+            })
+            return
+        failures.append(problem)
+        return
     if not selected or selected == baseline:
         if evidence.get("adaptive_stop") == "decisive_regression":
             failures.append(
@@ -2339,6 +2562,11 @@ def _verified_delivery_sources(
         if _is_na_route(item.get("route") or ""):
             if t.get("kernel_kind") != "hw-probe":
                 failures.append(f"{label} has route na; re-register it as a source disposition")
+            continue
+        if _is_perf_justified(item.get("route")):
+            # 按性能理由交付纯 Go：没有 ARM64 产物，来源符号由三把锁的核验交代（见 `_check_perf_justified`）。
+            if item.get("status") == "done":
+                covered |= _mapping_sources(item)
             continue
         if item.get("status") != "done":
             continue
@@ -3080,7 +3308,7 @@ def _check_accel_tags(
 def _check_repo_receipt(work_dir: Path, targets: List[Dict[str, Any]], failures: List[str]) -> bool:
     """校验阶段 5 全仓回归回执的存在性、非 dry-run 与通过状态，返回是否通过。"""
     repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
-    has_migrated = any(t.get("status") == "migrated" for t in targets)
+    has_migrated = any(t.get("status") in ("migrated", PERF_JUSTIFIED_PURE_GO) for t in targets)
     if repo_receipt.is_file():
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
@@ -3271,6 +3499,40 @@ def _review_dispositions(
     return packages
 
 
+def _declared_asm(t: Dict[str, Any], name: str) -> str:
+    """入口登记的 ARM64 汇编路径：入口映射优先，其次文件级声明。"""
+    item = (t.get("symbol_map") or {}).get(name) or {}
+    return str((item.get("target_key") or {}).get("asm_file") or item.get("asm_file") or t.get("arm64_file") or "")
+
+
+def _entry_asm_digests(t: Dict[str, Any], name: str, proj: Path) -> List[str]:
+    """入口登记的 ARM64 汇编在当前源码树里的摘要，供核对重测回执测的是不是交付的文件。"""
+    path = _declared_asm_file(_declared_asm(t, name), proj)
+    return [_sha256_cached(path)] if path and path.is_file() else []
+
+
+def _check_perf_justified(doc: Dict[str, Any], t: Dict[str, Any], work_dir: Path, failures: List[str]) -> None:
+    """`perf-justified-pure-go` 的最终验收：逐入口重读 final 回执，核对交付策略、退化证据与人工确认。"""
+    tid = t.get("id", "<unknown>")
+    mapping = t.get("symbol_map") or {}
+    names = sorted(name for name, item in mapping.items() if _is_perf_justified(item.get("route")))
+    if not names:
+        failures.append(
+            f"Target {tid} is registered as {PERF_JUSTIFIED_PURE_GO} without a per-symbol entry; "
+            "re-register it with --source-symbol"
+        )
+        return
+    policy = delivery_policy(doc)
+    index, _ = _index_final_abba(work_dir)
+    for name in names:
+        label = f"Target {tid} entry {name}"
+        evidence = _entry_final_abba(t, name, index, work_dir, failures)
+        key = f"{_norm_pkg(t.get('package'))}/{name}#{PERF_JUSTIFIED_PURE_GO}"
+        problem = perf_justified_problem(policy, evidence, (doc.get("signoffs") or {}).get(key), f"Target {label}")
+        if problem:
+            failures.append(problem)
+
+
 def _check_targets_abba_and_freshness(
     doc: Dict[str, Any],
     work_dir: Path,
@@ -3278,6 +3540,7 @@ def _check_targets_abba_and_freshness(
     repo_passed: bool,
     failures: List[str],
     warnings: List[str],
+    disclosures: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """逐项核验强制迁移目标的汇编产物、双标签、溯源、源码新鲜度、ABBA 与路线锁。"""
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
@@ -3303,6 +3566,12 @@ def _check_targets_abba_and_freshness(
         unresolved = _performance_labels(t, "regressed_unfixed")
         for label in unresolved:
             failures.append(f"Target {label} has unresolved micro-input performance regression (apply cutoff dispatch or exempt_reason)")
+        if t.get("status") == PERF_JUSTIFIED_PURE_GO or any(
+            _is_perf_justified(item.get("route")) for item in (t.get("symbol_map") or {}).values()
+        ):
+            # 按性能理由交付纯 Go：没有 ARM64 产物，只核验三把锁。
+            _check_perf_justified(doc, t, work_dir, failures)
+            continue
         if t.get("kernel_kind") != "hw-probe" and t.get("status") != "migrated":
             failures.append(
                 f"Actionable amd64 Plan 9 target {tid} must be migrated to arm64 asm "
@@ -3361,7 +3630,10 @@ def _check_targets_abba_and_freshness(
                     "cutoff_applied": disposition.get("cutoff_applied"),
                     "exempt_reason": disposition.get("exempt_reason"),
                 }
-                _check_target_abba(t_eval, failures, warnings, require_measurements=mixed)
+                _check_target_abba(
+                    t_eval, failures, warnings, require_measurements=mixed, disclosures=disclosures,
+                    retune={"label": label, "asm_digests": _entry_asm_digests(t, name, proj)},
+                )
             if missing:
                 listing = ", ".join(missing)
                 if t.get("has_benchmarks") is False and not mixed:
@@ -3515,7 +3787,8 @@ def evaluate_gate(
     proj = project_root or default_project_root(work_dir)
     _check_accel_tags(doc, accels, proj, work_dir, failures)
     repo_passed = _check_repo_receipt(work_dir, targets, failures)
-    _check_targets_abba_and_freshness(doc, work_dir, proj, repo_passed, failures, warnings)
+    disclosures: List[Dict[str, Any]] = []
+    _check_targets_abba_and_freshness(doc, work_dir, proj, repo_passed, failures, warnings, disclosures)
     _check_workspace_hygiene(doc, work_dir, proj, source_root, failures, warnings)
 
     counts = {
@@ -3524,12 +3797,14 @@ def evaluate_gate(
         "in_progress": len(in_prog),
         "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
         "na": sum(1 for t in targets if t.get("status") == "na"),
+        "perf_justified_pure_go": sum(1 for t in targets if t.get("status") == PERF_JUSTIFIED_PURE_GO),
     }
     _check_eval_report(work_dir, failures, warnings)
     _check_csrc_manifest(work_dir, targets, failures, warnings)
-    _check_scalar_oracles(doc, work_dir, failures)
+    _check_scalar_oracles(doc, work_dir, failures, proj if proj and proj.is_dir() else None)
 
-    return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
+    return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts,
+            "disclosures": disclosures}
 
 
 def _repo_receipt_path(work_dir: Path) -> Optional[Path]:
@@ -3830,6 +4105,19 @@ def _render_summary_advisory(doc: Dict[str, Any], facts: Dict[str, Any]) -> List
         lines.append("- [ ] 指定 `--compat-go` 重跑一次 Go 1.16 兼容构建（本轮未执行）")
     for item in delivery.get("followups") or []:
         lines.append(f"- [ ] {item}")
+    disclosures = gate.get("disclosures") or []
+    if disclosures:
+        lines += ["", "### 性能退化披露", ""]
+        for item in disclosures:
+            if item.get("kind") != "whole-range-regression":
+                continue
+            for candidate in item.get("candidates") or []:
+                lines.append(
+                    f"- `{item.get('target')}` 入口 `{item.get('entry')}`：候选 `{candidate.get('id')}`（`{candidate.get('tier')}`）"
+                    f"在每个实测长度上都慢于纯 Go 基线（几何平均比值 `{candidate.get('geomean_ratio')}`，"
+                    f"退化长度 {candidate.get('regressed_lengths') or '未按长度解析'}），经调优重测后仍退化，"
+                    f"按严格汇编模式交付并在此披露；上一轮回执 `{item.get('previous_receipt')}`"
+                )
 
     lines += ["", "### 建议关注", ""]
     attention: List[str] = []
@@ -4095,6 +4383,7 @@ def _render_process_and_commands(
     go_mod = facts["go_mod"]
     accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
     migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
+    justified_cnt = sum(1 for t in targets if t.get("status") == PERF_JUSTIFIED_PURE_GO)
     if routing.get("ai_migration_required") is False:
         scan = "未触发"
     elif (_collect_combined_decisions(doc, {}).get("env_ai_migration")
@@ -4106,7 +4395,9 @@ def _render_process_and_commands(
         scan = "未记录扫描要求"
     phase4_row = (
         f"| 4 源码适配与按包优化 | AI Migration Tool {scan}，加速标签修复 {accel_done} 个，"
-        f"目标共 {len(targets)} 个，已迁移 {migrated_cnt} 个，ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
+        f"目标共 {len(targets)} 个，已迁移 {migrated_cnt} 个"
+        + (f"，按性能理由交付纯 Go {justified_cnt} 个" if justified_cnt else "")
+        + f"，ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
         "`preflight.json`、`user_decisions.md`、`required_targets`、`build/verify/abba/*/results.json` |"
     )
     lines: List[str] = [
@@ -4356,6 +4647,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "failures": res["failures"],
         "warnings": res["warnings"],
         "counts": res["counts"],
+        "disclosures": res.get("disclosures") or [],
         "checked_at": now_iso(),
         "reruns": reruns,
     }
@@ -4390,6 +4682,7 @@ def cmd_render(args: argparse.Namespace) -> int:
                 "failures": gate["failures"],
                 "warnings": gate["warnings"],
                 "counts": gate["counts"],
+                "disclosures": gate.get("disclosures") or [],
                 "checked_at": now_iso(),
                 "reruns": list((doc.get("gate") or {}).get("reruns") or []),
             }
@@ -4497,7 +4790,7 @@ def _add_execution_subparsers(sub: Any) -> None:
         "records rounds and elapsed seconds into the entry metrics",
     )
     p_ent.add_argument("--target-id", help="Matching entry ID in required_targets")
-    p_ent.add_argument("--target-status", choices=["pending", "migrated", "na"])
+    p_ent.add_argument("--target-status", choices=["pending", "migrated", "na", PERF_JUSTIFIED_PURE_GO])
     p_ent.add_argument("--asm-file", help="Generated *_arm64.s path to inspect c2plan9/build-tag headers")
     p_ent.add_argument("--project-root", type=Path)
     p_ent.add_argument("--abi0-verified", action="store_true")
@@ -4547,6 +4840,8 @@ def _add_execution_subparsers(sub: Any) -> None:
     p_sign.add_argument("--work-dir", required=True, type=Path)
     p_sign.add_argument("--pkg", required=True)
     p_sign.add_argument("--symbol", required=True)
+    p_sign.add_argument("--kind", default="scalar-oracle", choices=["scalar-oracle", PERF_JUSTIFIED_PURE_GO],
+                        help="scalar-oracle: the entry's scalar.c; perf-justified-pure-go: delivering pure Go for performance")
     p_sign.add_argument("--by", required=True, help="name of the human reviewer (the model must not sign off itself)")
     p_sign.add_argument("--note", required=True, help="what the reviewer checked and why the entry may ship without a runtime oracle")
 

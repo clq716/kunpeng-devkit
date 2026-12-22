@@ -22,7 +22,7 @@
 | 写回 | `match`、`mismatch`、`unknown` | 汇编入口与 Go 参考经参数写入的位置须一致，参数名可以不同。源码不完整记为 `unknown` |
 | 调用守卫 | `alternate`、`domain-restricted`、`continuation` | `domain-restricted` 表示守卫依赖数据，差分须限定在该范围。`continuation` 表示参考消费入口结果，不是对照 |
 
-通过的分级只是差分要采用的比较方式。`bit-exact` 逐位比对；`float-ulp` 按浮点容差，签名含浮点或指令含 `fp_vec_arith` 时给出；`round-trip` 按往返不变量，由探针记录给出。探针记录经 `plan9_match.py --oracle-probes <json>` 接入，以 `function_id` 为键，可改判任一分级。静态分级不证明输出等价，等价由差分确认。
+通过的分级只是差分要采用的比较方式。`bit-exact` 逐位比对；`float-ulp` 按浮点容差，签名含浮点或指令含 `fp_vec_arith` 时给出；`round-trip` 按往返不变量，由探针记录给出。探针记录经 `plan9_match.py --oracle-probes <json>` 接入，以 `function_id` 为键，可改判任一分级。静态分级不证明输出等价，等价由差分确认；差分用例由 `go_diff_matrix.py` 按分级生成，见[差分预言机](plan9-diff-oracle.md)。
 
 - 正例（Good）：分派函数在汇编入口与同签名的 Go 实现之间选择，Go 实现三项核对通过，`c_seed_route` 为 `go-family-reference`。
 - 反例（Bad）：参考多一个参数，仍拿它当差分对照；把调用后的续写函数当成整函数基线。
