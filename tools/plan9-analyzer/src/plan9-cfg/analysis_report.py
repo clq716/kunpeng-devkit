@@ -413,6 +413,11 @@ class Report:
         self.digest = assets_digest()
         self.engine = engine_digest()
 
+    def drop_function(self, fn):
+        """Discard pre-grouped CFG edges when a function is skipped before dataflow analysis."""
+        if self.pending is not None:
+            self.pending.pop(fn["id"], None)
+
     def take_flow(self, fn):
         """独占的摘要图按函数构造两套索引，保留长 ID 值流及短 ID 局部证据。"""
         local = {"functions": [fn], "edges": self.pending.pop(fn["id"])}
@@ -541,9 +546,11 @@ class Report:
     def summary_entry(self, row):
         return self._decision(row)
 
-    def summary(self, entries, inactive_count):
+    def summary(self, entries, inactive_count, *, scope="all", out_of_scope=(), hw_probes=()):
         return {
             **self._overview(entries), "mode": "summary", "inactive_count": inactive_count,
+            "scope": scope, "out_of_scope_count": len(out_of_scope), "hw_probe_count": len(hw_probes),
+            "out_of_scope": list(out_of_scope), "hw_probes": list(hw_probes),
             "assets_sha256": self.digest, "build_context": self.graph.get("build_context"),
             **{k: self.graph.get(k, []) for k in ("diagnostics", "host_diagnostics", "inactive_diagnostics")},
         }
@@ -557,8 +564,12 @@ class Report:
     def index(self, doc):
         return {
             **self._overview(self.entries), "inactive": doc["inactive"],
+            "scope": doc.get("scope", "all"),
+            "out_of_scope": doc.get("out_of_scope", []),
+            "hw_probes": doc.get("hw_probes", []),
             "assets_sha256": self.digest, "source_sha256": self.graph["source_sha256"],
             "go_source_sha256": self.graph.get("go_source_sha256", {}),
+            "cross_package_call_sha256": self.graph.get("cross_package_call_sha256", {}),
             "go_host_packages": self.graph.get("go_host_packages"),
             "header_layouts": self.graph.get("header_layouts", []),
             "module": self.graph.get("module"),
@@ -597,7 +608,7 @@ def publish(staged, dest):
         os.close(lock)
 
 
-def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False):
+def export(graph, project, dest, builder, renderer=None, *, consume=False, save_cpg=False, scope=None):
     """阶段 4 与独立入口共用一次摘要分析，并在全部明细生成后发布索引。"""
     dest = run.absolute_directory(dest.absolute(), "--analysis-dir", False)
     if project and (dest.is_relative_to(project) or project.is_relative_to(dest)):
@@ -615,7 +626,10 @@ def export(graph, project, dest, builder, renderer=None, *, consume=False, save_
             with (stage / "cpg.json").open("w", encoding="utf-8") as out:
                 _write_graph(graph, out)
         report = Report(stage, graph, per_function=consume)
-        doc = builder(graph, project, report=report, consume=consume)
+        kwargs = {"report": report, "consume": consume}
+        if scope is not None:
+            kwargs["scope"] = scope
+        doc = builder(graph, project, **kwargs)
         index = report.index(doc)
         write_json(stage / "briefs.json", doc)
         index["briefs_sha256"] = file_digest(stage / "briefs.json")

@@ -1597,6 +1597,13 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for b in briefs:
         raw_sym = b.get("symbol", "").lstrip("·")
+        if b.get("scope_status") in ("out-of-scope", "hw-probe"):
+            b.update(
+                variant_family=raw_sym,
+                variant_role=b["scope_status"],
+                skip_reason=b.get("scope_reason") or b["scope_status"],
+            )
+            continue
         if b.get("migration_route") in REVIEW_ROUTES:
             # 档位后缀不能证明平台操作或尚未还原的路径等价。
             b.update(variant_family=raw_sym, variant_role="primary", skip_reason="")
@@ -1701,6 +1708,8 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "function_id": row.get("function_id"),
         "symbol": row.get("symbol", ""),
+        "scope_status": row.get("scope_status", "in-scope"),
+        "scope_reason": row.get("scope_reason", ""),
         "go_name": host.get("name") or row.get("symbol", ""),
         "pkg_name": host.get("package", ""),
         "go_sig": host.get("signature", ""),
@@ -1758,6 +1767,32 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     名称、ISA、指令与常量只用于召回；完整内核只有在实现拥有的签名与记忆效果核对通过、
     每个正常出口写全结果、并且数据流事实证明了算法类别之后，才允许直接编译。
     """
+    scope_status = fn_info.get("scope_status", "in-scope")
+    if scope_status in ("out-of-scope", "hw-probe"):
+        scope_reason = fn_info.get("scope_reason") or scope_status
+        return {
+            "matched_operator": None,
+            "matched_standard_kernel": None,
+            "fast_path": False,
+            "standard_kernel_sources": None,
+            "selected_kernel": None,
+            "bindable": [],
+            "manual_candidates": [],
+            "pending_bindings": [],
+            "advisory_sites": [],
+            "binding_conflicts": {},
+            "matched_skeletons": [],
+            "matched_playbooks": [],
+            "matched_backlog": [],
+            "matched_atoms": [],
+            "suggested_routes": [],
+            "recommended_tiers": [],
+            "migration_route": scope_status,
+            "migration_reason": scope_reason,
+            "c_seed_route": scope_status,
+            "c_seed_reason": scope_reason,
+            "candidates": [],
+        }
     go_name = str(fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
     pkg_name = str(fn_info.get("pkg_name") or "")
     name_l = f"{pkg_name}.{go_name}".lower()

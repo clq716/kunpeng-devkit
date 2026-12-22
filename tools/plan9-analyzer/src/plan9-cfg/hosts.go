@@ -834,6 +834,11 @@ type hostFacts struct {
 	NameReferences []goNameReference `json:"package_name_references,omitempty"`
 	// Packages 记录每个含生效汇编的包目录在主构建与基线构建下的 Go 文件集，供重放核对候选文件集。
 	Packages []goPackage `json:"packages,omitempty"`
+	// CrossCalls, CrossDispatches, CrossValueUses, CrossCallFiles record repo-wide non-test Go callers.
+	CrossCalls      []crossPackageCall     `json:"cross_package_calls,omitempty"`
+	CrossDispatches []crossPackageDispatch `json:"cross_package_dispatches,omitempty"`
+	CrossValueUses  []crossPackageValueUse `json:"cross_package_value_uses,omitempty"`
+	CrossCallFiles  map[string]string      `json:"cross_package_call_sha256,omitempty"`
 }
 
 type hostScope struct{ dir, arch string }
@@ -3348,6 +3353,7 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 	if hasDual {
 		matchDispatchPairs(h.Functions)
 	}
+	collectRepoCallers(root, out, &h)
 	slices.Sort(h.Inactive)
 	return h
 }

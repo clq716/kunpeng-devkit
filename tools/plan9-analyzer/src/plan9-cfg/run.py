@@ -416,8 +416,12 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
             verify_package_files(project, package)
     _verify_layout_modules(project, cpg, files_checked=True)
     verify_headers(project, cpg)
-    for field in ("source_sha256", "go_source_sha256"):
-        names = cpg[field]
+    for field in ("source_sha256", "go_source_sha256", "cross_package_call_sha256"):
+        names = cpg.get(field) or {}
+        if field != "cross_package_call_sha256":
+            names = cpg[field]
+        elif not names:
+            continue
         if any(Path(name).is_absolute() or ".." in Path(name).parts for name in names):
             raise ValueError(f"invalid path in {field}; extract the CPG again")
         try:

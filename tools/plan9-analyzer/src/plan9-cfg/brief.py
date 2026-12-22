@@ -27,7 +27,9 @@ ensure_import_paths()
 from go_signature import compare_go_signatures  # noqa: E402
 from cpg import dispatch_targets, graph_for_analysis  # noqa: E402
 import run  # noqa: E402
-from plan9_frame import external_jump_targets, go_jump_target  # noqa: E402
+from plan9_frame import (
+    SCOPE_MODES, classify_function_scope, eligible_frame, external_jump_targets, go_jump_target, local_transfer,
+)  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import data_index, integer_immediate, literal_immediate  # noqa: E402
@@ -273,7 +275,10 @@ def _caller_guards(call: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
-def _index_host_uses(hosts, package_value_uses, active, *, details=True):
+def _index_host_uses(
+    hosts, package_value_uses, active, *, details=True,
+    cross_calls=(), cross_dispatches=(), cross_value_uses=(),
+):
     """每个活动入口按调用类别记录引用。纯摘要只需要类别是否存在。"""
     index = {}
 
@@ -300,11 +305,17 @@ def _index_host_uses(hosts, package_value_uses, active, *, details=True):
                 seen.add(target)
     for use in package_value_uses:
         add(use.get("target"), "value_uses", None, use)
+    for call in cross_calls:
+        add(call.get("target"), "cross_callers", None, call)
+    for call in cross_dispatches:
+        add(call.get("target"), "cross_dispatch", None, call)
+    for use in cross_value_uses:
+        add(use.get("target"), "cross_value_uses", None, use)
     return index
 
 
 def _host_uses(found):
-    """按宿主顺序构造调用与函数值使用记录，包级使用排在最后。"""
+    """按宿主顺序构造调用与函数值使用记录，跨包记录与包级使用附后。"""
     out: Dict[str, List[Dict[str, Any]]] = {"callers": [], "dispatch": [], "value_uses": [], "unknown_calls": []}
     for host, call in found.get("callers") or ():
         baseline = host.get("baseline_counterpart") or {}
@@ -323,6 +334,24 @@ def _host_uses(found):
             "continuation_calls": call.get("continuation_calls") or [],
             "baseline_file": baseline.get("file", ""),
         })
+    for _, call in found.get("cross_callers") or ():
+        out["callers"].append({
+            "cross_package": True,
+            "package": call.get("caller_package", ""),
+            "function": call.get("caller_function", ""),
+            "receiver": call.get("caller_receiver", ""),
+            "file": call.get("file", ""),
+            "line": call.get("line", 0),
+            "guards": _caller_guards(call),
+            "arguments": [],
+            "results": [],
+            "returned": False,
+            "closure_variable": "",
+            "alternate_calls": [],
+            "continuation": [],
+            "continuation_calls": [],
+            "baseline_file": "",
+        })
     for host, call in found.get("dispatch") or ():
         baseline = host.get("baseline_counterpart") or {}
         out["dispatch"].append({
@@ -330,11 +359,34 @@ def _host_uses(found):
             "guards": _caller_guards(call), "continuation_calls": call.get("continuation_calls") or [],
             "baseline_file": baseline.get("file", ""),
         })
+    for _, call in found.get("cross_dispatch") or ():
+        out["dispatch"].append({
+            "cross_package": True,
+            "package": call.get("caller_package", ""),
+            "function": call.get("caller_function", ""),
+            "file": call.get("file", ""),
+            "line": call.get("line", 0),
+            "variable": call.get("variable", ""),
+            "guards": _caller_guards(call),
+            "continuation_calls": [],
+            "baseline_file": "",
+        })
     for host, use in found.get("value_uses") or ():
         out["value_uses"].append({
             "file": use.get("file", "") if host is None else host["file"],
             "function": "" if host is None else host["name"], "line": use["line"], "use": use["use"],
             "variable": use.get("variable", ""), "text": use["text"][:120],
+        })
+    for _, use in found.get("cross_value_uses") or ():
+        out["value_uses"].append({
+            "cross_package": True,
+            "package": use.get("caller_package", ""),
+            "file": use.get("file", ""),
+            "function": use.get("caller_function", ""),
+            "line": use.get("line", 0),
+            "use": use.get("use", "value"),
+            "variable": use.get("variable", ""),
+            "text": (use.get("text") or "")[:120],
         })
     for host, unresolved in found.get("unknown_calls") or ():
         out["unknown_calls"].extend(
@@ -348,16 +400,20 @@ def _call_status(
     found: Dict[str, List[Any]],
     init_calls: List[Dict[str, Any]], init_candidates: List[Dict[str, Any]],
 ) -> str:
-    """按摘要的调用状态优先级归纳调用路径：直调、包级 init 调用、函数值分发与纯函数值使用依次判定。"""
+    """按摘要的调用状态优先级归纳调用路径：同包直调、跨包直调、init 调用、函数值分发与纯函数值使用依次判定。"""
     if "callers" in found:
         return "direct"
+    if "cross_callers" in found:
+        return "cross-package-direct"
     if init_calls:
         return "package-init-call"
     if init_candidates:
         return "package-init-call-candidate"
     if "dispatch" in found:
         return "function-value-dispatch"
-    if "value_uses" in found:
+    if "cross_dispatch" in found:
+        return "cross-package-dispatch"
+    if "value_uses" in found or "cross_value_uses" in found:
         return "function-value-only"
     # 当前构建配置下找不到调用方，不等于入口无用：可能受更高 GOAMD64 档位或其他构建标签保护。
     return "no-caller-in-build-context"
@@ -699,6 +755,160 @@ def build_single_brief(
     return row
 
 
+def build_skipped_brief(
+    fn: Dict[str, Any],
+    host: Dict[str, Any],
+    found_uses: Dict[str, List[Any]],
+    scope_info: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Build a lightweight brief row for out-of-scope or hw-probe functions without heavy L2/L3 analysis."""
+    fp = _fingerprint_function(fn, host.get("frame"))
+    go_name = host.get("name") or fn.get("name", "").lstrip("·")
+    sig = host.get("signature", "")
+    init_calls = host.get("var_init_calls") or []
+    init_candidates = host.get("init_call_candidates") or []
+    call_status = _call_status(found_uses, init_calls, init_candidates)
+    uses = _host_uses(found_uses)
+    row: Dict[str, Any] = {
+        "function_id": fn["id"],
+        "symbol": fn.get("name", ""),
+        "file": fn.get("file", ""),
+        "line": fn.get("line", 0),
+        "build_active": True,
+        "go_host": {
+            "name": go_name,
+            "package": host.get("package", ""),
+            "file": host.get("file", ""),
+            "signature": sig,
+            "gc_pointer_slots": host.get("gc_pointer_slots", []),
+            **({"file_directives": host["file_directives"]} if "file_directives" in host else {}),
+        },
+        "go_references": [],
+        "pure_go_fallback": None,
+        "fallback_status": {
+            "verdict": "none",
+            "reasons": [scope_info["reason"]],
+            "source_checked": False,
+            "note": BASELINE_NOTE,
+        },
+        "other_build_implementations": [],
+        "reference_gaps": host.get("reference_gaps") or [],
+        "callers": uses["callers"],
+        "dispatch": uses["dispatch"],
+        "var_init_calls": init_calls,
+        "init_call_candidates": init_candidates,
+        "call_status": call_status,
+        "function_value_uses": uses["value_uses"],
+        "unknown_calls": uses["unknown_calls"],
+        "gc_pointer_writes": fp["gc_writes"],
+        "simd_profile": {
+            "amd64_vec_insns": fp["vec_insns"],
+            "amd64_vec_ratio": round(fp["vec_insns"] / max(1, fp["total_insns"]), 3),
+            "amd64_idioms": fp["amd64_idioms"],
+        },
+        "fingerprints": {
+            "isa_tags": fp["isa_tags"],
+            "opcodes": fp["opcodes"],
+            "has_lock_or_barrier": "ATOMIC_LOCK" in fp["isa_tags"],
+            "immediates": fp["immediates"],
+            "memory_pattern": fp["mem_pattern"],
+            "memory_widths": fp["memory_widths"],
+            "indexed_memory": fp["indexed_memory"],
+            "block_count": len(fp["blocks"]),
+            "instruction_count": len(fp["insns"]),
+            "natural_loop_count": fp["loop_count"],
+            "has_early_exit": fp["has_early_exit"],
+            "has_indirect_jump": fp["has_indirect_jump"],
+            "external_jump_targets": fp["external_jump_targets"],
+            "has_opaque_control_flow": False,
+            "has_calls": fp["has_calls"],
+            "amd64_idioms": fp["amd64_idioms"],
+            "cross_block_vec_regs": fp["cross_block_vecs"],
+        },
+        "operations": [],
+        "regions": [],
+        "region_count": 0,
+        "queryable": [],
+        "sinks": {
+            "abi_returns": [], "abi_return_count": 0, "state_writes": [], "state_write_count": 0,
+            "state_write_params": [], "unattributed_state_writes": 0, "stack_write_count": 0,
+            "indexed_access_count": 0, "slot_overflows": [],
+        },
+        "observable": {
+            "exits": [], "tail_exits": [], "all_exits_return": None,
+            "oversized": [], "partial_writes": [], "state_write_count": 0,
+            "gap_count": 0, "analysis_gap_count": 0,
+        },
+        "gaps": {"count": 0, "items": []},
+        "scope_status": scope_info["status"],
+        "scope_reason": scope_info["reason"],
+        "default_scope_status": scope_info["default_status"],
+        "default_scope_reason": scope_info["default_reason"],
+        "skipped": True,
+        "skip_reason": scope_info["reason"],
+    }
+    if fn.get("source_file"):
+        row["source_file"] = fn["source_file"]
+    return row
+
+
+def _collect_forwarded_scope_context(cpg, functions, active, host_by_fn, host_uses):
+    """Index single-instruction frameless same-pkg JMP forwarders before consume drops graph edges."""
+    transfer_targets = {}
+    for edge in cpg.get("edges") or ():
+        if edge.get("kind") == "direct_transfer" and edge.get("from") and edge.get("to"):
+            transfer_targets[edge["from"]] = edge["to"]
+    edges = {}
+    for fn in functions:
+        fid = fn.get("id")
+        if fid not in active:
+            continue
+        blocks = [b for b in fn.get("blocks") or () if b.get("reachable", True)]
+        if len(blocks) != 1 or len(blocks[0].get("instructions") or ()) != 1:
+            continue
+        ins = blocks[0]["instructions"][0]
+        if eligible_frame(fn) == 0 and ins.get("op") == "JMP" and local_transfer(fn, ins):
+            callee = ins.get("callee") or transfer_targets.get(ins.get("id"))
+            if callee in active:
+                edges[fid] = callee
+    fwd_hosts = {}
+    fwd_uses = {}
+    fwd_inits = {}
+    for src in edges:
+        src_host = host_by_fn.get(src) or {}
+        src_uses = host_uses.get(src) or {}
+        src_inits = list(src_host.get("var_init_calls") or ())
+        src_cands = list(src_host.get("init_call_candidates") or ())
+        seen = {src}
+        cur = edges[src]
+        while cur and cur not in seen:
+            seen.add(cur)
+            if src_host.get("role") == "declaration":
+                existing = fwd_hosts.get(cur)
+                if existing is None or (not (existing.get("frame") or {}).get("complete") and (src_host.get("frame") or {}).get("complete")):
+                    fwd_hosts[cur] = src_host
+            if src_uses:
+                bucket = fwd_uses.setdefault(cur, {})
+                for kind, items in src_uses.items():
+                    bucket.setdefault(kind, []).extend(items)
+            if src_inits or src_cands:
+                inits, cands = fwd_inits.setdefault(cur, ([], []))
+                inits.extend(src_inits)
+                cands.extend(src_cands)
+            cur = edges.get(cur)
+    return fwd_hosts, fwd_uses, fwd_inits
+
+
+def _merge_found_uses(*groups):
+    merged = {}
+    for group in groups:
+        if not group:
+            continue
+        for kind, items in group.items():
+            merged.setdefault(kind, []).extend(items)
+    return merged
+
+
 def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     """构建条件下不生效的汇编：单独列出构建条件，换配置后重新分析。"""
     return {
@@ -731,13 +941,15 @@ def checked_brief_builder(cpg, project_root, *, extractor=None, build_go=None, w
 
 
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False,
-                 summary_only=False, extractor=None, build_go=None) -> Dict[str, Any]:
+                 summary_only=False, extractor=None, build_go=None, scope: str = "all") -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成包级与函数级分析摘要，未生效的汇编单列。"""
     builder = checked_brief_builder(cpg, project_root, extractor=extractor, build_go=build_go)
-    return builder(cpg, project_root, report=report, consume=consume, summary_only=summary_only)
+    return builder(cpg, project_root, report=report, consume=consume, summary_only=summary_only, scope=scope)
 
 
-def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=False, summary_only=False):
+def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=False, summary_only=False, scope="all"):
+    if scope not in SCOPE_MODES:
+        raise ValueError(f"unsupported scope mode: {scope!r}")
     if report is None:
         current = graph_for_analysis(cpg, consume=consume, syntax_nodes=not consume)
         if current is not None:
@@ -754,6 +966,18 @@ def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=Fal
     flow = None
     if not local_indexes:
         flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+    functions = cpg.get("functions", [])
+    if summary_only and (report is None or not consume):
+        raise ValueError("summary requires a report and an exclusive graph")
+    active = {fn["id"] for fn in functions if fn.get("goarch") == "amd64" and fn.get("build_active") is not False}
+    details = not summary_only or (report is not None and report.path is not None)
+    host_uses = _index_host_uses(
+        hosts, cpg.get("package_function_value_uses") or (), active, details=details,
+        cross_calls=cpg.get("cross_package_calls") or (),
+        cross_dispatches=cpg.get("cross_package_dispatches") or (),
+        cross_value_uses=cpg.get("cross_package_value_uses") or (),
+    )
+    fwd_hosts, fwd_uses, fwd_inits = _collect_forwarded_scope_context(cpg, functions, active, host_by_fn, host_uses)
     if consume:
         # 原始边已分组或已进入索引，后续不再遍历包级边表。
         cpg.pop("nodes", None)
@@ -762,13 +986,9 @@ def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=Fal
     # 先按全部宿主找出同行多声明，再逐函数建摘要：参考键与输入处理顺序无关。
     same_line = _same_line_implementations(hosts)
     briefs: List[Dict[str, Any]] = []
+    out_of_scope: List[Dict[str, Any]] = []
+    hw_probes: List[Dict[str, Any]] = []
     inactive: List[Dict[str, Any]] = []
-    functions = cpg.get("functions", [])
-    if summary_only and (report is None or not consume):
-        raise ValueError("summary requires a report and an exclusive graph")
-    active = {fn["id"] for fn in functions if fn.get("goarch") == "amd64" and fn.get("build_active") is not False}
-    details = not summary_only or report.path is not None
-    host_uses = _index_host_uses(hosts, cpg.get("package_function_value_uses") or (), active, details=details)
     if local_indexes:
         # 处理顺序保持不变，完成一项即可释放函数体。宿主调用关系已由包级图计算。
         pending = cpg.pop("functions")
@@ -780,21 +1000,67 @@ def _build_briefs(cpg, project_root, *, source_checked, report=None, consume=Fal
         if fn.get("build_active") is False:
             inactive.append(_inactive_entry(fn, cpg))
             continue
+        fid = fn["id"]
+        host = host_by_fn.get(fid, {})
+        found = host_uses.pop(fid, {})
+        extra_inits, extra_cands = fwd_inits.get(fid, ([], []))
+        direct_inits = host.get("var_init_calls") or []
+        direct_cands = host.get("init_call_candidates") or []
+        scope_call_status = _call_status(
+            _merge_found_uses(found, fwd_uses.get(fid)),
+            [*direct_inits, *extra_inits],
+            [*direct_cands, *extra_cands],
+        )
+        scope_info = classify_function_scope(
+            fn, host, scope_call_status, scope=scope, forwarded_host=fwd_hosts.get(fid),
+        )
+        if not scope_info["admitted"]:
+            if report is not None:
+                report.drop_function(fn)
+            call_status = _call_status(found, direct_inits, direct_cands)
+            skip_entry = {
+                "function_id": fid,
+                "symbol": fn.get("name", ""),
+                "file": fn.get("file", ""),
+                "line": fn.get("line", 0),
+                "call_status": call_status,
+                "scope_status": scope_info["status"],
+                "reason": scope_info["reason"],
+                "default_scope_status": scope_info["default_status"],
+                "default_scope_reason": scope_info["default_reason"],
+            }
+            if scope_info["status"] == "hw-probe":
+                hw_probes.append(skip_entry)
+            else:
+                out_of_scope.append(skip_entry)
+            if not summary_only:
+                briefs.append(build_skipped_brief(fn, host, found, scope_info))
+            continue
         row = build_single_brief(
-            fn, host_by_fn.get(fn["id"], {}), project_root,
-            report.take_flow(fn) if local_indexes else flow, host_uses.pop(fn["id"], {}), references,
+            fn, host, project_root,
+            report.take_flow(fn) if local_indexes else flow, found, references,
             report, source_checked, same_line, include_slices=details,
+        )
+        row.update(
+            scope_status=scope_info["status"],
+            scope_reason=scope_info["reason"],
+            default_scope_status=scope_info["default_status"],
+            default_scope_reason=scope_info["default_reason"],
+            skipped=False,
         )
         briefs.append(report.summary_entry(row) if summary_only else row)
         del row
     if summary_only:
-        return report.summary(briefs, len(inactive))
+        return report.summary(briefs, len(inactive), scope=scope, out_of_scope=out_of_scope, hw_probes=hw_probes)
 
     return {
         "schema_version": 7,
+        "scope": scope,
         "function_count": len(briefs),
         "references": references,
         "inactive": inactive,
+        "out_of_scope": out_of_scope,
+        "hw_probes": hw_probes,
         "analysis": {
             "cpg_status": cpg.get("cpg_status"),
             "diagnostics": cpg.get("diagnostics") or [],
@@ -843,7 +1109,8 @@ def _describe_operation(operation: str, sites: List[Dict[str, Any]]) -> str:
 def render_context(doc: Dict[str, Any]) -> List[str]:
     """列出构建状态、来源诊断、未生效的汇编和 Go 引用范围。"""
     analysis = doc.get("analysis") or {}
-    lines = [f"- Analysis status: `{analysis.get('cpg_status')}`"]
+    lines = [f"- Analysis status: `{analysis.get('cpg_status')}`"
+             + (f", scope: `{doc['scope']}`" if doc.get("scope") else "")]
     for key in ("diagnostics", "host_diagnostics"):
         entries = analysis.get(key) or []
         if entries:
@@ -856,6 +1123,13 @@ def render_context(doc: Dict[str, Any]) -> List[str]:
         for item in inactive[:8]:
             lines.append(f"  - `{item['function_id']}` ({item['file']}) {item['reason']}")
         lines.append("")
+    for key, title in (("hw_probes", "HW probes"), ("out_of_scope", "Out of scope")):
+        entries = doc.get(key) or []
+        if entries:
+            lines.append(f"- **{title}** ({len(entries)})")
+            for item in entries[:8]:
+                lines.append(f"  - `{item['function_id']}` (`{item.get('reason', '')}`, call={item.get('call_status', '')})")
+            lines.append("")
     if doc.get("references"):
         lines.append("## Go References (read the file range only when a region needs it)")
         for key, reference in sorted(doc["references"].items()):
@@ -921,10 +1195,19 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         fp, host = b["fingerprints"], b["go_host"]
         lines.append(f"## `{b['symbol']}` ({b['file']}:{b['line']})")
         lines.append(f"- Function ID `{b['function_id']}`")
-        lines.append(f"- Go signature `{host['signature'] or 'undeclared'}`, call status `{b['call_status']}`")
+        lines.append(f"- Go signature `{host['signature'] or 'undeclared'}`, call status `{b['call_status']}`"
+                     + (f", scope `{b['scope_status']}` (`{b.get('scope_reason', '')}`)" if b.get("scope_status") else ""))
         lines.append(f"- ISA `{', '.join(fp['isa_tags'])}`, {fp['instruction_count']} instructions, "
                      f"{fp['natural_loop_count']} loops, memory `{fp['memory_pattern']}`")
+        if b.get("skipped"):
+            lines.append(f"- Skipped heavy analysis (`{b.get('skip_reason', '')}`)")
+            lines.append("")
+            continue
         lines.append(render_baseline(b))
+        if any(c.get("cross_package") for c in b.get("callers") or ()) or any(d.get("cross_package") for d in b.get("dispatch") or ()):
+            cross = [f"{c.get('package', '')}.{c.get('function', '')} ({c.get('file', '')}:{c.get('line', 0)})"
+                     for c in (*b.get("callers", ()), *b.get("dispatch", ())) if c.get("cross_package")]
+            lines.append("- Cross-package callers: " + ", ".join(cross[:6]))
         if b.get("pattern_kinds"):
             lines.append("- Patterns " + ", ".join(b["pattern_kinds"]))
         if b.get("static_analysis"):
@@ -1196,6 +1479,7 @@ def main() -> int:
                         "source look-back (an operation name with several sites is refused with the candidate ids; requires --function; "
                         "repeat the flag to query several regions of the same function, returned in input order)")
     ap.add_argument("--json", action="store_true", help="Print a query result or diagnostic as JSON. Multiple regions return an ordered array on success.")
+    ap.add_argument("--scope", choices=SCOPE_MODES, default="all", help="Function admission scope mode")
     args = ap.parse_args()
 
     cpg = json.loads(args.cpg.read_text(encoding="utf-8"))
@@ -1231,9 +1515,9 @@ def main() -> int:
             current = graph_for_analysis(cpg, consume=True, syntax_nodes=False)
             if current is None:
                 raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
-            doc, _ = export(current, project, args.analysis_dir, build_briefs, consume=True)
+            doc, _ = export(current, project, args.analysis_dir, build_briefs, consume=True, scope=args.scope)
         else:
-            doc = build_briefs(cpg, project, consume=True)
+            doc = build_briefs(cpg, project, consume=True, scope=args.scope)
     except (ValueError, KeyError, OSError, TypeError) as exc:
         ap.exit(1, f"{ap.prog}: {exc}\n")
 

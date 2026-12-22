@@ -5,8 +5,8 @@ from pathlib import PurePosixPath
 
 from plan9_gc_safety import offset as address_offset, simple_address
 from plan9_isa import (
-    FLAGS, FRAME_POINTER, GPRS, IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_REQUIRED,
-    MEMORY_ORDERING, RETURN_BYTES, STACK_ALIGNMENT,
+    CPU_QUERIES, CPU_REGISTER_READS, COUNTER_READS, FLAGS, FRAME_POINTER, GPRS,
+    IMPLICIT_CALL_PSEUDOS, LEAF_ALLOWED, LEAF_REQUIRED, MEMORY_ORDERING, RETURN_BYTES, STACK_ALIGNMENT,
     integer_immediate, literal_immediate, simple_load_address,
 )
 
@@ -511,3 +511,141 @@ def leaf_registers(function):
             writes.update(ins["writes"])
             reads.update(ins["reads"])
     return sorted(writes), reads
+
+
+SCOPE_MODES = ("repo-callstack", "all-go-hosts", "all")
+_HW_PROBE_OPS = frozenset({"CPUID", "XGETBV"}).union(CPU_REGISTER_READS, COUNTER_READS, CPU_QUERIES)
+_ADMITTED_CALL_STATUSES = frozenset({
+    "direct", "cross-package-direct", "function-value-dispatch", "cross-package-dispatch",
+})
+
+
+def _reachable_blocks(function):
+    blocks = function.get("blocks") or []
+    if "reachable_blocks" in function:
+        reached = set(function["reachable_blocks"])
+        return [b for b in blocks if b.get("id") in reached]
+    return [b for b in blocks if b.get("reachable", True)]
+
+
+def is_builtin_memmove_only(function):
+    """Return True iff the active amd64 function has only a single direct CALL runtime.memmove(SB) -> RET."""
+    if not function or function.get("goarch") != "amd64":
+        return False
+    blocks = _reachable_blocks(function)
+    by_id = {b.get("id"): b for b in blocks if b.get("id")}
+    calls = [
+        (block, ins)
+        for block in blocks
+        for ins in block.get("instructions") or ()
+        if (ins.get("op") == "CALL"
+            or ins.get("operation", ins.get("kind")) == "call"
+            or ins.get("op") in IMPLICIT_CALL_PSEUDOS)
+    ]
+    if len(calls) != 1:
+        return False
+    call_block, ins = calls[0]
+    if (ins.get("op") != "CALL" or ins.get("op") in IMPLICIT_CALL_PSEUDOS
+            or not call_block.get("instructions")
+            or call_block["instructions"][-1].get("id") != ins.get("id")):
+        return False
+    symbol = direct_symbol(ins)
+    if not symbol or symbol.get("package") != "runtime" or symbol.get("name") != "memmove":
+        return False
+    next_edges = [
+        edge for edge in function.get("edges") or ()
+        if edge.get("from") == call_block.get("id")
+        and edge.get("kind") == "next"
+        and not edge.get("unresolved_reason")
+    ]
+    if len(next_edges) != 1:
+        return False
+    target = by_id.get(next_edges[0].get("to"))
+    if not target or len(target.get("instructions") or ()) != 1:
+        return False
+    ret = target["instructions"][-1]
+    if not ((ret.get("op") == "RET" or ret.get("operation", ret.get("kind")) == "return")
+            and not ret.get("operands")):
+        return False
+    target_edges = [edge for edge in function.get("edges") or () if edge.get("from") == target.get("id")]
+    if target_edges and (len(target_edges) != 1 or target_edges[0].get("kind") != "return"
+                         or target_edges[0].get("unresolved_reason")):
+        return False
+    return True
+
+
+def has_disallowed_calls(function):
+    """Return True iff reachable code calls another function or implicit runtime helper other than memmove->RET."""
+    blocks = _reachable_blocks(function)
+    has_call = any(
+        ins.get("op") == "CALL"
+        or ins.get("operation", ins.get("kind")) == "call"
+        or ins.get("op") in IMPLICIT_CALL_PSEUDOS
+        for block in blocks
+        for ins in block.get("instructions") or ()
+    )
+    return has_call and not is_builtin_memmove_only(function)
+
+
+def is_hw_probe_function(function, host, call_status):
+    """Return True for package-init CPUID probes and call-free, loop-free hardware register/CPUID readers."""
+    if call_status in ("package-init-call", "package-init-call-candidate"):
+        return True
+    blocks = _reachable_blocks(function)
+    has_call = any(
+        ins.get("op") == "CALL"
+        or ins.get("operation", ins.get("kind")) == "call"
+        or ins.get("op") in IMPLICIT_CALL_PSEUDOS
+        for block in blocks
+        for ins in block.get("instructions") or ()
+    )
+    if has_call:
+        return False
+    if any(r.get("kind") == "loop" for r in function.get("regions") or ()):
+        return False
+    order = {b.get("id"): idx for idx, b in enumerate(blocks) if b.get("id")}
+    for edge in function.get("edges") or ():
+        src, dst = edge.get("from"), edge.get("to")
+        if src in order and dst in order and order[dst] <= order[src] and edge.get("kind") in ("jump", "taken", "next", "fallthrough"):
+            return False
+    return any(ins.get("op") in _HW_PROBE_OPS for block in blocks for ins in block.get("instructions") or ())
+
+
+def classify_function_scope(function, host, call_status, *, scope="repo-callstack", forwarded_host=None):
+    """Classify an active amd64 function into in-scope, hw-probe, or out-of-scope under the requested scope mode."""
+    if scope not in SCOPE_MODES:
+        raise ValueError(f"unsupported scope mode: {scope!r}")
+    eff_host = host if (host and host.get("role") == "declaration") else forwarded_host
+    if has_disallowed_calls(function):
+        default_status, default_reason = "out-of-scope", "has-call"
+    elif not eff_host or eff_host.get("role") != "declaration":
+        default_status, default_reason = "out-of-scope", "no-go-declaration"
+    elif not (eff_host.get("frame") or {}).get("complete"):
+        default_status, default_reason = "out-of-scope", "incomplete-go-frame"
+    elif is_hw_probe_function(function, eff_host, call_status):
+        default_status, default_reason = "hw-probe", "hw-probe"
+    elif call_status in _ADMITTED_CALL_STATUSES:
+        default_status, default_reason = "in-scope", "repo-callstack"
+    elif call_status == "function-value-only":
+        default_status, default_reason = "out-of-scope", "function-value-only"
+    elif (eff_host.get("name") or "")[:1].isupper():
+        default_status, default_reason = "out-of-scope", "exported-no-repo-caller"
+    else:
+        default_status, default_reason = "out-of-scope", "no-repo-go-caller"
+
+    if scope == "repo-callstack":
+        status, reason = default_status, default_reason
+    elif scope == "all-go-hosts":
+        if (default_status, default_reason) == ("out-of-scope", "exported-no-repo-caller"):
+            status, reason = "in-scope", "exported-go-host"
+        else:
+            status, reason = default_status, default_reason
+    else:
+        status, reason = "in-scope", default_reason
+    return {
+        "status": status,
+        "reason": reason,
+        "default_status": default_status,
+        "default_reason": default_reason,
+        "admitted": status == "in-scope",
+    }

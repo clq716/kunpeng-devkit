@@ -442,6 +442,7 @@ def _analyze_corpus_repo(
         "--tags", args.tags,
         "--amd64-level", str(args.amd64_level),
         "--baseline-tag", args.baseline_tag,
+        "--scope", getattr(args, "scope", "repo-callstack"),
     ]
     # 各项目复用同一提取器与判定版本，无须重复构建。
     cmd.extend(["--extractor", built["binary"], "--build-go", built["go_launcher"],
@@ -885,6 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bat.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="GOAMD64 level (1-4)")
     p_bat.add_argument("--cgo", action="store_true", help="Enable CGO")
     p_bat.add_argument("--baseline-tag", default=cfg_run.DEFAULT_BASELINE_TAG, help="Negative build tag for pure-Go baseline")
+    p_bat.add_argument("--scope", choices=cfg_analyze.SCOPE_MODES, default="repo-callstack", help="Function admission scope mode")
     p_bat.add_argument("--goproxy", default="off", help="Helper-module GOPROXY (default: off)")
     p_bat.add_argument("--gosumdb", default="off", help="Helper-module GOSUMDB (default: off)")
     p_bat.add_argument("--save-cpg", action="store_true", help="Keep cpg.json in each project analysis directory")

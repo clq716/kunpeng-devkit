@@ -20,6 +20,7 @@ import cpg
 import prepare
 import run
 from analysis_report import Report, SCHEMA_VERSION, export
+from plan9_frame import SCOPE_MODES
 
 
 def add_discovery_argument(parser):
@@ -225,12 +226,13 @@ def analyze(args):
     if selected is not None and len(graph["functions"]) > 1:
         graph["partial_assembly_scope"] = True
         graph["functions"] = [selected]
+    scope = getattr(args, "scope", "repo-callstack")
     if args.summary_only:
         report = Report(None, graph, per_function=True)
-        result = builder(graph, project, report=report, consume=True, summary_only=True)
+        result = builder(graph, project, report=report, consume=True, summary_only=True, scope=scope)
     else:
         _, index = export(graph, project, dest, builder, brief.render_markdown,
-                          consume=True, save_cpg=args.save_cpg)
+                          consume=True, save_cpg=args.save_cpg, scope=scope)
         result = {
             "schema_version": SCHEMA_VERSION, "mode": "L0-L3",
             "status": index["status"], "function_count": index["function_count"],
@@ -284,6 +286,8 @@ def add_arguments(parser):
     parser.add_argument("--baseline-tag", default=run.DEFAULT_BASELINE_TAG,
                         help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
                              "implementation of each assembly entry and of its callers (pass '' to disable)")
+    parser.add_argument("--scope", choices=SCOPE_MODES, default="repo-callstack",
+                        help="function admission scope: repo-callstack (default), all-go-hosts, or all")
 
 
 def run_analysis(args):

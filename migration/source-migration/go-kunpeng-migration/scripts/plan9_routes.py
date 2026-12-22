@@ -143,6 +143,43 @@ def enrich(row: Dict[str, Any], registry: Dict[str, Any], source) -> None:
     row["simd_profile"]["refactor_strategy"] = strategy
 
 
+def mark_skipped(row: Dict[str, Any]) -> None:
+    """Populate empty migration routing metadata for skipped out-of-scope or hw-probe functions."""
+    scope_status = row.get("scope_status", "out-of-scope")
+    scope_reason = row.get("scope_reason") or scope_status
+    (row.get("fingerprints") or {}).setdefault("magic_constants", [])
+    row.update({
+        "upstream_c_source": None,
+        "matched_operator": None,
+        "matched_standard_kernel": None,
+        "fast_path": False,
+        "standard_kernel_sources": {},
+        "selected_kernel": None,
+        "bindable": [],
+        "manual_candidates": [],
+        "pending_bindings": [],
+        "advisory_sites": [],
+        "binding_conflicts": {},
+        "binding_facts": {},
+        "pattern_sites": [],
+        "pattern_kinds": [],
+        "matched_skeletons": [],
+        "matched_playbooks": [],
+        "matched_backlog": [],
+        "matched_atoms": [],
+        "suggested_routes": [],
+        "recommended_tiers": [],
+        "migration_route": scope_status,
+        "migration_reason": scope_reason,
+        "c_seed_route": scope_status,
+        "c_seed_reason": scope_reason,
+        "candidates": [],
+        "variant_role": scope_status,
+        "skip_reason": scope_reason,
+    })
+    (row.get("simd_profile") or {})["refactor_strategy"] = scope_status
+
+
 def finish(doc: Dict[str, Any]) -> None:
     """在所有函数完成初步匹配后按文件归组变体，生成供迁移计划校验的摘要。"""
     briefs = doc["briefs"]
@@ -151,7 +188,7 @@ def finish(doc: Dict[str, Any]) -> None:
     distinct_primary = []
     seen_fam = set()
     for b in briefs:
-        if b.get("variant_role") != "redundant-x86-tier":
+        if b.get("variant_role") not in ("redundant-x86-tier", "out-of-scope", "hw-probe"):
             fam = b.get("variant_family") or b.get("symbol", "").lstrip("·")
             key = (b.get("file", ""), fam)
             if fam and key not in seen_fam:
@@ -242,6 +279,17 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         # 完整函数 ID 可直接复制到 plan9_analyzer.py query --function。
         lines.append(f"- **Function ID**: `{b['function_id']}`")
         lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
+        if b.get("scope_status") in ("out-of-scope", "hw-probe"):
+            lines.append(f"- **Scope**: `{b['scope_status']}` (`{b.get('scope_reason', '')}`), call status `{b['call_status']}`")
+            for caller in b["callers"][:4]:
+                prefix = f"[cross-pkg: {caller['package']}] " if caller.get("cross_package") else ""
+                lines.append(f"- **Caller** {prefix}`{caller['function']}` `{caller.get('file', '')}` L{caller['line']}")
+            for item in b["dispatch"][:3]:
+                prefix = f"[cross-pkg: {item['package']}] " if item.get("cross_package") else ""
+                lines.append(f"- **Dispatch** {prefix}via `{item['variable']}` in `{item['function']}` `{item.get('file', '')}` L{item['line']}")
+            lines.append(f"- **Migration Route**: `{b.get('migration_route', b['scope_status'])}` | {b.get('migration_reason', '')}")
+            lines.append("")
+            continue
         if b["go_references"]:
             grouped: Dict[str, List[str]] = {}
             for r in b["go_references"]:
@@ -279,13 +327,15 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             )
             results = ", ".join(caller["results"])
             after = "; ".join(step["text"][:70] for step in caller["continuation"][:2])
+            prefix = f"[cross-pkg: {caller['package']}] " if caller.get("cross_package") else ""
             lines.append(
-                f"- **Caller** `{caller['function']}` L{caller['line']}: guards=[{guards}] results=[{results}] "
+                f"- **Caller** {prefix}`{caller['function']}` L{caller['line']}: guards=[{guards}] results=[{results}] "
                 f"alternate={caller['alternate_calls'][:3]} after=[{after}]"
             )
         for item in b["dispatch"][:3]:
+            prefix = f"[cross-pkg: {item['package']}] " if item.get("cross_package") else ""
             lines.append(
-                f"- **Dispatch** via variable `{item['variable']}` in `{item['function']}` L{item['line']}; "
+                f"- **Dispatch** {prefix}via variable `{item['variable']}` in `{item['function']}` L{item['line']}; "
                 f"continuation calls={item['continuation_calls'][:3]} baseline=`{item['baseline_file']}`"
             )
         for init in b["var_init_calls"][:3]:

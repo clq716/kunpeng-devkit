@@ -59,7 +59,7 @@ from asset_registry import (  # noqa: E402
     strip_c_comments,
 )
 from plan9_binding import registry_digest
-from plan9_api import evidence, plan9_frame, plan9_regions, plan9_whole
+from plan9_api import brief, evidence, plan9_frame, plan9_regions, plan9_whole
 from script_common import confirmed_build_go
 import clang_ast  # noqa: E402
 from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
@@ -1141,6 +1141,44 @@ class _Validator:
         if inactive & rows.keys() or any(fn.get("build_active") and fid in inactive
                                         for fid, fn in functions.items()):
             raise PlanError("conflicting active and inactive sources in analysis")
+        scope_mode = briefs.get("scope") or "all"
+        if scope_mode not in plan9_frame.SCOPE_MODES:
+            raise PlanError(f"unsupported analysis scope mode: {scope_mode!r}")
+        skipped_rows = [row for row in source_rows if row.get("scope_status") in ("out-of-scope", "hw-probe")]
+        if skipped_rows:
+            hosts = cpg.get("go_hosts") or []
+            host_by_fn = {fid: h for h in hosts for fid in h.get("assembly") or ()}
+            active_ids = {
+                fn["id"] for fn in source_functions
+                if fn.get("goarch") == "amd64" and fn.get("build_active") is not False
+            }
+            uses = brief._index_host_uses(
+                hosts, cpg.get("package_function_value_uses") or (), active_ids, details=False,
+                cross_calls=cpg.get("cross_package_calls") or (),
+                cross_dispatches=cpg.get("cross_package_dispatches") or (),
+                cross_value_uses=cpg.get("cross_package_value_uses") or (),
+            )
+            fwd_hosts, fwd_uses, fwd_inits = brief._collect_forwarded_scope_context(
+                cpg, source_functions, active_ids, host_by_fn, uses,
+            )
+            for row in skipped_rows:
+                fid = row["function_id"]
+                fn = functions.get(fid)
+                if not fn or fn.get("build_active") is False:
+                    raise PlanError(f"unconfirmed out-of-scope source: {fid}")
+                h = host_by_fn.get(fid, {})
+                inits, cands = fwd_inits.get(fid, ([], []))
+                merged_uses = brief._merge_found_uses(uses.get(fid), fwd_uses.get(fid))
+                cs = brief._call_status(
+                    merged_uses,
+                    [*(h.get("var_init_calls") or ()), *inits],
+                    [*(h.get("init_call_candidates") or ()), *cands],
+                )
+                info = plan9_frame.classify_function_scope(
+                    fn, h, cs, scope=scope_mode, forwarded_host=fwd_hosts.get(fid),
+                )
+                if info["admitted"] or info["status"] != row.get("scope_status"):
+                    raise PlanError(f"unconfirmed out-of-scope source: {fid}")
         if any(row.get("variant_role") == "redundant-x86-tier" for row in source_rows):
             # 冗余判定会免除整个来源的实现，先按当前分组规则复核。
             grouped = [dict(row) for row in source_rows]
@@ -1283,7 +1321,9 @@ class _Validator:
                 except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as error:
                     self.fail("-", "-", "query_sources", "verified source-only dispatch", str(error))
         for function_id, row in rows.items():
-            if row.get("variant_role") == "redundant-x86-tier" or function_id in inactive:
+            if (row.get("variant_role") == "redundant-x86-tier"
+                    or row.get("scope_status") in ("out-of-scope", "hw-probe")
+                    or function_id in inactive):
                 continue
             if function_id not in claimed and function_id not in queries:
                 self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
@@ -2629,7 +2669,9 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
     check._check_output(asm_file)
     # 保持提取顺序，减少同一输入从手写短计划转到建议时的符号重排。
     wanted = [fid for fid, row in rows.items()
-              if row.get("variant_role") != "redundant-x86-tier" and fid not in inactive]
+              if row.get("variant_role") != "redundant-x86-tier"
+              and row.get("scope_status") not in ("out-of-scope", "hw-probe")
+              and fid not in inactive]
     if not any(Path(rows[fid]["file"]).parent == package_dir for fid in wanted):
         raise PlanError("no active sources requiring migration for this package")
     names = Counter(fn["name"] for fn in functions.values() if fn.get("build_active")
@@ -2695,10 +2737,17 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
         if jump:
             row["go_jump_target"] = jump
         unresolved.append(row)
+    out_of_scope_sources = [
+        {"source": fid, "scope_status": rows[fid].get("scope_status"), "reason": rows[fid].get("scope_reason", "")}
+        for fid in rows
+        if rows[fid].get("scope_status") in ("out-of-scope", "hw-probe")
+        and Path(rows[fid].get("file", "")).parent == package_dir
+    ]
     return {**plan, "status": "partial" if reasons else "suggested", "inputs": inputs,
             "target_review": _target_review(cpg, package, proposals, fresh, hosts, peers, project_root, asm_file),
             **({"required_reviews": reviews} if reviews else {}),
             **({"query_sources": query_sources} if query_sources else {}),
+            **({"out_of_scope_sources": out_of_scope_sources} if out_of_scope_sources else {}),
             "entries": [spec for spec, _ in proposals.values()],
             "unresolved": unresolved}
 

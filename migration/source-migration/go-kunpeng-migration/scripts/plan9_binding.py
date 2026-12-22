@@ -224,6 +224,10 @@ def binding_mismatches(current, rows, registry, hosts=None, kernels=None):
             if fid not in rows:
                 yield fid, "missing function"
                 continue
+            if rows[fid].get("scope_status") in ("out-of-scope", "hw-probe"):
+                report.drop_function(fn)
+                pending.discard(fid)
+                continue
             pending.discard(fid)
             fresh = {}
             flow = report.take_flow(fn)

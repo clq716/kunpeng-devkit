@@ -944,6 +944,10 @@ def graph_for_analysis(graph, *, consume=False, syntax_nodes=True):
         "package_function_value_uses": graph.get("package_function_value_uses", []),
         "package_var_init_calls": graph.get("package_var_init_calls", []),
         "package_name_references": graph.get("package_name_references", []),
+        "cross_package_calls": graph.get("cross_package_calls", []),
+        "cross_package_dispatches": graph.get("cross_package_dispatches", []),
+        "cross_package_value_uses": graph.get("cross_package_value_uses", []),
+        "cross_package_call_sha256": graph.get("cross_package_call_sha256", {}),
     }
     return build_cpg(cfg, syntax_nodes=syntax_nodes, _excluded=excluded)
 
@@ -976,6 +980,10 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
         "package_function_value_uses": hosts.get("package_function_value_uses") or [],
         "package_var_init_calls": hosts.get("package_var_init_calls") or [],
         "package_name_references": hosts.get("package_name_references") or [],
+        "cross_package_calls": hosts.get("cross_package_calls") or [],
+        "cross_package_dispatches": hosts.get("cross_package_dispatches") or [],
+        "cross_package_value_uses": hosts.get("cross_package_value_uses") or [],
+        "cross_package_call_sha256": hosts.get("cross_package_call_sha256") or {},
     }
     inactive = set(hosts.get("inactive_assembly", []))
     functions, data_refs = graph["functions"], graph.get("data_symbol_references") or ()

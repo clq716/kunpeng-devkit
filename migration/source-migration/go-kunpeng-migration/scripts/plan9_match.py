@@ -39,14 +39,17 @@ class _Replay(MatchingReport):
         }
 
 
-def build_briefs(cpg, project_root, *, consume=False, summary_only=False):
+def build_briefs(cpg, project_root, *, consume=False, summary_only=False, scope="all"):
     """直接重放已有 CPG，统一复用文件匹配的证据判定与路线选择。"""
     graph = graph_for_analysis(cpg, consume=consume, syntax_nodes=False)
     if graph is None:
         raise ValueError("complete CPG required for target matching")
     report = _Replay(graph, load_registry(), project=project_root, consume=consume)
-    doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only)
+    doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only, scope=scope)
     if not summary_only:
+        for row in doc["briefs"]:
+            if row.get("scope_status") in ("out-of-scope", "hw-probe"):
+                plan9_routes.mark_skipped(row)
         plan9_routes.finish(doc)
     doc.update(analysis_assets_sha256=report.digest, assets_sha256=registry_digest(),
                engine_sha256=report.engine)
@@ -103,10 +106,15 @@ def _check_source(directory, index, project):
             or not index.get("briefs_sha256")):
         raise ValueError("missing or outdated source evidence; rerun analyze")
     doc = _read(directory / "briefs.json", index["briefs_sha256"])
+    briefs = doc.get("briefs") or []
+    in_scope = [r for r in briefs if r.get("scope_status", "in-scope") == "in-scope"]
+    skipped = [r for r in briefs if r.get("scope_status") in ("out-of-scope", "hw-probe")]
+    expected_skipped = len(index.get("out_of_scope") or []) + len(index.get("hw_probes") or [])
     if (doc.get("schema_version") != 7 or doc["analysis"]["build_context"] != (index["build_context"] or {})
-            or not doc["briefs"] or len(doc["briefs"]) != index["function_count"]
+            or not briefs or len(in_scope) != index["function_count"]
             or len(index["functions"]) != index["function_count"]
-            or len({r["function_id"] for r in doc["briefs"]}) != index["function_count"]):
+            or (expected_skipped and len(skipped) != expected_skipped)
+            or len({r["function_id"] for r in briefs}) != len(briefs)):
         raise ValueError("incompatible analysis report or function list")
     if index.get("cpg_sha256") and evidence.file_digest(directory / "cpg.json") != index["cpg_sha256"]:
         raise ValueError("CPG has changed; regenerate the analysis")
@@ -135,12 +143,18 @@ def match(work_dir, analysis_dir, project_root=None):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".matching-") as temp:
         stage = Path(temp)
+        item_by_id = {item["function_id"]: item for item in index["functions"]}
         functions = []
-        for item, row in zip(index["functions"], doc["briefs"]):
-            if (item["source_sha256"] != index["source_sha256"][item["file"]]
+        for row in doc["briefs"]:
+            if row.get("scope_status") in ("out-of-scope", "hw-probe"):
+                plan9_routes.mark_skipped(row)
+                continue
+            item = item_by_id.get(row["function_id"])
+            if (item is None
+                    or item["source_sha256"] != index["source_sha256"][item["file"]]
                     or item["assets_sha256"] != index["assets_sha256"]
                     or item["build_context"] != index["build_context"]):
-                raise ValueError(f"inconsistent source fingerprint: {item['function_id']}")
+                raise ValueError(f"inconsistent source fingerprint: {row['function_id']}")
             functions.append(_map_function(matcher, source, stage, item, row, digest))
         plan9_routes.finish(doc)
         info = dict(analysis_dir=str(source), analysis_index_sha256=original,
