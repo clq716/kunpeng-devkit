@@ -429,6 +429,10 @@ class _Projector:
             rhs = f"~{src} & {self._qualified(op, 'src2')}"
         elif kind in ("inc", "dec"):
             rhs = f"{old} {'+' if kind == 'inc' else '-'} 1"
+        elif kind == "sign-extend-dx":
+            written |= data
+            return None, f"{self.v(op['writes']['DX'])}.{width} := sign({self._flag_in(op, 'AX')}.{width})", \
+                written, flag_reads, []
         elif kind == "crc32c":
             rhs = f"crc32c.{width}({old}, {src})"
         elif kind == "carryless-mul":
@@ -758,6 +762,11 @@ class _Projector:
                 flag_reads |= {flag for flag in op["reads"] if flag in FLAGS}
             elif op.get("repeat"):
                 body = self._repeat(op, notes)
+                flag_reads.add("DF")
+                shown |= set(op["writes"])
+            elif kind == "string-copy":
+                body = (f"string-copy {op['width']}-bit: dst[{self.v(op.get('destination'))}] := "
+                        f"src[{self.v(op.get('source'))}], direction DF={self.v(op.get('direction'))}")
                 flag_reads.add("DF")
                 shown |= set(op["writes"])
             elif kind == "prefetch":

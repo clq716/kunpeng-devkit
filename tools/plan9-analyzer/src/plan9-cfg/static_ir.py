@@ -6,7 +6,7 @@ from itertools import chain
 
 from plan9_frame import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
-    CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
+    CONDITIONS, GPRS, REPEAT, REPEATED, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
     ZERO_FLAG_FROM_RESULT, CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds,
     effective_address, integer_immediate, literal_immediate, lookup, packed_compare, preserves_vector_low, unit,
 )
@@ -159,6 +159,10 @@ def _operation(ins, block, entry, flow):
         op["prefix_event"] = op["repeat"]["prefix"]
         for key in ("source", "destination", "count", "direction"):
             op[key] = _input(op, {"register": repeat[key]})
+    elif ins["operation"].startswith("string-") and not ins["gaps"]:
+        op["source"] = _input(op, {"register": REPEATED[ins["op"]][2]})
+        op["destination"] = _input(op, {"register": REPEAT["destination"]})
+        op["direction"] = _input(op, {"register": REPEAT["direction"]})
     for key in ("extension", "lane_effect", "undefined_flags", "encoding_evidence", "traps",
                 "preserved_flags", "undefined_flag_inputs", "result_requires_nonzero"):
         if ins.get(key):

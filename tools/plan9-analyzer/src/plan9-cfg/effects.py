@@ -166,6 +166,22 @@ def _repeat(ins, prefix, read, write, memory):
     return "repeat-" + mode, bits
 
 
+def _single_string(read, write, memory, op):
+    """建模资产显式允许的无 REP 前缀单步字符串指令，仅作单元素读写并按 DF 步进指针。"""
+    mode, bits, src = isa.REPEATED[op]
+    dst, direction = isa.REPEAT["destination"], isa.REPEAT["direction"]
+    read.update((src, dst, direction))
+    write.add(dst)
+    bases = [("write", dst)]
+    if mode == "copy":
+        write.add(src)
+        bases.insert(0, ("read", src))
+    for access, base in bases:
+        memory.append({"operand": None, "access": access, "address": {"kind": "memory", "base": base},
+                       "width_bits": bits, "element_bits": bits, "direction_flag": direction})
+    return "string-" + mode, bits
+
+
 def _check_spelling(ins, *, registers=False):
     op = ins["op"]
     args = [arg.get("raw") for arg in ins["operands"]]
@@ -217,6 +233,11 @@ def effects(ins, arch, flow, pair=None):
             roles, operation = [], "repeat-prefix"
             if pair[0] == "transfer":
                 operation, width = _repeat(ins, pair[1], read, write, memory)
+        elif (not pair and not operands and evidence is None
+              and op in isa.REPEATED and isa.REPEATED[op][0] in isa.SINGLE_STEP_STRING_MODES):
+            roles = []
+            operation, width = _single_string(read, write, memory, op)
+            write_width = width
         elif (op.startswith(("V", "K")) and vector_evidence(op, operands, evidence)
               and (effect := avx_effect(op, operands))):
             roles, width, lane = effect

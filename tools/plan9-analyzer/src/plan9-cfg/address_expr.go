@@ -143,7 +143,9 @@ func encodedOffset(v uint64, op string) (int64, bool) {
 
 func amd64Scalar(old asmOperand, op string) asmOperand {
 	raw := old.Raw
-	if !strings.ContainsAny(raw, "+-*/%<>|^~&'(") || old.Float != "" || old.Literal != "" {
+	runeLiteral := old.Kind == "immediate" && len(old.Literal) >= 2 &&
+		strings.HasPrefix(old.Literal, "'") && strings.HasSuffix(old.Literal, "'")
+	if !strings.ContainsAny(raw, "+-*/%<>|^~&'(") || old.Float != "" || (old.Literal != "" && !runeLiteral) {
 		return old
 	}
 	unknown := asmOperand{Raw: raw, Kind: "opaque"}

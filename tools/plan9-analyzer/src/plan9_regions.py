@@ -1563,11 +1563,18 @@ def _address_origin(flow, ident, address, frame, reloads=None):
             if key in seen:
                 continue
             seen.add(key)
-            if definition not in flow.code or flow.single_register_write(definition) != value:
+            if definition not in flow.code:
                 unresolved = True
                 continue
             ins = flow.code[definition]
-            op, source = _operation(ins), ins["operands"][0]
+            op = _operation(ins)
+            if op == "string-copy" and value in ("SI", "DI") and value in ins["writes"] and not ins["gaps"]:
+                pending.append((definition, value, hops + 1, indirect))
+                continue
+            if flow.single_register_write(definition) != value:
+                unresolved = True
+                continue
+            source = ins["operands"][0]
             if flow.arch == "amd64" and source.get("kind") == "memory":
                 source = effective_address(source, lea=op == "address")
             slot = _frame_slot(frame, "params", source)

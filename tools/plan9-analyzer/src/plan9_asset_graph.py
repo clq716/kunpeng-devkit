@@ -150,6 +150,9 @@ def _instructions(g):
     g.link("architecture:thread_local_load", tls_load, "operand-class")
     for role in ("tls-setup", "tls-load"):
         g.link(tls_load, "operation:" + role, "models", resolution="runtime")
+    for op, (in_bits, out_bits) in isa.MASK_UNPACK.items():
+        _, ins = declare(op, "mask/unpack", in_bits=in_bits, out_bits=out_bits)
+        g.link(ins, "operation:mask-unpack", "models")
     prefix = g.node("opcode", isa.REPEAT["prefix"], "L1")
     g.link(root, prefix, "architecture")
     g.link(prefix, "operation:repeat-prefix", "prefix")
@@ -157,6 +160,8 @@ def _instructions(g):
         _, ins = declare(op, "repeat/" + mode, width=width, source_register=source)
         g.link(prefix, ins, "requires-prefix")
         g.link(ins, "operation:repeat-" + mode, "models")
+        if mode in isa.SINGLE_STEP_STRING_MODES:
+            g.link(ins, "operation:string-" + mode, "models")
         g.link(ins, memory, "may-access", resolution="runtime")
 
 

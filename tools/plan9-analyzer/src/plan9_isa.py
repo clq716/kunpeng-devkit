@@ -232,7 +232,8 @@ def _check_lane_attributes(attributes, rules):
             elif key == "exceptions":
                 valid = value == "mxcsr"
             elif key == "lane_cycle":
-                valid = (op == "float-addsub" and isinstance(value, list) and len(value) == 2
+                cycle_op = op == "float-addsub" or op.startswith(("float-fmaddsub-", "float-fmsubadd-"))
+                valid = (cycle_op and isinstance(value, list) and len(value) == 2
                          and all(isinstance(name, str) and name in sizes for name in value)
                          and set(value) == {"float-add", "float-sub"})
             elif key in {"source_order", "table_operands"}:
@@ -349,8 +350,10 @@ def _compile(data):
                                 or operation != FORMULA_UNKNOWN or width not in (32, 64) or out != 80
                                 or reads != X87_STATE or writes != reads):
                             raise ValueError(f"非法 x87 入栈形态 {op}")
-                    if "ignore" in roles and (op not in ("NOP", "NOPW", "NOPL") or operation != "nop"
-                                              or roles != ("ignore",) or reads or writes):
+                    hint = operation == "branch" and roles == ("ignore", "target") and shape == ("immediate", "symbol")
+                    if "ignore" in roles and not hint and (
+                            op not in ("NOP", "NOPW", "NOPL") or operation != "nop"
+                            or roles != ("ignore",) or reads or writes):
                         raise ValueError(f"非法忽略操作数形态 {op}")
                     if "stack_delta" in family or operation in ("push", "pop"):
                         shapes = (("gpr",), ("immediate",), ("memory",)) if operation == "push" else (("gpr",),)
@@ -374,7 +377,9 @@ def _compile(data):
                     if lane and (lane not in (8, 16, 32, 64, 128) or lane_width < lane or lane_width % lane):
                         raise ValueError(f"非法通道宽度 {op}")
                     if "K" in shape:
-                        if (not mask_output or not lane or operation not in ("packed-float-compare", "packed-compare")
+                        if (not mask_output or not lane
+                                or operation not in ("packed-float-compare", "packed-compare",
+                                                     "mask-test-nonzero", "mask-test-zero")
                                 or shape.count("K") != 1 or roles[-1] != "write"):
                             raise ValueError(f"非法掩码目的 {op}")
                         out = width // lane
@@ -474,10 +479,15 @@ def _vector_layouts(layouts, forms, existing):
 
 def _repeat(spec, existing):
     """只接受计数、方向、读源和写目的固定的字符串传送。"""
-    if (not isinstance(spec, dict) or set(spec) != {"prefix", "count", "destination", "direction", "copy", "fill", "scan"}
+    if (not isinstance(spec, dict)
+            or set(spec) != {"prefix", "count", "destination", "direction", "copy", "fill", "scan", "single_step_modes"}
             or spec["direction"] != "DF" or not isinstance(spec["prefix"], str) or not spec["prefix"]
             or spec["prefix"] in existing):
         raise ValueError("非法重复前缀")
+    single = spec["single_step_modes"]
+    if (not isinstance(single, list) or not single or len(set(single)) != len(single)
+            or not all(isinstance(mode, str) and mode in ("copy", "fill", "scan") for mode in single)):
+        raise ValueError("非法单步字符串模式声明")
     table = {}
     for mode in ("copy", "fill", "scan"):
         group = spec[mode]
@@ -491,6 +501,21 @@ def _repeat(spec, existing):
                     or type(width) is not int or width not in (8, 16, 32, 64)):
                 raise ValueError("重复或非法字符串指令形态")
             table[name] = (mode, width, group["source"])
+    return table
+
+
+def _mask_unpack(spec, existing):
+    """校验掩码解包表。键为 KUNPCK*，值为 `[输入半宽, 输出位宽]`。"""
+    if not isinstance(spec, dict) or not spec:
+        raise ValueError("缺少掩码解包表")
+    table = {}
+    for name, widths in spec.items():
+        if (not isinstance(name, str) or not name.startswith("KUNPCK") or not re.fullmatch(r"[A-Z0-9]+", name)
+                or name in existing or not isinstance(widths, list) or len(widths) != 2
+                or any(type(w) is not int for w in widths) or widths[0] not in (8, 16, 32)
+                or widths[1] != widths[0] * 2):
+            raise ValueError(f"非法掩码解包指令 {name}")
+        table[name] = tuple(widths)
     return table
 
 
@@ -1059,10 +1084,15 @@ try:
         _feature_fields(_TABLE["cpu_feature_fields"], CPU_QUERIES, _RULES), CPU_REGISTER_READS)
     REPEAT = _TABLE["repeat"]
     REPEATED = _repeat(REPEAT, _OPERATIONS)
+    SINGLE_STEP_STRING_MODES = frozenset(REPEAT["single_step_modes"])
+    MASK_UNPACK = _mask_unpack(_TABLE["mask_unpack"], _OPERATIONS)
 except (ValueError, TypeError, KeyError) as exc:
     raise ValueError(f"无效的 ISA 指令表 {_ROOT / 'instructions' / 'amd64.json'}: {exc}") from exc
 OPERATIONS = frozenset(rule.operation for rule in _RULES.values()) | {
-    "ordered-string-index", "terminal-trap", "cpu-register-read", "counter-read", "tls-setup", "tls-load", "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "expand", "compress", "truncate", "extract", "masked-load"}
+    "ordered-string-index", "terminal-trap", "cpu-register-read", "counter-read", "tls-setup", "tls-load",
+    "repeat-prefix", "repeat-copy", "repeat-fill", "repeat-scan", "mask-unpack",
+    "expand", "compress", "truncate", "extract", "masked-load"} | {
+    f"string-{mode}" for mode in SINGLE_STEP_STRING_MODES}
 VEX_REGISTERS = frozenset(k for k in _VECTORS if _VECTORS[k] in {"X", "Y"} and int(k[1:]) < _ARCH["legacy_vector_count"])
 _MXCSR_OPERATIONS = frozenset(_TABLE["mxcsr_operations"])
 ZERO_FLAG_FROM_RESULT = frozenset(_TABLE["zero_flag_from_result"])
@@ -1684,13 +1714,14 @@ def lanes(rule, operands):
             [1, i if bits == 16 and bool(i & 4) != high else
              i // 4 * 4 + ((detail["immediate"] >> (2 * (i % 4))) & 3)] for i in range(count)
         ])
-    elif operation in ("packed-float-compare", "packed-compare", "extract-mask"):
+    elif operation in ("packed-float-compare", "packed-compare", "extract-mask",
+                       "mask-test-nonzero", "mask-test-zero"):
         if operation == "packed-float-compare":
             detail.update(predicate=detail["immediate"], source_order=inputs[::-1])
         elif operation == "packed-compare":
             if rule.predicate:
                 detail["predicate"] = rule.predicate
-        else:
+        elif operation == "extract-mask":
             detail["select_bit"] = bits - 1
         if operation == "extract-mask" or mask(operands[output]):
             detail.update(lane_bits=1, lanes=rule.width_bits // bits, source_lane_bits=bits, zero_upper=True)
