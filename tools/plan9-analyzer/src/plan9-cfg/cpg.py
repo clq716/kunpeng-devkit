@@ -234,12 +234,11 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None, *,
                         }
                     )
             updated(ins, state)
-    if flag_uses or returns is not None:
+    if flag_uses:
         code = [i for b in order for i in blocks[b]["instructions"]]
-        if flag_uses:
-            _flag_inputs(function, code, flag_uses)
-        if returns is not None:
-            returns.update(return_definitions(function, outgoing))
+        _flag_inputs(function, code, flag_uses)
+    if returns is not None:
+        returns.update(return_definitions(function, outgoing))
     return carried, reaching_defs
 
 
@@ -649,17 +648,18 @@ def _prepare_function(function, graph, inactive, syntax_nodes, entry_sensitive):
     return partial(_dataflow, function, blocks, order, succ, pred, incoming, by_source, edges)
 
 
-def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns):
+def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns, summarized):
     reached = set(order)
     loops = natural_loops(succ, pred, function["entry"])
     outputs = returns.get(function["id"])
+    need_dependencies = outputs is not None and function["id"] in summarized
     carried, reaching_defs = reaching(function, order, blocks, pred, succ, edges, loops, outputs,
-                                      index_defs=outputs is not None)
+                                      index_defs=need_dependencies)
     live_in, live_out = liveness(blocks, order, succ)
     control = []
     control_edges(function, blocks, succ, pred, reached, control)
     edges.extend(control)
-    if outputs is not None:
+    if need_dependencies:
         # 结果或控制流依赖未定义值时，只撤回受影响的返回定义；其余寄存器带上各自的输入依赖。
         dependencies = defaultdict(list)
         for edge in control:
@@ -1253,10 +1253,12 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
             refine_tls_load(entry_sensitive[fid], graph.get("goos"))
     linked = connect_calls(graph, excluded)
     returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
+    # 所有目标均保留可能返回的定义用于活跃性传播。仅发布调用摘要的目标需逐个追溯输入。
+    summarized = {callee["id"] for ins, callee in linked if ins.get("call_effect", {}).get("callee")}
     while prepared:
         finish = prepared.popleft()
         if finish:
-            finish(returns)
+            finish(returns, summarized)
         del finish
     _call_summaries(linked, returns, graph["edges"], graph["functions"])
     for host in graph["go_hosts"]:
