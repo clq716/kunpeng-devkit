@@ -60,7 +60,7 @@ from asset_registry import (  # noqa: E402
 )
 from plan9_binding import registry_digest
 from plan9_api import brief, evidence, plan9_frame, plan9_regions, plan9_whole
-from script_common import confirmed_build_go
+from script_common import confirmed_build_go, oracle_receipt_problem, oracle_record_shape, signoff_complete
 import clang_ast  # noqa: E402
 from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
 
@@ -1052,6 +1052,8 @@ class _Validator:
         self.selections: Dict[Tuple[str, str], Tuple[str, str]] = {}
         self.digests: Dict[Path, str] = {}
         self.layout_inputs = {}
+        # 人工签收记录取自状态文件，run() 启动时读入；只做部分核对的调用方在没有签收记录时按未签收处理。
+        self.signoffs: Dict[str, Any] = {}
         self.project_root = project_root
         self.failures: List[Dict[str, Any]] = []
         self.pending: List[Dict[str, Any]] = []
@@ -1285,6 +1287,7 @@ class _Validator:
 
     def run(self) -> Dict[str, Any]:
         self.check_plan_shape()
+        self.signoffs = self._load_signoffs()
         cpg, rows, functions, inactive, inputs = self._read_analysis()
         original = self.plan
         entries = []
@@ -1483,6 +1486,9 @@ class _Validator:
         if declared:
             wrapper_report = self.check_wrapper(name, wrapper, target_sig, sources, rows)
         report = {"entry": name, "sources": sources, "wrapper": wrapper_report, "regions": [], "coverage": None}
+        scalar = self.check_scalar_oracle(name, entry, sources, rows)
+        if scalar:
+            report["scalar_oracle"] = scalar
         self.reports.append(report)
         regions = entry.get("regions") or []
         if not regions:
@@ -1544,6 +1550,82 @@ class _Validator:
                 self.fail(name, where, source, "a wrapper signature compatible with the source signature", verdict["detail"])
         report.update(verified=len(self.failures) == before, calls=symbol if counts else "", arguments=counts)
         return report
+
+    def channel_c_sources(self, sources: List[str], rows: Dict[str, Dict[str, Any]]) -> List[str]:
+        """没有可用 C 参考、须先还原并验证标量 C 的来源。
+
+        通道按当前事实复算，不沿用摘要里存的结论；摘要与复算不一致时按通道 C 处理。整核直出与通过准入的
+        Go 参考都不需要标量验证记录。
+        """
+        pending = []
+        for source in sources:
+            row = rows.get(source)
+            if row is None:
+                continue
+            channel = row.get("channel")
+            if channel != "A" and match_function(fn_info_from_brief_row(row), self.registry).get("channel") != "B":
+                pending.append(source)
+        return pending
+
+    def check_scalar_oracle(
+        self, name: str, entry: Dict[str, Any], sources: List[str], rows: Dict[str, Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """核对通道 C 入口声明的标量还原记录；记录可有可无，声明了就必须自洽且能举证。
+
+        `scalar_verified` 须附通过对拍回执并覆盖这些来源；`signed-off` 须在状态文件里有人工签收，计划里不能自写签收。
+        `pending` 与 `needs-human-signoff` 是如实声明的中间状态，计划照常物化，由发布门禁拦截。
+        没有记录时返回 None：是否放行由 `state_manager.py gate` 判断，这里不强制。
+        """
+        pending = self.channel_c_sources(sources, rows)
+        record = entry.get("scalar_oracle")
+        if not pending:
+            if record is not None:
+                self.fail(name, "-", "scalar_oracle", "no scalar oracle record on an entry with a direct kernel or a Go reference", record)
+            return None
+        if record is None:
+            return None
+        problem = oracle_record_shape(record)
+        status = str(record.get("verification_status") or "") if isinstance(record, dict) else ""
+
+        def recorded_file(key: str) -> Optional[Path]:
+            """记录引用的文件须是工作目录内的现有文件；摘要记入本次校验，物化结束前不得改动。"""
+            nonlocal problem
+            path = Path(str(record.get(key) or ""))
+            if not str(path) or path.is_absolute() or ".." in path.parts or not (self.work_dir / path).is_file():
+                problem = f"{key} must be an existing file under the work dir: {path or '<empty>'}"
+                return None
+            self.digests[self.work_dir / path] = _sha256(self.work_dir / path)
+            return self.work_dir / path
+
+        if problem is None and record.get("scalar_oracle_src"):
+            recorded_file("scalar_oracle_src")
+        if problem is None and status == "verified":
+            receipt = recorded_file("oracle_receipt") if record.get("oracle_receipt") else None
+            if problem is None:
+                problem = (oracle_receipt_problem(receipt, record, function_ids=pending) if receipt
+                           else "verification_status verified needs oracle_receipt (the differential result)")
+        if problem is None and status == "signed-off":
+            problem = signoff_complete((self.signoffs or {}).get(f"{self.plan['package']}/{name}"))
+        if problem:
+            self.fail(name, "-", "scalar_oracle", "a self-consistent scalar.c record with its evidence", problem)
+            return None
+        summary = {key: record.get(key) for key in ("scalar_oracle_src", "oracle_mode", "verification_status", "scalar_verified",
+                                                     "review_required", "oracle_receipt", "signoff")}
+        summary["sources"] = pending
+        return summary
+
+    def _load_signoffs(self) -> Dict[str, Any]:
+        """人工签收只由 `state_manager.py signoff` 写入状态文件；状态文件不存在或读不出时没有签收。"""
+        from state_manager import load_state, state_path
+
+        path = state_path(self.work_dir)
+        if not path.is_file():
+            return {}
+        try:
+            signoffs = load_state(self.work_dir).get("signoffs") or {}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {}
+        return signoffs if isinstance(signoffs, dict) else {}
 
     def check_regions(self, name: str, entry: Dict[str, Any], regions: List[Dict[str, Any]], sources: List[str],
                       rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], report: Dict[str, Any]) -> None:
@@ -2380,6 +2462,9 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         if "variant" not in outcome:
             continue
         group = outputs.setdefault(entry["target"]["asm_file"], {"variants": [], "assets_used": [], "files": [], "regions": [], "extra_includes": [], "generated": []})
+        if report.get("scalar_oracle"):
+            # 通道 C 入口的标量验证结论随物化记录固定下来，登记与门禁据此核对，不再听信登记时的自述。
+            group.setdefault("scalar_oracles", {})[target["symbol"]] = report["scalar_oracle"]
         if report.get("forwarders"):
             outcome["variant"]["forwarders"] = report["forwarders"]
             for kind in sorted(_template_kinds([outcome["variant"]])):
@@ -2435,6 +2520,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "entries": [item["go_sig"] for item in group["variants"] + aliases], "assets_used": group["assets_used"],
             "regions": group["regions"], "generated": [str(path) for path in group["generated"]],
             "entry_sources": entry_sources.get(str(asm_file), {}),
+            "scalar_oracles": group.get("scalar_oracles") or {},
             "compile_options": {
                 "include_dirs": [str(path) for path in directories],
                 "defines": [item.get("defines") or {} for item in group["variants"]],

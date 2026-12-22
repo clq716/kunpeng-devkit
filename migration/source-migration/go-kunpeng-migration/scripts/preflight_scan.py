@@ -2,7 +2,7 @@
 """Go 项目迁移预检扫描器：一次只读扫描产出结构化 preflight JSON。
 
 扫描内容覆盖目标主机（CPU 特性/HWCAP/SVE 向量长度、Go/Clang/objdump/AI Migration Tool/benchstat
-等工具、磁盘水位）、项目构建系统与 go.mod 约束、CGO、vendor 预编译产物、avo 与 Sonic Native
+等工具、可选的 qemu-x86_64 用户态模拟器、磁盘水位）、项目构建系统与 go.mod 约束、CGO、vendor 预编译产物、avo 与 Sonic Native
 生成器识别（不编译、不运行任何探针）、Plan 9 汇编轻量元数据与粗粒度 ISA 标注、arm64 覆盖情况、
 构建标签与负向回退标签（!arm64、!amd64、noasmtest/purego），并给出
 lightweight | generator | perf-kernel 的推荐迁移路线。
@@ -31,7 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -110,7 +110,7 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
     """列出路径不存在或当前账号无法访问的登记项，每个键只报一次。"""
     path_keys = (
         "go", "go_cpg", "go_extra", "clang", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
-        "ai_migration", "benchstat", "objdump", "readelf",
+        "ai_migration", "benchstat", "objdump", "readelf", "qemu_x86_64",
     )
     missing: List[str] = []
     for k in path_keys:
@@ -184,6 +184,39 @@ def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
         return proc.returncode, (proc.stdout or "").strip()
     except (OSError, subprocess.SubprocessError):
         return -1, ""
+
+
+QEMU_X86_64 = "qemu_x86_64"
+QEMU_X86_64_CANDIDATES = ("qemu-x86_64", "/usr/bin/qemu-x86_64", "/opt/kunpeng-migration/tools/qemu-x86_64/bin/qemu-x86_64")
+
+
+def qemu_x86_64_absent(reason: str = "not found in the registry, on PATH or at the known install path") -> Dict[str, Any]:
+    """未安装模拟器时的探测记录；主流程不依赖它，状态只供后续阶段选择预言机。"""
+    return {"status": "absent", "path": None, "version": "", "cpu_max": False, "reason": reason}
+
+
+def probe_qemu_x86_64(path: Optional[str], runner: Callable[[List[str], int], Tuple[int, str]] = run_cmd) -> Dict[str, Any]:
+    """只读探测 x86 用户态模拟器：记录路径、版本号与 `-cpu max` 是否列为可用型号。
+
+    状态三档：`available`（版本可读且列出 `max`）、`limited`（已安装但版本不可读或未列出 `max`）、`absent`。
+    只执行 `--version` 与 `-cpu help` 两个查询命令，不运行任何客体程序。`-cpu help` 打印型号列表后
+    以非零码退出，所以只看输出里有没有独立的 `max` 型号名，不看退出码。
+    """
+    if not path:
+        return qemu_x86_64_absent()
+    rc, out = runner([path, "--version"], 10)
+    if rc != 0 or not out:
+        return {"status": "limited", "path": path, "version": "", "cpu_max": False, "reason": "--version failed or timed out"}
+    version = out.splitlines()[0].strip()
+    _, out = runner([path, "-cpu", "help"], 10)
+    cpu_max = any("max" in line.split() for line in out.splitlines())
+    return {
+        "status": "available" if cpu_max else "limited",
+        "path": path,
+        "version": version,
+        "cpu_max": cpu_max,
+        "reason": "" if cpu_max else "-cpu help does not list the max model",
+    }
 
 
 def _file_size(path: Path) -> int:
@@ -361,6 +394,7 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
         ["benchstat"],
         [str(TOOLS_ROOT_DEFAULT / "benchstat" / "benchstat"), "/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
     )
+    qemu_x86_64 = probe_qemu_x86_64(find_tool([QEMU_X86_64], list(QEMU_X86_64_CANDIDATES)))
     file_path = shutil.which("file")
     bazel_path = shutil.which("bazel")
     blade_path = shutil.which("blade")
@@ -413,6 +447,7 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
         "readelf": readelf_path,
         "ai_migration": ai_migration_path,
         "benchstat": benchstat_path,
+        "qemu_x86_64": qemu_x86_64,
     }
 
 
@@ -495,6 +530,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "readelf": aux["readelf"],
             "ai_migration": aux["ai_migration"],
             "benchstat": aux["benchstat"],
+            "qemu_x86_64": aux["qemu_x86_64"],
             "python": platform.python_version(),
         },
         "disk_free_gb": round(st.free / (1024 ** 3), 2),
@@ -1650,6 +1686,7 @@ def render_summary(doc: Dict[str, Any]) -> str:
     caps = host["capabilities"]
     route = proj["routing"]
     vl_disp = f"{caps['sve_vl_bytes']}B/{caps.get('sve_vl_bits') or '?'}b({caps.get('sve_vl_source') or '?'})" if caps.get("sve_vl_bytes") else "未知"
+    qemu = (host["tools"].get("qemu_x86_64") or {}).get("status") or "unknown"
     lines = [
         "=== Preflight Summary ===",
         f"Host      : {host['arch']} | {host['cpu_model']} ({host['cpu_count']} CPUs) | Disk free: {host['disk_free_gb']} GB",
@@ -1658,7 +1695,8 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
         f"Clang={(host['tools'].get('clang') or {}).get('path') or 'MISSING'} | "
         f"objdump={host['tools'].get('objdump') or 'none'} | "
-        f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
+        f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'} | "
+        f"qemu-x86_64={qemu}",
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} "
         f"(arm64_cap={sum(1 for g in proj['generators']['avo'] if g.get('has_arm64_capability'))}) | "
@@ -2606,6 +2644,18 @@ def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[
     return "\n".join(lines)
 
 
+def qemu_x86_64_state(probe: Optional[Dict[str, Any]]) -> str:
+    """把模拟器探测记录渲染成一行状态；旧版预检没有这项记录时按未探测处理。"""
+    if not isinstance(probe, dict) or not probe.get("status"):
+        return "未探测"
+    if probe["status"] == "absent":
+        return "未安装（不影响主流程；无纯 Go 基线的入口将需要人工签收）"
+    shown = f"{probe['status']} {probe.get('path') or ''} {probe.get('version') or ''}".strip()
+    if probe.get("reason"):
+        shown += f"（{probe['reason']}）"
+    return shown
+
+
 def _env_compile_dep_lines(
     tools: Dict[str, Any],
     build: Dict[str, Any],
@@ -2655,6 +2705,7 @@ def _env_compile_dep_lines(
             ["blade", f"{tools.get('blade') or '缺失'}{_need_build('blade')}"],
             ["AI Migration Tool (ai-migration)", _state(tools.get("ai_migration") or "缺失", "ai_migration")],
             ["benchstat", f"{tools.get('benchstat') or '缺失'}（可选，--with-optional）"],
+            ["x86 用户态模拟器 (qemu-x86_64，可选差分预言机)", qemu_x86_64_state(tools.get("qemu_x86_64"))],
             ["Sonic Native 工具链 (asm2arm_tool)", _state(tools.get("asm2arm_tool") or "未配置", "asm2arm_toolchain")],
             ["同级 cpp-kunpeng-migration Skill", _state(tools.get("cpp_migration_skill") or "缺失", "cpp_skill")],
             ["Python", tools.get("python", "")],

@@ -7,7 +7,7 @@
 
 常用子命令：
   init / phase / set-track / decision / switch / confirm / prioritize /
-  next-batch / accel-tag / entry / fix / gate / render
+  next-batch / accel-tag / entry / signoff / fix / gate / render
 
 兼容 Python 3.9+，仅使用标准库与同目录共享模块。
 """
@@ -35,6 +35,9 @@ if str(_SCRIPT_DIR) not in sys.path:
 from upstream_c_sniff import c_arch_signals  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
+    ORACLE_MODES,  # noqa: E402
+    SIGNOFF_ENV,  # noqa: E402
+    VERIFICATION_STATUSES,  # noqa: E402
     amd64_target_state,  # noqa: E402
     atomic_write_json,
     ensure_plan9_analyzer,
@@ -44,9 +47,12 @@ from script_common import (
     confirmed_asm_context,
     load_json_dict,
     now_iso,
+    oracle_receipt_problem,
+    oracle_record_problem,
     parse_go_semver,
     parse_sve_vl_choice,
     required_go_version,
+    scalar_oracle_record,
 )
 
 
@@ -115,6 +121,7 @@ def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc.setdefault("fixes", [])
     doc.setdefault("build", {})
     doc.setdefault("delivery", {})
+    doc.setdefault("signoffs", {})
     return doc
 
 
@@ -382,6 +389,8 @@ def _generation_record_link(
         info["assets_used"] = [dict(item) for item in output.get("assets_used") or [] if item.get("entry") == symbol]
         info["materialize_record"] = output["materialize_record"]
         info["batch_manifest"] = output["batch_manifest"]
+        # 物化时固定下来的通道 C 标量验证结论：登记时据此补录入口记录，门禁据此核对。
+        info["scalar_oracles"] = dict(output.get("scalar_oracles") or {})
         try:
             import plan9_plan
 
@@ -1697,6 +1706,7 @@ def _sync_entry_ledger(
                 f"no target in package {args.pkg!r} lists source symbols {sorted(sources)}; check --pkg or pass --target-id"
             )
     if not indexes:
+        _attach_scalar_oracle(doc, args, record_info, args.work_dir)
         return
     for position in indexes:
         t = targets[position]
@@ -1730,6 +1740,7 @@ def _sync_entry_ledger(
             rec["source_symbols"] = merged
             rec["build_records"] = records
             rec["build_record"] = records[0] if len(records) == 1 else ""
+    _attach_scalar_oracle(doc, args, record_info, args.work_dir)
 
 
 def _verify_registration(
@@ -1777,6 +1788,86 @@ def _verify_registration(
         if reason:
             raise ValueError(f"entry {args.symbol}: {reason}")
     return record_info
+
+
+def _scalar_receipt_problem(record: Dict[str, Any], symbol: str, package: str, work_dir: Path) -> Optional[str]:
+    """已验证的记录须附仍然存在的通过回执，且回执覆盖该入口。"""
+    if record.get("verification_status") != "verified":
+        return None
+    path = Path(str(record.get("oracle_receipt") or ""))
+    return oracle_receipt_problem(path if path.is_absolute() else work_dir / path, record, function_ids=record.get("function_ids") or (),
+                                  symbol=symbol, package=package)
+
+
+def _entry_scalar_oracle(
+    doc: Dict[str, Any], args: argparse.Namespace, record_info: Optional[Dict[str, Any]], work_dir: Path,
+) -> Optional[Dict[str, Any]]:
+    """入口的标量还原记录：命令行给出时按命令行，否则取物化记录里该入口的记录；两者都没有时返回 None。
+
+    命令行可以如实记录 `pending` 与 `needs-human-signoff`，由门禁拦截；`verified` 与 `signed-off` 必须当场满足
+    放行规则。登记为完成的通道 C 入口没有放行记录时拒绝登记。
+    """
+    symbol, package = args.symbol, _norm_pkg(args.pkg)
+    signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
+    mode, status = getattr(args, "oracle_mode", None), getattr(args, "verification_status", None)
+    fixed = None
+    if mode or status:
+        if not (mode and status):
+            raise ValueError(f"entry {symbol}: --oracle-mode and --verification-status are given together")
+        try:
+            record = scalar_oracle_record(
+                mode, status, getattr(args, "scalar_oracle_src", None) or "", getattr(args, "oracle_receipt", None)
+            )
+        except ValueError as exc:
+            raise ValueError(f"entry {symbol}: {exc}") from exc
+    else:
+        fixed = ((record_info or {}).get("scalar_oracles") or {}).get(symbol)
+        if not fixed:
+            return None
+        record = scalar_oracle_record(
+            fixed["oracle_mode"], fixed["verification_status"], fixed.get("scalar_oracle_src") or "",
+            fixed.get("oracle_receipt"),
+        )
+        # 物化记录带着需要标量验证的来源函数，回执按函数 ID 核对归属。
+        record["function_ids"] = list(fixed.get("sources") or [])
+    if record["verification_status"] == "signed-off":
+        record["signoff"] = signoff
+    problem = oracle_record_problem(record, signoff) or _scalar_receipt_problem(record, symbol, package, work_dir)
+    must_release = record["verification_status"] in ("verified", "signed-off") or (fixed and args.status == "done")
+    if problem and must_release:
+        raise ValueError(f"entry {symbol}: {problem}")
+    return record
+
+
+def _attach_scalar_oracle(
+    doc: Dict[str, Any], args: argparse.Namespace, record_info: Optional[Dict[str, Any]], work_dir: Path
+) -> None:
+    """把入口的标量还原记录写入入口台账；确定不出记录时不改台账。"""
+    record = _entry_scalar_oracle(doc, args, record_info, work_dir)
+    if record is None:
+        return
+    rec = next((e for e in doc["entries"] if _norm_pkg(e["package"]) == _norm_pkg(args.pkg) and e["symbol"] == args.symbol), None)
+    if rec is not None:
+        rec["scalar_oracle"] = record
+
+
+def _check_scalar_oracles(doc: Dict[str, Any], work_dir: Path, failures: List[str]) -> None:
+    """通道 C 入口的标量还原记录：等待人工签收的入口阻断发布，已验证的复核回执，已签收的复核签收记录。
+
+    签收记录取状态文件里由 `signoff` 命令写入的那一份，登记在入口记录里的只是它的副本。
+    """
+    for entry in doc.get("entries") or []:
+        record = entry.get("scalar_oracle")
+        if not record:
+            continue
+        symbol, package = entry.get("symbol", ""), _norm_pkg(entry.get("package", ""))
+        signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
+        problem = oracle_record_problem(record, signoff) or _scalar_receipt_problem(record, symbol, package, work_dir)
+        if problem:
+            failures.append(
+                f"Entry {entry.get('package')}/{entry.get('symbol')} is not released: {problem} "
+                "(verify against a runtime oracle and re-register, or record a human sign-off with state_manager.py signoff)"
+            )
 
 
 def _apply_target_updates(
@@ -2044,6 +2135,8 @@ def cmd_entry(args: argparse.Namespace) -> int:
                 "status": args.status,
                 "note": final_note,
                 "metrics": merged_metrics,
+                # 标量还原记录随登记保留，重新登记时由本次给出的预言机或物化记录覆盖。
+                **({"scalar_oracle": e["scalar_oracle"]} if e.get("scalar_oracle") else {}),
                 "updated_at": now_iso(),
             }
             break
@@ -2062,6 +2155,40 @@ def cmd_entry(args: argparse.Namespace) -> int:
     _sync_entry_ledger(doc, args, metrics, abba_for_target, new_note, replace_note)
     _review_dispositions(doc, args.work_dir, args.project_root or default_project_root(args.work_dir), args=args)
     save_state(args.work_dir, doc)
+    return 0
+
+
+def cmd_signoff(args: argparse.Namespace) -> int:
+    """录入人工签收：只对等待签收的入口生效，签收人、时间与说明写入状态文件供计划校验与门禁读取。
+
+    签收是人的决定，模型不得代签：命令要求环境里显式设置 `KUNPENG_MIGRATION_HUMAN_SIGNOFF=1` 才执行。
+    """
+    if os.environ.get(SIGNOFF_ENV) != "1":
+        raise ValueError(
+            f"human sign-off is recorded only on request: have the reviewer set {SIGNOFF_ENV}=1 in the environment, "
+            f"then rerun with --by <reviewer> and --note <reason>"
+        )
+    if not (args.by or "").strip() or not (args.note or "").strip():
+        raise ValueError("signoff needs a non-empty --by and --note")
+    doc = load_state(args.work_dir)
+    key = f"{_norm_pkg(args.pkg)}/{args.symbol}"
+    rec = next((e for e in doc["entries"] if _norm_pkg(e["package"]) == _norm_pkg(args.pkg) and e["symbol"] == args.symbol), None)
+    record = (rec or {}).get("scalar_oracle")
+    if rec is None or not record:
+        raise ValueError(
+            f"no scalar oracle record for {key}; register it first with state_manager.py entry "
+            "--oracle-mode <mode> --verification-status needs-human-signoff"
+        )
+    status = record.get("verification_status")
+    if status == "verified":
+        raise ValueError(f"{key} is already verified against a runtime oracle; sign-off does not apply")
+    if status == "signed-off":
+        raise ValueError(f"{key} was already signed off; record a new verification instead of signing off again")
+    signoff = {"by": args.by.strip(), "at": now_iso(), "note": args.note.strip()}
+    record.update(verification_status="signed-off", scalar_verified=False, review_required=True, signoff=signoff)
+    doc.setdefault("signoffs", {})[key] = dict(signoff, oracle_mode=record.get("oracle_mode"))
+    save_state(args.work_dir, doc)
+    print(json.dumps({"status": "signed-off", "entry": key, "signoff": signoff}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -3400,6 +3527,7 @@ def evaluate_gate(
     }
     _check_eval_report(work_dir, failures, warnings)
     _check_csrc_manifest(work_dir, targets, failures, warnings)
+    _check_scalar_oracles(doc, work_dir, failures)
 
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
 
@@ -4392,6 +4520,12 @@ def _add_execution_subparsers(sub: Any) -> None:
     )
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
+    p_ent.add_argument("--oracle-mode", choices=list(ORACLE_MODES),
+                       help="channel C entry: oracle used to verify the restored scalar.c (given together with --verification-status)")
+    p_ent.add_argument("--verification-status", choices=list(VERIFICATION_STATUSES),
+                       help="channel C entry: scalar.c verification state; needs-human-signoff blocks the gate until a human signs off")
+    p_ent.add_argument("--scalar-oracle-src", help="channel C entry: work-dir relative path of the restored scalar.c")
+    p_ent.add_argument("--oracle-receipt", help="channel C entry: differential receipt that proves scalar.c against the runtime oracle")
     p_ent.add_argument("--build-go", help="route=na only: Go >= 1.23 launcher for source disposition verification")
     p_ent.add_argument("--go-version", help="route=na only: effective project Go version for verification")
     p_ent.add_argument("--tags", help="route=na only: effective project build tags for verification")
@@ -4408,6 +4542,13 @@ def _add_execution_subparsers(sub: Any) -> None:
     p_fix.add_argument("--root-cause")
     p_fix.add_argument("--action")
     p_fix.add_argument("--files", nargs="*")
+
+    p_sign = sub.add_parser("signoff", help="Record a human sign-off for an entry awaiting needs-human-signoff")
+    p_sign.add_argument("--work-dir", required=True, type=Path)
+    p_sign.add_argument("--pkg", required=True)
+    p_sign.add_argument("--symbol", required=True)
+    p_sign.add_argument("--by", required=True, help="name of the human reviewer (the model must not sign off itself)")
+    p_sign.add_argument("--note", required=True, help="what the reviewer checked and why the entry may ship without a runtime oracle")
 
     p_gate = sub.add_parser("gate")
     p_gate.add_argument("--work-dir", required=True, type=Path)
@@ -4454,6 +4595,7 @@ def main() -> int:
         "next-batch": cmd_next_batch,
         "accel-tag": cmd_accel_tag,
         "entry": cmd_entry,
+        "signoff": cmd_signoff,
         "fix": cmd_fix,
         "gate": cmd_gate,
         "render": cmd_render,

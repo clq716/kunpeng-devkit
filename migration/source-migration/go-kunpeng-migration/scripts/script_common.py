@@ -568,3 +568,123 @@ def parse_clang_vec_remarks(diag_text: str, with_reason: bool = False) -> List[D
             rec["reason_tag"] = tag
             rec["hint"] = hint
     return [by_loc[k] for k in ordered_keys]
+
+
+# 通道 C 标量还原的预言机与验证状态。运行期预言机指与原版 amd64 行为或已准入的纯 Go 基线实际对拍的对照；
+# 包内单测与没有对照都不足以证明等价。
+ORACLE_MODES = ("none", "pkg-tests-only", "qemu-golden", "pure-go")
+RUNTIME_ORACLES = ("qemu-golden", "pure-go")
+VERIFICATION_STATUSES = ("pending", "verified", "needs-human-signoff", "signed-off")
+SIGNOFF_FIELDS = ("by", "at", "note")
+SCALAR_ORACLE_FIELDS = frozenset({
+    "scalar_oracle_src", "scalar_verified", "oracle_mode", "review_required", "verification_status",
+    "oracle_receipt", "signoff", "function_ids",
+})
+SIGNOFF_ENV = "KUNPENG_MIGRATION_HUMAN_SIGNOFF"
+
+
+def scalar_oracle_record(
+    oracle_mode: str, verification_status: str, scalar_oracle_src: str = "",
+    oracle_receipt: Optional[str] = None, signoff: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """由预言机与验证状态拼出一条标量还原记录；`scalar_verified` 与 `review_required` 由状态推出，不单独录入。"""
+    if oracle_mode not in ORACLE_MODES:
+        raise ValueError(f"oracle_mode must be one of {', '.join(ORACLE_MODES)}: {oracle_mode!r}")
+    if verification_status not in VERIFICATION_STATUSES:
+        raise ValueError(f"verification_status must be one of {', '.join(VERIFICATION_STATUSES)}: {verification_status!r}")
+    return {
+        "scalar_oracle_src": scalar_oracle_src, "oracle_mode": oracle_mode,
+        "verification_status": verification_status,
+        "scalar_verified": verification_status == "verified",
+        "review_required": verification_status in ("needs-human-signoff", "signed-off"),
+        "oracle_receipt": oracle_receipt, "signoff": signoff, "function_ids": [],
+    }
+
+
+def signoff_complete(signoff: Any) -> Optional[str]:
+    """人工签收记录须有签收人、时间与说明；返回缺失项，完整时返回 None。"""
+    if not isinstance(signoff, dict):
+        return "human sign-off record is missing"
+    missing = [field for field in SIGNOFF_FIELDS if not str(signoff.get(field) or "").strip()]
+    return f"human sign-off lacks {', '.join(missing)}" if missing else None
+
+
+def oracle_record_shape(record: Any) -> Optional[str]:
+    """核对标量还原记录的结构与内部一致性，返回问题，合法时返回 None。
+
+    字段须齐全且取值合法；`scalar_verified` 与 `review_required` 由状态推出，须与 `verification_status` 相符；
+    `verified` 只能配运行期预言机，包单测或没有对照不能记为已验证。这里不判断记录能否放行，
+    放行规则见 `oracle_record_problem`。
+    """
+    if not isinstance(record, dict) or set(record) - SCALAR_ORACLE_FIELDS:
+        return "missing or invalid scalar oracle record"
+    missing = [key for key in ("oracle_mode", "verification_status", "scalar_verified", "review_required") if key not in record]
+    if missing:
+        return f"scalar oracle record lacks {', '.join(missing)}"
+    mode, status = record["oracle_mode"], record["verification_status"]
+    if mode not in ORACLE_MODES:
+        return f"oracle_mode must be one of {', '.join(ORACLE_MODES)}: {mode!r}"
+    if status not in VERIFICATION_STATUSES:
+        return f"verification_status must be one of {', '.join(VERIFICATION_STATUSES)}: {status!r}"
+    expected = scalar_oracle_record(mode, status)
+    for key in ("scalar_verified", "review_required"):
+        if record[key] != expected[key]:
+            return f"{key} must be {expected[key]!r} when verification_status is {status!r}"
+    if status == "verified" and mode not in RUNTIME_ORACLES:
+        return f"verification_status verified requires a runtime oracle ({', '.join(RUNTIME_ORACLES)}), got {mode}"
+    return None
+
+
+def oracle_record_problem(record: Any, signoff: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """核对一条标量还原记录能否放行；返回阻断原因，放行时返回 None。
+
+    `signoff` 是人工签收记录，由调用方从状态文件取出后传入；记录自带的 `signoff` 字段不采信，
+    计划是模型写的，签收只能由 `state_manager.py signoff` 录入状态文件。规则：
+    - 结构不合法（见 `oracle_record_shape`）：阻断。
+    - `pending`：尚未验证，阻断。
+    - `needs-human-signoff`：阻断，直到补测通过或录入人工签收。
+    - `verified`：须附对拍回执，回执内容另由 `oracle_receipt_problem` 核对。
+    - `signed-off`：调用方传入的人工签收记录须完整。
+    正例：`oracle_mode=qemu-golden`、`verification_status=verified` 且带回执。
+    反例：`oracle_mode=pkg-tests-only`、`verification_status=verified`；`signed-off` 而没有签收记录。
+    """
+    problem = oracle_record_shape(record)
+    if problem:
+        return problem
+    status = record["verification_status"]
+    if status == "pending":
+        return "scalar.c is not verified yet (verification_status pending)"
+    if status == "needs-human-signoff":
+        return "needs human sign-off: verify scalar.c against a runtime oracle or record a sign-off"
+    if status == "verified":
+        return None if record.get("oracle_receipt") else "verification_status verified needs oracle_receipt (the differential result)"
+    return signoff_complete(signoff)
+
+
+def oracle_receipt_problem(
+    path: Any, record: Dict[str, Any], function_ids: Iterable[str] = (), symbol: str = "", package: str = "",
+) -> Optional[str]:
+    """核对 `verified` 所附的对拍回执：文件可读、预言机一致、结论为通过，且覆盖该入口。
+
+    回执由差分探针写出：`oracle_mode`、`passed`，以及 `function_id`（或 `function_ids`）或 `symbol` 与 `package`。
+    入口给出函数 ID 时按函数 ID 核对归属，否则按入口符号与包目录核对。
+    """
+    if not path:
+        return "oracle receipt not recorded"
+    receipt_path = Path(str(path))
+    if not receipt_path.is_file():
+        return f"oracle receipt not found: {receipt_path}"
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"oracle receipt unreadable: {exc}"
+    if not isinstance(receipt, dict):
+        return "oracle receipt must be a JSON object"
+    if receipt.get("oracle_mode") != record.get("oracle_mode"):
+        return f"oracle receipt mode {receipt.get('oracle_mode')!r} does not match {record.get('oracle_mode')!r}"
+    if receipt.get("passed") is not True:
+        return "oracle receipt did not pass"
+    ids = receipt.get("function_ids") or ([receipt["function_id"]] if receipt.get("function_id") else [])
+    by_id = bool(function_ids) and bool(set(map(str, ids)) & set(function_ids))
+    by_name = bool(symbol) and receipt.get("symbol") == symbol and (not package or receipt.get("package") in (package, None))
+    return None if by_id or by_name else "oracle receipt does not cover this entry"

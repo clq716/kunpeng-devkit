@@ -68,7 +68,7 @@ python3 -B "$S/plan9_plan.py" materialize --work-dir "$WORK_DIR" --plan "build/c
   --project-root "$PROJECT_ROOT" --clang "<clang 路径>" || exit 1
 python3 -B "$S/c2plan9.py" --batch "$WORK_DIR/build/csrc/<包>/<包名>__<输出名>_batch.json" \
   --go "$PROJECT_GO" --build-record "$WORK_DIR/reports/plan9/<包>/<输出名>.build.json"
-# 只诊断改用 validate，不传 --clang，不编译
+# 只诊断改用 validate
 ```
 
 | 步骤 | 核对项 | 失败 |
@@ -95,4 +95,4 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$P
 
 必须按[交付入口复核证据](plan9-entry-evidence.md)，分别检查档位、来源、单包与性能回执、退化处置和归档。不同安全边界不得合并。
 
-见[算子工作流](plan9-operator-workflow.md)和[失败处理](plan9-failure-handling.md)。
+见[算子工作流](plan9-operator-workflow.md)、[失败处理](plan9-failure-handling.md)和[标量验证](plan9-scalar.md)。

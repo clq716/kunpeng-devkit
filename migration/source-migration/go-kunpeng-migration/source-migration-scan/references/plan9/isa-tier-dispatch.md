@@ -13,6 +13,7 @@
 - `plan9_match.py` 按源端证据归组。剥离 `_amd64`/`_bmi2`/`_avx2`/`_avx512`/`_archv*` 聚成 `variant_family`，选清晰度最高变体为 `primary`，将纯 x86 指令集后缀标为 `redundant-x86-tier`。
 - ARM64 只需迁移 `primary` 并在 Go 侧合流分派。
 - 未接线死变体与函数变量盲区：未从任何 Go 宿主可达的变体默认标为非活跃；若宿主通过 `init()` 赋值或 `switch` 分派（CPG 未追踪函数指针），需人工核对实际调用入口，防止漏迁或误迁。
+- 归组边界：`safe`、`unsafe`、`overrun` 等独立语义变体不分族。`redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组；单行或缺成员时不增加跳过结论，也不沿用旧角色。
 
 ## 3. ARM64 目标阶梯构建原则
 - 保留原有接口，内部按实测重排：保留编译期 build tag + 档位阈值直接调用分派与 `noasmtest`/`noasm`/`purego` 负向回退约定（禁热路径函数变量钩子）；不强求与 amd64 一一对应档数。

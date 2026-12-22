@@ -20,6 +20,7 @@
 | `state_manager.py entry` 报 `needs --build-record`、`stale generation record` 或 `has no entry` | 汇编或 C 源在生成记录之后改动，或入口不是经记录的流程生成：重新 `materialize` 并用带 `--build-record` 的 `c2plan9.py` 生成 | 不得手改生成记录里的摘要 |
 | `entry` 报 `not listed on target` | `--source-symbol` 不在该目标文件的符号表里，用 `state_manager.py next-batch` 的输出核对符号名 | 修正后重新登记 |
 | `entry` 报 `safety boundaries` | 安全边界后缀不同的源符号不能共用一个入口，按边界拆成两个入口 | 重新登记 |
+| 报 `scalar_oracle`、`oracle receipt`、`sign-off` 或 `is not released` | 见[标量验证](plan9-scalar.md#5-拒绝项与处理) | 不得代签 |
 | 差分清单报 `no valid case passed`、`no case compared a non-empty reference output` 或 `were skipped or aborted` | 补齐真实用例与非空输出，移除子测试过滤、跳过或比较前返回的路径 | 重跑差分 |
 | 差分清单报 `passed is not true` 或 `invalid diff manifest counter` | `passed` 必须为 JSON 布尔值 `true`，计数必须是非负整数。字符串 `"false"`、显式 `null`、布尔计数均无效 | 排查驱动后重跑，禁止直接改清单 |
 | 差分清单报 `entry ... was never executed`、`no per-entry hit record`、`is missing from the manifest`、`is declared more than once` 或 `hits must be a non-negative integer count` | 驱动没有调用该入口，或清单缺条目、重复、计数非法（布尔、字符串、数组、小数、负数都无效）；用 `render-diff --entry` 或 `render-float-diff --entry` 声明，并在真正调用每个候选入口前执行 `hitCount`；stream、fixed-size、float-ulp 三种模式按同一规则验收 | 未命中或伪造计数不得计为通过 |

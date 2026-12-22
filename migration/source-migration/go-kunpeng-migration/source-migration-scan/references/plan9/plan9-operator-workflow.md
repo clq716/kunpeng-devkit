@@ -40,14 +40,15 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
 - 按[两份索引](plan9-plan-records.md)对照事实与绑定，必须保留 `residuals.json` 中的剩余计算。
 - `Key regions` 列出循环入口、退出条件、携带值和写入点。区分 ABI 返回槽与状态写入。
 - `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
-- [摘要读法](plan9-brief-routes.md)涵盖路线、C 参考、绑定和补证。
+- [摘要读法](plan9-brief-routes.md)涵盖路线、C 参考、绑定和补证；通道与降级见[三通道](plan9-channels.md)。
 - [整函数与逐位差分](whole-kernel-shapes.md)、[双切片读写顺序](plan9-fp-pair.md)、[标量广播适配](plan9-fp-map.md)。定宽与掩码见[调用方验收](plan9-fixed-width-calls.md)，窄返回见 [ABI0 第 7 节](go-runtime-abi.md)。
 
 ## 2. 实现计划与编译
 
 1. 先[核对目标声明、TEXT 与负向构建](plan9-suggest.md)（`target_review`）。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
-2. `plan9_plan.py materialize` 先完整校验。失败或有 `pending` 须停下按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断用 `validate`。
-3. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。
+2. 通道 C 入口先还原并验证标量 C，见[标量验证](plan9-scalar.md)。
+3. `plan9_plan.py materialize` 先完整校验。失败或有 `pending` 须停下按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断用 `validate`。
+4. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。
 
 | 内核类型 | `-march` 选型 | 说明 |
 | :--- | :--- | :--- |
@@ -71,7 +72,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
      --out "$PKG_RECEIPT" \
      --diff-manifest "$WORK_DIR/build/verify/${TEST_NAME}_diff_manifest.json"
    ```
-   用 `render-diff` 或 `render-float-diff` 的 `--entry` 声明符号。每次真实调用前执行 `hitCount(t, hits, "<符号>")`。运行时设置独立的 `KP_DIFF_MANIFEST`，每个 `--expect-symbol` 须命中。按需用 `render-bench`、`render-guard`。
+   差分驱动、命中计数与 `KP_DIFF_MANIFEST` 见[失败处理](plan9-failure-handling.md)，按需用 `render-bench`、`render-guard`。
 2. 语义与质量差分。候选和 `-tags noasmtest` 基线必须都退出 0，指标不得超差。仅需逐字节一致时加 `--require-identical`。
    ```bash
    python3 -B "$S/go_dual_build_diff.py" \

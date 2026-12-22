@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,14 +17,28 @@ from script_common import ensure_plan9_analyzer, C_SLICE_MODES, strip_c_style_co
 
 ensure_plan9_analyzer()
 
+import go_param_effects  # noqa: E402
+import isa_lookup  # noqa: E402
 from plan9_api import ANALYSIS_ASSETS_DIR
+from plan9_api import COUNTER_READS, CPU_QUERIES, plan9_frame
 from plan9_api import is_identifier, compare_go_signatures, parse_go_signature
-from plan9_api import COUNTER_READS, CPU_QUERIES
 
 PLATFORM_REVIEW = "review-platform"
 CONTROL_FLOW_REVIEW = "review-control-flow"
 ADDRESS_REVIEW = "review-symbol-address"
 REVIEW_ROUTES = frozenset((PLATFORM_REVIEW, CONTROL_FLOW_REVIEW, ADDRESS_REVIEW))
+# 同分派族的 Go 参考：同一分派里被选中的另一支实现、调用方或包装层的基线。须经一致性准入才能充当规格与预言机。
+FAMILY_REFERENCE_ROLES = frozenset({"alternative-implementation", "alternate-branch-logic", "caller-baseline", "wrapper-baseline"})
+GO_PURE_FALLBACK, GO_FAMILY_REFERENCE = "go-pure-fallback", "go-family-reference"
+# 通道 B 的 C 参考：已定位的入口基线、准入通过的同族参考或有出处证据的上游 C。
+CHANNEL_B_SEEDS = (GO_PURE_FALLBACK, GO_FAMILY_REFERENCE, "upstream-c")
+# 一致性分级即差分采用的比较方式；判为语义分歧的参考降级为阅读线索。
+GRADES = ("bit-exact", "float-ulp", "round-trip")
+MISMATCH = "semantic-mismatch"
+ORACLE_NOTE = (
+    "The grade names the comparison the differential must use; a static grade does not prove output equivalence. "
+    "The Go reference is reading material and a differential oracle, never the ARM64 deliverable."
+)
 BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
@@ -1451,8 +1465,8 @@ def _select_migration_route(
     """根据适用性判断与上下文证据确定实施路线及可读原因。
 
     没有可直用的整核时，先说明可以绑定哪些原语与区域、还缺什么；Go 参考只解释剩余行为，
-    不能用“翻译完整 Go 参考”盖过已选资产。编写 C 时用哪个参考由 `_select_c_seed_route` 独立给出，
-    这里不再返回 `go-pure-fallback`。
+    不能用“翻译完整 Go 参考”盖过已选资产。编写 C 时用哪个参考由 `select_c_seed_route` 独立给出，
+    这里不返回 `go-pure-fallback` 与 `go-family-reference`。
     """
     ucs = fn_info.get("upstream_c_source") or {}
     fallback = fn_info.get("pure_go_fallback")
@@ -1473,9 +1487,13 @@ def _select_migration_route(
         return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); compile scalar C through a verified c2plan9 batch"
     bindable = [item["id"] for item in primitives or [] if item.get("bindings")]
     if bindable:
+        # 可用的 Go 参考是已定位的入口基线，或通过准入的同族参考；两者都没有才说没有参考。
+        consistency = fn_info.get("oracle_consistency") or {}
+        family = consistency.get("reference") or {} if consistency.get("admission") == "admitted" else {}
+        reference = fallback.get("file", "") if fallback else family.get("function", "")
         return "c2plan9-primitive", (
             f"Use {bindable} only for the operations listed in their bindings. Preserve all remaining operations. "
-            + (f"the Go reference `{fallback.get('file', '')}` only explains the remaining behavior" if fallback else "no Go reference is available for the remaining behavior")
+            + (f"the Go reference `{reference}` only explains the remaining behavior" if reference else "no Go reference is available for the remaining behavior")
         )
     usable = [item for item in skeletons if item["applicability"] in ("partial", "full")]
     if usable:
@@ -1485,15 +1503,17 @@ def _select_migration_route(
     return "c2plan9-isa-synthesize", "Synthesize freestanding C from data-flow regions and atoms/primitives/, then compile via c2plan9.py"
 
 
-def _select_c_seed_route(
+def select_c_seed_route(
     fn_info: Dict[str, Any],
     kernels: List[Dict[str, Any]],
+    consistency: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """独立选择编写 C 时可用的算法参考，与实施路线分开。
 
-    优先用已选的完整实现或有来源证据的上游 C，其次是与入口声明核对过的同入口 Go 基线。
-    `go-pure-fallback` 保持原义：把 Go 参考译成 freestanding C 再编译，Go 代码只是阅读材料和差分对照，
-    交付物仍是 ARM64 汇编。续写、互补分支、调用方基线与其他构建下的实现只供阅读，不能凭它们选出整函数基线。
+    优先用已选的完整实现或有来源证据的上游 C，其次是与入口声明核对过的同入口 Go 基线，
+    再次是通过一致性准入的同分派族 Go 参考。两条 Go 路线都把参考译成 freestanding C 再编译，
+    Go 代码只是阅读材料和差分对照，交付物仍是 ARM64 汇编。判为 `semantic-mismatch` 的参考、
+    续写与其他构建下的实现只供阅读，不能凭它们选出整函数参考。
     """
     full = [item["id"] for item in kernels if item["applicability"] == "full"]
     if full:
@@ -1507,8 +1527,10 @@ def _select_c_seed_route(
     fallback = fn_info.get("pure_go_fallback") or {}
     status = fn_info.get("fallback_status") or {}
     lines = fallback.get("lines") or ["", ""]
-    if fallback and status.get("verdict") == "located":
-        return "go-pure-fallback", (
+    consistency = oracle_consistency(fn_info) if consistency is None else consistency
+    rejected = bool(consistency) and consistency["admission"] == "rejected"
+    if fallback and status.get("verdict") == "located" and not rejected:
+        return GO_PURE_FALLBACK, (
             f"Translate Go reference `{fallback.get('file', '')}:{lines[0]}-{lines[1]}` to freestanding C using atoms "
             "and compile via c2plan9.py ("
             + ("source checked" if status.get("source_checked") else "graph evidence only, source not rechecked")
@@ -1522,9 +1544,298 @@ def _select_c_seed_route(
             "qualification, keep it as a reading clue and re-extract"
         )
     roles = sorted({role for reference in fn_info.get("go_references") or [] for role in reference.get("roles") or []})
+    if consistency:
+        reference = consistency["reference"]
+        name = f"`{reference.get('function', '')}` ({'+'.join(reference.get('roles') or [])})"
+        if rejected:
+            notes.append(
+                f"Go reference {name} was graded {MISMATCH} ({'; '.join(consistency['findings'])}): reading clue only, "
+                "implement from the behavior evidence"
+            )
+        elif consistency["kind"] == "family-reference":
+            lines = (reference.get("lines") or ["", ""])
+            return GO_FAMILY_REFERENCE, (
+                f"Same-family Go reference {name} in `{reference.get('file', '')}:{lines[0]}-{lines[1]}` passed the static "
+                f"admission (grade `{consistency['grade']}`, {consistency['basis']}): translate it to freestanding C using "
+                "atoms and compile via c2plan9.py; reading material and differential oracle, not the ARM64 deliverable"
+            )
     if roles:
         notes.append(f"reading aids only: {', '.join(roles)}")
     return "c2plan9-isa-synthesize", "; ".join(notes)
+
+
+def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """纯 Go 参考的一致性准入与分级。
+
+    静态核对签名、经参数的写回与调用守卫，任一项分歧即拒绝，参考判为 `semantic-mismatch`。
+    通过的参考按是否涉及浮点给出默认比较方式，带探针记录时以探针结论为准。写回核对读取
+    `fn_info["reference_effects"]`（由 `reference_effects` 扫出并随摘要行保存的事实）；没有事实时该项记为
+    `unknown`，不拒绝。没有候选参考时返回 None。
+    """
+    references = fn_info.get("go_references") or []
+    reference = next((r for r in references if "entry-baseline" in (r.get("roles") or [])), None)
+    kind = "entry-baseline"
+    located = bool(fn_info.get("pure_go_fallback")) and (fn_info.get("fallback_status") or {}).get("verdict") == "located"
+    if not (located and reference):
+        reference = next((r for r in references if FAMILY_REFERENCE_ROLES & set(r.get("roles") or [])), None)
+        kind = "family-reference"
+    if reference is None:
+        return None
+    checks: Dict[str, str] = {}
+    findings: List[str] = []
+    signature = _signature_relation(reference.get("signature"), fn_info.get("go_sig"))
+    checks["signature"] = signature["verdict"]
+    if signature["verdict"] != "compatible":
+        findings.append(f"signature {signature['verdict']}: {signature['detail']}")
+    # 入口写回的参数名来自入口签名，参考的写回来自它自己的签名；两侧按下标对应，参数名可以不同。
+    entry = parse_go_signature(fn_info.get("go_sig"), with_names=True)
+    entry_names = list(entry["names"]["params"]) if entry else []
+    index_of = {name: index for index, name in enumerate(entry_names) if name}
+    assembly: Set[int] = set()
+    unmapped = False
+    for name in fn_info.get("state_write_params") or []:
+        if name in index_of:
+            assembly.add(index_of[name])
+        else:
+            unmapped = True
+    effects = (fn_info.get("reference_effects") or {}).get(reference.get("ref")) or {"resolved": False}
+    compared = go_param_effects.compare(
+        effects, assembly, entry_names,
+        unattributed=fn_info.get("unattributed_writes") or 0, truncated=not effects.get("complete", False),
+    )
+    if unmapped:
+        compared = {"verdict": "unknown", "reason": "an assembly write target is not a named parameter of the entry signature"}
+    checks["side_effects"] = compared["verdict"]
+    if compared["reason"]:
+        findings.append(f"side effects {compared['verdict']}: {compared['reason']}")
+    guards = _call_guards(reference.get("function") or "", fn_info.get("callers") or [])
+    checks["call_guards"] = guards["verdict"]
+    findings.extend(guards["findings"])
+    rejected = bool({"incompatible", "mismatch", "continuation"} & set(checks.values()))
+    floating = bool(_FLOAT_TYPE.search(fn_info.get("go_sig") or "")) or "fp_vec_arith" in (fn_info.get("amd64_signals") or [])
+    probe = fn_info.get("oracle_probe") or {}
+    if rejected:
+        grade, basis = MISMATCH, "static"
+    elif probe.get("grade") in GRADES + (MISMATCH,):
+        grade, basis = probe["grade"], "probe"
+    else:
+        grade, basis = ("float-ulp" if floating else "bit-exact"), "static"
+    return {
+        "kind": kind,
+        "admission": "admitted" if grade != MISMATCH else "rejected",
+        "reference": {key: effects.get(key) or reference.get(key)
+                      for key in ("function", "receiver", "ref", "file", "lines", "roles", "relation")},
+        "checks": checks,
+        "findings": findings,
+        "grade": grade,
+        "basis": basis,
+        "note": ORACLE_NOTE,
+    }
+
+
+_FLOAT_TYPE = re.compile(r"\bfloat(?:32|64)\b")
+_INDIRECTION = re.compile(r"^(?:\*|\[\d*\])")
+_METHOD = re.compile(r"^\s*func\s*\(\s*(?:[A-Za-z_]\w*\s+)?([^)]+?)\s*\)\s*[A-Za-z_]\w*\s*\(", re.S)
+
+
+def _as_function(signature: Any) -> str:
+    """把方法签名改写成以接收者为首参数的函数签名；函数签名原样返回。
+
+    接收者补一个占位名：解析器遇到无名指针参数后跟有名参数时会把 `*` 当作参数名。
+    """
+    text = str(signature or "")
+    match = _METHOD.match(text)
+    return f"func(_receiver {match.group(1)}, " + text[match.end():] if match else text
+
+
+def _base_type(type_text: str) -> str:
+    """去掉指针、数组与切片等间接层后的基础类型。"""
+    text = type_text.strip()
+    while match := _INDIRECTION.match(text):
+        text = text[match.end():]
+    return text
+
+
+def _signature_relation(reference: Any, entry: Any) -> Dict[str, str]:
+    """比较参考与入口的签名。
+
+    参数与结果的个数须相同。个数相同而只有间接层不同（切片、数组、指针，或方法接收者）时判为 `adapter`：
+    差分时按位置传入同一块内存即可。基础类型不同才是 `incompatible`。
+    """
+    reference, entry = _as_function(reference), _as_function(entry)
+    theirs, mine = parse_go_signature(reference), parse_go_signature(entry)
+    if not theirs or not mine:
+        return {"verdict": "unknown", "detail": "signature missing or not a single Go signature"}
+    differences = [
+        f"{label} {index + 1} {kind} vs {other}"
+        for label, left, right in (("parameter", theirs["params"], mine["params"]), ("result", theirs["results"], mine["results"]))
+        for index, (kind, other) in enumerate(zip(left, right)) if kind != other
+    ]
+    if len(theirs["params"]) != len(mine["params"]) or len(theirs["results"]) != len(mine["results"]):
+        return {"verdict": "incompatible", "detail": compare_go_signatures(entry, reference)["detail"]}
+    pairs = [(a, b) for a, b in zip(theirs["params"] + theirs["results"], mine["params"] + mine["results"]) if a != b]
+    if any(_base_type(a) != _base_type(b) for a, b in pairs):
+        return {"verdict": "incompatible", "detail": "; ".join(differences)}
+    return {"verdict": "adapter" if differences else "compatible", "detail": "; ".join(differences) or "parameters and results match"}
+
+
+def _guard_terms(caller: Dict[str, Any]) -> List[str]:
+    """调用守卫里依赖数据的项：变量、能力位及其布尔组合只做选择，含比较、运算或调用的项按数据依赖列出。"""
+    dependent = []
+    for guard in caller.get("guards") or []:
+        for term in re.split(r"&&|\|\|", str(guard.get("condition") or "")):
+            text = term.strip()
+            if text and not re.fullmatch(r"!?[\w.]+", text) and text not in dependent:
+                dependent.append(text)
+    return dependent
+
+
+def _call_guards(name: str, callers: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """拆解列出该参考的调用方守卫：它是互斥分支里的另一支，还是消费入口结果的后续逻辑。"""
+    related = [
+        caller for caller in callers
+        if name in (caller.get("alternate_calls") or []) or name in (caller.get("continuation_calls") or [])
+    ]
+    sites = [{"caller": c.get("function"), "file": c.get("file"), "line": c.get("line"),
+              "guards": [g.get("condition") for g in c.get("guards") or []]} for c in related]
+    if not related:
+        return {"verdict": "unknown", "sites": [],
+                "findings": [f"call guards unverified: no caller lists `{name}` as an alternate or a continuation"]}
+    continuing = sorted({str(c.get("function")) for c in related if name in (c.get("continuation_calls") or [])})
+    if continuing:
+        return {"verdict": "continuation", "sites": sites, "findings": [
+            f"call guards continuation: `{name}` runs after the entry in {', '.join(continuing)} and consumes its results; "
+            "it is post-call logic, not a counterpart"
+        ]}
+    dependent = sorted({term for caller in related for term in _guard_terms(caller)})
+    if dependent:
+        return {"verdict": "domain-restricted", "sites": sites, "findings": [
+            f"call guards domain-restricted by {', '.join(dependent)}: restrict the differential to the guarded domain"
+        ]}
+    return {"verdict": "alternate", "sites": sites, "findings": []}
+
+
+def migration_channel(fast_path: bool, migration_route: str, c_seed_route: Optional[str]) -> Optional[str]:
+    """三通道路由：整核直出走 A，有可用 C 参考走 B，其余可实施入口走 C。复核、跳过与范围外入口不归通道。"""
+    if migration_route in REVIEW_ROUTES or migration_route in ("out-of-scope", "hw-probe", "skip-redundant-x86-tier"):
+        return None
+    if fast_path or migration_route == "standard-kernel":
+        return "A"
+    return "B" if c_seed_route in CHANNEL_B_SEEDS else "C"
+
+
+# 范围外入口的受控降级路径。
+LEAF_FIRST, PRIMITIVE_MAP, INCOMPATIBLE, CPU_PROBE, ADMISSION_REVIEW = (
+    "leaf-first-or-inline", "platform-primitive-map", "arch-incompatible", "cpu-probe-in-go", "admission-review",
+)
+# 准入契约 `repo-callstack` 排除的入口：不是编译阻断，放宽分析范围或人工核对声明后可重新纳入。
+_ADMISSION_REASONS = frozenset({"incomplete-go-frame", "function-value-only", "exported-no-repo-caller", "no-repo-go-caller"})
+_SYSTEM_SECTION = "控制流/栈/原子/系统"
+_SYSTEM_TOKEN = re.compile(r"[^A-Z0-9]+")
+
+
+@lru_cache(maxsize=4)
+def _system_mapping_rows(csv_path: str) -> Tuple[Dict[str, str], ...]:
+    """指令映射表里控制流与系统类的行；文件不存在时为空。"""
+    path = Path(csv_path)
+    if not path.is_file():
+        return ()
+    return tuple(row for row in isa_lookup.load_rows(path) if row.get("section") == _SYSTEM_SECTION)
+
+
+@lru_cache(maxsize=1)
+def _fence_opcodes() -> FrozenSet[str]:
+    """屏障指令助记符：ISA 资产里效果为内存排序（load/store/memory fence）的操作，与分析器加载的是同一份资产。
+
+    资产读不出时返回空集，屏障包装函数随即按架构不兼容处理，不会误报为可映射。
+    """
+    ordering = set(plan9_frame.MEMORY_ORDERING)
+    try:
+        families = json.loads((ANALYSIS_ASSETS_DIR / "instructions" / "amd64.json").read_text(encoding="utf-8")).get("families") or []
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+    return frozenset(
+        opcode for family in families if isinstance(family, dict)
+        for opcode, kind in (family.get("operations") or {}).items() if kind in ordering
+    )
+
+
+def _platform_mapping(opcodes: Set[str], registry: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """在映射表里找出与这组屏障或时钟指令相关的行；匹配指令多的子项排在其父项之前。"""
+    atoms = (registry or {}).get("atoms") or {}
+    base = (registry or {}).get("base_dir") or str(default_assets_dir())
+    csv_path = str(Path(base) / (atoms.get("isa_mapping_csv") or "atoms/isa-mapping.csv"))
+    found = []
+    for row in _system_mapping_rows(csv_path):
+        hits = {token for token in _SYSTEM_TOKEN.split(row.get("amd64_plan9", "").upper()) if token} & opcodes
+        if hits:
+            found.append({
+                "id": row.get("id"), "category": row.get("category"), "hits": len(hits), "parent": row.get("parent_id") or "",
+                "amd64": row.get("amd64_plan9"), "arm64": row.get("arm64_plan9_or_expansion"),
+            })
+    return sorted(found, key=lambda item: (not item["parent"], -item["hits"], item["id"] or ""))[:6]
+
+
+def scope_degradation(fn_info: Dict[str, Any], registry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """范围外入口的 Skill 侧受控降级：按起因给出下一步，不把它一律当作包级迁移终点。
+
+    静态工具不分析这类函数，且只报出第一个范围原因。特权指令与系统调用是比范围原因更强的事实，
+    先于调用和准入原因判定：上报架构不兼容并阻断；屏障与时钟读取查指令映射表；同包辅助调用走
+    自底向上或内联；CPU 探测留在 Go；准入过滤项只提示重新核对，不阻断。
+    """
+    status = fn_info.get("scope_status", "out-of-scope")
+    reason = fn_info.get("scope_reason") or status
+    symbol = (fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
+    opcodes = {str(op).upper() for op in (fn_info.get("opcodes") or [])}
+    result: Dict[str, Any] = {"path": ADMISSION_REVIEW, "blocking": False, "cause": reason, "evidence": {"opcodes": sorted(opcodes)}}
+
+    def done(path: str, actions: List[str], blocking: bool = False) -> Dict[str, Any]:
+        return {**result, "path": path, "blocking": blocking, "actions": actions}
+
+    privileged = opcodes & (plan9_frame.SYSTEM_PRIMITIVE_OPS | plan9_frame.SYSTEM_FLAGS_STACK_OPS)
+    mappable = opcodes & (_fence_opcodes() | set(COUNTER_READS))
+    if privileged or (reason == "x86-system-primitive" and not mappable):
+        result["evidence"]["privileged_opcodes"] = sorted(privileged)
+        return done(INCOMPATIBLE, [
+            "Port I/O, MSR, descriptor-table, system-call, flags or system-register access has no ARM64 user-space "
+            "counterpart. Report it as an architecture blocker together with its callers; never drop it silently.",
+            "Keep this entry on its Go path or route the capability through the Go runtime and the standard library, "
+            "then disclose the boundary in the delivery report.",
+        ], blocking=True)
+    if mappable and (status == "hw-probe" or reason == "x86-system-primitive" or opcodes - {"RET"} <= mappable):
+        result["evidence"]["mapping_rows"] = _platform_mapping(mappable, registry)
+        return done(PRIMITIVE_MAP, [
+            "Map each fence or counter read through the listed rows of atoms/isa-mapping.csv (DMB ISH/ISHLD/ISHST, "
+            "ISB then MRS CNTVCT_EL0) and keep each row's conditions as warnings: counter ticks are neither cycles nor nanoseconds.",
+            "Prefer the Go runtime or the standard library when the entry only orders memory or reads time; never weaken or drop the barrier.",
+        ])
+    if reason == "has-call":
+        return done(LEAF_FIRST, [
+            f"List the CALL targets of `{symbol}`. A same-package compute leaf is migrated first, bottom-up, or inlined "
+            "into one C/ACLE translation unit when it holds no complex stack state.",
+            "A cross-package target or a runtime callback is a manual decomposition: record the boundary and its side "
+            "effects, and never replace the CALL with RET.",
+        ])
+    if status == "hw-probe":
+        return done(CPU_PROBE, [
+            "A CPU capability probe stays in Go: read HWCAP or the runtime capabilities there and keep the dispatch "
+            "variables. No ARM64 assembly counterpart is needed.",
+        ])
+    if reason == "no-go-declaration":
+        return done(ADMISSION_REVIEW, [
+            f"`{symbol}` has no Go declaration in the active build. It is an assembly-internal helper or one declaration "
+            "serving several assembly entries: find the assembly entry that CALLs it and handle it on that entry's "
+            "leaf-first path, or check the dispatch before inventing a Go frame.",
+        ])
+    if reason in _ADMISSION_REASONS:
+        return done(ADMISSION_REVIEW, [
+            f"The static tool did not admit `{symbol}` (`{reason}`); it is not a compile blocker. Rerun the analysis "
+            "with a wider scope (all-go-hosts or all), complete the Go frame layout, or verify the declaration by hand.",
+            "Never drop a migration target for this reason alone: check higher GOAMD64 levels and other build tags.",
+        ])
+    return done(ADMISSION_REVIEW, [
+        f"The static tool left `{symbol}` out of scope (`{reason}`); verify the cause by hand before deciding whether it is a target."
+    ])
 
 
 # 召回原因里只说明出现了某种 x86 指令、ISA 标签或 SIMD 信号的四类；只有这些原因的候选是弱提示。
@@ -1690,11 +2001,66 @@ def replay_variant_routes(document: Any, results: List[Dict[str, Any]], isa_tags
     finalize_variant_routes(results)
 
 
+_ORACLE_ROLES = frozenset({"entry-baseline", *FAMILY_REFERENCE_ROLES})
+
+
+def reference_sources(
+    row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """入口基线与同族参考的 Go 源码，按参考键索引。
+
+    优先读项目里的完整函数体；没有项目目录或文件读不到时用文档里截断的片段，并标明 `truncated`。
+    """
+    sources: Dict[str, Dict[str, Any]] = {}
+    for reference in row.get("go_references") or []:
+        if not set(reference.get("roles") or []) & _ORACLE_ROLES:
+            continue
+        record = (references or {}).get(reference.get("ref"))
+        if not record:
+            continue
+        file = record.get("file") or ""
+        start, end = record.get("lines") or [0, 0]
+        text, complete = str(record.get("snippet") or ""), False
+        if project_root and file and start:
+            try:
+                lines = (project_root / file).read_text(encoding="utf-8", errors="ignore").splitlines()
+                text, complete = "\n".join(lines[start - 1:end]), True
+            except OSError:
+                pass
+        sources[reference["ref"]] = {
+            "file": file, "lines": [start, end], "text": text,
+            "truncated": not complete and len(text.splitlines()) < end - start + 1,
+        }
+    return sources
+
+
+def reference_effects(
+    row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """入口基线与同族参考经参数写入的事实，按参考键索引。
+
+    由参考的 Go 源码扫出：写入、外传、重绑定，以及源码是否完整。事实和指纹一样随摘要行保存
+    （`reference_effects`），进程内匹配、文件流水线与独立复算读同一份事实，准入结论才一致。
+    """
+    sources = reference_sources(row, references, project_root)
+    effects: Dict[str, Dict[str, Any]] = {}
+    for reference in row.get("go_references") or []:
+        key = reference.get("ref")
+        if key in sources:
+            effects[key] = {
+                **go_param_effects.scan(reference.get("signature"), sources[key]["text"], parse_go_signature),
+                "complete": not sources[key]["truncated"],
+                "file": sources[key]["file"], "lines": sources[key]["lines"],
+            }
+    return effects
+
+
 def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
     """由一行函数摘要构造匹配输入。
 
     brief.py 生成摘要与 `asset_registry.py match --brief-json` 复算共用这一映射，
-    所以从摘要复算得到的候选、适用性与结论和摘要本身一致。
+    所以从摘要复算得到的候选、适用性与结论和摘要本身一致。一致性准入读取行内存放的
+    `reference_effects`；没有这份事实的行（参考源码尚未扫描）按证据不足处理。
     """
     fp = row.get("fingerprints") or {}
     host = row.get("go_host") or {}
@@ -1736,6 +2102,12 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "fallback_status": row.get("fallback_status") or {},
         "go_references": row.get("go_references") or [],
         "other_build_implementations": row.get("other_build_implementations") or [],
+        # 一致性准入的输入：入口写回的参数、列出参考的调用方、参考经参数写入的事实与探针记录。
+        "callers": row.get("callers") or [],
+        "state_write_params": (row.get("sinks") or {}).get("state_write_params") or [],
+        "unattributed_writes": (row.get("sinks") or {}).get("unattributed_state_writes") or 0,
+        "reference_effects": row.get("reference_effects") or {},
+        "oracle_probe": row.get("oracle_probe"),
         "facts": [*(row.get("operations") or []), *(row.get("pattern_sites") or [])],
         "pattern_kinds": row.get("pattern_kinds") or [],
         "binding_facts": row.get("binding_facts") or {},
@@ -1791,6 +2163,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
             "migration_reason": scope_reason,
             "c_seed_route": scope_status,
             "c_seed_reason": scope_reason,
+            "channel": None,
+            "oracle_consistency": None,
+            "degradation": scope_degradation(fn_info, registry),
             "candidates": [],
         }
     go_name = str(fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
@@ -1953,13 +2328,15 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
                     "Read references for context only until the missing paths are verified."
                     if review_route == CONTROL_FLOW_REVIEW else
                     "Read platform counterparts for context only. A matching signature does not prove equivalence.")
+        consistency = None
     else:
         tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
+        # 局部绑定、短叶或骨架路线不改变编写 C 时可以参照的来源；复核路线不选参考。
+        consistency = oracle_consistency(fn_info)
         m_route, m_reason = _select_migration_route(
-            kernel_items, skeleton_items, short_scalar, insn_count, fn_info, primitives
+            kernel_items, skeleton_items, short_scalar, insn_count, {**fn_info, "oracle_consistency": consistency}, primitives
         )
-        # 局部绑定、短叶或骨架路线不改变编写 C 时可以参照的来源。
-        c_route, c_reason = _select_c_seed_route(fn_info, kernel_items)
+        c_route, c_reason = select_c_seed_route(fn_info, kernel_items, consistency)
 
     return {
         "matched_operator": usable[0]["id"] if usable else None,
@@ -1983,6 +2360,10 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "migration_reason": m_reason,
         "c_seed_route": c_route,
         "c_seed_reason": c_reason,
+        # 三通道路由、参考一致性准入与范围外降级都由同一份事实算出，进程内匹配与摘要复算结论一致。
+        "channel": migration_channel(fast_path, m_route, c_route),
+        "oracle_consistency": consistency,
+        "degradation": None,
         "candidates": kernel_items + skeleton_items + contract_items + primitives,
     }
 

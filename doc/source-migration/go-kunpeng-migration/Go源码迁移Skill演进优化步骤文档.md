@@ -1,6 +1,6 @@
 # Go 源码迁移 Skill 演进优化步骤
 
-对照目标流程架构与当前仓库（`tools/plan9-analyzer/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，阶段一（P0）已于提交 `416ef91f` 完成落地并通过外置自测回归。后续阶段二起按「拓展通道 B（含同分派族 Go 参考）与强化通道 C 并列推进，步骤 2.0 同步执行非阻断基线度量」的路线展开，不设交互审批卡点，全程保持外置自测同步回归。
+对照目标流程架构与当前仓库（`tools/plan9-analyzer/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，阶段一（P0）已于提交 `416ef91f` 完成落地，阶段二（步骤 2.0 至 2.4）也已落地，均通过外置自测回归。后续阶段三起按「归因差分矩阵、最小反例与鲲鹏多长度择优」展开，步骤 2.0 的非阻断基线度量已给出完整仓分布，不设交互审批卡点，全程保持外置自测同步回归。
 
 ## 1. 现状基线与核心差距
 
@@ -46,39 +46,50 @@ flowchart LR
   - [test_loop_opt_leaq_cfg_indexed.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools-test/plan9-analyzer-selftest/test_loop_opt_leaq_cfg_indexed.py)
   - [test_data_tables_view.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools-test/plan9-analyzer-selftest/test_data_tables_view.py)
   - [test_plan9_optimization_brief.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_plan9_optimization_brief.py)
-- 已知保留边界：[readonly.go](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/readonly.go) 当前限制单表 `<=64B` 且仅收文件内 `static`（`<>`）声明，是否放宽留待步骤 2.0 实证统计后决策。
+- 已知保留边界：[readonly.go](file:///home/ashes/Workspace/kunpeng-devkit_dev/tools/plan9-analyzer/src/plan9-cfg/readonly.go) 当前限制单表 `<=64B` 且仅收文件内 `static`（`<>`）声明。步骤 2.0 的抽样见第 3 节：未解码的静态读取 211 处，是否放宽留待步骤 5.3 决策。
 
-## 3. 阶段二（P0，优化项 a）：基线度量、通道 B 扩编与通道 C 两阶段并行落地
+## 3. 阶段二（P0，优化项 a，已完成）：基线度量、通道 B 扩编与通道 C 两阶段并行落地
 
-本阶段将扩展后的通道 B 与强化后的通道 C 作为并行 P0 主线同步建设，同时由非阻断度量工具步提供完整仓基线分布，不等待手工优先级确认再开工。
+本阶段已落地并通过外置自测回归。扩展后的通道 B 与强化后的通道 C 并行建设，非阻断度量同步给出完整仓基线分布。静态工具 `tools/plan9-analyzer` 未改动：其全部源码计入 `engine_sha256`，改动会让现存语料分析结果过期，所以定级、降级与门禁全部落在 Skill 侧，x86 原语分类复用分析器加载的 ISA 资产。
 
-### 步骤 2.0（非阻断基线度量）：复用 `c_seed_route` 与二次拆桶统计
-在完整 Go 仓库语料上运行只读批量统计（不以剥离 `*_generic.go`/`*_noasm.go` 的孤立 `.s` 切片替代），并直接复用现有 [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py#L1488-L1528) 的 `_select_c_seed_route()`（`c_seed_route`）作为主口径，避免重复维护判定规则：
-1. 主口径分布（按 `c_seed_route` 归属）：`standard-kernel` 归通道 A、`go-pure-fallback` 与 `upstream-c` 归通道 B、`c2plan9-isa-synthesize` 归通道 C 候选，`review-*`、`out-of-scope`、`hw-probe` 与 `skip-redundant-x86-tier` 单独统计。
-2. 必做二次拆桶下钻：对 `c2plan9-isa-synthesize` 按 `go_references[*].roles` 拆出「含 `alternative-implementation` 等分派同族 Go 参考（伪孤岛）」与「引用为空（真孤岛）」；对 `out-of-scope` 按 `scope_reason` 拆出实际阻断编译的 `has-call`/`x86-system-primitive` 与去噪过滤项（`no-repo-caller`、非活跃构建变体）。
-3. 附加抽样统计：抽样记录 `bit-exact`/`float-ulp`/`round-trip`/`semantic-mismatch` 一致性分布、通道 C 操作数分布，以及 `>64B` 或非静态只读表出现频度（仅用于决定步骤 5.3 表扩容规模，不阻塞步骤 2.1–2.4 执行）。
+### 步骤 2.0（已完成，非阻断基线度量）：复用 `c_seed_route` 与二次拆桶统计
+1. 新增外置自测工具 [report_channel_baseline.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/report_channel_baseline.py)：只读语料运行目录，用当前 Skill 的 `asset_registry.match_function` 逐行重算 `c_seed_route`、通道、一致性准入与范围外降级，不另写判定规则。按（源文件内容摘要, 符号）去重，vendored 副本只计一次。
+2. 项目定位用内容证据：以分析索引记录的汇编与 Go 源文件摘要对照 `projects.csv` 列出的仓库。被评测框架判为 error 的行没有回填编号，编号也不连续，不能按行号对应。
+3. 输出[三通道基线度量报告](file:///home/ashes/Workspace/kunpeng-devkit_dev/doc/source-migration/go-kunpeng-migration/Go源码迁移Skill三通道基线度量报告.md)。145 个项目、3202 条函数行、去重后 2489 个目标，可实施目标 1111 个：通道 A 112（10.1%）、通道 B 77（6.9%，全部来自同族参考）、通道 C 922（83.0%）。通道 B 与 C 按参考构成：同族参考准入通过 77 个、判为语义分歧 72 个、只有续写等非同族参考 185 个、没有任何参考 665 个。
+4. 范围外起因：`no-go-declaration` 335、`exported-no-repo-caller` 242、`has-call` 204、`incomplete-go-frame` 137、`no-repo-go-caller` 96、`hw-probe` 91、`x86-system-primitive` 81、`function-value-only` 15。按降级路径：架构不兼容 161（阻断）、先迁叶函数或内联 178、平台原语映射 14、CPU 探测留在 Go 79、准入过滤 769。
+5. 附加抽样：同族参考 199 行里写回核对 `match` 150、`mismatch` 40、`unknown` 9；通道 C 候选不超过 200 条指令的 705 个；1193 个通道 C 函数读取静态符号但未解码出表 211 处，是步骤 5.3 表扩容规模的上界。
 
-### 步骤 2.1：纯 Go（含分派同族 Go）一致性分级与上下文包构建
-1. 调整 [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) `_select_migration_route`、`_select_c_seed_route` 与 [plan9_routes.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_routes.py)：除 `fallback_status.verdict == "located"` 外，将带有 CPUID 同族 Go 对照（`alternative-implementation`、`alternate-branch-logic`、`caller-baseline`、`wrapper-baseline`）且未命中通道 A 的函数同样纳入通道 B 上下文包构建（写入 `$WORK_DIR/build/csrc/<包>/<入口>.context.json`）。
-2. 写入 `oracle_consistency` 准入核查：先比对签名、指针/切片副作用与调用守卫拆解，有 `qemu-x86_64` 时补跑小样本探针定级为 `bit-exact`、`float-ulp`、`round-trip` 或 `semantic-mismatch`；判为 `semantic-mismatch` 的入口自动将 Go 实现降级为阅读线索并转派通道 C。
-3. 通过准入的上下文包合并五类材料：纯 Go 或同族 Go 对照源码（标明仅作规格参考与差分对照，禁止作为交付件）、Go 签名与 ABI0 帧布局、`optimization` 摘要与 `data_tables`、`atoms/primitives/*.h` 原语索引目录，以及按算法信号召回的 Top-K 参考内核或 `playbooks`。
+### 步骤 2.1（已完成）：同族 Go 参考一致性准入与上下文包
+1. [asset_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 新增 `oracle_consistency`：静态核对签名、经参数的写回与调用守卫，任一项分歧判 `semantic-mismatch`，参考降级为阅读线索，入口转通道 C。签名核对区分参数个数不同（分歧）与仅间接层或方法接收者不同（`adapter`，差分时按位置适配）；写回按参数位置比较，参数名可以不同；调用守卫拆出依赖数据的 `domain-restricted` 与消费入口结果的 `continuation`。
+2. 写回核对由新模块 [go_param_effects.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/go_param_effects.py) 扫描 Go 函数体得出，结果作为事实存入摘要行的 `reference_effects`。进程内匹配、文件流水线与 `asset_registry.py match --brief-json` 读同一份事实，结论一致。
+3. `_select_c_seed_route` 改为公开的 `select_c_seed_route`，新增 `go-family-reference` 路线；`match_function` 输出 `channel`、`oracle_consistency` 与 `degradation`。探针定级经 `plan9_match.py --oracle-probes` 接入，以 `function_id` 为键。静态分级只决定差分采用的比较方式，不证明等价。
+4. 新增 [plan9_context.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_context.py)：为包内通道 B 入口写 `build/csrc/<包>/<入口>.context.json`，合并五类材料。读法见 [plan9-channels.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-channels.md)。
+5. 边界：QEMU 探针的执行器属于阶段三步骤 3.1 与 3.2，本阶段只定回执契约与接入点。已定位基线与上游 C 在语料上仍为 0，[旧口径实测报告](file:///home/ashes/Workspace/kunpeng-devkit_dev/doc/source-migration/go-kunpeng-migration/Go源码迁移Skill三通道覆盖实测报告.md) 指出的两个回归（审计一致性、上游 C 注入）不在本阶段范围。
 
-### 步骤 2.2：通道 C 两阶段合成与 `needs-human-signoff` 门禁阻断
-1. 在 [plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py) 与 [state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) 为 `c2plan9-isa-synthesize` 增加中间字段（`scalar_oracle_src`、`scalar_verified`、`oracle_mode`、`review_required`、`verification_status` 与人工签收字段），并更新 [plan9-operator-workflow.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-operator-workflow.md) 先消费 `query --region` 还原 `scalar.c` 再向量升级。
-2. 在 [state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) 的 `gate` 检查中加入强约束：任意入口若标记为 `review_required: true` 且 `verification_status == "needs-human-signoff"`，必须向 `failures` 追加错误并返回 `passed: false`，除非通过补测切换至有效运行期预言机并通过，或通过显式命令录入人工签收。
+### 步骤 2.2（已完成）：通道 C 两阶段字段与 `needs-human-signoff` 门禁阻断
+1. 计划条目可声明 `scalar_oracle`（`scalar_oracle_src`、`oracle_mode`、`verification_status`、`oracle_receipt`），`scalar_verified` 与 `review_required` 由状态推出。[plan9_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py) 只校验声明的一致性：`verified` 须附通过的回执且覆盖来源，`signed-off` 须有状态文件里的人工签收；`pending` 与 `needs-human-signoff` 可如实声明，计划照常物化。结论写入 `materialize.json` 的 `scalar_oracles`。
+2. [state_manager.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) 的 `entry` 新增 `--scalar-oracle-src`、`--oracle-mode`、`--verification-status`、`--oracle-receipt`；按源符号登记为完成的通道 C 入口按物化记录补录，没有放行记录时拒绝登记。
+3. 新增 `state_manager.py signoff`：只对等待签收的入口生效，须在环境设置 `KUNPENG_MIGRATION_HUMAN_SIGNOFF=1`，模型不得代签。
+4. `gate` 新增 `_check_scalar_oracles`：`review_required` 且 `verification_status == "needs-human-signoff"` 的入口一律阻断；`verified` 复核回执仍通过且覆盖该入口，`signed-off` 复核状态文件里的签收。
+5. 放行规则只维护一份（`script_common.oracle_record_problem`），计划校验、登记与门禁各自读取最新证据。字段、命令与拒绝项见 [plan9-scalar.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-scalar.md)。
+6. 边界：`scalar_oracle` 是可选声明。通道 C 入口完全不声明时，物化照常通过，门禁没有依据拦截；是否改为强制声明，留待阶段三探针执行器落地后决定，届时已有工具能产出回执。
 
-### 步骤 2.3：`plan9-analyzer` 范围外入口的 Skill 侧受控降级
-在 [plan9_routes.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/plan9_routes.py) 与 [plan9-operator-workflow.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-operator-workflow.md) 中为 `out-of-scope` 增加区分指引，不将其一律视作包级迁移终点：同包辅助过程 `CALL` 指引自底向上先迁叶函数或在单一 C 编译单元内联；屏障/时钟类 `x86-system-primitive` 索引平台原语映射表；端口 I/O、MSR 与描述符操作输出架构不兼容阻断说明。
+### 步骤 2.3（已完成）：`plan9-analyzer` 范围外入口的 Skill 侧受控降级
+1. `asset_registry.scope_degradation` 为 `out-of-scope` 与 `hw-probe` 行给出 `degradation`，五条路径：`leaf-first-or-inline`、`platform-primitive-map`（索引 `atoms/isa-mapping.csv` 的行，子项排在父项之前）、`arch-incompatible`（阻断）、`cpu-probe-in-go`、`admission-review`。
+2. 特权指令先于范围原因判定：分析器只报第一个范围原因，带 `SYSCALL` 的桩函数可能先被记为 `has-call` 或 `no-go-declaration`。屏障助记符取自 ISA 资产的 `families`，不另抄指令表。
+3. 简报为范围外入口输出 `Controlled degradation` 行；同族变体的归组规则并入 [isa-tier-dispatch.md](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/isa-tier-dispatch.md)。四份既有参考文档都贴近 6 KB 上限，新增说明放进两篇新文档，原文件只留指针。
 
-### 步骤 2.4：阶段 1 增加可选 `qemu-x86_64` 只读环境探测
-在 [preflight_scan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/preflight_scan.py) 与 [tool_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/tool_registry.py) 中补充只读探测 `qemu-x86_64`（记录路径、版本号及 `--cpu max` 基本可用性），未安装或受限时记录 `absent` 或 `limited`，不阻塞主流程推进。
+### 步骤 2.4（已完成）：阶段 1 增加可选 `qemu-x86_64` 只读环境探测
+1. `preflight_scan.probe_qemu_x86_64` 只执行 `--version` 与 `-cpu help`，记录路径、版本与 `max` 型号是否可用，状态为 `available`、`limited` 或 `absent`，写入 `host.tools.qemu_x86_64`、阶段 1 环境报告与摘要行。
+2. [tool_registry.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration/scripts/tool_registry.py) 新增 `qemu_x86_64` 键，登记路径失效时列入缺失项。未安装不产生待确认项，不阻塞主流程。
 
-### 阶段二验收方式与成功条件
-- 输出步骤 2.0 按 `c_seed_route` 与二次拆桶后的基线统计报告。
-- 回归 [test_analysis_export.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_analysis_export.py)、[test_plan9_for_plan.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_plan9_for_plan.py)、[test_plan9_optimization_brief.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_plan9_optimization_brief.py) 与 [test_state_manager_gate.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_state_manager_gate.py)，验证：
-  - 同入口与 CPUID 同族 Go 参考经定级进入通道 B，判为 `semantic-mismatch` 时自动转派通道 C；
-  - 缺对照入口写入 `needs-human-signoff` 并被 `state_manager.py gate` 准确拦截，补齐人工签收后方可通过；
-  - 同包 `has-call` 与屏障/特权原语各自命中对应的 Skill 侧受控指引，且阶段 1 在有/无 QEMU 环境下均可正常输出探测状态。
+### 阶段二验收与已落地测试（含边界备注）
+- `tools/plan9-analyzer` 未改动，`engine_sha256` 保持 `38eb4ce752f4`，现存语料分析结果继续有效。
+- 新增外置自测 [test_stage2_channels.py](file:///home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration-test/go-kunpeng-migration-selftest/testcases/test_scripts/test_stage2_channels.py) 共 48 条。真实提取覆盖同族参考进入通道 B、`semantic-mismatch` 转派通道 C、同包 CALL 的降级指引、探针记录覆盖分级、上下文包五类材料；纯函数用例覆盖 QEMU 三态探测、降级五条路径、Go 参数写回扫描、标量验证记录、人工签收与 `gate` 拦截、基线度量工具。
+- 文档卫生检查通过：无断链、无孤儿文档，参考文档不超过 100 行与 6 KB。外置自测原先把 `qemu-x86_64` 列为过时工具引用，与本阶段设计冲突，已从过时列表移除。
+- B1 回归的夹具随之调整：基线须与汇编入口写回同一个参数，否则按新规则判为语义分歧。
+- 全量回归（最终代码，外置自测 `test_scripts` 全部脚本用例加 `test_assets`、`test_evals`）：2148 通过、36 失败、8 跳过（跳过的用例依赖本机没有的环境）。36 条失败与干净基线逐条一致，都是阶段二之前已有的：`test_analysis_vector_assets` 23、`test_analysis_hash_width` 6、`test_analysis_dot_assets` 3，`test_analysis_push_inputs`、`test_workflow_v9`、`test_zcode_a3`、`test_zcode_b1::test_full_kernel_is_its_own_reference` 各 1。干净基线另有 `test_import_and_cli` 1 条失败，登记新模块后转为通过。基线取自 `HEAD` 的独立工作树。
+- 未验证范围：真实鲲鹏目标机；QEMU 探针的执行（属阶段三）；已定位基线与上游 C 注入两条路线在语料上为 0，没有得到真实数据的检验。
 
 ## 4. 阶段三（P1，优化项 c）：固化归因差分矩阵、最小反例与鲲鹏多长度择优
 
@@ -151,8 +162,8 @@ flowchart LR
 | 阶段 | 优先级 | 核心产出与改动位置 | 依赖前置 | 关键验收标准 |
 | :--- | :--- | :--- | :--- | :--- |
 | 阶段一 | P0（已完成） | `416ef91f`：`plan9_loop_opt.py` 修复、静态 `<=64B` `DATA` 解码（`readonly.go`/`brief.py`/`lift.py`/`plan9_regions.py`）、`plan9_routes.py` `refine_strategy` | 无 | `go vet` 零告警；`audit graph` 零错误；`test_loop_opt_leaq_cfg_indexed.py`、`test_data_tables_view.py` 与 `test_plan9_optimization_brief.py` 通过 |
-| 阶段 2.0 | P0（非阻断） | 复用 `c_seed_route` 主口径 + `go_references[*].roles` 与 `scope_reason` 二次拆桶生成完整仓统计 | 阶段一 | 输出完整仓统计报告，校准阶段四 Tier-A 与阶段五表扩容需求，不阻塞阶段二并行开工 |
-| 阶段二 | P0 | 通道 B（含同族 Go）分级上下文包与通道 C `needs-human-signoff` 门禁阻断并行落地、`has-call`/原语降级、QEMU 探测 | 阶段一 | 同入口与同族 Go 准确分级；`state_manager.py gate` 拦截未签收；`test_analysis_export.py`、`test_plan9_for_plan.py`、`test_plan9_optimization_brief.py` 与 `test_state_manager_gate.py` 通过 |
+| 阶段 2.0 | P0（已完成，非阻断） | `report_channel_baseline.py` 复用 `c_seed_route` 主口径，按参考构成与 `scope_reason` 二次拆桶，输出[三通道基线度量报告](file:///home/ashes/Workspace/kunpeng-devkit_dev/doc/source-migration/go-kunpeng-migration/Go源码迁移Skill三通道基线度量报告.md) | 阶段一 | 1111 个可实施目标：A 10.1%、B 6.9%、C 83.0%；用于校准阶段四 Tier-A 与阶段五表扩容需求 |
+| 阶段二 | P0（已完成） | `oracle_consistency` 准入与 `go-family-reference`、`plan9_context.py` 上下文包、`scalar_oracle` 记录与 `signoff` 命令、`gate` 阻断、受控降级、QEMU 探测 | 阶段一 | 同入口与同族 Go 准确分级；`state_manager.py gate` 拦截未签收；`test_stage2_channels.py`、`test_analysis_export.py`、`test_plan9_for_plan.py`、`test_plan9_optimization_brief.py` 与 `test_state_manager_gate.py` 通过 |
 | 阶段三 | P1 | 归因最小反例分流、三档多长度测速与 `state_manager.py`（`_apply_target_updates`/`_check_target_abba`/最终验收）同步改造 | 阶段二 | `failure_class` 分流与 3 轮拦截正常；`SIGILL` 降级正常；`perf-justified-pure-go` 三锁与 `output.sha256` 校验在 `test_opt_verify.py` 及 `test_state_manager_gate.py` 通过 |
 | 阶段四 | P1 | `managed-region` 与普通积木原语分层解耦、`optimizations` 分 Tier-A/Tier-B、基于真实语料的晋升规则 | 阶段 2.0、阶段二 | `asset_registry.py validate --strict`、`test_plan9_for_plan.py` 与 `test_analysis_acceptance.py` 全通过 |
 | 阶段五 | P2 | `repo_callers.go` 多模块支持、前置条件归一化、预算分片、按需只读表扩展与主 Skill 文档全量同步 | 阶段二至四 | 全量 `plan9-analyzer-selftest` 与 `migration/source-migration-test` 通过且 `SKILL.md` 无规则冲突 |

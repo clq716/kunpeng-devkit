@@ -28,13 +28,14 @@
 | `standard-kernel` | 已选中 `full` 内核 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium`；`low`（如只有一条显式引用）不算 |
 | `go-pure-fallback` | `pure_go_fallback` 非空且 `fallback_status.verdict` 为 `located` |
+| `go-family-reference` | 有同族角色的参考并通过[一致性准入](plan9-channels.md) |
 | `c2plan9-isa-synthesize` | 以上都没有，`c_seed_reason` 以 `No algorithm reference` 开头 |
 
-`go-pure-fallback` 要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `migration-briefs.json` 与源端的操作、区域和出口实现。局部绑定不改变整函数参考。
+`go-pure-fallback` 与 `go-family-reference` 都要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `migration-briefs.json` 与源端的操作、区域和出口实现。局部绑定不改变整函数参考。
 
 `Call path: no caller in this build context` 只说明本构建无调用方。须查更高 GOAMD64 档位和其他标签，不得放弃迁移。
 
-`go_references` 包含尾跳目标、后续逻辑、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。均只作阅读线索，不能作为整函数基线。
+`go_references` 包含尾跳目标、后续逻辑、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。未通过准入的都只作阅读线索，不能作为整函数参考。
 
 旧摘要可能只有 `pure_go_fallback` 而没有 `fallback_status`。这种回退没有资格记录，可能来自续写：复算时保留文件与函数名作线索，`c_seed_reason` 写明 `re-extract`，重新提取后才有可用的入口基线。
 
@@ -70,6 +71,4 @@ Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `c
 
 ## 4. 同族变体
 
-`plan9_match.py` 与 `asset_registry.py match --brief-json` 逐一保留各 `review-*` 入口。同文件其余入口去掉 x86 档位后缀分族， `safe`、`unsafe`、`overrun` 等独立，见 [档位分发](isa-tier-dispatch.md)。
-
-`redundant-x86-tier` 的两个路线均为 `skip-redundant-x86-tier`。仅当 `briefs` 行数等于 `function_count` 才复算分组。单行或缺成员时不增加跳过结论，也不沿用旧角色。
+各 `review-*` 入口逐一保留；分族、冗余档位跳过与复算条件见[档位分发](isa-tier-dispatch.md)。`Channel`、`Oracle consistency` 与 `Controlled degradation` 行见[三通道与准入](plan9-channels.md)。

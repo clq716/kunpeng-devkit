@@ -9,7 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from asset_registry import (
     ADDRESS_REVIEW, PLATFORM_REVIEW, REVIEW_ROUTES,
     annotate_variant_families, collect_magic_constants, finalize_variant_routes,
-    fn_info_from_brief_row, match_function, weak_hint, weak_hint_kind,
+    fn_info_from_brief_row, match_function, migration_channel, oracle_consistency, reference_effects,
+    scope_degradation, select_c_seed_route, weak_hint, weak_hint_kind,
 )
 from plan9_api import brief
 from upstream_c_sniff import UpstreamScan
@@ -204,7 +205,34 @@ def refine_strategy(row: Dict[str, Any]) -> None:
         )
 
 
-def mark_skipped(row: Dict[str, Any]) -> None:
+def refine_routes(
+    row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
+    probe: Optional[Dict[str, Any]] = None,
+) -> None:
+    """参考源码与探针记录齐备后复核 C 参考路线、通道与一致性准入。
+
+    `enrich` 运行时摘要文档的 Go 参考记录尚未收齐，这里用完整证据重判一次；证据相同时结果不变。
+    扫出的经参数写入事实存回摘要行（`reference_effects`），独立复算读同一份事实。
+    `probe` 是该入口的探针定级记录，给出时覆盖静态默认的比较方式。
+    """
+    if (row.get("scope_status") in ("out-of-scope", "hw-probe") or row.get("migration_route") in REVIEW_ROUTES
+            or row.get("variant_role") == "redundant-x86-tier"):
+        return
+    effects = reference_effects(row, references, project_root)
+    if effects:
+        row["reference_effects"] = effects
+    fn_info = fn_info_from_brief_row(row)
+    fn_info["oracle_probe"] = probe
+    consistency = oracle_consistency(fn_info)
+    kernels = [item for item in row.get("candidates") or [] if item.get("kind") == "kernel"]
+    route, reason = select_c_seed_route(fn_info, kernels, consistency)
+    row.update(
+        c_seed_route=route, c_seed_reason=reason, oracle_consistency=consistency, oracle_probe=probe,
+        channel=migration_channel(bool(row.get("fast_path")), row["migration_route"], route),
+    )
+
+
+def mark_skipped(row: Dict[str, Any], registry: Optional[Dict[str, Any]] = None) -> None:
     """Populate empty migration routing metadata for skipped out-of-scope or hw-probe functions."""
     scope_status = row.get("scope_status", "out-of-scope")
     scope_reason = row.get("scope_reason") or scope_status
@@ -234,6 +262,10 @@ def mark_skipped(row: Dict[str, Any]) -> None:
         "migration_reason": scope_reason,
         "c_seed_route": scope_status,
         "c_seed_reason": scope_reason,
+        "channel": None,
+        "oracle_consistency": None,
+        # 范围外不是迁移终点：按起因给出 Skill 侧的下一步（先迁被调叶、查映射表、架构阻断或重新核对）。
+        "degradation": scope_degradation(fn_info_from_brief_row(row), registry),
         "candidates": [],
         "variant_role": scope_status,
         "skip_reason": scope_reason,
@@ -246,6 +278,10 @@ def finish(doc: Dict[str, Any]) -> None:
     briefs = doc["briefs"]
     annotate_variant_families(briefs)
     finalize_variant_routes(briefs)
+    for b in briefs:
+        # 冗余 x86 档位并入主变体分派，不单独归入任何通道。
+        if b.get("variant_role") == "redundant-x86-tier":
+            b["channel"] = None
     distinct_primary = []
     seen_fam = set()
     for b in briefs:
@@ -366,6 +402,38 @@ def _render_data_tables(tables: Optional[List[Dict[str, Any]]]) -> List[str]:
     ]
 
 
+def _render_degradation(degradation: Optional[Dict[str, Any]]) -> List[str]:
+    """范围外入口的受控降级：路径、是否阻断与下一步；屏障与时钟类附上指令映射表的行。"""
+    if not degradation:
+        return []
+    state = "blocking" if degradation.get("blocking") else "non-blocking"
+    lines = [f"- **Controlled degradation** (`{degradation['path']}`, {state}; cause `{degradation.get('cause', '')}`): "
+             "handle it on this path, it does not end the package migration"]
+    lines.extend(f"  - {action}" for action in degradation.get("actions") or [])
+    rows = (degradation.get("evidence") or {}).get("mapping_rows") or []
+    if rows:
+        # 映射行的源与目标列可能很长，摘要里各截断到 96 个字符；完整条件在 atoms/isa-mapping.csv 与行内的 JSON 里。
+        shown = lambda text: str(text or "") if len(str(text or "")) <= 96 else str(text)[:96] + "..."
+        lines.append("  - ISA mapping rows: " + "; ".join(
+            f"`{row['id']}` ({row['category']}) `{shown(row['amd64'])}` -> `{shown(row['arm64'])}`" for row in rows
+        ))
+    return lines
+
+
+def _render_consistency(consistency: Dict[str, Any]) -> str:
+    """Go 参考的一致性准入：分级、依据、参考位置、三项核对与分歧或未核实项。"""
+    reference = consistency.get("reference") or {}
+    start, end = reference.get("lines") or ["", ""]
+    checks = ", ".join(f"{name}={value}" for name, value in (consistency.get("checks") or {}).items())
+    text = (
+        f"- **Oracle consistency**: `{consistency.get('grade')}` ({consistency.get('basis')}, {consistency.get('admission')}) "
+        f"for Go reference `{reference.get('function', '')}` `{reference.get('file', '')}:{start}-{end}` "
+        f"({'+'.join(reference.get('roles') or [])}) | checks: {checks or 'n/a'}"
+    )
+    findings = consistency.get("findings") or []
+    return text + (" | " + "; ".join(findings) if findings else "")
+
+
 def render_markdown(doc: Dict[str, Any]) -> str:
     """将函数摘要 JSON 渲染为供模型按需读取的精简 Markdown 文档。"""
     fams = doc.get("distinct_primary_families") or []
@@ -399,6 +467,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
                 prefix = f"[cross-pkg: {item['package']}] " if item.get("cross_package") else ""
                 lines.append(f"- **Dispatch** {prefix}via `{item['variable']}` in `{item['function']}` `{item.get('file', '')}` L{item['line']}")
             lines.append(f"- **Migration Route**: `{b.get('migration_route', b['scope_status'])}` | {b.get('migration_reason', '')}")
+            lines.extend(_render_degradation(b.get("degradation")))
             lines.append("")
             continue
         if b["go_references"]:
@@ -572,5 +641,10 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         lines.append(
             f"- **C seed** (`c_seed_route`): `{b.get('c_seed_route', 'c2plan9-isa-synthesize')}` | {b.get('c_seed_reason', '')}"
         )
+        # 通道说明这个入口走整核直出、Go 参考驱动还是纯汇编两阶段合成；一致性准入给出参考能否充当规格与预言机。
+        if b.get("channel"):
+            lines.append(f"- **Channel**: `{b['channel']}`")
+        if b.get("oracle_consistency"):
+            lines.append(_render_consistency(b["oracle_consistency"]))
         lines.append("")
     return "\n".join(lines)

@@ -45,6 +45,7 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "benchstat": ("exe", "benchstat binary"),
     "objdump": ("exe", "objdump or llvm-objdump binary"),
     "readelf": ("exe", "readelf binary"),
+    "qemu_x86_64": ("exe", "qemu-x86_64 user-mode emulator; optional x86 oracle for differential probes"),
 }
 
 

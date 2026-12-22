@@ -15,7 +15,7 @@ from script_common import ensure_plan9_analyzer
 ensure_plan9_analyzer()
 from plan9_api import brief, evidence, graph_for_analysis, plan9_patterns, run
 import plan9_routes
-from asset_registry import load_registry
+from asset_registry import GRADES, MISMATCH, load_registry
 from plan9_binding import Matcher, MatchingReport, registry_digest
 
 
@@ -39,18 +39,40 @@ class _Replay(MatchingReport):
         }
 
 
-def build_briefs(cpg, project_root, *, consume=False, summary_only=False, scope="all"):
+def load_oracle_probes(path: Optional[Path]) -> Dict[str, Dict[str, Any]]:
+    """读取探针定级记录：以 `function_id` 为键，每条的 `grade` 是四档一致性分级之一。
+
+    记录由差分探针写出；人工补录时同样按 `function_id` 对齐，缺键的入口沿用静态默认分级。
+    """
+    if path is None:
+        return {}
+    run.reject_symlinks(path)
+    probes = _read(path)
+    if not isinstance(probes, dict):
+        raise ValueError("oracle probes must be a JSON object keyed by function_id")
+    for key, record in probes.items():
+        if not isinstance(record, dict) or record.get("grade") not in GRADES + (MISMATCH,):
+            raise ValueError(f"invalid oracle probe for {key}: grade must be one of {', '.join(GRADES + (MISMATCH,))}")
+    return probes
+
+
+def build_briefs(
+    cpg, project_root, *, consume=False, summary_only=False, scope="all", oracle_probes=None,
+):
     """直接重放已有 CPG，统一复用文件匹配的证据判定与路线选择。"""
     graph = graph_for_analysis(cpg, consume=consume, syntax_nodes=False)
     if graph is None:
         raise ValueError("complete CPG required for target matching")
-    report = _Replay(graph, load_registry(), project=project_root, consume=consume)
+    registry = load_registry()
+    report = _Replay(graph, registry, project=project_root, consume=consume)
     doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only, scope=scope)
     if not summary_only:
+        references = doc.get("references")
         for row in doc["briefs"]:
             plan9_routes.refine_strategy(row)
+            plan9_routes.refine_routes(row, references, project_root, (oracle_probes or {}).get(row["function_id"]))
             if row.get("scope_status") in ("out-of-scope", "hw-probe"):
-                plan9_routes.mark_skipped(row)
+                plan9_routes.mark_skipped(row, registry)
         plan9_routes.finish(doc)
     doc.update(analysis_assets_sha256=report.digest, assets_sha256=registry_digest(),
                engine_sha256=report.engine)
@@ -124,7 +146,7 @@ def _check_source(directory, index, project):
     return doc
 
 
-def match(work_dir, analysis_dir, project_root=None):
+def match(work_dir, analysis_dir, project_root=None, oracle_probes=None):
     work = run.absolute_directory(work_dir.absolute(), "--work-dir", True)
     source = run.absolute_directory((work / analysis_dir).absolute(), "--analysis-dir", True)
     rel = source.relative_to(work / "analysis")
@@ -140,7 +162,9 @@ def match(work_dir, analysis_dir, project_root=None):
     index = _read(index_path, original)
     doc = _check_source(source, index, project)
     digest = registry_digest()
-    matcher = Matcher(load_registry(), plan9_patterns.load_patterns(evidence.ROOT), project)
+    registry = load_registry()
+    matcher = Matcher(registry, plan9_patterns.load_patterns(evidence.ROOT), project)
+    probes, references = oracle_probes or {}, doc.get("references")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".matching-") as temp:
         stage = Path(temp)
@@ -148,7 +172,7 @@ def match(work_dir, analysis_dir, project_root=None):
         functions = []
         for row in doc["briefs"]:
             if row.get("scope_status") in ("out-of-scope", "hw-probe"):
-                plan9_routes.mark_skipped(row)
+                plan9_routes.mark_skipped(row, registry)
                 continue
             item = item_by_id.get(row["function_id"])
             if (item is None
@@ -158,6 +182,8 @@ def match(work_dir, analysis_dir, project_root=None):
                 raise ValueError(f"inconsistent source fingerprint: {row['function_id']}")
             functions.append(_map_function(matcher, source, stage, item, row, digest))
             plan9_routes.refine_strategy(row)
+            # 参考源码取自已发布的分析文档；带项目目录时改读完整函数体，避免只核对截断的片段。
+            plan9_routes.refine_routes(row, references, project, probes.get(row["function_id"]))
         plan9_routes.finish(doc)
         info = dict(analysis_dir=str(source), analysis_index_sha256=original,
                     analysis_assets_sha256=index["assets_sha256"], assets_sha256=digest,
@@ -182,9 +208,12 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--analysis-dir", type=Path, required=True, help="analysis/<tag> relative to work-dir")
     parser.add_argument("--project-root", type=Path, help="Verify current sources and find upstream C")
+    parser.add_argument("--oracle-probes", type=Path,
+                        help="JSON of probe grades keyed by function_id; overrides the static default comparison mode")
     args = parser.parse_args()
     try:
-        result = match(args.work_dir, args.analysis_dir, args.project_root)
+        probes = load_oracle_probes(args.oracle_probes)
+        result = match(args.work_dir, args.analysis_dir, args.project_root, probes)
     except (OSError, RuntimeError, TypeError, KeyError, ValueError, AttributeError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False))
         return 1
