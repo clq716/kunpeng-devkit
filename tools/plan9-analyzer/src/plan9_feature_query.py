@@ -1,7 +1,7 @@
 """核对处理器查询的输入、运行前提、返回槽和符号结果。"""
 
 import plan9_isa as isa
-from plan9_calls import (
+from plan9_frame import (
     direct_predecessors, eligible_frame, fp_slot_names, frame_bytes, matches_arg_size, plain_entry, resolved_exit,
 )
 from plan9_gc_safety import offset, simple_address
@@ -154,7 +154,7 @@ def check_register_read_effects(fn, ins):
 def _pair_contract(fn, frame, ops, contract):
     """复核唯一的立即数选择值、同一次环境读取和原序返回的两个字。"""
     if (fn.get("goarch") != "amd64" or not fn.get("build_active") or not plain_entry(fn)
-            or fn.get("possible_interior_entry") or fn.get("caller_live_out")
+            or fn.get("possible_interior_entry")
             or fn["symbol"].get("linkage") != "package" or eligible_frame(fn) != 0):
         return False
     code = _single_return(fn)
@@ -172,7 +172,7 @@ def _pair_contract(fn, frame, ops, contract):
     for ins, op in zip(code, ops):
         check_direct_effects(ins, "return" if ins is ret else "", formula_gap=ins is query)
         if (ins["id"] != fn["id"] + "/" + op["id"] or ins["op"] != op["opcode"]
-                or op.get("used_by_caller") or op.get("undefined_flag_inputs")):
+                or op.get("undefined_flag_inputs")):
             return False
     for i, (reg, store, slot) in enumerate(zip(feature["writes"], (first, second), evidence["results"])):
         addr = (low, high)[i]["operands"][1]
@@ -217,7 +217,7 @@ def _bind_register_read(query, contract, guard=None):
 def _guard_path(fn, block):
     """只沿查询块到入口的唯一前驱链取证。核对分支目标与顺序边，不跨调用或循环。"""
     blocks = {b["id"]: b for b in fn["blocks"]}
-    if fn.get("build_active") is not True or not plain_entry(fn) or fn.get("caller_live_out"):
+    if fn.get("build_active") is not True or not plain_entry(fn):
         return
     incoming = direct_predecessors(fn, blocks)
     if not incoming:
@@ -398,7 +398,7 @@ def _counter_leaf(fn, frame, ops, index):
     for pos, (item, op) in enumerate(zip(code, ops)):
         if (item["id"] != fn["id"] + "/" + op["id"] or item["op"] != op["opcode"]
                 or item.get("macro_id") or item.get("source_file") != ins.get("source_file")
-                or op.get("used_by_caller") or op.get("undefined_flag_inputs")):
+                or op.get("undefined_flag_inputs")):
             return
         if item is ins:
             continue

@@ -31,7 +31,6 @@ type result struct {
 	Derived       map[string]string `json:"generated_include_sha256,omitempty"`
 	Missing       map[string]bool   `json:"missing_include_paths,omitempty"`
 	Module        string            `json:"module"`
-	ModuleProof   *layoutProof      `json:"module_proof,omitempty"`
 	Revision      string            `json:"source_revision"`
 	Parser        string            `json:"parser"`
 	OS            string            `json:"goos"`
@@ -86,9 +85,6 @@ type function struct {
 	CompleteOrder bool `json:"complete_instruction_order,omitempty"`
 	// 仅标记全部对齐指令均在带标签的非入口块前的情形，不证明相邻机器字节。
 	BlockAlignment map[string]int64 `json:"block_alignment,omitempty"`
-
-	// 私有入口只能由同一翻译单元引用。重放时据此识别缺失的 TEXT。
-	PrivateTextCount int `json:"private_text_count,omitempty"`
 
 	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
 	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
@@ -795,11 +791,6 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	}
 	if active && goarch == "amd64" && len(out.Diagnostics) == beforeDiagnostics {
 		unit := out.Functions[first:]
-		for i := range unit {
-			if unit[i].Symbol.Static {
-				unit[i].PrivateTextCount = len(unit)
-			}
-		}
 		if hasData {
 			attachStaticTables(unit, tree)
 		}

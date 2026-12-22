@@ -7,11 +7,10 @@ from pathlib import PurePosixPath
 import re
 
 from plan9_gc_safety import annotate_gc_pointer_writes
-from plan9_calls import (
-    check_stack_offsets, direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, memory_barrier, private_call_scope, tail_result_entry, tail_result_source, resolved_exit, return_definitions, return_dependencies, unknown_clobber,
+from plan9_frame import (
+    check_stack_offsets, direct_symbol, frame_bytes, matches_target, memory_barrier, resolved_exit, unknown_clobber,
 )
-from plan9_isa import GO_REGISTER_ALIASES, ABI0_CALL, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, LEAF_PRESERVED, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, VECTOR_UNITS, literal_immediate, lookup, track_mxcsr, zero_frame_nosplit_target
+from plan9_isa import GO_REGISTER_ALIASES, COUNTER_READS, CPU_REGISTER_READS, ORDERED_STRING_INDICES, FLAGS, FRAME_POINTER, MAX_RAW_BYTES, RAW_PADDING, TERMINAL_TRAPS, THREAD_LOCAL_LOAD, literal_immediate, lookup, track_mxcsr
 from plan9_vnni import DIRECTIVE_BYTES, asm_text, consecutive, decode_raw, encoding_context, verified_instruction
 from effects import effects, repeat_pairs, refine_tls_load
 
@@ -148,10 +147,10 @@ def _flag_inputs(function, code, uses):
             ins["undefined_flag_inputs"] = sorted(set(ins["undefined_flag_inputs"]))
 
 
-def reaching(function, order, blocks, pred, succ, edges, loops, returns=None, *, index_defs=True):
+def reaching(function, order, blocks, pred, succ, edges, loops, *, index_defs=False):
     """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。
 
-    不需要反查返回值时，可跳过定义索引。图边和标志依赖始终完整计算。
+    图边和标志依赖完整计算；结构未知指令和调用 conservatively 展开为活跃单元。
     """
     names = sorted({v for b in order for i in blocks[b]["instructions"] for v in i["reads"] + i["writes"]})
     if any(unknown_clobber(i) for b in order for i in blocks[b]["instructions"]):
@@ -160,8 +159,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None, *,
             for ins in blocks[b]["instructions"]:
                 if unknown_clobber(ins):
                     ins["reads"] = sorted(set(names) | set(ins["reads"]))
-                    clobbers = ins.get("call_effect", {}).get("may_write", names)
-                    ins["writes"] = sorted(set(clobbers) | set(ins["writes"]))
+                    ins["writes"] = sorted(set(names) | set(ins["writes"]))
     # 用单一 @memory 令牌按稀疏方式串联可能别名的访存，避免 O(N^2) 边爆炸。
     initial = dict.fromkeys([*names, "@memory"], frozenset([function["id"]]))
     outgoing = {}
@@ -237,8 +235,6 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None, *,
     if flag_uses:
         code = [i for b in order for i in blocks[b]["instructions"]]
         _flag_inputs(function, code, flag_uses)
-    if returns is not None:
-        returns.update(return_definitions(function, outgoing))
     return carried, reaching_defs
 
 
@@ -455,27 +451,27 @@ def _check_indirect_call(ins, outgoing):
     operands = ins["operands"]
     site = outgoing[0] if outgoing else {}
     if not any("indirect" in arg for arg in operands):
-        if ins["op"] != ABI0_CALL or not any(arg.get("symbol") for arg in operands):
+        if ins["op"] != "CALL" or not any(arg.get("symbol") for arg in operands):
             return
         # 任一来源还保留星号时，不得按直接调用收窄破坏集合。
         text = ins.get("text")
         spelling = [arg.get("raw") for arg in operands] + [site.get("target")]
         spelling.extend(ins.get("args") or ())
         if isinstance(text, str):
-            spelling.append(text.removeprefix(ABI0_CALL))
+            spelling.append(text.removeprefix("CALL"))
         if not any(isinstance(item, str) and item.lstrip().startswith("*") for item in spelling):
             return
     arg = operands[0]
     symbol = arg.get("symbol")
     name = symbol.get("name") if isinstance(symbol, dict) else None
     raw = arg.get("raw")
-    if (ins["op"] != ABI0_CALL or len(operands) != 1 or arg.get("indirect") is not True
+    if (ins["op"] != "CALL" or len(operands) != 1 or arg.get("indirect") is not True
             or arg.get("kind") != "memory" or set(arg) != {"kind", "indirect", "raw", "symbol"}
             or not isinstance(name, str) or not name.isascii() or not name.isidentifier()
             or symbol != {"name": name, "linkage": "package", "pseudo": "SB"}
             or raw != f"* ·{name} ( SB )" or ins.get("args") != [raw] or ins.get("text") != asm_text(ins)
             or len(outgoing) != 2 or site["kind"] != "call" or outgoing[1]["kind"] != "next"
-            or site.get("opcode") != ABI0_CALL or site.get("line") != ins["line"]
+            or site.get("opcode") != "CALL" or site.get("line") != ins["line"]
             or site.get("to") or site.get("target_line") or site.get("target") != raw
             or site.get("target_kind") != "indirect" or site.get("unresolved_reason") != "indirect-target"):
         raise ValueError(f"line {ins['line']}: inconsistent indirect CALL evidence; extract the CPG again")
@@ -500,7 +496,7 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges, syntax
             is_last = pos + 1 == len(b["instructions"])
             flow = by_source[name][0]["kind"] if is_last and by_source[name] else ""
             ins["flow"] = flow
-            if function["goarch"] == "amd64" and (ins["op"] == ABI0_CALL or flow in ("call", "jump")):
+            if function["goarch"] == "amd64" and (ins["op"] == "CALL" or flow in ("call", "jump")):
                 _check_indirect_call(ins, by_source[name] if is_last else ())
             ins.pop("call_effect", None)
             effects(ins, function["goarch"], flow, pairs.get(pos))
@@ -600,9 +596,7 @@ def _build_loop_regions(function, blocks, loops, live_in, live_out, incoming, by
 
 
 def _prepare_function(function, graph, inactive, syntax_nodes, entry_sensitive):
-    """先构建所有函数的可达控制流与指令角色，已知调用效果后再求到达定义。"""
-    function.pop("caller_live_out", None)
-    function.pop("tail_result", None)
+    """先构建所有函数的可达控制流与指令角色，解析同包 JMP 转发后再求到达定义。"""
     function.pop("possible_interior_entry", None)
     nodes, edges = graph["nodes"], graph["edges"]
     base = function["id"]
@@ -644,27 +638,17 @@ def _prepare_function(function, graph, inactive, syntax_nodes, entry_sensitive):
     if function["goarch"] == "amd64":
         track_mxcsr(i for b in order for i in blocks[b]["instructions"])
     check_stack_offsets(function, blocks, succ, reached)
-    mark_normal_returns(function, blocks, by_source, reached)
     return partial(_dataflow, function, blocks, order, succ, pred, incoming, by_source, edges)
 
 
-def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns, summarized):
+def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges):
     reached = set(order)
     loops = natural_loops(succ, pred, function["entry"])
-    outputs = returns.get(function["id"])
-    need_dependencies = outputs is not None and function["id"] in summarized
-    carried, reaching_defs = reaching(function, order, blocks, pred, succ, edges, loops, outputs,
-                                      index_defs=need_dependencies)
+    carried, _ = reaching(function, order, blocks, pred, succ, edges, loops, index_defs=False)
     live_in, live_out = liveness(blocks, order, succ)
     control = []
     control_edges(function, blocks, succ, pred, reached, control)
     edges.extend(control)
-    if need_dependencies:
-        # 结果或控制流依赖未定义值时，只撤回受影响的返回定义；其余寄存器带上各自的输入依赖。
-        dependencies = defaultdict(list)
-        for edge in control:
-            dependencies[edge["to"].rsplit("/", 1)[-1]].append(edge["from"])
-        return_dependencies(function, blocks, order, reaching_defs, dependencies, outputs)
     function["regions"].append(
         region(function, blocks, "function", reached, "body", live_in, live_out, incoming, by_source)
     )
@@ -675,29 +659,16 @@ def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, r
         )
 
 
-def module_packages(proof):
-    """仅用已证实的模块和目录建立精确索引，避免把空路径段拼成已有包。"""
-    if not isinstance(proof, dict) or not isinstance(proof.get("path"), str) or not proof["path"]:
-        return {}
-    module, dirs, digest = proof["path"], proof.get("packages"), proof.get("sha256")
-    if (not isinstance(digest, str) or len(digest) != 64 or not set(digest) <= set("0123456789abcdef")
-            or not isinstance(dirs, list) or len(dirs) < 2 or not all(isinstance(p, str) and p for p in dirs)
-            or sorted(set(dirs)) != dirs
-            or any(seg in ("", "vendor") or seg.startswith(".") for p in dirs if p != "." for seg in p.split("/"))):
-        return {}
-    return {module if p == "." else f"{module}/{p}": p for p in dirs}
-
-
-def _check_symbol_spelling(symbol, spellings, line, *, module):
-    """包路径的增删都会改变绑定。声明对应 TEXT 原文，调用对应各份目标原文。"""
+def _check_symbol_spelling(symbol, spellings, line):
+    """检查目标符号原文与符号结构字段的一致性。"""
     if symbol.get("pseudo") != "SB":
         return
     package = symbol.get("package", "")
     expected = f"{package}·{symbol.get('name', '')}"
     for raw in spellings:
-        if not isinstance(raw, str) or "·" not in raw and not (module and package):
+        if not isinstance(raw, str) or "·" not in raw:
             continue
-        if raw.startswith("·") and not module:
+        if raw.startswith("·"):
             continue
         # 符号后的 ABI 选择器、静态标记和偏移是独立的词法单元。
         if not raw.startswith(expected) or raw[len(expected):].lstrip()[:1] not in ("(", "<", "+", "-"):
@@ -705,52 +676,34 @@ def _check_symbol_spelling(symbol, spellings, line, *, module):
 
 
 def _resolved_transfers(graph):
-    """按符号、作用域、ABI 和构建条件解析直接调用及跳转。"""
+    """仅解析同包直接 JMP 转发（供转发链识别）。不再解析外部或跨过程 CALL。"""
     functions = graph["functions"]
-    proof = graph.get("module_proof")
-    packages = module_packages(proof)
-    if packages and graph.get("module") != proof["path"]:
-        packages = {}
-    owners = set(packages.values())
     index = defaultdict(list)
     for f in functions:
         if f.get("reachable_blocks"):
             dirname = str(PurePosixPath(f["file"]).parent)
-            if f["goarch"] == "amd64" and dirname in owners:
-                prefix = f"{f['goarch']}:{f['file']}:"
-                if not f["id"].startswith(prefix) or f["symbol"].get("name") != f["name"]:
-                    raise ValueError("inconsistent module definition; extract the CPG again")
-                _check_symbol_spelling(f["symbol"], (f["id"][len(prefix):],), f["line"], module=True)
             key = (f["goarch"], dirname, f["name"], f["symbol"].get("abi", ""))
             index[key].append(f)
     for f in functions:
         blocks = {b["id"]: b for b in f["blocks"]}
-        continuations = defaultdict(list)
         for e in f["edges"]:
-            if e["kind"] == "next" and e.get("to"):
-                continuations[e["from"]].append(blocks[e["to"]]["instructions"][0]["id"])
-        for e in f["edges"]:
-            if e.get("target_kind") != "symbol" or e.get("unresolved_reason") or e["from"] not in f["reachable_blocks"]:
+            if (e.get("target_kind") != "symbol" or e.get("unresolved_reason")
+                    or e["from"] not in f["reachable_blocks"] or e["kind"] != "jump"):
                 continue
             ins = blocks[e["from"]]["instructions"][-1]
             target = ins["operands"][-1].get("symbol", {})
             dirname = str(PurePosixPath(f["file"]).parent)
             if f["goarch"] == "amd64":
                 spelling = (ins["operands"][-1].get("raw"), e.get("target"), *(ins.get("args") or ()))
-                _check_symbol_spelling(target, spelling, ins["line"], module=dirname in owners)
+                _check_symbol_spelling(target, spelling, ins["line"])
             if target.get("package"):
-                package = target["package"].replace("∕", "/")
                 if f["goarch"] == "amd64":
-                    package = package.replace("·", ".")
-                    if (target.get("static") or dirname not in owners or package not in packages
-                            or e["kind"] not in ("call", "jump") or target.get("linkage") != "package"):
-                        continue
-                    dirname = packages[package]
-                else:
-                    module = graph.get("module", "")
-                    if not module or (package != module and not package.startswith(module + "/")):
-                        continue
-                    dirname = package[len(module) :].strip("/") or "."
+                    continue
+                package = target["package"].replace("∕", "/")
+                module = graph.get("module", "")
+                if not module or (package != module and not package.startswith(module + "/")):
+                    continue
+                dirname = package[len(module) :].strip("/") or "."
             key = (f["goarch"], dirname, target.get("name", ""), target.get("abi", ""))
             candidates = [
                 c
@@ -764,228 +717,16 @@ def _resolved_transfers(graph):
                 continue
             callee = candidates[0]
             ins["callee"] = callee["id"]
-            call = e["kind"] == "call"
             graph["edges"].append({
-                "kind": "direct_call" if call else "direct_transfer",
+                "kind": "direct_transfer",
                 "from": ins["id"], "to": callee["id"],
             })
-            yield f, ins, callee, continuations[e["from"]] if call else None
-
-
-def _bind_tail_results(graph, resolved, excluded):
-    """收集同文件私有 TEXT 的全部引用。任一未知入口都不能沿用其他入口的结果槽。"""
-    if graph.get("partial_assembly_scope") or graph.get("status") != "complete" or graph.get("host_diagnostics"):
-        return
-    targets = {(t["file"], t["name"]): t for _, _, t, after in resolved
-               if after is None and t["symbol"].get("static") and t.get("private_text_count")}
-    if not targets:
-        return
-    functions = graph["functions"]
-    if excluded is None:
-        excluded = _raw_exclusions(functions, graph.get("data_symbol_references") or ())
-    hosts, units, refs = defaultdict(list), defaultdict(list), defaultdict(list)
-    for host in graph["go_hosts"]:
-        for fid in host.get("assembly", ()):
-            hosts[fid].append(host)
-    files = {file for file, _ in targets}
-    for fn in functions:
-        file = fn["file"]
-        if file not in files:
-            continue
-        units[file].append(fn)
-        for block in fn["blocks"]:
-            for ins in block["instructions"]:
-                for arg in ins["operands"]:
-                    sym = arg.get("symbol") or {}
-                    key = (file, sym.get("name"))
-                    if sym.get("pseudo") == "SB" and key in targets:
-                        refs[key].append((fn, ins))
-    for key, target in targets.items():
-        unit, fid = units[target["file"]], target["id"]
-        count = target["private_text_count"]
-        if (type(count) is not int or count != len(unit) or fid in excluded or fid in hosts
-                or not refs[key] or not tail_result_entry(target)
-                or any(f.get("macro_incomplete") or f.get("build_active") is False for f in unit)):
-            continue
-        sources = []
-        for fn, jump in refs[key]:
-            bindings = hosts.get(fn["id"], ())
-            if (fn["id"] in excluded or jump.get("callee") != fid or len(bindings) != 1
-                    or not (source := tail_result_source(fn, bindings[0], jump))):
-                break
-            reg, slot = source
-            if sources and (reg != register or slot["width_bits"] != sources[0]["width_bits"]):
-                break
-            register = reg
-            sources.append(slot)
-        else:
-            target["tail_result"] = {"kind": "tail-result", "register": register, "sources": sources}
+            yield f, ins, callee
 
 
 def connect_calls(graph, excluded=None):
-    """保留直接目标的证据。无帧单跳入口可使用最终叶函数的返回值，不展开调用链。"""
-    resolved = list(_resolved_transfers(graph))
-    _bind_tail_results(graph, resolved, excluded)
-    forwards = {f["id"]: target for f, ins, target, after in resolved
-                if after is None and forwards_call(f, ins)}
-    # 每个函数只检查一次。转发、非私有重定位和不完整证据均不收窄改写集合。
-    scopes = {}
-    def scope(fn):
-        if fn["id"] not in scopes:
-            scopes[fn["id"]] = private_call_scope(fn)
-        return scopes[fn["id"]]
-
-    # 仅完整图可排除其他 TEXT、DATA 取得中间地址的情形。复用建图时已有的引用扫描。
-    infer = excluded is not None and not graph.get("partial_assembly_scope") and zero_frame_nosplit_target(graph)
-    linked, leaves, exits = [], {}, {}
-    for caller, ins, target, after in resolved:
-        callee = target
-        if after is not None:
-            if "call_effect" in ins and local_transfer(caller, ins) and target is not caller:
-                end = forwards.get(target["id"], target)
-                direct = infer and target is end and end["id"] not in excluded
-                key = end["id"], direct
-                if key not in leaves:
-                    leaves[key] = leaf_registers(end, infer_leaf=direct)
-                if end is not caller and leaves[key] is not None:
-                    callee = end
-                    clobbers, reads = leaves[key]
-                    if target is end and scope(caller) is not None and (written := scope(end)) is not None:
-                        clobbers = sorted(set(clobbers) - (LEAF_PRESERVED - written))
-                    ins["reads"] = sorted(reads.union(ins["reads"]))
-                    ins["call_effect"].update(callee=callee["id"], may_write=clobbers)
-                    if target is not end:
-                        ins["call_effect"]["via"] = target["id"]
-            if callee["id"] not in exits:
-                returning = {e["from"] for e in callee["edges"] if e["kind"] == "return"}
-                exits[callee["id"]] = [b["instructions"][-1]["id"] for b in callee["blocks"]
-                                       if b["id"] in returning and b["reachable"]]
-            for source in exits[callee["id"]]:
-                for nxt in after:
-                    graph["edges"].append({
-                        "kind": "returns_to", "from": source, "to": nxt, "callsite": ins["id"],
-                    })
-        linked.append((ins, callee))
-    return linked
-
-
-def _observed_outputs(functions, linked, returns, edges):
-    """传播调用者可能观察的值。此处不推断跳转透明性，也不缩小任何调用的改写范围。"""
-    targets = {ins["id"]: target["id"] for ins, target in linked}
-    observed, inputs = defaultdict(set), defaultdict(set)
-    parents, calls, transfers = defaultdict(set), defaultdict(set), defaultdict(dict)
-    for fn in functions:
-        fn.pop("transfer_live_in", None)
-        if fn["goarch"] != "amd64" or not fn.get("regions"):
-            continue
-        fid, scope = fn["id"], fn["regions"][0]
-        inputs[fid].update(VECTOR_UNITS.intersection(scope["live_in"]))
-        ends = {b["id"]: b["instructions"][-1] for b in fn["blocks"] if b["reachable"]}
-        for edge in scope["exits"]:
-            ins = ends[edge["from"]]
-            if edge["kind"] == "trap" or (edge["kind"] == "return" and not ins["operands"]
-                                          and not edge.get("unresolved_reason")):
-                continue
-            target = None if edge.get("unresolved_reason") else targets.get(ins["id"])
-            if target:
-                parents[target].add(fid)
-            else:
-                inputs[fid].update(VECTOR_UNITS)
-            if edge["kind"] == "call" and target:
-                calls[fid].add(target)
-            else:
-                transfers[fid][ins["id"]] = target
-        # 缺失后继边的旧图不能证明本块的结果无使用者。
-        for missing in sorted(ends.keys() - {e["from"] for e in fn["edges"]}):
-            inputs[fid].update(VECTOR_UNITS)
-            transfers[fid][ends[missing]["id"]] = None
-
-    # 传入向量可能由多层调用或尾跳的最终目标读取。不可解析的出口保守观察全部向量。
-    def propagate(values, successors):
-        queue = deque((f, r) for f, regs in values.items() for r in regs)
-        while queue:
-            fid, reg = queue.popleft()
-            for target in successors(fid, reg):
-                if target and reg not in values[target]:
-                    values[target].add(reg)
-                    queue.append((target, reg))
-
-    propagate(inputs, lambda f, r: parents.get(f, ()))
-    for edge in edges:
-        if edge["kind"] == "reaching_def" and edge["from"] in targets:
-            observed[targets[edge["from"]]].add(edge["value"])
-    for fid, sites in transfers.items():
-        used = set()
-        for target in sites.values():
-            used.update(inputs[target] if target else VECTOR_UNITS)
-        for child in calls.get(fid, ()):
-            observed[child].update(used)
-
-    def consumers(fid, reg):
-        yield from transfers.get(fid, {}).values()
-        possible = returns.get(fid, {}).get("possible", {})
-        for source in possible.get(reg, ()):
-            yield targets.get(source)
-        if reg in VECTOR_UNITS and (reg not in possible or fid in transfers):
-            # 无显式读写的中间包装也能传递高位，局部到达定义可能根本没有该寄存器。
-            yield from calls.get(fid, ())
-
-    propagate(observed, consumers)
-    for fn in functions:
-        fid = fn["id"]
-        if fid in transfers:
-            forwarded = VECTOR_UNITS.intersection(observed[fid])
-            fn["transfer_live_in"] = {
-                "/".join(event.rsplit("/", 2)[-2:]):
-                    sorted(inputs[target] | forwarded if target else VECTOR_UNITS)
-                for event, target in transfers[fid].items()
-            }
-    return observed
-
-
-def _call_summaries(linked, returns, edges, functions):
-    """只在全部函数完成活跃性计算后发布摘要，每个目标求一次。"""
-    summaries = {}
-    observed = _observed_outputs(functions, linked, returns, edges)
-    for ins, callee in linked:
-        if callee["id"] not in summaries:
-            scope = callee["regions"][0]
-            possible = returns.get(callee["id"], {}).get("possible", {})
-            live = {r: possible[r] for r in sorted(observed[callee["id"]]) if r in possible}
-            if live:
-                callee["caller_live_out"] = live
-            summaries[callee["id"]] = {
-                "inputs": scope["live_in"],
-                "outputs": sorted({
-                    v
-                    for b in callee["blocks"]
-                    if b["reachable"]
-                    for i in b["instructions"]
-                    for v in i["writes"]
-                }),
-                "memory": [m["instruction"] for m in scope["memory"]],
-                "memory_accesses": sorted({m["access"] for m in scope["memory"] if m["access"] != "prefetch"}),
-                "gaps": scope["gaps"],
-            }
-        ins["callee_summary"] = summaries[callee["id"]]
-        effect = ins.get("call_effect", {})
-        record = returns.get(callee["id"], {})
-        definite = record.get("definite")
-        if effect.get("callee"):
-            effect["memory_accesses"] = ins["callee_summary"]["memory_accesses"]
-            if record:
-                # 无寄存器返回的叶也发布入口摘要：调用写入的地址、数据和控制条件经 inputs
-                # 连接调用点的未决输入，否则 unknown_memory_writes 漏标，后续读回被误证。
-                effect["inputs"] = ins["callee_summary"]["inputs"]
-            if definite:
-                effect.update(return_definitions=definite, return_dependencies=record["dependencies"])
-            # 被调方内部的未定义标志或条件结果、内存写入的地址/数据/控制依赖，对所有调用点相同。
-            if "unproven" in record:
-                effect["unproven_returns"] = record["unproven"]
-            if "write_dependencies" in record:
-                effect["write_dependencies"] = record["write_dependencies"]
-            if record.get("exhausted"):
-                effect["dependency_budget_exhausted"] = True
+    """建立同包直接 JMP 转发边（direct_transfer），不建立跨过程 CALL 边与摘要。"""
+    return [(ins, callee) for _, ins, callee in _resolved_transfers(graph)]
 
 
 def _package_text_id(fn, name, abi):
@@ -1110,7 +851,7 @@ def _alias_targets_match(fn):
             continue
         ins = code[-1]
         args = ins.get("operands")
-        if not args or ins.get("op") not in (ABI0_CALL, "JMP"):
+        if not args or ins.get("op") not in ("CALL", "JMP"):
             continue
         raw = args[-1].get("raw")
         if raw in _GO_TARGETS:
@@ -1118,7 +859,7 @@ def _alias_targets_match(fn):
             if (len(args) != 1 or args[0].get("kind") != "register" or ins.get("args") != [raw]
                     or edge.get("target") != raw or edge.get("opcode") != ins["op"]
                     or edge.get("line") != ins.get("line")
-                    or edge.get("kind") != ("call" if ins["op"] == ABI0_CALL else "jump")):
+                    or edge.get("kind") != ("call" if ins["op"] == "CALL" else "jump")):
                 return False
     return not targets
 
@@ -1251,16 +992,12 @@ def build_cpg(cfg, *, syntax_nodes=True, _excluded=None):
             entry_sensitive[fid]["possible_interior_entry"] = True
         for fid in entry_sensitive.keys() - excluded:
             refine_tls_load(entry_sensitive[fid], graph.get("goos"))
-    linked = connect_calls(graph, excluded)
-    returns = {callee["id"]: {} for _, callee in linked if callee["goarch"] == "amd64"}
-    # 所有目标均保留可能返回的定义用于活跃性传播。仅发布调用摘要的目标需逐个追溯输入。
-    summarized = {callee["id"] for ins, callee in linked if ins.get("call_effect", {}).get("callee")}
+    connect_calls(graph)
     while prepared:
         finish = prepared.popleft()
         if finish:
-            finish(returns, summarized)
+            finish()
         del finish
-    _call_summaries(linked, returns, graph["edges"], graph["functions"])
     for host in graph["go_hosts"]:
         graph["nodes"].append(
             {"kind": "go_function", "id": host["id"], "file": host["file"], "line": host["line"]}

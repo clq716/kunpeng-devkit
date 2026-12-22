@@ -12,8 +12,8 @@ import json
 from collections import defaultdict, deque
 from pathlib import Path
 
-from plan9_calls import (
-    call_push_offsets, direct_predecessors, eligible_frame, frame_bytes, frame_copy_addresses, frame_copy_slots, matches_arg_size,
+from plan9_frame import (
+    direct_predecessors, eligible_frame, frame_bytes, matches_arg_size,
     plain_entry, resolved_exit, retry_path, stack_change, stack_depth_in_range, unknown_memory,
 )
 from plan9_provenance import uses_high_byte
@@ -550,17 +550,14 @@ def proven_nonzero_source(fn, ops, op):
         return False
     dest_reg = dest_regs[0]
     dest_val = op["writes"][dest_reg]
-    if dest_val in op.get("used_by_caller", ()):
-        return False
     if any(dest_val in vals for item in block_ops[:op_idx] for vals in item["reads"].values()):
         return False
     if len(block_ops) < op_idx + 2:
         return False
     branch = block_ops[-1]
     for item in block_ops[op_idx + 1:-1]:
-        if (item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
+        if (item.get("gaps") or item.get("traps") or item["kind"] == "call"
                 or "ZF" in item["writes"] or dest_reg in item["writes"]
-                or dest_val in item.get("used_by_caller", ())
                 or any(dest_val in vals for vals in item["reads"].values())):
             return False
     if branch["kind"] != "branch" or branch.get("gaps") or branch.get("undefined_flag_inputs"):
@@ -595,8 +592,7 @@ def proven_nonzero_source(fn, ops, op):
                 if item["id"] == op["id"]:
                     killed = True
                     break
-            if (item.get("gaps") or item.get("traps") or item["kind"] == "call" or item.get("call_effect")
-                    or dest_val in item.get("used_by_caller", ())
+            if (item.get("gaps") or item.get("traps") or item["kind"] == "call"
                     or any(dest_val in vals for vals in item["reads"].values())):
                 return False
             if dest_reg in item["writes"]:
@@ -1093,7 +1089,7 @@ def _byte_transfer_facts(flow, frame):
     fn = flow.function
     if (len(flow.blocks) != 1 or not flow.order or not frame or not frame.get("complete")
             or frame.get("results") or len(frame.get("params", [])) != 2
-            or not plain_entry(fn) or fn.get("caller_live_out") or frame_bytes(fn) != 0
+            or not plain_entry(fn) or frame_bytes(fn) != 0
             or not matches_arg_size(fn, frame_extent(frame))):
         return []
     tail = flow.code[flow.order[-1]]
@@ -1274,7 +1270,7 @@ def _permutation_facts(flow, frame):
     blocks = fn["blocks"]
     if (len(blocks) != 5 or len(flow.reachable) != 5 or not frame or not frame.get("complete")
             or frame.get("results") or len(frame.get("params", [])) != 1
-            or not plain_entry(fn) or fn.get("caller_live_out") or frame_bytes(fn) != 0
+            or not plain_entry(fn) or frame_bytes(fn) != 0
             or not matches_arg_size(fn, 24) or any(flow.code[i]["gaps"] for i in flow.order)):
         return []
     first, init, head, cycle, done = (b["id"] for b in blocks)
@@ -1364,7 +1360,7 @@ def _array_xor_facts(flow, frame):
     argc = len(params)
     fn, blocks = flow.function, flow.function["blocks"]
     if (argc < 3 or not params[0].get("array") or not frame.get("complete") or frame.get("results")
-            or len(blocks) != 3 or len(flow.reachable) != 3 or not plain_entry(fn) or fn.get("caller_live_out")
+            or len(blocks) != 3 or len(flow.reachable) != 3 or not plain_entry(fn)
             or frame_bytes(fn) != 0 or not matches_arg_size(fn, argc * 8) or any(flow.code[i]["gaps"] for i in flow.order)):
         return []
     shape = params[0]["array"]
@@ -1432,61 +1428,14 @@ def _frame_transfer(flow, read, write, size):
             and read["memory"][0]["access"] == "read" and write["memory"][0]["access"] == "write")
 
 
-def _frame_copy_pair(flow, slot, read, write, from_fp):
-    """确认一个整槽或复数分量在 FP 与 SP 同偏移间经同一寄存器原样传送。"""
-    return (_frame_transfer(flow, read, write, slot["size"])
-            and frame_copy_addresses(slot, read["operands"][0], write["operands"][1], from_fp))
-
-
-def _frame_copy_facts(flow, frame):
-    """只标出直接调用两侧的搬运。目标签名、指针图、调用副作用和必然返回均不由此推断。"""
-    fn = flow.function
-    blocks = fn["blocks"]
-    if (len(blocks) != 2 or not frame or not frame.get("complete") or fn.get("macro_incomplete")
-            or len(flow.reachable) != 2 or fn.get("entry") != blocks[0]["id"]
-            or flow.successors(blocks[1]["id"]) != [("", "return")]
-            or set(fn.get("text_flags") or ()) - {"NOSPLIT"}):
-        return []
-    first, second = (b["instructions"] for b in blocks)
-    local = frame_bytes(fn)
-    if not first or not second or not local or local % RETURN_BYTES:
-        return []
-    call, ret = first[-1], second[-1]
-    if (call.get("operation") != "call" or not call.get("call_effect", {}).get("restores_frame_base")
-            or ret["op"] != "RET" or ret["operands"] or ret["gaps"]):
-        return []
-    high, facts = 0, []
-    for group, code in (("params", first[:-1]), ("results", second[:-1])):
-        slots = frame_copy_slots(frame, group, code)
-        if slots is None or len(code) != 2 * len(slots):
-            return []
-        if not slots:
-            continue
-        for i, slot in enumerate(slots):
-            if (slot["offset"] < high or slot["size"] <= 0
-                    or not _frame_copy_pair(flow, slot, code[2 * i], code[2 * i + 1], group == "params")):
-                return []
-            high = slot["offset"] + slot["size"]
-        facts.append({
-            "operation": "abi0-frame-copy", "certainty": "observed", "anchor": code[0]["id"],
-            "group": group, "after_normal_return": group == "results", "call_site": flow.short(call["id"]),
-            "slots": [{"offset": s["offset"], "bytes": s["size"]} for s in slots],
-            "evidence": [flow.short(ins["id"]) for ins in code],
-        })
-    # FP 访问的位移还包含固定帧、保存的 BP 和返回地址。必须能被 Go 编码为 int32。
-    if facts and not stack_depth_in_range(fn, RETURN_BYTES + facts[-1]["slots"][-1]["offset"]):
-        return []
-    return facts if high <= local and matches_arg_size(fn, high) else []
-
-
 def _global_symbol(symbol):
     return symbol.get("pseudo") == "SB" and bool(symbol.get("name"))
 
 
 def has_write_origin(store):
-    """区分参数、具名全局及来自每个尾跳入口的结果写。"""
+    """区分参数及具名全局写入。"""
     origin = store.get("origin") or {}
-    return store.get("through_param") is not None or origin.get("kind") == "tail-result" or (
+    return store.get("through_param") is not None or (
         origin.get("kind") == "global" and _global_symbol(origin.get("symbol") or {})
         and origin.get("indirect") is False and origin.get("ambiguous") is False
     )
@@ -2031,21 +1980,6 @@ def _stack_depth(flow, ident):
     return None
 
 
-def _restored_slot(flow, ident, offset, restored_calls):
-    """所有路径均从入口或正常返回到达同一逻辑帧。只证明地址范围，不转发调用前的槽值。"""
-    if not restored_calls:
-        return None
-    origins = flow.flow.defs(ident, "SP")
-    if not origins or not origins <= restored_calls | {flow.function["id"]}:
-        return None
-    if len(origins) == 1:
-        source = next(iter(origins))
-        if source in restored_calls:
-            return {"offset": offset, "sp_after_call": flow.short(source)}
-        return None
-    return {"offset": offset}
-
-
 def _saved_stack(flow, frame):
     """核验零帧叶函数在入口保存 SP，对齐后分配暂存区，并在每个 RET 前原样恢复。"""
     fn = flow.function
@@ -2097,7 +2031,7 @@ def _saved_stack(flow, frame):
     depth = slack = 0
     previous = fn["id"]
     for ident, ins in flow.code.items():
-        if _operation(ins) == "call" or ins.get("call_effect") or ins.get("gaps"):
+        if _operation(ins) == "call" or ins["gaps"]:
             return {}
         # 显式变更 SP 后，伪 FP 和具名 SP 的编码偏移不再等同于入口偏移。
         if slack and any((operand.get("symbol") or {}).get("pseudo") in ("SP", "FP") for operand in ins["operands"]):
@@ -2181,7 +2115,7 @@ def _stack_source(flow, ident, base, low, high, stable_sp):
     return None
 
 
-def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, stable_sp, entry_alignment):
+def _stack_alias(flow, ident, base, offset, bits, local_bytes, stable_sp, entry_alignment):
     """所有可达定义都要追溯到已知栈根。交换回边可重复，位移变化的回边不能收敛。"""
     low = high = offset
     # 仅对裸 SP 重定位后的访存应用入口对齐。原始栈地址别名和多来源合流仍保留一般区间。
@@ -2198,8 +2132,8 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
                 return None
             break
         ident = next(iter(definitions))
-        if ident == flow.function["id"] or ident in restored_calls:
-            if modulus > 1 and ident == flow.function["id"]:
+        if ident == flow.function["id"]:
+            if modulus > 1:
                 # 入口和掩码结果均对齐，二者之差只可能是共同对齐量的倍数。
                 low += (residue - low) % modulus
                 high -= (high - residue) % modulus
@@ -2207,10 +2141,7 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
                     return None
             if base != "SP" or low < 0 or high * 8 + bits > local_bytes * 8:
                 return None
-            slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
-            if ident in restored_calls:
-                slot["sp_after_call"] = flow.short(ident)
-            return slot
+            return {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
         source = _stack_source(flow, ident, base, low, high, stable_sp)
         if source is None:
             return None
@@ -2235,11 +2166,11 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
         if not definitions or len(definitions) > budget:
             return None
         for definition in definitions:
-            if definition == flow.function["id"] or definition in restored_calls:
+            if definition == flow.function["id"]:
                 if reg != "SP" or low < 0 or high * 8 + bits > local_bytes * 8:
                     return None
                 rooted.add(state)
-                origins.add((low, high, definition))
+                origins.add((low, high))
                 continue
             source = _stack_source(flow, definition, reg, low, high, stable_sp)
             if source is None:
@@ -2259,12 +2190,7 @@ def _stack_alias(flow, ident, base, offset, bits, local_bytes, restored_calls, s
         return None
     low = min(x[0] for x in origins)
     high = max(x[1] for x in origins)
-    slot = {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
-    if len(origins) == 1:
-        root = next(iter(origins))[2]
-        if root in restored_calls:
-            slot["sp_after_call"] = flow.short(root)
-    return slot
+    return {"offset": low} if low == high else {"offset_min": low, "offset_max": high}
 
 
 def _sp_displacement(flow, up, down, local_bytes):
@@ -2275,7 +2201,7 @@ def _sp_displacement(flow, up, down, local_bytes):
     if (fn["symbol"].get("abi", "") not in ("", "ABI0")
             or flow.flow.defs(up["id"], "SP") != {fn["id"]}
             or flow.flow.defs(down["id"], "SP") != {up["id"]}
-            or any(ins["gaps"] or ins.get("traps") or ins.get("call_effect") or ins.get("macro_id")
+            or any(ins["gaps"] or ins.get("traps") or ins.get("macro_id")
                    or ins.get("source_file") != fn.get("source_file") or ins["op"] in IMPLICIT_CALL_PSEUDOS
                    or ident != flow.order[-1] and (ins.get("flow") not in ("", "next")
                        or operation_of(ins["op"]) in ("call", "return", "jump", "branch"))
@@ -2292,7 +2218,7 @@ def _sp_displacement(flow, up, down, local_bytes):
         return None
 
 
-def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, entry_alignment, displaced):
+def _stack_local(flow, ident, access, local_bytes, stable_sp, entry_alignment, displaced):
     """反向累计相对入口 SP 的位移区间。只有整个区间的全部访问都在帧内才归为局部。"""
     address = access["address"]
     if not simple_address(address):
@@ -2312,13 +2238,11 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, en
             return None
         if _stack_depth(flow, ident) is not None:
             return {"offset": offset}
-        if "stack_delta" in access:
-            return None
-        return _restored_slot(flow, ident, offset, restored_calls)
+        return None
     low = address.get("offset", 0)
     base = address.get("base")
     if base == FRAME_POINTER and stable_sp and flow.flow.defs(ident, base) == {flow.function["id"]}:
-        # 正帧序言先保存 BP 再分配局部区。只认入口定义，不由 CALL 后 SP 恢复推断 BP。
+        # 正帧序言先保存 BP 再分配局部区。只认入口定义。
         fn = flow.function
         offset = local_bytes + low
         if (not fn.get("possible_interior_entry") and plain_entry(fn)
@@ -2351,16 +2275,12 @@ def _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp, en
             return None
         if "stack_delta" in access:
             return None
-        if 0 <= low and low * 8 + bits <= local_bytes * 8:
-            slot = _restored_slot(flow, ident, low, restored_calls)
-            if slot is not None:
-                return slot
         # 从函数内部进入时，可能绕过保存与对齐 SP 的操作，不能沿普通入口反推来源。
         if flow.function.get("possible_interior_entry"):
             return None
     if not local_bytes:
         return None
-    return _stack_alias(flow, ident, base, low, bits, local_bytes, restored_calls, stable_sp, entry_alignment)
+    return _stack_alias(flow, ident, base, low, bits, local_bytes, stable_sp, entry_alignment)
 
 
 def _ascending_guard(flow, code):
@@ -2470,7 +2390,7 @@ def _count_ceiling(flow, code, register, loops):
         if (flow.blocks[loop["entries"][0]["from"]]["instructions"][-1]["flow"] == "call"
                 or flow.function["entry"] in body
                 or any(e["from"] not in body for e in flow.function["edges"] if e.get("to") == dest)
-                or any(i["gaps"] or i.get("call_effect") or register in i["writes"] and i["id"] != grow["id"]
+                or any(i["gaps"] or register in i["writes"] and i["id"] != grow["id"]
                        for b in body for i in flow.blocks[b]["instructions"])):
             return
         guard = _ascending_guard(flow, flow.blocks[header]["instructions"])
@@ -2500,7 +2420,7 @@ def _countdown_slots(flow, loops, single, size):
         if (len(code) != 4 or len(loop["entries"]) != 1 or len(loop["exits"]) != 1
                 or block == fn["entry"] or loop["exits"][0]["kind"] != "fallthrough"
                 or (block, "taken") not in flow.successors(block)
-                or any(i["gaps"] or i.get("call_effect") for i in code)):
+                or any(i["gaps"] for i in code)):
             continue
         store, step, dec, branch = code
         if (not _zero_test(branch, False) or flow.flow.defs(branch["id"], "ZF") != {dec["id"]}
@@ -2516,7 +2436,7 @@ def _countdown_slots(flow, loops, single, size):
             continue
         pred = loop["entries"][0]["from"]
         before = flow.blocks[pred]["instructions"]
-        if any(i.get("call_effect") or i["gaps"] or "SP" in i["writes"] for i in before):
+        if any(i["gaps"] or "SP" in i["writes"] for i in before):
             continue
         pointers = flow.flow.defs(site, base)
         seeds = flow.flow.defs(dec["id"], count)
@@ -2536,7 +2456,7 @@ def _countdown_slots(flow, loops, single, size):
         if not limit or limit * bits > size * 8:
             continue
         span = {"address": pointer["operands"][0], "width_bits": limit * bits}
-        slot = _stack_local(flow, origin, span, size, set(), True, 1, None)
+        slot = _stack_local(flow, origin, span, size, True, 1, None)
         if slot and "offset" in slot:
             low = slot["offset"]
             slots[site] = {"offset_min": low, "offset_max": low + (limit - 1) * (bits // 8)}
@@ -2564,7 +2484,7 @@ def _indexed_frame_slots(flow, loops, size):
         return {}
     slots = _countdown_slots(flow, loops, single, size)
     if (not any("SP" in i["reads"] and i["memory"] for i in flow.code.values())
-            or any(i.get("call_effect") or "SP" in i["writes"] for i in flow.code.values())
+            or any("SP" in i["writes"] for i in flow.code.values())
             or any(e.get("unresolved_reason") and e["from"] in flow.reachable for e in flow.function["edges"])):
         return slots
     back = defaultdict(list)
@@ -2659,14 +2579,6 @@ def _verified_accesses(fn, instructions, *, registers=False):
         return False
 
 
-def verified_push_offsets(fn, blocks):
-    """只证明正常返回路径上的逻辑槽位。实际 SP 和槽内值必须独立取证。"""
-    offsets = call_push_offsets(fn, blocks)
-    if offsets and _verified_accesses(fn, (i for b in blocks.values() for i in b["instructions"]), registers=True):
-        return offsets
-    return {}
-
-
 def _global_alias(flow, ident, address):
     """只有直线路径的 LEAQ、整字转存和定址读写可合并位移，不推断对象属性或容量。"""
     fn, ins = flow.function, flow.code[ident]
@@ -2687,7 +2599,7 @@ def _global_alias(flow, ident, address):
         return
     for pos in range(start, end + 1):
         item = flow.code[flow.order[pos]]
-        if (item.get("flow") not in ("", "next") or item.get("call_effect") or item.get("macro_id")
+        if (item.get("flow") not in ("", "next") or item.get("macro_id")
                 or item.get("source_file") != fn.get("source_file") or not item["id"].startswith(fn["id"] + "/")):
             return
     offset = root["offset"] + address_offset(address)
@@ -2768,13 +2680,11 @@ def _sinks(flow, frame, loops=()):
     """分类全部可观察写入：ABI 返回槽写入、经指针参数的业务状态写入，以及带变址的表访问。"""
     result = {"abi_returns": [], "state_writes": [], "indexed_accesses": []}
     local_bytes = frame_bytes(flow.function) or 0
-    restored_calls = {ident for ident, ins in flow.code.items()
-                      if ins.get("call_effect", {}).get("restores_frame_base")} if local_bytes else set()
-    saved = pushes = None
+    saved = None
     spills, reloads, can_forward = {}, {}, None
     # 多来源证明要求帧基固定，防止写点落在已释放的区间。
     writers = [ins for ins in flow.code.values() if "SP" in ins["writes"]] if local_bytes else []
-    stable_sp = local_bytes and all(ins["id"] in restored_calls for ins in writers)
+    stable_sp = bool(local_bytes) and not writers
     displaced = None
     if (len(writers) == 2 and [_operation(ins) for ins in writers] == ["add", "sub"]
             and all(ins.get("width_bits") == ins.get("write_width_bits") == 64 for ins in writers)):
@@ -2793,7 +2703,7 @@ def _sinks(flow, frame, loops=()):
         entry_alignment = STACK_ALIGNMENT
     for ident in flow.order:
         ins = flow.code[ident]
-        if (ins["gaps"] or ins.get("call_effect") or ins.get("macro_id")
+        if (ins["gaps"] or ins.get("macro_id")
                 or ins.get("source_file") != fn.get("source_file")):
             can_forward = False
             reloads.clear()
@@ -2840,7 +2750,7 @@ def _sinks(flow, frame, loops=()):
             if data_index(address):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
-            stack = _stack_local(flow, ident, access, local_bytes, restored_calls, stable_sp,
+            stack = _stack_local(flow, ident, access, local_bytes, stable_sp,
                                  entry_alignment, displaced)
             # 对齐整字之间必不重叠。其余写入可能覆盖已存的槽或尚未读取的 FP 参数。
             if local_bytes and can_forward is not False:
@@ -2856,12 +2766,6 @@ def _sinks(flow, frame, loops=()):
                         reloads[ident] = source
             if stack is None and indexed:
                 stack = indexed.get(ident)
-            if (stack is None and mode == "write" and access.get("stack_delta")
-                    and flow.arch == "amd64" and ins.get("operation") == "push"):
-                if pushes is None:
-                    pushes = verified_push_offsets(fn, flow.blocks)
-                if ident in pushes:
-                    stack = {"offset": pushes[ident]}
             if stack is None and not local_bytes and address.get("base") == "SP":
                 if saved is None:
                     saved = _saved_stack(flow, frame)
@@ -2870,12 +2774,6 @@ def _sinks(flow, frame, loops=()):
                         if key in access}
             if stack is None:
                 through, origin = _address_origin(flow, ident, address, frame, reloads)
-                tail = fn.get("tail_result")
-                if (tail and mode == "write" and not variable and not ins["gaps"]
-                        and bits == tail["sources"][0]["width_bits"] and not address_offset(address)
-                        and address.get("base") == tail["register"] and simple_load_address(address)
-                        and flow.flow.defs(ident, tail["register"]) == {fn["id"]}):
-                    through, origin = None, tail
                 if "read" in access["access"]:
                     result.setdefault("data_reads", []).append({
                         "instruction": flow.short(ident), "width_bits": access["width_bits"],
@@ -3154,7 +3052,6 @@ def analyze(function, flow, frame=None, *, include_slices=True):
     frame = _stable_value_fields(ff, frame)
     facts = _hash_facts(ff, frame) + _first_difference_facts(ff) + _code_pack_facts(ff) + _compare_equal_facts(ff)
     facts += _byte_transfer_facts(ff, frame) + _permutation_facts(ff, frame) + _array_xor_facts(ff, frame)
-    facts += _frame_copy_facts(ff, frame)
     facts += whole_facts(ff, frame, _WHOLE)
     regions, sinks, loops = build_regions(function, ff, facts, frame)
     facts += _search_facts(ff, frame, loops) + _accumulate_facts(ff, frame, loops) + _lookup_facts(ff)

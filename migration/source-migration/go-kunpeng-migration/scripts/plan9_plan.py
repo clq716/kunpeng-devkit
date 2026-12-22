@@ -59,7 +59,7 @@ from asset_registry import (  # noqa: E402
     strip_c_comments,
 )
 from plan9_binding import registry_digest
-from plan9_api import evidence, plan9_calls, plan9_regions, plan9_whole
+from plan9_api import evidence, plan9_frame, plan9_regions, plan9_whole
 from script_common import confirmed_build_go
 import clang_ast  # noqa: E402
 from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
@@ -832,9 +832,9 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None,
     if len(instructions) != 1 or fid == body or not isinstance(target.get("go_sig"), str):
         return False
     ins = instructions[0]
-    if (ins.get("callee") != body or not plan9_calls.forwards_call(source, ins)
+    if (ins.get("callee") != body or not plan9_frame.forwards_call(source, ins)
             or Path(source["file"]).parent != Path(dest["file"]).parent
-            or plan9_calls.external_jump_targets(dest)):
+            or plan9_frame.external_jump_targets(dest)):
         return False
     if (hosts.get(fid) or {}).get("package") != (hosts.get(body) or {}).get("package"):
         return False
@@ -843,7 +843,7 @@ def _proven_forward(functions, hosts, rows, fid, body, target, *, skeleton=None,
         return False
     if _entry_layout(source, hosts.get(fid), rows.get(fid), target, typed=bool(skeleton)) == dest_layout:
         # 两个 Go 文件可为不同的包选同一别名，签名文本相同不保证具名类型同一。
-        return plan9_calls.frame_imports(hosts[fid]) == plan9_calls.frame_imports(hosts[body])
+        return plan9_frame.frame_imports(hosts[fid]) == plan9_frame.frame_imports(hosts[body])
     # 纯尾跳不会重新解释值。仅对已逐条证明的直调主体，按原声明另核对两端帧。
     actual = (hosts.get(fid) or {}).get("signature")
     if (not skeleton or not isinstance(actual, str) or not actual.startswith("func(")
@@ -869,9 +869,9 @@ def _proven_address(functions, hosts, rows, fid, body, target):
             or Path(source["file"]).parent != Path(dest["file"]).parent
             or not hosts.get(fid) or not hosts.get(body) or hosts[fid].get("package") != hosts[body].get("package")
             or len(source["blocks"]) != 1 or not source.get("complete_instruction_order")
-            or plan9_calls.frame_bytes(source) != 0
-            or not set(source.get("text_flags") or []) <= plan9_calls.LEAF_ALLOWED
-            or plan9_calls.external_jump_targets(dest)):
+            or plan9_frame.frame_bytes(source) != 0
+            or not set(source.get("text_flags") or []) <= plan9_frame.LEAF_ALLOWED
+            or plan9_frame.external_jump_targets(dest)):
         return False
     ins = source["blocks"][0]["instructions"]
     if (len(ins) != 3 or [i.get("operation") for i in ins] != ["address", "copy", "return"]
@@ -886,7 +886,7 @@ def _proven_address(functions, hosts, rows, fid, body, target):
         return False
     matches = [f["id"] for f in functions.values()
                if f["goarch"] == source["goarch"] and f["name"] == symbol["name"]
-               and Path(f["file"]).parent == Path(source["file"]).parent and plan9_calls.matches_target(f, symbol)]
+               and Path(f["file"]).parent == Path(source["file"]).parent and plan9_frame.matches_target(f, symbol)]
     signature = {"go_sig": f"func {source['name']}() uintptr"}
     return (matches == [body] and _entry_layout(dest, hosts[body], rows[body], target) is not None
             and _entry_layout(source, hosts[fid], rows[fid], signature) == [[], [("uintptr", 0, 8)]])
@@ -897,7 +897,7 @@ def _slot_layout(fn, frame, *, width=None):
     if not frame or not frame.get("complete"):
         return None
     end = max((s["offset"] + s["size"] for k in ("params", "results") for s in frame[k]), default=0)
-    if (width is not None and end != width) or not plan9_calls.matches_arg_size(fn, end):
+    if (width is not None and end != width) or not plan9_frame.matches_arg_size(fn, end):
         return None
     return [[(s["type"], s["offset"], s["size"]) for s in frame[key]] for key in ("params", "results")]
 
@@ -1210,7 +1210,7 @@ class _Validator:
 
     def _check_ordinary(self, claimed, rows, functions):
         for fid in sorted(claimed):
-            targets = plan9_calls.external_jump_targets(functions.get(fid, {}))
+            targets = plan9_frame.external_jump_targets(functions.get(fid, {}))
             recorded = ((rows.get(fid) or {}).get("fingerprints") or {}).get("external_jump_targets")
             if targets or recorded:
                 self.fail("-", "-", fid, "review-control-flow: prove a direct transfer with forward_sources",
@@ -1389,11 +1389,11 @@ class _Validator:
             elif missing := _missing_tier_features(tier, march):
                 self.fail(target["symbol"], "-", "kernel", f"kernel tier {asset} requires {', '.join(sorted(missing))}", march)
         flow = self.registry["optimizations"]["skeletons"].get(asset, {}).get("entry_flow", "straight-line")
-        shape = (plan9_calls.retry_path(fn) is not None if flow == "retry-on-failure"
+        shape = (plan9_frame.retry_path(fn) is not None if flow == "retry-on-failure"
                  else flow == "straight-line" and len(blocks) == 1)
         if (not fn or fn["name"] != target["symbol"] or not (kernel or shape) or len(regions) != 1
                 or len(report["regions"]) != 1 or regions[0].get("region") != FUNCTION_REGION
-                or not plan9_calls.plain_entry(fn, kernel=kernel) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
+                or not plan9_frame.plain_entry(fn, kernel=kernel) or entry.get("wrapper") or entry.get("defines") or "c_file" in entry
                 or set(regions[0].get("evidence") or []) != _instruction_ids(fn)
                 or _entry_layout(fn, hosts.get(fid), rows.get(fid), target, typed=not kernel) is None):
             self.fail(target["symbol"], "-", "entry_contracts", "one complete source block, proven retry loop or whole kernel with the original Go frame, no c_file, wrapper or macros", sources)
@@ -2691,7 +2691,7 @@ def suggest(work_dir, project_root, analysis_dir, package, asm_file, march):
     unresolved = []
     for fid, reason in sorted(reasons.items()):
         row = {"source": fid, "reason": reason}
-        jump = plan9_calls.go_jump_target(fresh.get(fid), hosts.get(fid))
+        jump = plan9_frame.go_jump_target(fresh.get(fid), hosts.get(fid))
         if jump:
             row["go_jump_target"] = jump
         unresolved.append(row)

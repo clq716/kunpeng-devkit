@@ -14,7 +14,7 @@ import run
 import static_ir
 import plan9_patterns
 from analyzer_common import ANALYSIS_ASSETS_DIR
-from plan9_calls import matches_arg_size, unknown_memory
+from plan9_frame import matches_arg_size, unknown_memory
 from plan9_flow import ValueFlow
 from plan9_isa import ABI0_ZERO_SIZE_EXEMPT_FLAG, MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
 from plan9_feature_query import refine_counter_read, refine_register_read
@@ -24,7 +24,6 @@ from plan9_regions import applicable_frame, frame_extent, has_write_origin, prov
 
 ROOT = ANALYSIS_ASSETS_DIR
 SCHEMA_VERSION = 2
-OBSERVED_BY_CALLER = "@caller"
 # 调用、返回、转移和没有操作数的隐式读取没有逐位使用范围，按整个物理寄存器观察。
 WHOLE_REGISTER = len(SEGMENT_BITS)
 
@@ -123,8 +122,6 @@ def operation_levels(ops, facts):
 def value_consumers(ops):
     uses = defaultdict(set)
     for op in ops:
-        for value in op.get("used_by_caller", ()):
-            uses[value].add(OBSERVED_BY_CALLER)
         for choices in op["reads"].values():
             for value in choices:
                 uses[value].add(op["id"])
@@ -144,13 +141,11 @@ def _segment_bits(index):
     return (SEGMENT_BITS[index - 1] if index else 0), SEGMENT_BITS[index]
 
 
-def _vector_reads(op, returned, transfers):
+def _vector_reads(op, exit_boundary=False):
     reads = vector_read_segments(op)
-    boundary = set(transfers.get(op["id"], ()))
-    if op["kind"] == "call":
-        boundary |= VECTOR_UNITS.intersection(op["reads"])
-    elif op["kind"] == "return":
-        boundary |= returned
+    boundary = VECTOR_UNITS.intersection(op["reads"]) if op["kind"] == "call" else set()
+    if exit_boundary:
+        boundary |= VECTOR_UNITS
     return reads, boundary
 
 
@@ -162,15 +157,28 @@ def vector_liveness(fn, by_id):
     对固定操作，每段要么透传，要么替换为固定集合。后继取并集，入口读者只增不减。
     入口变化时才重新排入前驱，空块也保留其控制流。无需另算一遍段活性。
     """
-    returned = frozenset(VECTOR_UNITS.intersection(fn.get("caller_live_out", ())))
-    transfers = fn.get("transfer_live_in", {})
-    blocks, writes = defaultdict(list), {}
+    outgoing = defaultdict(list)
+    for edge in fn.get("edges", ()):
+        outgoing[edge["from"]].append(edge)
+    blocks, writes, last_op = defaultdict(list), {}, {}
+    for op in by_id.values():
+        last_op[op["block"]] = op["id"]
+    boundary_ops = set()
+    for block, tail in last_op.items():
+        edges = outgoing[block]
+        if (not edges
+                or any(e.get("unresolved_reason")
+                       or (not e.get("to") and e["kind"] not in ("return", "trap", "call"))
+                       or (e["kind"] == "return" and by_id[tail].get("operands"))
+                       for e in edges)):
+            boundary_ops.add(tail)
     for op in by_id.values():
         block = blocks[op["block"]]
         effect = _vector_write(op)
         if effect:
             writes[op["id"]] = effect
-        if effect or op["kind"] in ("call", "return") or op["id"] in transfers or not VECTOR_UNITS.isdisjoint(op["reads"]):
+        if (effect or op["kind"] in ("call", "return") or op["id"] in boundary_ops
+                or not VECTOR_UNITS.isdisjoint(op["reads"])):
             block.append(op)
     if not writes:
         return {"writes": {}, "after": {}, "reads": {}, "widths": {}}
@@ -178,7 +186,7 @@ def vector_liveness(fn, by_id):
     for ops in blocks.values():
         for op in ops:
             oid = op["id"]
-            reads[oid], boundary = _vector_reads(op, returned, transfers)
+            reads[oid], boundary = _vector_reads(op, oid in boundary_ops)
             if boundary:
                 boundaries[oid] = boundary
                 widths[oid] = {**reads[oid], **dict.fromkeys(boundary, WHOLE_REGISTER)}
@@ -275,23 +283,6 @@ def _terminal_copy(fn, row, by_id):
     op["source_gaps"], op["gaps"] = op["gaps"], []
     op["terminal_call"] = effect
     row["observable"]["terminal_call"] = effect
-
-
-def _forward_call(fn, row, by_id):
-    """同一 Go 入口接收全部实参和可观察状态。保留 CALL、破坏集合以及不返回的可能性。"""
-    evidence = row["observable"].pop("abi0_forward", None)
-    if not evidence or row["observable"].get("gap_count") != 1:
-        return
-    ident = evidence["call"].removeprefix(fn["id"] + "/")
-    op = by_id.get(ident)
-    if (not op or op["kind"] != "call" or op["gaps"] != ["call-effects-require-summary"]
-            or op.get("call_effect") != {"restores_frame_base": True}
-            or fn["regions"][0]["gaps"] != [{"instruction": evidence["call"], "reason": op["gaps"][0]}]):
-        return
-    op["source_gaps"], op["gaps"] = op["gaps"], []
-    # static_ir 与 CPG 共享原始 call_effect，不得原地更新。
-    op["call_effect"] = dict(op["call_effect"], abi0_forward=evidence)
-    row["observable"]["abi0_forward"] = evidence
 
 
 def _fence_ordering(fn, row, by_id):
@@ -442,7 +433,6 @@ class Report:
     def analyze(self, fn, host, row, flow):
         ops, edges, facts, diagnostics, trace, by_id = self.match_sites(fn, row, flow)
         _terminal_copy(fn, row, by_id)
-        _forward_call(fn, row, by_id)
         _fence_ordering(fn, row, by_id)
         refine_register_read(fn, host.get("frame"), ops)
         refine_counter_read(fn, host.get("frame"), ops)
@@ -510,9 +500,6 @@ class Report:
         for key in ("macro_templates", "macro_calls", "macro_incomplete"):
             if key in fn:
                 function[key] = fn[key]
-        for key in ("caller_live_out", "transfer_live_in"):
-            if key in fn:
-                function[key] = fn[key]
         function["semantics"] = {
             "operations": sorted({f["kind"] for f in facts if f["certainty"] != "unknown"}),
         }
@@ -562,23 +549,10 @@ class Report:
         }
 
     def _layout_inputs(self):
-        """SDK 帧和同包转调需保留原始输入、完整证明和同图其他声明的绑定。"""
+        """跨包帧布局需保留原始输入与同图其他声明的绑定。"""
         hosts = [h for h in self.graph.get("go_hosts", ()) if (h.get("frame") or {}).get("complete")]
         fields = ("file", "goarch", "package", "imports", "frame")
-        proofs, inputs = {}, {}
-        if any("stdlib" in h["frame"] or "call_body" in h for h in hosts):
-            proofs = run._proof_hosts(self.graph)
-            key = run._selection_key(proofs)
-            inputs = {k: self.graph[k] for k in ("goos", "goarch", "files", key)}
-            fields += ("assembly",)
-        rows = []
-        for host in hosts:
-            if host.get("id") in proofs:
-                ident = host["id"]
-                rows.append({"id": ident, **proofs[ident]})
-            else:
-                rows.append({k: host[k] for k in fields if k in host})
-        return {**inputs, "go_hosts": rows}
+        return {"go_hosts": [{k: host[k] for k in fields if k in host} for host in hosts]}
 
     def index(self, doc):
         return {

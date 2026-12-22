@@ -5,8 +5,8 @@ import re
 
 import plan9_lane_graph
 from analyzer_common import align_up, go_abi_slot
-from plan9_calls import (abi0_move_effect, branch_target, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
-                         matches_arg_size, plain_entry)
+from plan9_frame import (abi0_move_effect, branch_target, direct_symbol, eligible_frame, frame_bytes, leaf_registers,
+                         matches_arg_size, plain_entry, unknown_clobber)
 from plan9_gc_safety import offset, simple_address
 from plan9_isa import (GPRS, RETURN_BYTES, VECTOR_LAYOUTS, VECTOR_WIDTHS, integer_immediate, lanes,
                        address_scale, lookup, mask, operation_of, unit,
@@ -328,7 +328,7 @@ def _static_read(arg, bits, value, function, raw):
 
 
 def _unsupported(ins):
-    return (ins["gaps"] or ins.get("repeat") or ins.get("traps") or ins.get("call_effect")
+    return (ins["gaps"] or ins.get("repeat") or ins.get("traps")
             or ins.get("undefined_flag_inputs") or uses_high_byte(ins))
 
 
@@ -424,10 +424,8 @@ def _terminal_move(flow):
     symbol = direct_symbol(call)
     if (call["op"] != "CALL" or call.get("flow") != "call" or call.get("roles") != ["target"]
             or call["gaps"] != ["call-effects-require-summary"] or call["memory"]
-            or call.get("call_effect") != {"restores_frame_base": True}
             or call.get("repeat") or call.get("traps") or "encoding_evidence" in call
-            or symbol != {"package": "runtime", "name": "memmove", "pseudo": "SB", "linkage": "package"}
-            or (fn.get("caller_live_out") or {}) not in ({}, {"SP": [call["id"]]})):
+            or symbol != {"package": "runtime", "name": "memmove", "pseudo": "SB", "linkage": "package"}):
         return None
     target = call["operands"][0]
     if (target.get("kind") != "memory" or target.keys() - {"kind", "symbol", "raw"}
@@ -446,6 +444,20 @@ def _terminal_move(flow):
     if (not block or block["instructions"][-1] != call or edge.get("to") or edge.get("unresolved_reason")
             or edge.get("target") != call["args"][0] or edge.get("target_kind") != "symbol"
             or edge.get("opcode") != "CALL"):
+        return None
+    next_edges = [e for e in fn["edges"] if e["from"] == edge["from"] and e["kind"] != "call"]
+    if len(next_edges) != 1 or next_edges[0]["kind"] != "next" or next_edges[0].get("unresolved_reason"):
+        return None
+    ret_id = next_edges[0].get("to")
+    ret_block = flow.blocks.get(ret_id)
+    if (not ret_block or not ret_block.get("reachable") or len(ret_block["instructions"]) != 1
+            or ret_block["instructions"][0]["op"] != "RET"
+            or ret_block["instructions"][0]["gaps"]
+            or ret_block["instructions"][0]["operands"]
+            or flow.successors(ret_id) != [("", "return")]):
+        return None
+    if any(i is not call and i is not ret_block["instructions"][0]
+           and ("SP" in i["writes"] or unknown_clobber(i)) for i in flow.code.values()):
         return None
     return call
 
@@ -563,7 +575,7 @@ def whole_facts(flow, frame, profiles):
             or not all(b.get("reachable") for b in fn["blocks"]) or not plain_entry(fn, kernel=True)):
         return []
     move = None
-    if frame_bytes(fn) != 0 or fn.get("caller_live_out"):
+    if frame_bytes(fn) != 0:
         move = _terminal_move(flow)
         if not move:
             return []

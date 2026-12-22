@@ -10,7 +10,7 @@ from collections import defaultdict
 import json
 import re
 
-from plan9_calls import stack_change
+from plan9_frame import stack_change
 from plan9_provenance import absolute_address
 from plan9_isa import CONDITIONS, COUNT_BRANCHES, FLAGS, MEMORY_ORDERING, SEGMENT_REGISTERS, VECTOR_WIDTHS, effective_address
 
@@ -35,8 +35,6 @@ _COMPARE = {"compare", "test", "float-compare", "float-unordered-compare", "ktes
 _ZF_IS_RESULT = {"add", "sub", "and", "or", "xor", "not", "neg", "inc", "dec", "adc", "sbb",
                  "shl", "shr", "sar", "shld", "shrd", "andn"}
 _UNIT = re.compile(r"b(\d+)(?:/i(\d+)|:in)?:(.+)")
-_CALL_KEYS = {"callee", "inputs", "may_write", "memory_accesses", "return_definitions", "via",
-              "unknown_inputs", "restores_frame_base"}
 _LANE_KEYS = {"inputs", "output", "operation", "reads_old_destination", "lanes", "lane_bits", "memory_operand"}
 
 
@@ -164,8 +162,6 @@ class _Projector:
             for choices in op["reads"].values():
                 for value in choices:
                     self.readers[value].add(op["id"])
-            for value in op.get("used_by_caller", ()):
-                self.readers[value].add("@caller")
         self.alias = {op["result"]: op["src"] for op in ops if self._pure_copy(op)}
         self.resolved = {}
         self.stats["normalized_copies"] = len(self.alias)
@@ -642,32 +638,8 @@ class _Projector:
 
     def _call(self, op, notes):
         symbol = next((a.get("symbol") for a in op["operands"] if a.get("symbol")), None)
-        effect = op.get("call_effect") or {}
-        if forward := effect.get("abi0_forward"):
-            target = forward["target"]
-            notes.append(f"ABI0 invokes Go {target['function']} at {target['file']}:{target['line']}"
-                         " with original effects, may read/write memory, clobber registers and flags or not return"
-                         ", copy results on normal return")
-        if effect.get("inputs") is not None:
-            notes.append("callee reads " + _pack(effect["inputs"]))
-        else:
-            notes.append("may read any of " + _pack(op["reads"]))
-        if effect.get("may_write") is not None:
-            notes.append("may write " + _pack(effect["may_write"]))
-        else:
-            notes.append("may write any of " + _pack(unit for unit in op["writes"] if unit not in FLAGS) + " and every flag")
-        if effect.get("memory_accesses"):
-            notes.append("memory " + ",".join(effect["memory_accesses"]))
-        notes += [f"{unit} <= {','.join(definitions)}" for unit, definitions in sorted((effect.get("return_definitions") or {}).items())]
-        if effect.get("via"):
-            notes.append("via " + effect["via"])
-        if effect.get("callee"):
-            notes.append("callee " + effect["callee"])
-        if effect.get("unknown_inputs"):
-            notes.append("callee inputs include unknown values")
-        if effect.get("restores_frame_base"):
-            notes.append("SP restored on normal return")
-        notes += [f"{key}={_json(effect[key])}" for key in sorted(effect) if key not in _CALL_KEYS and key != "abi0_forward"]
+        notes.append("may read any of " + _pack(op["reads"]))
+        notes.append("may write any of " + _pack(unit for unit in op["writes"] if unit not in FLAGS) + " and every flag")
         if op.get("loaded") and op["operands"][0].get("indirect"):
             return "call " + self._qualified(op, "loaded")
         return "call " + (_symbol(symbol) if symbol else "<indirect>")
@@ -751,8 +723,6 @@ class _Projector:
         if sites:
             notes.append("site " + _list(sites))
         notes += self._sink(op)
-        if op.get("used_by_caller"):
-            notes.append("caller reads " + ",".join(op["used_by_caller"]))
         if op.get("encoding_evidence"):
             notes.append("encoding " + _json(op["encoding_evidence"]))
         return notes

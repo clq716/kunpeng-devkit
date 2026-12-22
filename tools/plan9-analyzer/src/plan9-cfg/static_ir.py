@@ -4,7 +4,7 @@ from collections import Counter, defaultdict, deque
 from graphlib import CycleError, TopologicalSorter
 from itertools import chain
 
-from plan9_calls import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
+from plan9_frame import frame_bytes, matches_arg_size, plain_entry, retry_path, stack_change, unknown_memory
 from plan9_isa import (
     CONDITIONS, GPRS, TRAPS, VECTOR_OPERATIONS, VECTOR_SEGMENTS, VECTOR_UNITS, VECTOR_WIDTHS, WIDE_PRODUCTS,
     ZERO_FLAG_FROM_RESULT, CPU_REGISTER_READS, FORMULA_UNKNOWN, ORDERED_STRING_INDICES, condition_holds,
@@ -153,8 +153,6 @@ def _operation(ins, block, entry, flow):
         op["source_file"] = ins["source_file"]
     if ins.get("macro_id"):
         op["macro_id"] = ins["macro_id"]
-    if ins.get("call_effect"):
-        op["call_effect"] = ins["call_effect"]
     if ins.get("repeat"):
         repeat = ins["repeat"]
         op["repeat"] = dict(repeat, prefix=short(repeat["prefix"]))
@@ -239,7 +237,7 @@ def _scalar_operands(function, operations, *, addresses):
         prev, previous = previous, op
         if addresses and prev and op["kind"] == "return" and prev["block"] == op["block"]:
             op["previous_event"] = prev["id"]
-        if (op["gaps"] or op.get("used_by_caller") or not op["width"]
+        if (op["gaps"] or not op["width"]
                 or op["width"] != op["write_width"]):
             continue
         args = op["operands"]
@@ -319,31 +317,6 @@ def _constants(ops):
     return known
 
 
-def _memory_outputs(effect):
-    """调用点上读取内存的返回寄存器。旧导出没有依赖明细时按全部已证返回值处理。"""
-    dependencies = effect.get("return_dependencies")
-    if dependencies is None:
-        return set(effect.get("return_definitions", {}))
-    return {register for register, dependency in dependencies.items() if dependency["memory"]}
-
-
-def _input_outputs(effect, value):
-    """调用点上依赖入口寄存器或标志 value 的输出状态：返回寄存器，或 "writes"（被调方的内存写入）。"""
-    dependencies = effect.get("return_dependencies")
-    outputs = [register for register in effect.get("return_definitions", {})
-               if dependencies is None or value in dependencies[register]["registers"]
-               or value in dependencies[register]["flags"]]
-    write = effect.get("write_dependencies")
-    if write is not None and (value in write["registers"] or value in write["flags"]):
-        outputs.append("writes")
-    return outputs
-
-
-def _declared_write(oid, effect):
-    if any("write" in mode for mode in effect.get("memory_accesses") or ()):
-        return (oid, "writes") if "write_dependencies" in effect else oid
-
-
 def _memory_links(edges, dependents, *channel):
     """按已有的可能别名边传递内存依赖。独立的写入通道不引入调用方的隐式内存状态。"""
     for edge in edges:
@@ -352,28 +325,6 @@ def _memory_links(edges, dependents, *channel):
         state, use = (edge["from"], "memory", *channel), edge["to"]
         dependents[state].add((use, "memory", *channel))
         yield state, use
-
-
-def _memory_inputs(by_id, calls, edges, dependents):
-    """可能的别名只用于撤销依赖内存的证明，绝不用于认定两次访问同址。"""
-    readers = {oid: outputs for oid, effect in calls.items() if (outputs := _memory_outputs(effect))
-               and any("read" in mode for mode in effect.get("memory_accesses", ()))}
-    # 读改写、先读后写的被调方，其写回内容同样依赖调用时的内存。
-    rewriting = {oid for oid, effect in calls.items() if effect.get("write_dependencies", {}).get("memory")}
-    if not readers and not rewriting:
-        return
-    for oid, op in by_id.items():
-        effect = calls.get(oid, {})
-        if effect.get("memory_accesses") is not None:
-            if source := _declared_write(oid, effect):
-                dependents[source].add((oid, "memory"))
-        elif unknown_memory(op) or any("write" in m["access"] for m in op.get("accesses", ())):
-            dependents[oid].add((oid, "memory"))
-    for state, use in _memory_links(edges, dependents):
-        for register in readers.get(use, ()):
-            dependents[state].add((use, register))
-        if use in rewriting:
-            dependents[state].add((use, "writes"))
 
 
 def _fixed_store_loops(by_id, edges):
@@ -525,7 +476,7 @@ def _continue_merged_addresses(addresses, by_id, blocks, pred, load_cfg):
             addresses.forms[name] = addresses.form(prior[0], None, None, 0)
 
 
-def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg, calls):
+def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg):
     """先按本块最后写入连接每个字节，只有尚未覆盖的读才需要检查其他块。"""
     # 纯寄存器归因图可省略块与访存字段。没有读事件时无需构建字节覆盖关系。
     if not any(op.get("memory") in ("read", "read-write") for op in by_id.values()):
@@ -533,9 +484,6 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
     writers = {oid: (oid, "memory") if "memory" in unproven.get(oid, ()) else oid
                for oid, op in by_id.items() if op.get("memory") in ("write", "read-write")
                or op.get("gaps") and op["kind"] != "call" and unknown_memory(op)}
-    for oid, effect in calls.items():
-        if source := _declared_write(oid, effect):
-            writers[oid] = source
     if not writers or _propagate(seeds, dependents).isdisjoint(writers.values()):
         return
     pred, blocked = _memory_predecessors(by_id, edges)
@@ -568,12 +516,12 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
                 elif _narrow_copy_register(op, "read"):
                     reloads.add(oid)
                 continue
-            if op["kind"] == "push" or oid in calls:
+            if op["kind"] == "push":
                 implicit_bases.add(keys[0][0])
             elif implicit_bases and implicit_bases != {keys[0][0]} and _narrow_copy_register(op, "read"):
-                # 压栈和调用写与回读的基址无法归约到同一地址时，保留窄读原有的可能别名依赖。
+                # 压栈写与回读的基址无法归约到同一地址时，保留窄读原有的可能别名依赖。
                 reloads.add(oid)
-            if mode != "write" and oid not in calls:
+            if mode != "write":
                 for key in keys:
                     if key in latest:
                         dependents[latest[key]].add(oid)
@@ -588,8 +536,7 @@ def _explicit_memory_inputs(by_id, edges, seeds, unproven, dependents, load_cfg,
     for block in blocked:
         reloads.update(oid for oid in blocks[block] if _narrow_copy_register(by_id[oid], "read"))
     if reloads:
-        # 未决调用传递此前的写。只有显式写与带写入摘要的调用才是回读来源。
-        # 三元组只表示写入的传播路径，避免被条件结果处理当成 (调用点, 输出)。
+        # 未决调用和显式写都通过可能别名边传递回读来源。
         for oid, source in writers.items():
             dependents[source].add((oid, "memory", "explicit"))
         for state, use in _memory_links(edges, dependents, "explicit"):
@@ -666,8 +613,6 @@ def _preserved_inputs(by_id):
     """分离窄写保留的旧高段，以及成组清零高段时各单元保留的低段。"""
     upper, low = {}, set()
     for oid, op in by_id.items():
-        if op.get("call_effect"):
-            continue
         if preserves_vector_low(op):
             low.add(oid)
         elif not VECTOR_UNITS.isdisjoint(op.get("writes", ())):
@@ -682,12 +627,7 @@ def _preserved_inputs(by_id):
 
 
 def uncertainty_graph(by_id, edges, *, load_cfg=None):
-    """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。
-
-    调用的每个返回寄存器和它的内存写入各是一个状态 (调用点, 寄存器|"writes")，只有依赖未决输入的
-    输出及其使用者才继承未知。
-    """
-    calls = {oid: op["call_effect"] for oid, op in by_id.items() if op.get("call_effect")}
+    """构造不确定性传播图。分析与缺口归因共享同一套条件码和可能别名规则。"""
     dependents = defaultdict(set)
     missing, unproven, provisional = set(), {}, set()
     for oid, op in by_id.items():
@@ -700,21 +640,12 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
         elif outputs:
             unproven[oid] = outputs
             missing.update((oid, register) for register in outputs)
-        if calls.get(oid, {}).get("write_dependencies", {}).get("unresolved"):
-            missing.add((oid, "writes"))
-    conditional = set()
     upper, low = _preserved_inputs(by_id)
     reads = {}
     for oid, op in by_id.items():
         for flag in op.get("preserved_flags", ()):
             dependents[oid].add((oid, flag))
-        if not (flags := op.get("undefined_flag_inputs")):
-            continue
-        if oid in calls:
-            # 调用点读到未定义标志：只撤回依赖该标志的返回值或内存写入。
-            for flag in set(flags).intersection(calls[oid].get("inputs", ())):
-                missing.update((oid, output) for output in _input_outputs(calls[oid], flag))
-        else:
+        if op.get("undefined_flag_inputs"):
             missing.add(oid)
     for edge in edges:
         src, dest = edge["from"], edge["to"]
@@ -727,18 +658,8 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
                 and register in source["writes"]):
             continue
         origin = src
-        guarded = (calls and source.get("result_requires_nonzero")
-                   and source["writes"].get(register) == source.get("result"))
-        if register == "SP" and "push_offset" in source:
-            # 物理 SP 的新值只依赖原 SP 与固定步长，不能把已证槽位当成已证指针。
+        if src in low or register in source.get("preserved_flags", ()):
             src = (src, register)
-        elif src in low or register in source.get("preserved_flags", ()):
-            src = (src, register)
-        elif src in calls:
-            if register == "SP" and calls[src].get("restores_frame_base"):
-                continue
-            if register in calls[src].get("return_definitions", {}):
-                src = (src, register)
         if upper and dest not in low and (register in VECTOR_UNITS or register in GPRS):
             high_in = upper.get((origin, register))
             high_out = upper.get((dest, register))
@@ -755,9 +676,6 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
                         dependents[src].add(high_out)
                 if high_out and origin not in low:
                     dependents[high_in or src].add(high_out)
-                    if guarded:
-                        # BSF/BSR 的条件结果可沿被保留的高位到达后续调用。
-                        conditional.add(high_out)
                     if register in unproven.get(origin, ()):
                         dependents[origin, register].add(high_out)
                 if high_out and not size:
@@ -765,44 +683,21 @@ def uncertainty_graph(by_id, edges, *, load_cfg=None):
                     continue
                 # 部分写仍可能保留同一物理寄存器的高段，无法拆分时按整个输入传播。
                 partial = not high_out and register in target["writes"]
-                if high_in and (size != 1 or partial or target["gaps"] or dest in calls):
-                    # 调用没有逐段形参契约，仍按整个输入传播。
-                    if dest in calls and register in calls[dest].get("inputs", ()):
-                        for output in _input_outputs(calls[dest], register):
-                            dependents[high_in].add((dest, output))
-                    else:
-                        dependents[high_in].add(dest)
-        if register == "SP" and "push_offset" in by_id[dest]:
-            dest = (dest, register)
-        elif dest in low:
+                if high_in and (size != 1 or partial or target["gaps"]):
+                    dependents[high_in].add(dest)
+        if dest in low:
             # 整条操作仍报告未决输入。其输出只转发同一物理单元的低段。
             dependents[dest, register].add(dest)
             dest = (dest, register)
         elif register in by_id[dest].get("preserved_flags", ()):
             dest = (dest, register)
-        elif dest in calls and register in calls[dest].get("inputs", ()):
-            fed = [(dest, output) for output in _input_outputs(calls[dest], register)]
-            if guarded:
-                conditional.update(fed)
-            for target in fed:
-                dependents[src].add(target)
-            if register in unproven.get(origin, ()):
-                dependents[origin, register].update(fed)
-            continue
-        if guarded:
-            conditional.add(dest)
         dependents[src].add(dest)
         # 仅公式未知时，未证输出的使用者先继承未知；同一操作的其他已证输出不从这里获得未知。
         if register in unproven.get(origin, ()):
             dependents[origin, register].add(dest)
-    _memory_inputs(by_id, calls, edges, dependents)
     # 暂定的索引公式可能在最终核对时撤回，必须提前保留其写入和回读的传递边。
-    if missing or conditional or provisional:
-        _explicit_memory_inputs(by_id, edges, missing | conditional | provisional, unproven, dependents, load_cfg, calls)
-    # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
-    if conditional:
-        reach = _propagate(conditional, dependents)
-        missing.update(node for node in reach if len(node) == 2 and node[0] in calls)
+    if missing or provisional:
+        _explicit_memory_inputs(by_id, edges, missing | provisional, unproven, dependents, load_cfg)
     return missing, dependents
 
 
@@ -824,27 +719,6 @@ def _unknown_inputs(by_id, edges, ordered, cfg):
             if (oid, flag) in missing:
                 op.pop(flag.lower() + "_out", None)
                 op.setdefault("unknown_flags", []).append(flag)
-        effect = op.get("call_effect")
-        if not effect:
-            continue
-        lost = [r for r in effect.get("return_definitions", {}) if (oid, r) in missing]
-        unknown_writes = "write_dependencies" in effect and (oid, "writes") in missing
-        if not (lost or unknown_writes):
-            continue
-        # 同一个叶在不同调用点的证明独立。不能改写原 CPG 可重放的摘要，只改本调用点的副本。
-        effect = op["call_effect"] = dict(effect, unknown_inputs=True)
-        if lost:
-            effect["unknown_returns"] = lost
-            kept = [r for r in effect["return_definitions"] if r not in lost]
-            if kept:
-                effect["return_definitions"] = {r: effect["return_definitions"][r] for r in kept}
-                if "return_dependencies" in effect:
-                    effect["return_dependencies"] = {r: effect["return_dependencies"][r] for r in kept}
-            else:
-                effect.pop("return_definitions", None)
-                effect.pop("return_dependencies", None)
-        if unknown_writes:
-            effect["unknown_memory_writes"] = True
 
 
 def _flags_if_zero(op, reg, width):
@@ -923,7 +797,7 @@ def _zero_replacement(function, operations):
         return
     scan, branch, fill, store, ret = operations
     width = scan["width"]
-    if (not width or any(op["gaps"] or op.get("used_by_caller") or op.get("traps") for op in operations)
+    if (not width or any(op["gaps"] or op.get("traps") for op in operations)
             or [op["kind"] for op in operations[1:]] != ["branch", "copy", "copy", "return"]
             or any(len(op["operands"]) != 2 or op["width"] != width or op["write_width"] != width
                    for op in (scan, fill, store))
@@ -962,7 +836,7 @@ def _retry_edges(function, operations):
     """标注比较交换失败的自回边及成功出口，计算表达式和数据来源由关系资产核对。"""
     path = retry_path(function)
     if (not path or not plain_entry(function) or frame_bytes(function) != 0
-            or any(op["gaps"] or op.get("used_by_caller") or op.get("traps") for op in operations)):
+            or any(op["gaps"] or op.get("traps") for op in operations)):
         return
     entry, loop, done = path
     groups = defaultdict(list)
@@ -1024,7 +898,7 @@ def _proving_branches(op, blocks, incoming, entry):
                 return []
             width = min(width, last["width"])
         elif any(reg in item["writes"] or item["gaps"] or item.get("traps")
-                 or item["kind"] == "call" or item.get("call_effect") for item in block_ops[:pos]):
+                 or item["kind"] == "call" for item in block_ops[:pos]):
             return []
 
     # 显式后序遍历，合流后的共同前驱只核验一次。
@@ -1049,7 +923,7 @@ def _proving_branches(op, blocks, incoming, entry):
                 guards[ops[-1]["id"]] = None
             elif (difference or edge["kind"] not in ("next", "jump", "taken", "fallthrough")
                   or any(reg in item["writes"] or item["gaps"] or item.get("traps")
-                         or item["kind"] == "call" or item.get("call_effect") for item in ops)):
+                         or item["kind"] == "call" for item in ops)):
                 return []
             else:
                 work.append((parent, False))
@@ -1060,7 +934,7 @@ def _division_guards(ops, constants):
     """高半全零时，被除数最多是 2^w-1。无符号除数非零、或有符号正除数至少为 2，商必能放入 w 位。"""
     local = {}
     for op in ops:
-        if op["gaps"] or op["kind"] == "call" or op.get("call_effect"):
+        if op["gaps"] or op["kind"] == "call":
             local.clear()
             continue
         # 只接纳本块先前已证明的整寄存器定义和块内复制，不沿入口、合流或回边猜测常量。
@@ -1177,19 +1051,6 @@ def _incomplete_index_inputs(by_id, edges, missing, dependents):
     return _propagate(incomplete, dependents)
 
 
-def _bind_push_slots(function, by_id):
-    """正常返回后的逻辑槽位独立于物理 SP。只有独立寄存器压栈可以分开传播。"""
-    from plan9_regions import verified_push_offsets
-
-    blocks = {block["id"]: block for block in function["blocks"]}
-    for site, offset in verified_push_offsets(function, blocks).items():
-        op = by_id.get(short(site))
-        if (op and op["kind"] == "push" and not op["gaps"] and op.get("store") and len(op["operands"]) == 1
-                and op["operands"][0].get("register") in GPRS and op["operands"][0]["register"] != "SP"
-                and access_bytes(op, BlockAddresses(), stack_delta=stack_change(op))):
-            op["push_offset"] = offset
-
-
 def lower(function, flow, edges):
     """输出可达操作与对应的数据/控制依赖。缺口沿定义使用边传播，别名边仅代表可能。"""
     entry = function["id"]
@@ -1208,18 +1069,12 @@ def lower(function, flow, edges):
     by_id = {op["id"]: op for op in operations}
     if not operations or len(by_id) != len(operations):
         raise ValueError(f"{entry}: missing reachable instructions or duplicate ids")
-    for reg, definitions in function.get("caller_live_out", {}).items():
-        for definition in definitions:
-            op = by_id[short(definition)]
-            op.setdefault("used_by_caller", []).append(op["writes"][reg])
     if len(reads) == 1 and len(function["blocks"]) > 1:
         from plan9_feature_query import refine_guarded_read
         refine_guarded_read(function, by_id, reads[0])
     ordered = ()
     if candidates and not function.get("possible_interior_entry") and not function.get("macro_incomplete"):
         ordered = _ordered_indices(by_id, candidates)
-    if function.get("goarch") == "amd64" and any(op["kind"] == "push" for op in operations):
-        _bind_push_slots(function, by_id)
     _unknown_inputs(by_id, edges, ordered, function.get("edges"))
     locked = any(op["kind"] in ("lock-prefix", "atomic-exchange") for op in operations)
     addresses = locked or (len(operations) == 4 and operations[-1]["kind"] == "return")

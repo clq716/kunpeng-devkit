@@ -8,10 +8,6 @@
     "src/runtime/go_tls.h": false
   },
   "thread_local_load": {"goos": "linux", "opcode": "MOVQ", "register": "TLS", "scale": 1},
-  "stdlib_scalar_returns": [
-    {"package": "syscall", "name": "Errno", "underlying": "uintptr"},
-    {"package": "syscall", "name": "Signal", "underlying": "int"}
-  ],
   "stack_alignment_bytes": 8,
   "frame_pointer_register": "BP",
   "abi0_zero_size_exempt_flag": "NOSPLIT",
@@ -23,20 +19,9 @@
   "widths": {"B": 8, "W": 16, "L": 32, "Q": 64},
   "x87_stack": ["F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7"],
   "vector_widths": {"X": 128, "Y": 256, "Z": 512},
-  "abi0_forward": {
-    "opcode": "CALL",
-    "field_separator": "_",
-    "max_array_struct_parts": 64,
-    "complex_components": {"real": "_real", "imaginary": "_imag"},
-    "argument_map": {"index": 0, "symbol": "go_args_stackmap"},
-    "local_map": {"index": 1, "symbol": "no_pointers_stackmap"}
-  },
-  "zero_frame_nosplit": {"goos": "linux", "go_releases": ["go1.26"]},
-  "leaf_call": {
+  "entry_text_flags": {
     "required_text_flags": ["NOSPLIT"],
-    "optional_text_flags": ["NOFRAME"],
-    "private_leaf_preserves_unwritten": ["R14", "R15"],
-    "implicit_clobbers": ["SP", "BP", "R14", "R15", "flags", "MXCSR", "DF"]
+    "optional_text_flags": ["NOFRAME"]
   },
   "vector_lane_aliases": {
     "aligned-move": "move", "broadcast-group": "broadcast"

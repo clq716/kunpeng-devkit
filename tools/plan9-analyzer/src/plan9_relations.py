@@ -10,7 +10,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 
-from plan9_calls import memory_barrier
+from plan9_frame import memory_barrier
 from plan9_gc_safety import fp_address, offset as address_offset
 from plan9_isa import GPRS, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, VECTOR_WIDTHS, address_scale, preserves_vector_low, unit
 from plan9_provenance import Provenance, _MASK, _compose, _symbol, absolute_address, bound_address, uses_high_byte
@@ -164,26 +164,6 @@ def _interval(op):
     return base, index, scale if index else None, offset, width // 8
 
 
-def _leaf_interval(op):
-    """写点以被调方入口寄存器为基址，不能从合并后的依赖寄存器列表猜测地址。"""
-    effect = op.get("call_effect") or {}
-    write = effect.get("write_dependencies") or {}
-    store = write.get("store")
-    if (not isinstance(store, dict) or not effect.get("callee") or effect.get("via")
-            or effect.get("memory_accesses") != ["write"] or write.get("memory") is not False
-            or write.get("unresolved") is not False or write.get("flags") or write.get("conditions")):
-        return
-    base, offset, width = store.get("base"), store.get("offset"), store.get("width_bits")
-    if (not isinstance(base, str) or base not in GPRS or base not in write.get("registers", ())
-            or base not in effect.get("inputs", ()) or base in op["writes"]
-            or type(offset) is not int or not -(1 << 31) <= offset < (1 << 31)
-            or type(width) is not int or width not in (8, 16, 32, 64)):
-        return
-    defs = op["reads"].get(base, ())
-    if isinstance(defs, (list, tuple)) and len(defs) == 1 and _symbol(defs[0]):
-        return defs[0], None, None, offset, width // 8
-
-
 def _interval_bytes(raw, addresses):
     if raw is None:
         return ()
@@ -193,9 +173,9 @@ def _interval_bytes(raw, addresses):
 
 
 def access_bytes(op, addresses, *, stack_delta=None):
-    """仅传播未知值时，按单次连续访问、已证压栈或直接叶写生成字节键。"""
+    """仅传播未知值时，按单次连续访问或已证压栈生成字节键。"""
     if op["kind"] == "call":
-        return _interval_bytes(_leaf_interval(op), addresses)
+        return ()
     width = access_width(op, explicit=True)
     if width is None or width > SEGMENT_BITS[-1] or op["kind"] == "opaque":
         return ()

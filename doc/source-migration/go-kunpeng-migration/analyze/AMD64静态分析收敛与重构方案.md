@@ -30,7 +30,7 @@
 
 1. 拆分 `plan9_calls.py` 为单函数帧/入口/纯 `JMP` 工具模块 `src/plan9_frame.py`：迁入帧解析、文本参数区校验、栈偏移检查、障碍判别、`abi0_move_effect` 与同包 `JMP` 转发工具；删除 `abi0_forward_effect`、`go_call_forwarding`、`private_call_scope`、`return_definitions`、`return_dependencies`、40 万步 `_closure`、`call_push_offsets`、`mark_normal_returns`、`tail_result_*` 等跨过程推导代码；更新 `plan9_api.py` 与各内部引用模块。
 2. 清理跨过程分析逻辑：删除 `sdk_scalars.go` 及 `prepare.py` 的 `stdScalarCandidates` 注入；删除 `hosts.go` 与 `run.py` 中的 `call_body` 转调绑定及 `module_proof` 跨包汇编归属验证（保留 `local_layout.go` 中跨包结构体参数帧布局证明 `proof`/`complete`）；简化 `cpg.py` 与 `static_ir.py` 仅解析同包 `JMP` 转发，去除 `returns_to`、`callee_summary`、`caller_live_out` 与 `transfer_live_in`；更新 `plan9_whole.py` 的 `_terminal_move`，改为直接校验单 `CALL` 块的 `call` + `next` + `RET` 结构以保留 `runtime·memmove(SB)` 特例。
-3. 清理架构冗余字段：移除 `architecture/amd64.json` 中的 `abi0_forward`、`zero_frame_nosplit`、`stdlib_scalar_returns` 及跨调用字段，保留单函数入口标志与 `implicit_call_pseudos`；移除 `recognition/regions.json` 与 `plan9_asset_graph.py` 中的 `frame_copy_moves` 引用。
+3. 清理架构冗余字段：移除 `architecture/amd64.json` 中的 `abi0_forward`、`zero_frame_nosplit`、`stdlib_scalar_returns` 及跨调用字段，保留单函数入口标志与 `implicit_call_pseudos`；移除 `plan9_asset_graph.py` 中的 `abi0_forward` 引用，保留 `recognition/regions.json` 中用于单函数局部栈槽转发的 `frame_copy_moves`。
 4. 同步下游与自测：`migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py` 切换为导入 `plan9_frame`；确认 `asset_registry.py` 的 `_terminal_call_covered` 通过 `plan9_api.abi0_move_effect` 正常运行；清理 `tools-test/plan9-analyzer-selftest/` 中专门验证已删特性的废弃用例。
 
 ## 3. 第二轮：补齐仓内跨包调用栈采集与准入分流

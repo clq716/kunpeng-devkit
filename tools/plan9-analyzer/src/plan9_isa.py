@@ -57,44 +57,6 @@ if type(STACK_ALIGNMENT) is not int or STACK_ALIGNMENT != RETURN_BYTES:
     raise ValueError("AMD64 Go stack_alignment_bytes must equal the machine word size")
 
 
-def _abi0_forward(contract):
-    """同包 ABI0 调用使用本机 Go 头文件的两个不同栈图。"""
-    maps = {}
-    if not isinstance(contract, dict) or contract.get("opcode") != "CALL":
-        raise ValueError("invalid abi0_forward opcode")
-    for role in ("argument_map", "local_map"):
-        item = contract.get(role)
-        if not isinstance(item, dict):
-            raise ValueError(f"invalid abi0_forward {role}")
-        index, symbol = item.get("index"), item.get("symbol")
-        if (type(index) is not int or index < 0 or index in maps or not isinstance(symbol, str)
-                or not symbol.isidentifier() or symbol in maps.values()):
-            raise ValueError(f"invalid abi0_forward {role}")
-        maps[index] = symbol
-    return contract["opcode"], maps
-
-
-def _complex_components(contract):
-    """Go asmdecl 在实部与虚部的槽名后缀上区分两个相邻的等宽组件。"""
-    parts = contract.get("complex_components")
-    if not isinstance(parts, dict) or set(parts) != {"real", "imaginary"}:
-        raise ValueError("invalid abi0_forward complex_components")
-    suffixes = parts["real"], parts["imaginary"]
-    if (any(not isinstance(s, str) or not s.startswith("_") or not s[1:].isidentifier() for s in suffixes)
-            or suffixes[0] == suffixes[1]):
-        raise ValueError("invalid complex component suffixes")
-    return suffixes
-
-
-ABI0_CALL, ABI0_STACK_MAPS = _abi0_forward(_ARCH.get("abi0_forward"))
-ABI0_COMPLEX_COMPONENTS = _complex_components(_ARCH["abi0_forward"])
-ABI0_FIELD_SEPARATOR = _ARCH["abi0_forward"].get("field_separator")
-if ABI0_FIELD_SEPARATOR != "_":
-    raise ValueError("invalid Go asmdecl field separator")
-ABI0_MAX_ARRAY_STRUCT_PARTS = _ARCH["abi0_forward"].get("max_array_struct_parts")
-if type(ABI0_MAX_ARRAY_STRUCT_PARTS) is not int or ABI0_MAX_ARRAY_STRUCT_PARTS <= 0:
-    raise ValueError("invalid ABI0 max_array_struct_parts")
-ABI0_INTEGER_SIZES = frozenset(bits // 8 for bits in _ARCH["widths"].values())
 IMPLICIT_CALL_PSEUDOS = frozenset(_ARCH["implicit_call_pseudos"])
 _GPRS = _ARCH["register_aliases"]
 _ALIASES = _unique((name, unit) for unit, names in _GPRS.items() for name in [unit, *names])
@@ -184,46 +146,21 @@ def preserves_vector_low(op):
             and _LOW_VECTOR_UNITS == set(op["reads"]) == set(op["writes"]))
 
 
-_ZERO_FRAME = _ARCH.get("zero_frame_nosplit")
-if (not isinstance(_ZERO_FRAME, dict) or _ZERO_FRAME.keys() != {"goos", "go_releases"}
-        or not isinstance(_ZERO_FRAME["goos"], str) or not _ZERO_FRAME["goos"].islower()
-        or not isinstance(_ZERO_FRAME["go_releases"], list) or not _ZERO_FRAME["go_releases"]
-        or any(not isinstance(v, str) or not re.fullmatch(r"go[1-9][0-9]*[.][0-9]+", v)
-               for v in _ZERO_FRAME["go_releases"])):
-    raise ValueError("非法零帧叶调用平台或 Go 版本")
-
-
-def zero_frame_nosplit_target(graph):
-    """只匹配经核实的目标发布系列。构建条件缺失或开发版本均不能推断汇编器行为。"""
-    context = graph.get("build_context")
-    version = context.get("go_version") if isinstance(context, dict) else None
-    if graph.get("goos") != _ZERO_FRAME["goos"] or not isinstance(version, str):
-        return False
-    release, _, patch = version.rpartition(".")
-    return (release in _ZERO_FRAME["go_releases"] and patch.isascii() and patch.isdecimal()
-            and (patch == "0" or not patch.startswith("0")))
-
-
-def _leaf_call(spec):
-    """将叶调用时仍可能被序言、尾声和链接器改写的单元展开为保守上界。"""
-    fields = {"required_text_flags", "optional_text_flags", "implicit_clobbers", "private_leaf_preserves_unwritten"}
+def _entry_text_flags(spec):
+    """核对单函数入口允许与必需的 Plan 9 TEXT 标志。"""
+    fields = {"required_text_flags", "optional_text_flags"}
     if not isinstance(spec, dict) or set(spec) != fields or any(
             not isinstance(row, list) or not all(type(x) is str and x for x in row)
             or len(row) != len(set(row)) for row in spec.values()):
-        raise ValueError("非法叶调用资产")
+        raise ValueError("非法入口 TEXT 标志资产")
     required = frozenset(spec["required_text_flags"])
     optional = frozenset(spec["optional_text_flags"])
-    clobbers = frozenset(spec["implicit_clobbers"])
-    preserved = frozenset(spec["private_leaf_preserves_unwritten"])
-    if (not required or required & optional or "SP" not in clobbers
-            or not preserved <= (clobbers & GPRS) - {"SP", FRAME_POINTER}
-            or clobbers - GPRS - VECTOR_UNITS - {"flags", "MXCSR", "DF"}):
-        raise ValueError("非法叶调用标志或隐式改写单元")
-    expanded = (clobbers - {"flags"}) | (set(FLAGS) if "flags" in clobbers else set())
-    return required, required | optional, expanded, preserved
+    if not required or required & optional:
+        raise ValueError("非法入口 TEXT 标志组合")
+    return required, required | optional
 
 
-LEAF_REQUIRED, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_PRESERVED = _leaf_call(_ARCH.get("leaf_call"))
+LEAF_REQUIRED, LEAF_ALLOWED = _entry_text_flags(_ARCH.get("entry_text_flags"))
 
 
 class Rule(NamedTuple):

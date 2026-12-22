@@ -30,7 +30,7 @@ GO_VERSION = "go1.23"
 # 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "dispatch.go", "slice_dispatch.go", "preprocess.go",
-                "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "header_layout.go", "array_types.go", "value_layout.go", "readonly.go", "sdk_scalars.go")
+                "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "header_layout.go", "array_types.go", "value_layout.go", "readonly.go")
 
 
 class PreparationError(ValueError):
@@ -197,37 +197,6 @@ def digest_extractor(inputs, source):
         inputs.update(sha256(path.read_bytes()).digest())
 
 
-def _stdlib_scalar_candidates(architecture):
-    """读取架构资产登记的标准库具名标量候选：包路径 + 导出类型名 + 声明写的底层类型名。
-
-    资产只提供候选资格；提取器必须在实际 GOROOT 内核验后才能补帧。
-    形状不合法的登记直接拒绝构建，避免把模糊候选静默嵌入指纹。
-    """
-    candidates = architecture.get("stdlib_scalar_returns")
-    if candidates is None:
-        return []
-    if not isinstance(candidates, list):
-        raise PreparationError("Invalid stdlib_scalar_returns rules")
-    result, seen = [], set()
-    for item in candidates:
-        if not isinstance(item, dict) or set(item) != {"package", "name", "underlying"}:
-            raise PreparationError(f"Invalid stdlib scalar candidate: {item}")
-        package, name, underlying = item["package"], item["name"], item["underlying"]
-        if (not isinstance(package, str) or not re.fullmatch(r"[A-Za-z0-9._/-]+", package)
-                or any(part in ("", ".", "..") for part in package.split("/"))):
-            raise PreparationError(f"Invalid stdlib scalar candidate package: {item}")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*", name):
-            raise PreparationError(f"Invalid stdlib scalar candidate name: {item}")
-        if not isinstance(underlying, str) or not re.fullmatch(r"[a-z][A-Za-z0-9]*", underlying):
-            raise PreparationError(f"Invalid stdlib scalar candidate underlying type: {item}")
-        key = f"{package}.{name}"
-        if key in seen:
-            raise PreparationError(f"Duplicate stdlib scalar candidate: {item}")
-        seen.add(key)
-        result.append((package, name, underlying))
-    return result
-
-
 def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False, *, scratch=None):
     """校验目录隔离性，命中最新缓存时直接复用，否则在临时目录中离线编译并原子发布 `plan9-cfg`。"""
     if not project_root.is_absolute() or not work_dir.is_absolute():
@@ -303,14 +272,6 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         headers.extend(f'bareTailImmediate["{op}"] = true' for op in sorted(bare))
         for alias, register in sorted(go_register_aliases(architecture).items()):
             headers.append(f'amd64RegisterAliases[{json.dumps(alias)}] = {json.dumps(register)}')
-        # SDK 根与受限候选进入生成的 headers.go：-trimpath 构建抹掉运行时 GOROOT，
-        # 提取器据构建时记录的根定位标准库源码；候选随 headers.go 字节进入缓存指纹。
-        headers.append(f'builtinGOROOT = {json.dumps(goroot.as_posix())}')
-        for package, name, underlying in _stdlib_scalar_candidates(architecture):
-            headers.append(
-                f'stdScalarCandidates[{json.dumps(package)}] = append(stdScalarCandidates[{json.dumps(package)}], '
-                f'stdScalarCandidate{{Name: {json.dumps(name)}, Underlying: {json.dumps(underlying)}}})'
-            )
         (temporary / "headers.go").write_text("\n".join([*headers, "}", ""]), encoding="utf-8")
 
         # 缓存必须与当前宿主工具链、头内容和提取器来源一致。

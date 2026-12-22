@@ -27,7 +27,7 @@ ensure_import_paths()
 from go_signature import compare_go_signatures  # noqa: E402
 from cpg import dispatch_targets, graph_for_analysis  # noqa: E402
 import run  # noqa: E402
-from plan9_calls import abi0_forward_effect, external_jump_targets, go_jump_target  # noqa: E402
+from plan9_frame import external_jump_targets, go_jump_target  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import data_index, integer_immediate, literal_immediate  # noqa: E402
@@ -687,10 +687,6 @@ def build_single_brief(
     if fn.get("source_file"):
         row["source_file"] = fn["source_file"]
     if report is not None:
-        if source_checked and host.get("call_body"):
-            proof = abi0_forward_effect(fn, host, facts)
-            if proof is not None:
-                row["observable"]["abi0_forward"] = proof
         detail = report.analyze(fn, host, row, flow)
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)

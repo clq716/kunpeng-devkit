@@ -719,27 +719,10 @@ type goJumpBody struct {
 	Signature string `json:"signature"`
 }
 
-// 只证明同包目标、签名和两端 ABI0 指针槽位置，不证明搬移或函数体效果。
-type goCallBody struct {
-	goJumpBody
-	PointerParams  []int64 `json:"pointer_params"`
-	PointerResults []int64 `json:"pointer_results"`
-	// 只为双方都忽略的唯一空白整数参数记录 FP 偏移。零偏移也有效。
-	BlankParamOffset *int64 `json:"blank_param_offset,omitempty"`
-}
-
 type goLocation struct {
 	File    string `json:"file"`
 	Line    int    `json:"line"`
 	EndLine int    `json:"end_line"`
-}
-type goSlotField struct {
-	Name   string `json:"name"`
-	Offset int64  `json:"offset"`
-	// 标量只记 Size。数组保留原名和零长度，不给旧读取器一个可当作整槽的 Size。
-	Size        int64  `json:"size,omitempty"`
-	ArrayLength *int64 `json:"array_length,omitempty"`
-	ElementSize int64  `json:"element_size,omitempty"`
 }
 
 type goSlot struct {
@@ -747,10 +730,6 @@ type goSlot struct {
 	Type   string `json:"type"`
 	Offset int64  `json:"offset"`
 	Size   int64  `json:"size"`
-	// 仅在同包转调核实后写入成员原名与绝对 FP 偏移。需要补帧比较的未完成槽始终为 nil。
-	Fields *[]goSlotField `json:"fields,omitempty"`
-	// 仅为已匹配同包直接调用的具名复数槽标记真实底层类型。其他槽和旧图保持整槽处理。
-	ComplexKind string `json:"complex_kind,omitempty"`
 	// 匿名 bool 结果的 arg1 是布局占位，区别于显式命名为 arg1 的结果。
 	Unnamed bool `json:"unnamed,omitempty"`
 	// 显示名 argN 可能来自声明、匿名槽或空白槽。单独保留 asmdecl 使用的 FP 名称。
@@ -761,12 +740,10 @@ type goSlot struct {
 	Word *wordLayout `json:"word,omitempty"`
 }
 type goFrame struct {
-	Module *layoutProof `json:"module,omitempty"`
-	// Stdlib 记录结果区由标准库具名标量补齐时的逐槽 SDK 证据；没有补帧时不出现。
-	Stdlib   *stdFrameProof `json:"stdlib,omitempty"`
-	Params   []goSlot       `json:"params"`
-	Results  []goSlot       `json:"results"`
-	Complete bool           `json:"complete"`
+	Module   *layoutProof `json:"module,omitempty"`
+	Params   []goSlot     `json:"params"`
+	Results  []goSlot     `json:"results"`
+	Complete bool         `json:"complete"`
 	// ValuePointers 列出按值形参结构体内已证指针字段的 FP 绝对偏移，只有 completeValue 的完整证明帧附带。
 	ValuePointers []valuePointerSlot `json:"value_pointers,omitempty"`
 	// 与指针同时参与寻址时，只允许有正向类型证据的整数字和整数字切片。
@@ -822,7 +799,6 @@ type goHost struct {
 	References []goReference `json:"go_references,omitempty"`
 	// 同名 Go 实现的位置，跳转形态由指令图核对。不能作为链接或等价证明。
 	JumpBody *goJumpBody `json:"jump_body,omitempty"`
-	CallBody *goCallBody `json:"call_body,omitempty"`
 	// DispatchVariables 列出分发到该汇编入口的包级函数变量。
 	DispatchVariables []string `json:"dispatch_variables,omitempty"`
 	// VarInitCalls 是严格资格表内的包级初值直调记录，按本构建文件集提取并附在唯一目标声明上；
@@ -889,7 +865,6 @@ type packageSource struct {
 	pairedTargets   map[string][]string // 仅临时对照时保留两端与活动 AMD64 TEXT 同名的包级声明和实现。
 	packageText     map[string]bool     // 已核对链接作用域和零偏移的包内 TEXT ID。
 	jumpTargets     map[string]string   // 源入口 ID 到单次跳转引用的同包名字。
-	callTargets     map[string]string   // 仅含单次直接 CALL 的同包 ABI0 目标。
 	amd64Only       bool                // 本次只提取源端，不能声称已验证目标端。
 	dualAssembly    bool                // 当前包两种架构都选中了真实汇编。
 	baseline        map[string]map[string][]baselineFunc
@@ -2164,7 +2139,7 @@ func checkPackageTypes(pkg string, set *token.FileSet, sizes types.Sizes, files 
 }
 
 // extractFileHosts 对包内已解析的 Go 文件做本地类型检查，抽取汇编宿主声明、调用路径、函数值分发、Go 参考实现与基线实现。
-func extractFileHosts(k hostScope, source packageSource, h *hostFacts, layouts *layoutIndex, layoutOnly bool, std *stdScalarIndex) {
+func extractFileHosts(k hostScope, source packageSource, h *hostFacts, layouts *layoutIndex, layoutOnly bool) {
 	if len(source.files) == 0 {
 		return
 	}
@@ -2190,11 +2165,6 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts, layouts *
 		}
 		if layouts != nil && source.packageText != nil && len(pkgFiles) == 1 {
 			layouts.collect(pkg, source, info, start, h.Functions[start:], layoutOnly)
-		}
-		// 标准库具名标量的结果区补帧与模块内补帧相互独立：候选资格来自架构资产，
-		// 结论必须经实际 SDK 核验；生成头精简模式与 ARM64 作用域不参与。
-		if std != nil && k.arch == "amd64" && source.packageText != nil && len(pkgFiles) == 1 {
-			std.complete(source, pkg, sizes, h.Functions[start:])
 		}
 	}
 }
@@ -2650,311 +2620,6 @@ func fileDirectives(files []parsedGoFile) (map[string][]string, map[string]bool)
 	return names, renamed
 }
 
-// callSlotPointers 核对同一签名的 ABI0 槽。偏移相对于整个 FP 区，结果槽不重新归零。
-// 按值结构体只允许单层紧凑整数成员。指针与切片的间接结构体仍只核对类型身份。
-func callSlotPointers(tuple *types.Tuple, caller, callee []goSlot, sizes types.Sizes) ([]int64, bool) {
-	offsets := []int64{}
-	if tuple.Len() != len(caller) || len(caller) != len(callee) {
-		return nil, false
-	}
-	valid := func(t types.Type) bool {
-		if n, ok := types.Unalias(t).(*types.Named); ok {
-			if _, ok := n.Underlying().(*types.Struct); ok {
-				return true
-			}
-		}
-		b, ok := t.Underlying().(*types.Basic)
-		return ok && b.Kind() != types.Invalid && b.Info()&types.IsUntyped == 0
-	}
-	for i, slot := range caller {
-		if slot.Offset != callee[i].Offset || slot.Size != callee[i].Size {
-			return nil, false
-		}
-		t := tuple.At(i).Type()
-		switch kind := t.Underlying().(type) {
-		case *types.Struct:
-			if name := tuple.At(i).Name(); name == "" || name == "_" {
-				return nil, false
-			}
-			fields := knownPrefix(kind.NumFields(), kind.Field, sizes)
-			if len(fields) == 0 || len(fields) != kind.NumFields() {
-				return nil, false
-			}
-			parts := make([]goSlotField, len(fields))
-			var end int64
-			for j, off := range sizes.Offsetsof(fields) {
-				field := fields[j]
-				if off != end || field.Embedded() || field.Name() == "_" {
-					return nil, false
-				}
-				typ := field.Type().Underlying()
-				width := sizes.Sizeof(field.Type())
-				part := goSlotField{Name: field.Name(), Offset: slot.Offset + off}
-				if array, ok := typ.(*types.Array); ok {
-					// 不按数组长度分配。即使长度为零也要证明元素是整数。
-					length := array.Len()
-					part.ArrayLength, part.ElementSize = &length, sizes.Sizeof(array.Elem())
-					typ = array.Elem().Underlying()
-				} else {
-					part.Size = width
-				}
-				if basic, ok := typ.(*types.Basic); !ok || basic.Info()&types.IsInteger == 0 {
-					return nil, false
-				}
-				parts[j] = part
-				end += width
-			}
-			if end == 0 || end != slot.Size {
-				return nil, false
-			}
-			// 暂存于本次匹配的临时帧，两组槽和空白参数均核验后再发布。
-			callee[i].Fields = &parts
-			continue
-		case *types.Pointer:
-			if !valid(kind.Elem()) {
-				return nil, false
-			}
-		case *types.Slice:
-			if !valid(kind.Elem()) {
-				return nil, false
-			}
-		case *types.Basic:
-			if !valid(t) {
-				return nil, false
-			}
-			if kind.Kind() != types.String && kind.Kind() != types.UnsafePointer {
-				continue
-			}
-		default:
-			return nil, false
-		}
-		offsets = append(offsets, slot.Offset)
-	}
-	return offsets, true
-}
-
-// 本包类型检查可能在重声明时任选其一。沿签名和别名链核对每个实际类型名，
-// 每个类型声明在同包只检查一次。指向具名结构体只需确认身份，不推断内部字段。
-type callBindings struct {
-	info    *types.Info
-	names   map[string]*ast.Ident
-	checked map[*types.TypeName]bool
-}
-
-func (b callBindings) localTypeSpec(obj *types.TypeName) *ast.TypeSpec {
-	id := b.names[obj.Name()]
-	if id == nil || id.Obj == nil || b.info.Defs[id] != obj {
-		return nil
-	}
-	spec, ok := id.Obj.Decl.(*ast.TypeSpec)
-	if !ok || spec.TypeParams != nil {
-		return nil
-	}
-	return spec
-}
-
-func (b callBindings) uniqueType(obj *types.TypeName) bool {
-	if obj.Pkg() == nil || obj.Pkg() == types.Unsafe {
-		return true
-	}
-	if valid, seen := b.checked[obj]; seen {
-		return valid
-	}
-	spec := b.localTypeSpec(obj)
-	if spec == nil {
-		return false
-	}
-	b.checked[obj] = false
-	valid := true
-	ast.Inspect(spec.Type, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.StructType:
-			return false
-		case *ast.Ident:
-			if t, ok := b.info.Uses[x].(*types.TypeName); ok && valid {
-				valid = b.uniqueType(t)
-			}
-		}
-		return valid
-	})
-	b.checked[obj] = valid
-	return valid
-}
-
-// 字段可直接声明数组，也可经本包类型名或别名引用。两种声明须核对相同的长度来源和元素类型。
-// 数值和实际布局取自已核对声明对象的 go/types 结果，不从汇编操作数反推长度。
-func (b callBindings) localField(expr ast.Expr, typ types.Type) bool {
-	expr = ast.Unparen(expr)
-	if arr, ok := typ.Underlying().(*types.Array); ok {
-		for {
-			id, named := expr.(*ast.Ident)
-			if !named {
-				break
-			}
-			obj, ok := b.info.Uses[id].(*types.TypeName)
-			if !ok || !b.uniqueType(obj) || !types.Identical(obj.Type().Underlying(), arr) {
-				return false
-			}
-			spec := b.localTypeSpec(obj)
-			if spec == nil {
-				return false
-			}
-			expr = ast.Unparen(spec.Type)
-		}
-		array, ok := expr.(*ast.ArrayType)
-		if !ok || !arrayLengthSource(array.Len, b.names, b.info) {
-			return false
-		}
-		expr, typ = ast.Unparen(array.Elt), arr.Elem()
-	}
-	id, ok := expr.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	obj, ok := b.info.Uses[id].(*types.TypeName)
-	return ok && b.uniqueType(obj) && types.Identical(obj.Type(), typ)
-}
-
-// 只对按值传递的结构体沿本包类型名和别名回溯。指针目标的身份核验无需遍历字段。
-// go/types 可丢弃重名成员后继续求布局，必须核对源码字段数量和每个成员的声明对象。
-func (b callBindings) localStruct(expr ast.Expr, typ *types.Struct) bool {
-	for {
-		id, ok := ast.Unparen(expr).(*ast.Ident)
-		if !ok {
-			return false
-		}
-		obj, ok := b.info.Uses[id].(*types.TypeName)
-		if !ok || obj.Pkg() == nil || obj.Type().Underlying() != typ {
-			return false
-		}
-		spec := b.localTypeSpec(obj)
-		if spec == nil {
-			return false
-		}
-		expr = ast.Unparen(spec.Type)
-		st, ok := expr.(*ast.StructType)
-		if !ok {
-			continue
-		}
-		if st.Fields.NumFields() != typ.NumFields() {
-			return false
-		}
-		i := 0
-		for _, f := range st.Fields.List {
-			if len(f.Names) == 0 {
-				return false
-			}
-			for _, member := range f.Names {
-				field := typ.Field(i)
-				if member.Name == "_" || field.Embedded() || b.info.Defs[member] != field ||
-					!b.localField(f.Type, field.Type()) {
-					return false
-				}
-				i++
-			}
-		}
-		return true
-	}
-}
-
-func (b callBindings) signature(f *ast.FuncDecl, frame *goFrame) *types.Signature {
-	fn, ok := b.info.Defs[f.Name].(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Pkg().Scope().Lookup(f.Name.Name) != fn || f.Type.TypeParams != nil {
-		return nil
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Variadic() || sig.Recv() != nil || sig.TypeParams().Len() != 0 ||
-		sig.Params().Len() != len(frame.Params) || sig.Results().Len() != len(frame.Results) {
-		return nil
-	}
-	seen := map[string]bool{}
-	valid := true
-	ast.Inspect(f.Type, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && valid {
-			switch obj := b.info.Uses[id].(type) {
-			case *types.TypeName:
-				valid = b.uniqueType(obj)
-			case nil:
-				if id.Name != "_" && (b.info.Defs[id] == nil || seen[id.Name]) {
-					valid = false
-				}
-				seen[id.Name] = true
-			}
-		}
-		return valid
-	})
-	if !valid {
-		return nil
-	}
-	for _, group := range []struct {
-		tuple  *types.Tuple
-		fields *ast.FieldList
-	}{{sig.Params(), f.Type.Params}, {sig.Results(), f.Type.Results}} {
-		for i := 0; i < group.tuple.Len(); i++ {
-			if st, ok := group.tuple.At(i).Type().Underlying().(*types.Struct); ok &&
-				!b.localStruct(explicitSlotType(group.fields, i), st) {
-				return nil
-			}
-		}
-	}
-	return sig
-}
-
-func (b callBindings) matchingCallBody(caller, body *goHost, location goJumpBody, set *token.FileSet, sizes types.Sizes) *goCallBody {
-	if caller.Frame == nil || !caller.Frame.Complete {
-		return nil
-	}
-	decl := b.signature(caller.node, caller.Frame)
-	sig := b.signature(body.node, caller.Frame)
-	if decl == nil || sig == nil || !types.Identical(decl, sig) {
-		return nil
-	}
-	frame := frameLayout(sig, sizes, body.node.Type, set)
-	if !frame.Complete {
-		return nil
-	}
-	params, ok := callSlotPointers(decl.Params(), caller.Frame.Params, frame.Params, sizes)
-	if !ok {
-		return nil
-	}
-	results, ok := callSlotPointers(decl.Results(), caller.Frame.Results, frame.Results, sizes)
-	if !ok {
-		return nil
-	}
-	proof := &goCallBody{goJumpBody: location, PointerParams: params, PointerResults: results}
-	// 布局中的 argN 是占位名。汇编必须按声明中的 _ 和实际槽位搬运，不得省略写入。
-	for i := range caller.Frame.Params {
-		v := decl.Params().At(i)
-		if v.Name() != "_" {
-			continue
-		}
-		t, ok := v.Type().Underlying().(*types.Basic)
-		if proof.BlankParamOffset != nil || sig.Params().At(i).Name() != "_" || !ok || t.Info()&types.IsInteger == 0 {
-			return nil
-		}
-		for j := range caller.Frame.Results {
-			if decl.Results().At(j).Name() == "_" {
-				return nil
-			}
-		}
-		proof.BlankParamOffset = &caller.Frame.Params[i].Offset
-	}
-	// 仅在所有槽都通过核验后发布拆分信息。匿名参数的布局占位名不能作为字段名。
-	mark := func(tuple *types.Tuple, slots, checked []goSlot) {
-		for i := range slots {
-			slots[i].Fields = checked[i].Fields
-			v := tuple.At(i)
-			t, ok := v.Type().Underlying().(*types.Basic)
-			if ok && (t.Kind() == types.Complex64 || t.Kind() == types.Complex128) && v.Name() != "" && v.Name() != "_" {
-				slots[i].ComplexKind = t.Name()
-			}
-		}
-	}
-	mark(decl.Params(), caller.Frame.Params, frame.Params)
-	mark(decl.Results(), caller.Frame.Results, frame.Results)
-	return proof
-}
-
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
 func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, info *types.Info, source packageSource, h *hostFacts) {
 	targets := map[string][]string{}
@@ -3365,7 +3030,6 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 		}
 		items[entry].ReferenceGaps = sortedGaps(gaps)
 	}
-	checkedTypes := map[*types.TypeName]bool{}
 	for i := range items {
 		item := &items[i]
 		if item.Role != "declaration" || len(item.Assembly) != 1 {
@@ -3373,10 +3037,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 		}
 		target := item.Assembly[0]
 		// 只定位当前包唯一且活动的普通函数。物理行号供按文件读取，不受 //line 改写。
-		name, jump := source.jumpTargets[target]
-		if !jump && source.packageText[target] {
-			name = source.callTargets[target]
-		}
+		name := source.jumpTargets[target]
 		if name != "" && !renamed[name] && !renamed[item.Name] && item.node.Recv == nil {
 			if names == nil {
 				names = uniquePackageNames(files)
@@ -3389,12 +3050,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 						goLocation: goLocation{body.File, set.PositionFor(f.Pos(), false).Line, set.PositionFor(f.End(), false).Line},
 						Function:   name, Signature: body.Signature,
 					}
-					if jump {
-						item.JumpBody = &location
-					} else {
-						bindings := callBindings{info, names, checkedTypes}
-						item.CallBody = bindings.matchingCallBody(item, body, location, set, sizes)
-					}
+					item.JumpBody = &location
 				}
 			}
 		}
@@ -3587,37 +3243,6 @@ func goImplementation(source packageSource, pkg, key string, implementations map
 	return goReference{}, "", false
 }
 
-// singleBodyCall 沿现有指令图只扫一遍。SDK 会将显式 +0 折叠为零，故同时核对符号原文。
-func singleBodyCall(f *function) string {
-	if !strings.HasSuffix(f.ID, ":·"+f.Name+"(SB)") && !strings.HasSuffix(f.ID, ":·"+f.Name+"<ABI0>(SB)") {
-		return ""
-	}
-	name := ""
-	for _, block := range f.Blocks {
-		for i := range block.Instructions {
-			ins := &block.Instructions[i]
-			if ins.Op != "CALL" {
-				continue
-			}
-			if name != "" || len(ins.Operands) != 1 {
-				return ""
-			}
-			op := ins.Operands[0]
-			sym := op.Symbol
-			if op.Kind != "memory" || sym == nil || sym.Linkage != "package" || sym.Package != "" ||
-				sym.Static || sym.Offset != 0 || sym.ABI != "" && sym.ABI != "ABI0" {
-				return ""
-			}
-			raw := strings.ReplaceAll(op.Raw, " ", "")
-			if raw != "·"+sym.Name+"(SB)" && raw != "·"+sym.Name+"<ABI0>(SB)" {
-				return ""
-			}
-			name = sym.Name
-		}
-	}
-	return name
-}
-
 // collectHosts 扫描所有包含选中汇编的 Go 包，汇总宿主函数声明、调用点、源文件哈希与不生效汇编列表。
 func collectHosts(root string, out *result, paired bool, layoutDirs []string) hostFacts {
 	h := hostFacts{Functions: []goHost{}, Files: out.Hosts.Files, Diagnostics: []diagnostic{}}
@@ -3626,21 +3251,10 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 	}
 	packages, keys, packageText := collectActivePackages(root, out, &h, paired, layoutDirs)
 	jumps := map[string]string{}
-	calls := map[string]string{}
-	otherABI := map[string]bool{}
 	for i := range out.Functions {
 		f := &out.Functions[i]
-		if f.Arch != "amd64" || f.inactive {
+		if f.Arch != "amd64" || f.inactive || !packageText[f.ID] {
 			continue
-		}
-		if !packageText[f.ID] {
-			if !f.Symbol.Static && f.Symbol.Package == "" && f.Symbol.ABI != "" && f.Symbol.ABI != "ABI0" {
-				otherABI[filepath.Join(filepath.Dir(f.File), f.Name)] = true
-			}
-			continue
-		}
-		if name := singleBodyCall(f); name != "" {
-			calls[f.ID] = name
 		}
 		if len(f.Blocks) != 1 || len(f.Blocks[0].Instructions) != 1 {
 			continue
@@ -3667,8 +3281,6 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 	if len(keys) > 1 {
 		layouts = layoutCandidates(root)
 	}
-	// 标准库标量补帧独立于模块内补帧：不依赖多个包作用域，缺失 SDK 时静默降级为原缺口。
-	std := newStdScalarIndex(out)
 	// collectActivePackages 按目录、架构排序，同目录先核对 AMD64 包名。
 	var pairedPackages map[string]string
 	if paired {
@@ -3693,19 +3305,14 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 		// 有文件未能解析时，无法证明声明唯一或引用完整。
 		if len(h.Diagnostics) == before {
 			source.packageText = packageText
-			if k.arch == "amd64" && (len(jumps) > 0 || len(calls) > 0) {
+			if k.arch == "amd64" && len(jumps) > 0 {
 				source.jumpTargets = map[string]string{}
-				source.callTargets = map[string]string{}
-				for caller, ids := range targets {
+				for _, ids := range targets {
 					if len(ids) != 1 {
 						continue
 					}
 					if name := jumps[ids[0]]; name != "" && len(targets[name]) == 0 {
 						source.jumpTargets[ids[0]] = name
-					}
-					if name := calls[ids[0]]; name != "" && len(targets[name]) == 0 &&
-						!otherABI[filepath.Join(source.pkg.Directory, caller)] && !otherABI[filepath.Join(source.pkg.Directory, name)] {
-						source.callTargets[ids[0]] = name
 					}
 				}
 			}
@@ -3721,15 +3328,11 @@ func collectHosts(root string, out *result, paired bool, layoutDirs []string) ho
 		if len(source.pkg.Sources) > 0 {
 			h.Packages = append(h.Packages, source.pkg)
 		}
-		extractFileHosts(k, source, &h, layouts, packages[k] == nil, std)
+		extractFileHosts(k, source, &h, layouts, packages[k] == nil)
 		if paired && k.arch == "amd64" && len(source.files) > 0 && len(h.Diagnostics) == before {
 			// extractFileHosts 已排除多个生效包名、源码解析失败及声明冲突。
 			pairedPackages[k.dir] = source.files[0].ast.Name.Name
 		}
-	}
-	out.ModuleProof = layouts.transferProof(out)
-	if out.ModuleProof != nil && out.Module == "" {
-		out.Module = out.ModuleProof.Path
 	}
 	if layouts != nil && len(layouts.pending) > 0 {
 		// 以当前构建已选中的包内 ABI0 TEXT 为准，省略参数区与显式零值必须区分。

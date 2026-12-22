@@ -6,7 +6,7 @@ from avx_effects import avx_effect
 from plan9_vnni import vector_evidence
 import plan9_isa as isa
 from plan9_operands import apply_operand_effects
-from plan9_calls import resolved_exit
+from plan9_frame import resolved_exit
 
 ARM_BRANCH = {
     "EQ": "Z",
@@ -194,7 +194,7 @@ def check_direct_effects(ins, flow, *, formula_gap=False, flag_inputs=()):
             or any(ins.get(k) != v for k, v in fresh.items())
             or any(k in ins for k in ("encoding_evidence", "raw_prev_id", "extension",
                                        "lane_effect", "repeat", "traps", "preserved_flags", "undefined_flag_inputs",
-                                       "stack_immediate", "result_requires_nonzero", "call_effect"))):
+                                       "stack_immediate", "result_requires_nonzero"))):
         raise ValueError(f"line {ins['line']}: unexpected effects, flag input or encoded bytes for {op}")
 
 

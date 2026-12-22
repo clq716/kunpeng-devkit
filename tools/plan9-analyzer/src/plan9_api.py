@@ -11,7 +11,7 @@ import analysis_report as evidence
 import asset_audit
 import asset_gaps
 import brief
-import plan9_calls
+import plan9_frame
 import plan9_patterns
 import plan9_regions
 import plan9_whole
@@ -22,7 +22,7 @@ from analysis_report import (
 from cpg import graph_for_analysis
 from go_signature import compare_go_signatures, is_identifier, parse_go_signature
 from plan9_asset_graph import build_declarations, impact, unconsumed
-from plan9_calls import abi0_move_effect
+from plan9_frame import abi0_move_effect
 from plan9_feature_query import feature_query_evidence
 from plan9_isa import COUNTER_READS, CPU_QUERIES, VECTOR_SEGMENTS
 from plan9_regions import symbol_returns

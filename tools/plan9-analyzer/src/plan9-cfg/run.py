@@ -194,10 +194,6 @@ def _verify_package_digests(project, package):
 def verify_replay_build(cpg, requested):
     """带源码重放前核对构建配置：图提取时的标签、Go 版本、架构等级、cgo 与基线标签须与本次请求一致。"""
     differences = build_differences(build_context(cpg), requested)
-    if "module_proof" in cpg and requested.get("module"):
-        proof = cpg["module_proof"]
-        if not isinstance(proof, dict) or requested["module"] != proof.get("path"):
-            differences.append("module differs from go.mod")
     if differences:
         raise ValueError("CPG build context differs from the requested options ("
                          + "; ".join(differences) + "); extract the CPG again")
@@ -310,290 +306,15 @@ def _extract_graph(command, arch):
     return graph
 
 
-def _proof_hosts(graph, *, calls=None):
-    """只投影需重提取核验的 AMD64 宿主。新图可同时保存 SDK 帧与直接转调的同包函数体。"""
-    hosts = {}
-    for host in graph.get("go_hosts", ()):
-        frame = host.get("frame") or {}
-        sdk = "stdlib" in frame
-        call = "call_body" in host and (calls is None or host.get("id") in calls)
-        if not sdk and not call:
-            continue
-        ident = host.get("id")
-        if (not ident or ident in hosts or frame.get("complete") is not True
-                or (sdk and (not frame.get("stdlib") or "module" in frame))
-                or (call and not isinstance(host["call_body"], dict))
-                or host.get("goarch") != "amd64" or host.get("role") != "declaration"
-                or len(host.get("assembly", ())) != 1):
-            raise ValueError("inconsistent SDK or CALL layout; extract the CPG again")
-        hosts[ident] = {key: host.get(key) for key in (
-            "name", "package", "file", "goarch", "line", "end_line", "signature", "role",
-            "assembly", "imports", "file_directives", "gc_pointer_slots", "frame")}
-        if call:
-            hosts[ident]["call_body"] = host["call_body"]
-    if hosts:
-        from collections import Counter
-        counts = Counter(target for host in graph["go_hosts"] for target in host.get("assembly", ()))
-        if any(counts[host["assembly"][0]] != 1 for host in hosts.values()):
-            raise ValueError("ambiguous SDK assembly binding or CALL binding; extract the CPG again")
-    return hosts
-
-
-def _selection_key(hosts):
-    # 纯 SDK 图沿用原有字段。两类证据共存时只写一份清单、执行一次重提取。
-    return "host_selection" if any("call_body" in host for host in hosts.values()) else "sdk_selection"
-
-
-def _bindings(hosts):
-    return {ident: host["assembly"][0] for ident, host in hosts.items()}
-
-
-def _proof_inputs(project, graph, context, owners, extractor, package):
-    """按原选取范围复核同包绑定。图外 AMD64 文件只用于检查重名，不增加报告的函数。"""
-    from prepare import classify_constraints
-
-    names = {name for name in graph.get("files", ()) if Path(name).parent in owners}
-    checksums = {name: digest for name, digest in graph["source_sha256"].items() if Path(name).parent in owners}
-    present = {name for owner in owners for name in package_assembly(project, owner)}
-    if not names or names != checksums.keys() or not names <= present:
-        raise ValueError("invalid assembly input for SDK or CALL layout proof")
-    # 多架构图的 files 只保存路径。单架构图只需分类原选择范围外的汇编。
-    probes = present if graph["goarch"] != "amd64" else present - names
-    if probes:
-        choice = classify_constraints(project, None, None, probes, tags=",".join(context["tags"]),
-                                      go_version=context["go_version"], amd64_level=context["amd64_level"],
-                                      cgo=context["cgo"], extractor=extractor)
-        if choice["reasons"]:
-            raise ValueError("cannot classify SDK or CALL assembly inputs; extract the CPG again")
-        module_dirs = set(graph.get("module_proof", {}).get("packages", ()))
-        for name, active in choice["active"].items():
-            if name not in names and active["amd64"] and str(Path(name).parent) in module_dirs:
-                raise ValueError(f"module assembly selection changed: {name}; extract the package again")
-            if name not in names and package and (active["amd64"] or active["arm64"]):
-                raise ValueError(f"assembly selection changed: {name}; extract the package again")
-            if active["amd64"]:
-                digest = choice["source_sha256"].get(name)
-                if not digest or checksums.setdefault(name, digest) != digest:
-                    raise ValueError(f"SDK or CALL assembly input changed: {name}")
-            else:
-                checksums.pop(name, None)
-    if not checksums:
-        raise ValueError("missing active AMD64 input for SDK or CALL layout proof")
-    return checksums
-
-
-def _extract_proof_graph(project, checksums, context, extractor):
-    selected = {("amd64", name): project / name for name in checksums}
-    command = [str(extractor), "-root", str(project), "-tags", ",".join(context["tags"]),
-               "-go-version", context["go_version"], "-amd64-level", str(context["amd64_level"]),
-               "-baseline-tag", context["baseline_tag"]]
-    if context["cgo"]:
-        command.append("-cgo")
-    for _, name in sorted(selected):
-        command.extend(("-amd64", name))
-    fresh = _extract_graph(command, "amd64")
-    validate_result(fresh, selected, checksums, context)
-    return fresh
-
-
-def _unverified_calls(graph, calls):
-    """只因控制流未解而 partial 的文件仍能核验 TEXT，未解析的文件可能隐藏同名定义。"""
-    from cpg import _raw_exclusions
-
-    failed = {Path(item["file"]).parent for item in graph.get("diagnostics", ())}
-    excluded = _raw_exclusions(graph["functions"], graph.get("data_symbol_references") or ())
-    issues = {}
-    for ident, host in calls.items():
-        if Path(host["file"]).parent in failed:
-            issues[ident] = "incomplete assembly input in the same package"
-        elif host["assembly"][0] in excluded:
-            issues[ident] = "possible interior entry"
-    return issues
-
-
-def _check_initial_calls(project, graph, selected, context, extractor, package):
-    """生成时撤回无法证明的转调，保留其余分析。显式选择之外有活动同包文件时才补提取。"""
-    facts = graph.get("go_host_facts") or {}
-    calls = {h["id"]: h for h in facts.get("functions", ()) if "call_body" in h}
-    if not calls:
-        return
-    issues = _unverified_calls(graph, calls)
-    owners = {Path(h["file"]).parent for k, h in calls.items() if k not in issues}
-    if owners and not package:
-        try:
-            checksums = _proof_inputs(project, graph, context, owners, extractor, package)
-            peers = {Path(name).parent for name in checksums if ("amd64", name) not in selected}
-            if peers:
-                checksums = {k: v for k, v in checksums.items() if Path(k).parent in peers}
-                fresh = _extract_proof_graph(project, checksums, context, extractor)
-                subset = {k: h for k, h in calls.items() if Path(h["file"]).parent in peers}
-                issues.update(_unverified_calls(fresh, subset))
-                current = {h["id"]: h for h in fresh["go_host_facts"]["functions"] if "call_body" in h}
-                for k, h in subset.items():
-                    if (k not in current or h["assembly"] != current[k]["assembly"]
-                            or h["call_body"] != current[k]["call_body"]):
-                        issues.setdefault(k, "unconfirmed same-package CALL target")
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            for k in calls:
-                issues.setdefault(k, f"cannot verify assembly peers: {error}")
-    # 同一包上千个声明可能受同一个缺失文件影响，每个原因只报告一条。
-    groups = {}
-    for ident, reason in issues.items():
-        host = calls[ident]
-        del host["call_body"]
-        # 复数分量与结构体字段依赖同一次目标核验。仍保留不依赖转调的声明布局。
-        frame = host.get("frame") or {}
-        for group in ("params", "results"):
-            for slot in frame.get(group, ()):
-                slot.pop("complex_kind", None)
-                slot.pop("fields", None)
-        groups.setdefault((Path(host["file"]).parent, reason), []).append(host)
-    for (_, reason), affected in groups.items():
-        first = affected[0]
-        facts["diagnostics"].append({"file": first["file"], "line": first["line"], "goarch": "amd64",
-                                     "kind": "unverified-call-body",
-                                     "message": f"{reason}; omitted {len(affected)} CALL bindings"})
-
-
-def _call_assembly(fn):
-    """只投影提取器的 AST，跳过 CPG 根据控制流和数据流补入的属性。"""
-    fields = ("source_file", "id", "name", "file", "goarch", "line", "entry", "edges", "symbol",
-              "text_flags", "frame", "args_size", "args_size_omitted", "has_stack_metadata", "stack_metadata",
-              "complete_instruction_order", "block_alignment", "private_text_count", "macro_templates", "macro_calls", "macro_incomplete",
-              "static_bytes")
-    instruction = ("source_file", "line", "op", "args", "text", "id", "column", "operands", "macro_id",
-                   "raw_prev_id", "encoding_evidence")
-    result = {k: fn[k] for k in fields if k in fn}
-    result["blocks"] = []
-    for block in fn["blocks"]:
-        row = {k: block[k] for k in ("id", "start_line", "end_line", "labels")}
-        row["instructions"] = [{k: ins[k] for k in instruction if k in ins} for ins in block["instructions"]]
-        result["blocks"].append(row)
-    return json.dumps(result, sort_keys=True)
-
-
-def _verify_call_assembly(graph, hosts, fresh):
-    """单函数 CPG 仅核对仍在图中的调用者。索引只有摘要，宿主和完整输入清单另行核验。"""
-    targets = {h["assembly"][0] for h in hosts.values() if "call_body" in h}
-    # 图中保留的模块内 TEXT 也要逐项核对声明和调用点，不能仅凭相同 ID 复用旧绑定。
-    owners = set(graph.get("module_proof", {}).get("packages", ()))
-    targets.update(fn["id"] for fn in graph.get("functions", ()) if owners and fn["goarch"] == "amd64"
-                   and fn.get("build_active") and str(Path(fn["file"]).parent) in owners)
-    callers = [fn for fn in graph.get("functions", ()) if fn.get("id") in targets]
-    if not callers:
-        return
-    # CPG 可能已拼接原始字节，沿用建图时的解码逻辑，并逐项比较拼接证据。
-    if any("encoding_evidence" in ins for fn in callers for block in fn["blocks"] for ins in block["instructions"]):
-        from cpg import _decode_raw_functions
-        _decode_raw_functions(fresh["functions"], fresh.get("data_symbol_references") or ())
-    actual = {fn["id"]: fn for fn in fresh["functions"] if fn["id"] in targets}
-    for fn in callers:
-        original = actual.pop(fn["id"], None)
-        if not original or _call_assembly(fn) != _call_assembly(original):
-            raise ValueError(f"CALL assembly changed: {fn['id']}; extract the CPG again")
-
-
-def _module_candidates(graph):
-    """原选择范围内有 Go 主构建输入的汇编目录。最终资格由 Go 提取器核验。"""
-    selected = {Path(name).parent for name in graph.get("files", ())}
-    return {Path(pkg["directory"]) for pkg in graph.get("go_host_packages") or ()
-            if pkg["goarch"] == "amd64" and Path(pkg["directory"]) in selected
-            and any(src.get("role") == "main" for src in pkg["sources"].values())}
-
-
-def _verify_module_assembly(graph, fresh):
-    """以同一 Go 提取器重新确定模块归属。单函数导出仍保留原选择范围，只比对未裁掉的入口。"""
-    proof = graph["module_proof"]
-    if proof != fresh.get("module_proof"):
-        raise ValueError("module proof changed; extract the CPG again")
-    excluded = set(fresh["go_host_facts"].get("inactive_assembly", ()))
-    active = {fn["id"]: (fn["file"], fn["name"]) for fn in fresh["functions"] if fn["id"] not in excluded}
-    owners = set(proof["packages"])
-    for fn in graph["functions"]:
-        if fn.get("goarch") != "amd64":
-            continue
-        current = active.get(fn["id"])
-        if current is None and str(Path(fn["file"]).parent) not in owners:
-            continue
-        if ((current is not None) is not fn.get("build_active")
-                or current and current != (fn["file"], fn["name"])):
-            raise ValueError("module assembly binding changed; extract the CPG again")
-
-
-def _verify_host_layouts(project, graph, hosts, scope, extractor, build_go, work_dir, scratch):
-    """一次重提取 SDK 帧、直接转调或模块归属涉及的包。单函数 CPG 仍按完整输入文件列表校验。"""
-    import prepare
-    from tempfile import TemporaryDirectory
-
-    context = build_context(graph)
-    if (graph.get("goos") != "linux" or not context["go_version"]
-            or (context["cgo"] and any("stdlib" in h["frame"] for h in hosts.values()))
-            or "amd64" not in graph.get("goarch", "").split(",")):
-        raise ValueError("inconsistent SDK or CALL layout build; extract the CPG again")
-    owners = {Path(h["file"]).parent for h in hosts.values()}
-    inputs = owners | _module_candidates(graph) if "module_proof" in graph else owners
-    with ExitStack() as stack:
-        if extractor is None:
-            if work_dir is None:
-                work_dir = Path(stack.enter_context(TemporaryDirectory(prefix="plan9-layout-")))
-            extractor = Path(prepare.prepare(project, work_dir, build_go, scratch=scratch)["binary"])
-        extractor = checked_extractor(project, extractor)
-        checksums = _proof_inputs(project, graph, context, inputs, extractor, scope["package"])
-        fresh = _extract_proof_graph(project, checksums, context, extractor)
-    if "module_proof" in graph:
-        _verify_module_assembly(graph, fresh)
-    facts = fresh["go_host_facts"]
-    calls = {ident: host for ident, host in hosts.items() if "call_body" in host}
-    if calls and (issues := _unverified_calls(fresh, calls)):
-        raise ValueError(f"CALL evidence changed: {next(iter(issues.values()))}; extract the CPG again")
-    current = _proof_hosts({"go_hosts": facts["functions"]}, calls=calls)
-    # 图外独立声明不属于本次选择。若与原声明或被调目标重名，提取器会撤销对应证据。
-    peers = checksums.keys() - graph["source_sha256"].keys()
-    if peers:
-        extra = {fn["id"] for fn in fresh["functions"] if fn["file"] in peers}
-        current = {k: host for k, host in current.items() if host["assembly"][0] not in extra}
-    # JSON 比较区分整数与布尔值，防止把错误的槽偏移 false 当成 0。
-    if json.dumps(current, sort_keys=True) != json.dumps(hosts, sort_keys=True):
-        raise ValueError("SDK layout evidence changed or CALL target changed; extract the CPG again")
-    if "module_proof" in graph:
-        # 仅作布局输入的目录可能没有生效 TEXT，复提取时不作为必需的汇编宿主。
-        owners.update(Path(name) for name in graph["module_proof"]["packages"])
-        owners.update(Path(pkg["directory"]) for pkg in facts["packages"])
-    if "host_selection" in graph or "module_proof" in graph:
-        _verify_call_assembly(graph, hosts, fresh)
-    packages = [p for p in graph.get("go_host_packages") or ()
-                if p["goarch"] == "amd64" and Path(p["directory"]) in owners]
-    recorded = {p["directory"]: p for p in packages}
-    if (len(packages) != len(owners) or len(recorded) != len(owners) or len(facts["packages"]) != len(owners)
-            or any(recorded.get(p["directory"]) != p for p in facts["packages"])
-            or any(not digest or graph["go_source_sha256"].get(name) != digest
-                   for name, digest in facts["source_sha256"].items())):
-        raise ValueError("SDK or CALL layout source set changed or module inputs changed; extract the CPG again")
-
-
-def _verify_layout_modules(project, graph, *, files_checked, proof_hosts):
+def _verify_layout_modules(project, graph, *, files_checked):
     """跨包帧与生成头只依赖同一次提取的生效包。重放时还要核对决定导入路径的根及中途模块。"""
-    from plan9_calls import frame_imports
+    from plan9_frame import frame_imports
 
     digests = {}
-    if "module_proof" in graph:
-        proof = graph["module_proof"]
-        from cpg import module_packages
-        deps = module_packages(proof)
-        if not deps or graph.get("module", "") not in ("", proof["path"]):
-            raise ValueError("inconsistent module proof; extract the CPG again")
-        owners = _module_candidates(graph)
-        if any(_layout_path(dep) not in owners for dep in deps.values()):
-            raise ValueError("unknown module package; extract the CPG again")
-        digests[Path(".")] = _layout_digest(project, Path("."))
-        if proof.get("sha256") != digests[Path(".")]:
-            raise ValueError("go.mod changed; extract the CPG again")
     proofs = []
     for host in graph.get("go_hosts", ()):
         frame = host.get("frame") or {}
         if not frame.get("complete"):
-            continue
-        if "stdlib" in frame and host.get("id") in proof_hosts:
             continue
         paths = set(frame_imports(host).values()) - {"unsafe"}
         if paths or frame.get("module") is not None:
@@ -693,17 +414,7 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
     else:
         for package in packages:
             verify_package_files(project, package)
-    proof_hosts = _proof_hosts(cpg)
-    # 单函数输出也保留整图绑定，避免丢失宿主后静默跳过独立复算。
-    scope = {"package": False}
-    keys = {"sdk_selection", "host_selection"}.intersection(cpg)
-    if proof_hosts or keys:
-        key = _selection_key(proof_hosts)
-        scope = cpg.get(key)
-        if (not proof_hosts or keys != {key} or not isinstance(scope, dict)
-                or type(scope.get("package")) is not bool or scope.get("bindings") != _bindings(proof_hosts)):
-            raise ValueError("missing or inconsistent SDK or CALL bindings; extract the CPG again")
-    _verify_layout_modules(project, cpg, files_checked=True, proof_hosts=proof_hosts)
+    _verify_layout_modules(project, cpg, files_checked=True)
     verify_headers(project, cpg)
     for field in ("source_sha256", "go_source_sha256"):
         names = cpg[field]
@@ -718,8 +429,6 @@ def verify_replay_sources(project, cpg, *, extractor=None, build_go=None, work_d
     verified = packages is not None
     for package in packages or []:
         verified = _verify_package_digests(project, package) and verified
-    if proof_hosts or "module_proof" in cpg:
-        _verify_host_layouts(project, cpg, proof_hosts, scope, extractor, build_go, work_dir, scratch)
     return verified
 
 
@@ -926,17 +635,6 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     expected = requested_build(args)
     expected["go_version"] = _go_version(goversion)
     unresolved_count = validate_result(graph, selected, checksums, expected)
-    # 显式选择可能遗漏同目录的同名定义。与源码重放复用同一构建条件，
-    # 未证实目录完整时仍分析所选文件，但撤销跨包直连依据。
-    if "module_proof" in graph:
-        try:
-            owners = {Path(name) for name in graph["module_proof"]["packages"]}
-            _proof_inputs(project, graph, expected, owners, extractor, False)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            del graph["module_proof"]
-            graph["go_host_facts"]["diagnostics"].append({
-                "kind": "unverified-module", "message": str(error), "file": "go.mod"})
-    _check_initial_calls(project, graph, selected, expected, extractor, package_dir is not None)
     if not graph_only:
         markdown = render(graph)
         cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
@@ -946,10 +644,7 @@ def run(args, *, graph_only=False, syntax_nodes=True):
     cpg = build_cpg(graph, syntax_nodes=not graph_only or syntax_nodes)
     cpg["source_root"] = str(project)
     cpg["go_host_packages"] = packages
-    proof_hosts = _proof_hosts(cpg)
-    if proof_hosts:
-        cpg[_selection_key(proof_hosts)] = {"bindings": _bindings(proof_hosts), "package": package_dir is not None}
-    _verify_layout_modules(project, cpg, files_checked=paired, proof_hosts=proof_hosts)
+    _verify_layout_modules(project, cpg, files_checked=paired)
     verify_headers(project, cpg)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:

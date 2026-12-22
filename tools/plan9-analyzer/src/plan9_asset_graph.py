@@ -146,7 +146,6 @@ def _instructions(g):
         g.link("opcode:" + probe, "opcode:" + opcode, "guard", selector=selector, value=leaf,
                register=register, bit=bit, feature=detail["requires"])
         g.link("opcode:" + opcode, "operation:cpu-register-read", "models", resolution="runtime", contract=detail)
-    g.link("architecture:abi0_forward", "opcode:" + isa.ABI0_CALL, "models", resolution="runtime")
     tls_load = "opcode:" + isa.THREAD_LOCAL_LOAD["opcode"]
     g.link("architecture:thread_local_load", tls_load, "operand-class")
     for role in ("tls-setup", "tls-load"):
