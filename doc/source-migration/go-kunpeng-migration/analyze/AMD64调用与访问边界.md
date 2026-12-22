@@ -7,7 +7,7 @@
 1. 对所有活动 amd64 `TEXT` 提取操作数与可达控制流，排除构建未生效的定义。通过 `--scope` 控制准入范围，默认 `repo-callstack`，另提供 `all-go-hosts` 与 `all`。
 2. `hosts.go` 与 `repo_callers.go` 合并采集同包及跨包非 `_test.go` 生产调用路径（直接调用、CPUID 函数变量分派与调用点词法守卫），单指令无帧同包 `JMP ·target(SB)` 包装入口继承同包直连目标的 Go 声明与调用上下文。
 3. 拦截可达路径上的跨函数 `CALL` 及隐式调用伪指令（`DUFFCOPY`、`DUFFZERO`），仅放行「块末尾单处直接 `CALL runtime·memmove(SB)` 后 `next` 直达纯 `RET`」的内置内存搬运特例。块内条件/无条件 `JMP` 与同包尾跳转发完整保留，`external_jump_targets` 显式标记外部跳入目标。
-4. `classify_function_scope` 将函数分流为 `in-scope`、`hw-probe`（包初始化或无调用无循环 CPUID/硬件寄存器读取）与 `out-of-scope`（`has-call`、`no-go-declaration`、`incomplete-go-frame`、`exported-no-repo-caller`、`no-repo-go-caller`、`function-value-only`）。`out-of-scope` 与 `hw-probe` 仅输出基础头信息与跳过原因，不进入重数据流、模式匹配及优化缺口统计。
+4. `classify_function_scope` 将函数分流为 `in-scope`、`hw-probe`（包初始化或无调用无循环 CPUID/硬件寄存器读取）与 `out-of-scope`（`has-call`、`no-go-declaration`、`incomplete-go-frame`、`exported-no-repo-caller`、`no-repo-go-caller`、`function-value-only`、`x86-system-primitive`）。其中 `x86-system-primitive` 依据 `architecture/amd64.json` 的 `system_registers` 与 `instructions/amd64.json` 的 `system_primitives` 识别端口 I/O、MSR、控调/描述符寄存器、直接段寄存器操作、非标准 32 位 TLS 读（`MOVL TLS`）、无环叶 `PUSHFQ`/`POPFQ` 及仅含屏障与返回的裸 `LFENCE` 包装。`out-of-scope` 与 `hw-probe` 仅输出基础头信息与跳过原因，不进入重数据流、模式匹配及优化缺口统计（传入 `--scope all` 时仍照常展开分析供指令校验）。
 5. 当存在完整非 `_test.go` 调用方集合且无 `unknown_calls`、`function_value_uses` 时，`plan9_loop_opt.py` 计算同包及跨包调用点守卫条件的交集，写入 `go_preconditions.guaranteed` 并在行为视图头部展示。
 6. 无 `has-calls` 外的独立控制流分支、无局部缺口且入口 ABI0 帧完整时，栈与值流按单函数闭环核验，不再猜测跨调用保存寄存器或被调写回。
 
@@ -22,7 +22,8 @@
 - 宿主帧按 ABI0 的 FP 布局给出，槽位只按偏移匹配，不看汇编里的名字。入口的 ABI 不是 ABI0 时不借用该帧：FP 相对访问按未知来源处理，`frame_complete` 为 false。宿主帧的使用方共用 `plan9_regions.applicable_frame`，包括摘要缺口与指纹。
 - 栈内写按 SP 及其副本定位。通过指针参数写入且与 GC 指针槽重叠时，必须保留 `gc_pointer_writes`。ABI0 参数槽按 FP 偏移定位，汇编别名不影响核对。无名参数统一记作 `argN`。寄存器 ABI 不套用这套栈帧布局。
 - `REP` 传送的 `width_bits=0` 表示总长度动态确定。`element_bits`、计数寄存器与方向标志共同描述访问。零计数、异常时部分完成和重叠访问仍需单独核对，不能自动绑定为内存复制内核。
-- `SFENCE` 和非暂存写保留排序缺口，阻断内存稳定性证明。排序约束本身不改变所有寄存器。浮点操作追踪 MXCSR 的控制和状态依赖，未执行数值模拟。
+- `SFENCE`、`MFENCE` 与 `LFENCE` 保留本地可见性屏障依据，仍阻断跨越屏障推断内存不变；浮点操作追踪 MXCSR 的控制和状态依赖，未执行数值模拟。若非暂存写在可达图上无未知访存与调用、路径上不穿插普通内存写，且所有退出路径均必经 `SFENCE`/`MFENCE`，工具将其 `non-temporal-store-requires-ordering` 移入 `source_gaps` 并记录 `non_temporal_ordering`；可能绕过屏障或路径上穿插普通写时仍保留原缺口。
+- 当写点地址合流且全部可达来路均经完整帧内的已证指针参数或结构体指针字段时，记录 `origin.kind="multi-param"` 与 `through_params`（保留 `ambiguous=true` 以区分多候选），由共用接口 `store_params()` 汇总写参数与别名风险；只要混入未知来源、整型字段、偏移未证算式或帧外地址，仍保留 `unknown-write-origin`。
 
 ## 局部替换的值边界
 
