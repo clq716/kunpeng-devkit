@@ -3294,6 +3294,34 @@ def applicable_frame(function, frame):
     return frame
 
 
+def data_tables(fn, data_reads):
+    """把函数引用的只读静态表整理成结构化条目：小端十六进制内容、整型视图和引用站点的偏移与位宽。
+
+    表内容由 Go 侧按文件提取并挂在 `static_bytes` 上，只含同一文件内以字面量完整初始化的 RODATA 表。
+    引用站点直接取 `_sinks` 已记录的全局读取，整型视图只提供能整除表长的位宽。
+    """
+    reads = [read for read in data_reads or () if (read.get("origin") or {}).get("kind") == "global"]
+    tables = []
+    for name, hex_bytes in sorted((fn.get("static_bytes") or {}).items()):
+        raw = bytes.fromhex(hex_bytes)
+        refs = []
+        for read in reads:
+            origin = read["origin"]
+            symbol = origin.get("symbol") or {}
+            # 同文件可能有同名的外部符号，只关联静态 `<>` 表自己的读取。
+            if symbol.get("name") == name and symbol.get("static") is True:
+                refs.append({"op": read["instruction"], "offset": origin.get("offset", 0),
+                             "width_bits": read.get("width_bits")})
+        refs.sort(key=lambda ref: (int(ref["op"].split("/")[0][1:]), int(ref["op"].rsplit("/i", 1)[1])))
+        views = {}
+        for bits in (8, 16, 32, 64):
+            width = bits // 8
+            if len(raw) % width == 0:
+                views[f"u{bits}"] = [int.from_bytes(raw[i:i + width], "little") for i in range(0, len(raw), width)]
+        tables.append({"symbol": name, "size": len(raw), "hex": hex_bytes, "refs": refs, **views})
+    return tables
+
+
 def analyze(function, flow, frame=None, *, include_slices=True):
     """对一个汇编函数求操作事实、关键区域、可观察写入与出口返回；非 amd64、没有可达指令或构建下不生效时只返回空结果。"""
     frame = applicable_frame(function, frame)

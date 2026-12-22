@@ -51,15 +51,17 @@ func fileStaticTables(tree *ast.File) map[string]string {
 			continue
 		}
 		s := symbolFacts(sym)
-		if s.Linkage != "bare" || s.Package != "" || s.ABI != "" {
+		// `name<>` 与当前包的 `·name<>` 都是文件局部符号，只是链接名不同；带显式包路径或 ABI 选择器的不收。
+		if (s.Linkage != "bare" && s.Linkage != "package") || s.Package != "" || s.ABI != "" {
 			t.invalid = true
 			continue
 		}
 		switch d := decl.(type) {
 		case *ast.Globl:
 			n, ok := staticImmediateUint(d.Size, 64)
-			// 只接受省略偏移或显式 +0，不能把表达式求值后的零当作同一声明。
-			base := !sym.HasOff || (sym.Offset == 0 && sym.Raw == name+"<>+0(SB)")
+			// 只接受省略偏移或显式 +0，不能把表达式求值后的零当作同一声明。SDK 已剥掉当前包的前导中点，比对原文时补回。
+			raw := strings.TrimPrefix(sym.Raw, "·")
+			base := !sym.HasOff || (sym.Offset == 0 && raw == name+"<>+0(SB)")
 			t.invalid = t.size != 0 || !base || !ok || n == 0 || n > 64 ||
 				(d.FlagVal != rodata && d.FlagVal != rodata|noptr)
 			t.size = n
@@ -102,7 +104,8 @@ func attachStaticTables(funcs []function, tree *ast.File) {
 			for _, ins := range b.Instructions {
 				for _, a := range ins.Operands {
 					s := a.Symbol
-					if a.Kind != "memory" || s == nil || !s.Static || s.Linkage != "bare" || s.ABI != "" || tables[s.Name] == "" {
+					if a.Kind != "memory" || s == nil || !s.Static || (s.Linkage != "bare" && s.Linkage != "package") ||
+						s.Package != "" || s.ABI != "" || tables[s.Name] == "" {
 						continue
 					}
 					if f.StaticBytes == nil {

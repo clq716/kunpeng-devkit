@@ -20,7 +20,9 @@ from plan9_flow import ValueFlow
 from plan9_isa import ABI0_ZERO_SIZE_EXEMPT_FLAG, MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
 from plan9_feature_query import refine_counter_read, refine_register_read
 from plan9_relations import vector_read_segments, vector_write_segments as _vector_write
-from plan9_regions import applicable_frame, frame_extent, has_write_origin, proven_nonzero_source, symbol_returns
+from plan9_regions import (
+    applicable_frame, data_tables, frame_extent, has_write_origin, proven_nonzero_source, symbol_returns,
+)
 
 
 ROOT = ANALYSIS_ASSETS_DIR
@@ -573,6 +575,7 @@ class Report:
         function["semantics"] = {
             "operations": sorted({f["kind"] for f in facts if f["certainty"] != "unknown"}),
         }
+        function["data_tables"] = data_tables(fn, sinks.get("data_reads"))
         # 行为视图只读取上面已算出的事实。识别、覆盖和缺口都在它之前定下，它不回写任何一项。
         regions = list(static_ir.regions(fn))
         function["optimization"] = row.get("optimization") or plan9_loop_opt.analyze_optimization(

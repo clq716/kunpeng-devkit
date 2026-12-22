@@ -163,6 +163,11 @@ class _Projector:
             for choices in op["reads"].values():
                 for value in choices:
                     self.readers[value].add(op["id"])
+        # 只读表的引用站点按操作索引，加载行旁直接给出读到的字节，不必回看 .s。
+        self.table_refs = defaultdict(list)
+        for table in function.get("data_tables") or ():
+            for ref in table.get("refs") or ():
+                self.table_refs[ref["op"]].append((table, ref))
         self.alias = {op["result"]: op["src"] for op in ops if self._pure_copy(op)}
         self.resolved = {}
         self.stats["normalized_copies"] = len(self.alias)
@@ -885,6 +890,13 @@ class _Projector:
                     self.line(f"{pad}  {origin}", "macro", region, blocks=[block])
             macro = macro_id
             body, notes, _, _ = self.statement(op)
+            for table, ref in self.table_refs.get(op["id"], ()):
+                start, width = ref["offset"], (ref["width_bits"] or 0) // 8
+                # 只在读取范围完整落在表内时给字节；越界或负偏移的读取不知道实际内容，不能切片冒充。
+                if 0 <= start and 0 < width and start + width <= table["size"]:
+                    chunk = (table["hex"] if not start and width == table["size"]
+                             else table["hex"][start * 2:(start + width) * 2])
+                    notes.append(f"table {table['symbol']}+{start} = {chunk}")
             values = [value for choices in op["reads"].values() for value in choices]
             values += list(op["writes"].values()) + [op[key] for key in ("result", "loaded", "store") if op.get(key)]
             self.line(f"{pad}  {op['id']}  L{op['line']} {op['opcode']}  {body}" + ("  ; " + "; ".join(notes) if notes else ""),
@@ -899,7 +911,9 @@ class _Projector:
         if role_row and role_row.get("role"):
             tags.append(f"role={role_row['role']}")
         if strides:
-            tags.append(f"stride={strides[0]['step_bytes']}B")
+            first = strides[0]
+            low, high = first.get("step_range") or (first["step_bytes"],) * 2
+            tags.append(f"stride={low}-{high}B" if high != low else f"stride={low}B")
         if hint and (hint.get("factor") or 1) > 1:
             tags.append(f"unroll={hint['factor']}x")
         return f"  [{' '.join(tags)}]" if tags else ""
@@ -1108,6 +1122,10 @@ class _Projector:
         if alias_risks:
             items = [f"{item['written_param']} vs {','.join(item['other_params'])}" for item in alias_risks]
             self.line("alias-risks " + _list(items), "risk", region)
+        for table in fn.get("data_tables") or ():
+            views = " ".join(f"{key} [{','.join(str(v) for v in table[key])}]" for key in ("u8", "u16", "u32", "u64") if key in table)
+            refs = ",".join(f"{ref['op']}+{ref['offset']}/{ref['width_bits']}b" for ref in table["refs"])
+            self.line(f"data-table {table['symbol']} {table['size']}B hex {table['hex']} {views} refs {refs}", "note", region)
         for gap in self.open:
             detail = " ".join(f"{key}={value}" for key, value in sorted(gap.items()) if key not in ("reason", "traps"))
             self.line("open " + gap["reason"] + (f" {detail}" if detail else ""), "gap", region)

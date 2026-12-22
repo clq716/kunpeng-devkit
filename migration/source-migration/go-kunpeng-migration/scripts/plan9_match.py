@@ -48,6 +48,7 @@ def build_briefs(cpg, project_root, *, consume=False, summary_only=False, scope=
     doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only, scope=scope)
     if not summary_only:
         for row in doc["briefs"]:
+            plan9_routes.refine_strategy(row)
             if row.get("scope_status") in ("out-of-scope", "hw-probe"):
                 plan9_routes.mark_skipped(row)
         plan9_routes.finish(doc)
@@ -156,6 +157,7 @@ def match(work_dir, analysis_dir, project_root=None):
                     or item["build_context"] != index["build_context"]):
                 raise ValueError(f"inconsistent source fingerprint: {row['function_id']}")
             functions.append(_map_function(matcher, source, stage, item, row, digest))
+            plan9_routes.refine_strategy(row)
         plan9_routes.finish(doc)
         info = dict(analysis_dir=str(source), analysis_index_sha256=original,
                     analysis_assets_sha256=index["assets_sha256"], assets_sha256=digest,

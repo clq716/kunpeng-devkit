@@ -65,6 +65,27 @@ def _resolve_upstream_c(row, go_name, source) -> Optional[Dict[str, Any]]:
     return None
 
 
+def vector_evidence(optimization):
+    """首个向量主循环的宽度、最大步长与展开倍数。
+
+    指令信号只说明用了哪类指令，这里说明循环实际每次迭代搬多少数据；没有向量主循环时返回 None。
+    """
+    opt = optimization or {}
+    main = next((r for r in opt.get("loop_roles") or () if r.get("role") == "vector-main"), None)
+    if not main:
+        return None
+    loop_id = main["region_id"]
+    strides = [s for s in opt.get("memory_strides") or () if s.get("loop_id") == loop_id]
+    hint = next((h for h in opt.get("unroll_hints") or () if h.get("loop_id") == loop_id), None)
+    return {
+        "loop_id": loop_id,
+        "vector_width": main.get("max_vec_width") or 0,
+        "stride_bytes": max(((s.get("step_range") or [s["step_bytes"]])[-1] for s in strides), default=0),
+        "unroll": (hint or {}).get("factor") or 1,
+        "unroll_kind": (hint or {}).get("kind") or "",
+    }
+
+
 def determine_refactor_strategy(
     total_insns: int,
     idiom_list: List[str],
@@ -72,8 +93,9 @@ def determine_refactor_strategy(
     routes: List[str],
     has_indirect_jump: bool,
     natural_loop_count: int,
+    optimization: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """结合指令信号与已命中调优手册决定 ARM64 整体重构策略。"""
+    """结合指令信号、已命中调优手册与循环结构证据决定 ARM64 整体重构策略。"""
     idioms = set(idiom_list)
     signal_set = idioms | set(isa_tags)
     is_serial = any(p in r for r in routes for p in ("huffman-bitstream-decode", "multi-state-entropy-sequence"))
@@ -89,6 +111,9 @@ def determine_refactor_strategy(
         return "direct-simd-port"
     if natural_loop_count >= 1 and ("bulk_zero_copy" in idioms or has_indirect_jump or total_insns >= 80):
         return "stage-decouple"
+    # 没有命中任何向量习语，但静态摘要证实存在 128 位以上的向量主循环时，仍按直接 SIMD 移植处理。
+    if (vector_evidence(optimization) or {}).get("vector_width", 0) >= 128:
+        return "direct-simd-port"
     return "scalar-or-eval"
 
 
@@ -103,7 +128,22 @@ def extract_magic_constants(immediates: List[int], magic_table: Dict[int, str]) 
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
 
 
-def _match_and_strategize(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], str]:
+def _simd_tiers(tiers: List[str], routes: List[str], vector_width: int) -> List[str]:
+    """直接 SIMD 移植的候选档位：标量保底排最前，向量档位按源端向量宽度排序，其余保持原序。
+
+    源端向量主循环已是 256 位及以上时，可伸缩的 SVE 更容易对齐源端步长与展开，排在 NEON 前；
+    串行熵码路线不补向量档位。结果与输入顺序无关，可重复调用。
+    """
+    blocked = any("huffman" in r or "multi-state-entropy" in r for r in routes)
+    order = ("sve", "neon") if vector_width >= 256 else ("neon", "sve")
+    vector = [tier for tier in order if tier in tiers or not blocked]
+    rest = [tier for tier in tiers if tier not in ("scalar", "neon", "sve")]
+    return ["scalar", *vector, *rest]
+
+
+def _match_and_strategize(
+    fn_info: Dict[str, Any], registry: Dict[str, Any], optimization: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], List[str], str]:
     """用摘要行构造的匹配输入执行三库资产召回与适用性判断，并推导推荐重构策略与目标档位列表。"""
     match_res = match_function(fn_info, registry)
     routes = match_res["suggested_routes"]
@@ -117,13 +157,10 @@ def _match_and_strategize(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> 
         routes=routes,
         has_indirect_jump=fn_info["has_indirect_jump"],
         natural_loop_count=fn_info["natural_loop_count"],
+        optimization=optimization,
     )
     if strategy == "direct-simd-port" and not match_res["matched_standard_kernel"]:
-        if "scalar" not in tiers:
-            tiers = ["scalar", *tiers]
-        for needed in ("neon", "sve"):
-            if needed not in tiers and not any("huffman" in r or "multi-state-entropy" in r for r in routes):
-                tiers.append(needed)
+        tiers = _simd_tiers(tiers, routes, (vector_evidence(optimization) or {}).get("vector_width", 0))
     return match_res, tiers, strategy
 
 
@@ -136,11 +173,35 @@ def enrich(row: Dict[str, Any], registry: Dict[str, Any], source) -> None:
     fp["magic_constants"] = extract_magic_constants(fp["immediates"], magic_table)
     go_name = row["go_host"]["name"] or row["symbol"].lstrip("·")
     row["upstream_c_source"] = _resolve_upstream_c(row, go_name, source)
-    result, tiers, strategy = _match_and_strategize(fn_info_from_brief_row(row), registry)
+    # 分析导出重放时行上已有结构摘要；进程内匹配时它在 enrich 之后才生成，由 refine_strategy 补判。
+    result, tiers, strategy = _match_and_strategize(fn_info_from_brief_row(row), registry, row.get("optimization"))
     row.update(result)
     row["recommended_tiers"] = tiers
     row["standard_kernel_sources"] = result["standard_kernel_sources"] or {}
     row["simd_profile"]["refactor_strategy"] = strategy
+
+
+def refine_strategy(row: Dict[str, Any]) -> None:
+    """行上补齐循环结构摘要后复核策略与档位。
+
+    `enrich` 在进程内匹配时早于结构摘要运行，这里用完整证据重判一次；`enrich` 已用相同证据判过时结果不变。
+    """
+    if (row.get("scope_status") in ("out-of-scope", "hw-probe") or not row.get("optimization")
+            or row.get("migration_route") in REVIEW_ROUTES):
+        return
+    fn_info = fn_info_from_brief_row(row)
+    strategy = determine_refactor_strategy(
+        total_insns=fn_info["instruction_count"], idiom_list=fn_info["amd64_signals"],
+        isa_tags=fn_info["isa_tags"], routes=row.get("suggested_routes") or [],
+        has_indirect_jump=fn_info["has_indirect_jump"], natural_loop_count=fn_info["natural_loop_count"],
+        optimization=row["optimization"],
+    )
+    (row.setdefault("simd_profile", {}))["refactor_strategy"] = strategy
+    if strategy == "direct-simd-port" and not row.get("matched_standard_kernel"):
+        row["recommended_tiers"] = _simd_tiers(
+            list(row.get("recommended_tiers") or []), row.get("suggested_routes") or [],
+            (vector_evidence(row["optimization"]) or {}).get("vector_width", 0),
+        )
 
 
 def mark_skipped(row: Dict[str, Any]) -> None:
@@ -253,6 +314,56 @@ def _describe_candidate(candidate: Dict[str, Any]) -> str:
     parts = candidate.get("conflicts") or candidate.get("unchecked") or candidate.get("checks") or []
     detail = "; ".join(str(item) for item in parts[:3])
     return f"  - `{candidate['id']}` {candidate['kind']} [{verdict}] recall: {recall or '-'}" + (f" | {detail}" if detail else "")
+
+
+def _render_optimization(opt: Optional[Dict[str, Any]]) -> List[str]:
+    """循环角色、步长、重叠写、全部调用方都成立的守卫与展开倍数；没有结构证据时不输出。"""
+    if not opt:
+        return []
+    lines = []
+    roles = opt.get("loop_roles") or []
+    if roles:
+        items = ", ".join(
+            f"`{r['region_id']}` {r['role']}"
+            + (f" ({r['max_vec_width']}b)" if r["role"] == "vector-main" and r.get("max_vec_width") else "")
+            for r in roles
+        )
+        lines.append(f"- **Loop roles** (execution order): {items}")
+    strides = opt.get("memory_strides") or []
+    if strides:
+        items = []
+        for stride in strides:
+            span = (f"{stride['step_range'][0]}-{stride['step_range'][1]}B" if stride.get("step_range")
+                    else f"{stride['step_bytes']}B")
+            items.append(f"`{stride['loop_id']}` {stride['register']} {stride['direction']} {span}")
+        lines.append("- **Memory strides** (per iteration): " + "; ".join(items))
+    risks = opt.get("alias_risks") or []
+    if risks:
+        lines.append("- **Overlap risks** (written param vs other pointer/slice params): " + "; ".join(
+            f"`{risk['written_param']}` vs {', '.join(risk['other_params'])} ({risk['writes_count']} write(s))"
+            for risk in risks
+        ))
+    pre = opt.get("go_preconditions") or {}
+    if pre.get("complete") and pre.get("guaranteed"):
+        lines.append(f"- **Go guards** (all {pre['caller_count']} caller(s)): `{' && '.join(pre['guaranteed'])}`")
+    hints = [h for h in opt.get("unroll_hints") or () if (h.get("factor") or 1) > 1 or h.get("cross_isa_primitives")]
+    if hints:
+        lines.append("- **Unroll / primitives**: " + "; ".join(
+            f"`{hint['loop_id']}` {hint['kind']} x{hint['factor']}"
+            + (f" @{hint['vector_width']}b" if hint.get("vector_width") else "")
+            + (f" primitives={','.join(hint['cross_isa_primitives'])}" if hint.get("cross_isa_primitives") else "")
+            for hint in hints
+        ))
+    return lines
+
+
+def _render_data_tables(tables: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """只读表摘要：符号、长度、字节视图与引用站点；完整整型视图在行为视图 lifted.txt 里。"""
+    return [
+        f"- **Read-only table** `{table['symbol']}` {table['size']}B u8 [{','.join(map(str, table.get('u8') or []))}] refs "
+        + ",".join(f"{ref['op']}+{ref['offset']}/{ref['width_bits']}b" for ref in table.get("refs") or ())
+        for table in tables or ()
+    ]
 
 
 def render_markdown(doc: Dict[str, Any]) -> str:
@@ -447,8 +558,11 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         lines.append(f"- **Candidates** ({total}):")
         lines.extend(_describe_candidate(candidate) for candidate in shown)
         sp = b.get("simd_profile") or {}
-        if sp.get("amd64_idioms"):
-            lines.append(f"- **SIMD Profile**: strategy=`{sp.get('refactor_strategy', 'scalar-or-eval')}` idioms=`{','.join(sp['amd64_idioms'])}`")
+        # 没有命中习语但策略已升级（如仅凭向量主循环升为 direct-simd-port）时同样要打出策略行。
+        if sp.get("amd64_idioms") or sp.get("refactor_strategy") not in (None, "", "scalar-or-eval"):
+            lines.append(f"- **SIMD Profile**: strategy=`{sp.get('refactor_strategy', 'scalar-or-eval')}` idioms=`{','.join(sp.get('amd64_idioms') or [])}`")
+        lines.extend(_render_optimization(b.get("optimization")))
+        lines.extend(_render_data_tables(b.get("data_tables")))
         if b.get("upstream_c_source"):
             ucs = b["upstream_c_source"]
             loc = f"{ucs.get('file')}:{ucs.get('line')}" if ucs.get("line") else str(ucs.get("file"))

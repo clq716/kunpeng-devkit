@@ -753,6 +753,8 @@ def build_single_brief(
             facts=detail[2], call_status=call_status,
             unknown_calls=row["unknown_calls"], function_value_uses=row["function_value_uses"],
         )
+        # 简报行与逐函数导出都带上只读表；进程内重放不经过 report.write，所以在这里单独挂到行上。
+        row["data_tables"] = plan9_regions.data_tables(fn, sinks.get("data_reads"))
         if report.path is not None:
             report.write(fn, host, row, detail, sinks)
     else:
