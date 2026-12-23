@@ -16,7 +16,7 @@ from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tup
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from script_common import C_SLICE_MODES, GO_SCALAR_TYPES, ensure_plan9_analyzer  # noqa: E402
+from script_common import C_SLICE_MODES, GO_SCALAR_TYPES, ensure_plan9_analyzer, numeric_layout  # noqa: E402
 
 ensure_plan9_analyzer()
 
@@ -26,6 +26,7 @@ from plan9_api import parse_go_signature  # noqa: E402
 VIEWS_FILE = "adapters/signature-views.json"
 VIEW_GROUPS = ("pointer_views", "count_views", "scalar_views", "result_views")
 POINTER_MATCHES = ("same-class-and-width", "integer-bytes")
+RESULT_MATCHES = ("same-class-and-width", "entry-returns-nothing")
 # 内核原型里按 64 位计数传递的 Go 类型。
 COUNT_WORDS = ("int", "uint", "uintptr")
 COUNT_SOURCES = ("bound-parameter-length", "integer-parameter", "every-length", "minimum-of-lengths")
@@ -67,7 +68,7 @@ def view_problems(views: Any) -> List[str]:
                 problems.append(f"{group}: missing or duplicate rule id {name!r}")
                 continue
             seen.add(name)
-            field, allowed = ("source", COUNT_SOURCES) if group == "count_views" else ("match", POINTER_MATCHES)
+            field, allowed = {"count_views": ("source", COUNT_SOURCES), "result_views": ("match", RESULT_MATCHES)}.get(group, ("match", POINTER_MATCHES))
             if rule.get(field) not in allowed or type(rule.get("cost")) is not int:
                 problems.append(f"{group}.{name}: {field} must be one of {', '.join(allowed)} with an integer cost")
     limits = views.get("limits") or {}
@@ -78,33 +79,29 @@ def view_problems(views: Any) -> List[str]:
     return problems
 
 
-def numeric(name: str, aliases: Optional[Dict[str, str]] = None) -> Optional[Tuple[str, int]]:
-    """数值类型归一为（类别，位宽）；具名类型先换成底层类型。不是数值类型时返回 None。"""
-    base = (aliases or {}).get(name, name)
-    spec = GO_SCALAR_TYPES.get(base)
-    if spec is None:
-        return None
-    return "bool" if base == "bool" else "float" if spec[2] == "fpr" else "int", spec[0] * 8
+def numeric(base: str) -> Dict[str, Any]:
+    """基本数值类型的类别与位宽。"""
+    spec = GO_SCALAR_TYPES[base]
+    return {"type": base, "class": "bool" if base == "bool" else "float" if spec[2] == "fpr" else "int", "bits": spec[0] * 8}
 
 
-def _parameter(name: str, text: str, aliases: Dict[str, str]) -> Dict[str, Any]:
-    kind, element, count = "scalar", text, None
+def _parameter(name: str, declared: str, aliases: Dict[str, str]) -> Dict[str, Any]:
+    """参数展平成基本数值：`lanes` 是切片每个元素含多少个基本数值，`array` 是定长数组指针指向的基本数值个数。"""
+    text = aliases.get(declared, declared)
+    kind, element = "scalar", text
     if text == "string":
         kind, element = "string", "byte"
     elif text.startswith("[]"):
         kind, element = "slice", text[2:]
     elif text.startswith("*"):
         kind, element = "pointer", text[1:]
-        if element.startswith("[") and "]" in element:
-            size, _, element = element[1:].partition("]")
-            if not size.isdigit():
-                raise Unsupported(f"array length of {text}")
-            count = int(size)
-    shape = numeric(element, aliases)
-    if shape is None:
-        raise Unsupported(f"{name} {text}")
-    return {"name": name, "type": text, "kind": kind, "element": aliases.get(element, element), "class": shape[0], "bits": shape[1],
-            "array": count}
+    layout = numeric_layout(element, aliases)
+    if layout is None or (kind == "scalar" and layout[1] is not None):
+        raise Unsupported(f"{name} {declared}")
+    basic, count = layout
+    shape = numeric(basic)
+    return {"name": name, "type": basic if kind == "scalar" else text, "kind": kind, "element": basic, "class": shape["class"],
+            "bits": shape["bits"], "array": count if kind == "pointer" else None, "lanes": count or 1 if kind == "slice" else 1}
 
 
 def shape_of(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
@@ -117,12 +114,15 @@ def shape_of(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
               for index, (name, text) in enumerate(zip(parsed["names"]["params"], parsed["params"]))]
     results = []
     for text in parsed["results"]:
-        shape = numeric(text, aliases)
-        if shape is None:
+        layout = numeric_layout(text, aliases)
+        if layout is None or layout[1] is not None:
             raise Unsupported(f"result {text}")
-        results.append({"type": aliases.get(text, text), "class": shape[0], "bits": shape[1]})
-    if len(results) > 1:
-        raise Unsupported("more than one result")
+        results.append(numeric(layout[0]))
+    # 与 c2plan9 的返回约定一致：至多两个，含浮点时两个须同型。
+    if len(results) > 2:
+        raise Unsupported("more than two results")
+    if len({(item["class"], item["bits"]) for item in results}) > 1 and any(item["class"] == "float" for item in results):
+        raise Unsupported("two results of different floating-point layout")
     return {"signature": as_function(signature), "params": params, "results": results}
 
 
@@ -186,7 +186,7 @@ def _slots(shape: Dict[str, Any], slice_mode: str, count_types: Sequence[str]) -
 def _length(shape: Dict[str, Any], index: int) -> Optional[str]:
     param = shape["params"][index]
     if param["kind"] in ("slice", "string"):
-        return f"a{index}_len"
+        return _scaled(f"a{index}_len", param["lanes"])
     return str(param["array"]) if param["array"] is not None else None
 
 
@@ -275,12 +275,20 @@ def _with_constants(binding: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         yield {**binding, "arguments": arguments, "constants": {slot["name"]: value for (_, slot), value in zip(open_slots, values)}}
 
 
+def _result_cost(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any]) -> Optional[int]:
+    """返回值接得上时的代价：逐个同类别同位宽，或入口没有返回值而内核会写内存（多出的返回值丢弃）。"""
+    mine, theirs = ([(item["class"], item["bits"]) for item in shape["results"]] for shape in (entry, kernel))
+    fits = {"same-class-and-width": mine == theirs, "entry-returns-nothing": not mine and bool(kernel.get("writes"))}
+    return next((rule["cost"] for rule in views["result_views"] if fits[rule["match"]]), None)
+
+
 def bindings(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any], slice_mode: str = "ptr-len") -> List[Dict[str, Any]]:
     """求内核参数的全部可行来源，按代价从低到高返回。
 
-    入口的每个指针和标量都必须用到，长度可以不用；同类参数允许换序，保持原次序的代价低。结果须同类别同位宽。
+    入口的每个指针和标量都必须用到，长度可以不用；同类参数允许换序，保持原次序的代价低。
     """
-    if [(item["class"], item["bits"]) for item in entry["results"]] != [(item["class"], item["bits"]) for item in kernel["results"]]:
+    result_cost = _result_cost(entry, kernel, views)
+    if result_cost is None:
         return []
     slots = _slots(kernel, slice_mode, views["count_types"])
     fixed = [slot for slot in slots if slot["kind"] != "count"]
@@ -305,7 +313,7 @@ def bindings(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any
         if any(entry["params"][index]["kind"] != "scalar" for index in missing):
             continue
         bound = {slot["param"]: choice for slot, choice in zip(fixed, chosen) if slot["kind"] == "pointer"}
-        base = sum(choice["cost"] for choice in chosen)
+        base = result_cost + sum(choice["cost"] for choice in chosen)
         base += views["reorder_cost"] * _inversions([choice["param"] for choice in chosen if choice["param"] is not None])
         count_slots = [slot for slot in slots if slot["kind"] == "count"]
         counts = [_count_choices(entry, slot, bound, views) for slot in count_slots]
@@ -350,13 +358,28 @@ def entry_parameters(entry: Dict[str, Any]) -> List[Tuple[str, str]]:
 
 
 def result_type(entry: Dict[str, Any]) -> str:
-    return C_TYPES[entry["results"][0]["type"]] if entry["results"] else "void"
+    """C 侧返回类型；两个返回值合成两字段结构体。"""
+    names = [C_TYPES[item["type"]] for item in entry["results"]]
+    return "void" if not names else names[0] if len(names) == 1 else "kp_pair_" + "_".join(names)
+
+
+def result_declaration(entry: Dict[str, Any]) -> str:
+    """两个返回值所用结构体的声明，其余情况为空。"""
+    if len(entry["results"]) < 2:
+        return ""
+    first, second = (C_TYPES[item["type"]] for item in entry["results"])
+    name = result_type(entry)
+    return f"#ifndef {name.upper()}\n#define {name.upper()}\ntypedef struct {{ {first} r0; {second} r1; }} {name};\n#endif\n"
 
 
 def adapter_function(entry: Dict[str, Any], name: str, kernel_symbol: str, arguments: Sequence[str]) -> str:
-    """按入口签名写一个适配函数，函数体只转调内核。"""
+    """按入口签名写一个适配函数，函数体只转调内核。两个返回值按同一布局从内核的结构体转成入口的结构体。"""
     listed = ", ".join(f"{ctype}{'' if ctype.endswith('*') else ' '}{label}" for ctype, label in entry_parameters(entry)) or "void"
     call = f"{kernel_symbol}({', '.join(arguments)})"
+    if len(entry["results"]) == 2:
+        return (f"{result_type(entry)} {name}({listed})\n{{\n    union {{ __typeof__({call}) kernel; {result_type(entry)} entry; }} value;\n"
+                f"    _Static_assert(sizeof(value.kernel) == sizeof(value.entry), \"result layout\");\n"
+                f"    value.kernel = {call};\n    return value.entry;\n}}\n")
     return f"{result_type(entry)} {name}({listed})\n{{\n    {'return ' if entry['results'] else ''}{call};\n}}\n"
 
 
@@ -367,10 +390,11 @@ def kernel_prototype(kernel: Dict[str, Any], symbol: str, slice_mode: str = "ptr
     return f"extern {result_type(kernel)} {symbol}({listed or 'void'});\n"
 
 
-def adapter_source(kernel_text: str, origin: str, functions: Sequence[str]) -> str:
-    """自包含的适配源：内核源码原文强制内联，后接适配函数。"""
+def adapter_source(kernel_text: str, origin: str, functions: Sequence[str], declarations: str = "") -> str:
+    """自包含的适配源：内核源码原文强制内联，后接适配函数。同一内核在一个编译单元里只展开一次。"""
+    once = "KP_ADOPTED_" + "".join(char if char.isalnum() else "_" for char in origin).upper()
     return (
-        f"/* Generated by plan9_adopt.py from {origin}; do not edit. */\n#include <stdint.h>\n"
+        f"/* Generated by plan9_adopt.py from {origin}; do not edit. */\n#include <stdint.h>\n#ifndef {once}\n#define {once}\n"
         "#pragma clang attribute push(__attribute__((always_inline)), apply_to = function)\n"
-        f"{kernel_text.rstrip()}\n#pragma clang attribute pop\n\n" + "\n".join(functions)
+        f"{kernel_text.rstrip()}\n#pragma clang attribute pop\n#endif\n\n{declarations}" + "\n".join(functions)
     )

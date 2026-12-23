@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "bytes-plane-split",
+  "operator_id": "bytes-plane-split",
+  "tier_role": "reference-only",
+  "go_sig": "func PlaneSplit(dst, src []byte, width int)",
+  "constants": {
+    "width": {
+      "values": [
+        4,
+        8,
+        2
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "PlaneSplitScalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "PlaneSplitNEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/sequence_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

@@ -8,6 +8,7 @@
     {"id": "hex", "alphabet": "0123456789abcdefABCDEF"},
     {"id": "base64", "alphabet": "ABCMNOXYZabcmnoxyz0123456789+/"},
     {"id": "whitespace", "alphabet": " \t\n\r"},
+    {"id": "lines", "alphabet": "a bc,\nde\nf=\r\n"},
     {"id": "escapes", "alphabet": "ab\"\\\n\t\u0001<>&{}[]:,"},
     {"id": "multibyte", "alphabet": "a b\u00e9\u00df\u4e2d\u6587\u20ac\ud83d\ude00\ud834\udd1e"}
   ]

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "raster-coverage-accum-f32",
+  "aliases": [],
+  "title": "Accumulate float32 coverage deltas into an 8-bit coverage buffer",
+  "domain": "numeric-vector",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/raster-coverage-accum-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "coverage-accum-float: running float32 sum c += src[i] in source order, then dst[i] = uint8(min(|c|, 1) * 255.99998)",
+    "element_bits": 8,
+    "bounds": "noop-unless-len(dst)-ge-len(src)",
+    "alias": "disjoint",
+    "effects": "output-writes"
+  },
+  "go_sig": "func RasterCoverageAccumF32(dst []uint8, src []float32)",
+  "match_rules": {
+    "name_tokens": [
+      "floatingaccumulate",
+      "accumulatefloat",
+      "coverageaccumf32"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "nan",
+      "infinity",
+      "cancellation"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

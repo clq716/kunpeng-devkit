@@ -59,6 +59,7 @@ PKG_TESTS_ONLY = "pkg-tests-only"
 FAILURE_CLASSES = ("local_boundary_or_alias", "compile_or_lowering", "whole_semantic_mismatch")
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_TIMEOUT = 600
+DRIVER_ADDRESS_SPACE = 8 << 30  # 差分驱动各进程的虚拟内存上限；Go 运行时预留的地址空间约 1 到 2 GiB
 # 常规规模用例：`bulk` 长度，或任何不小于这个长度的用例。常规规模通过而别的用例失败才是局部边界问题。
 # 差异字节占比不超过这个值的失败算稀疏：只有末尾、守卫区或个别元素不对，是局部边界问题。
 SPARSE_SHARE = 0.05
@@ -160,6 +161,8 @@ def render_driver(
         "COMPARISON": matrix["comparison"],
         "ULP_TOLERANCE": str(int(matrix.get("ulp_tolerance") or 0)),
         "PARAM_KINDS": kinds,
+        "PARAM_LANES": "".join("\t{%d, oracleReflect.TypeOf((*%s)(nil)).Elem()},\n" % (slot["lanes"], slot["elem"]) if slot.get("lanes")
+                               else "\t{},\n" for slot in params),
         "CASES": _case_lines(matrix["cases"]),
         "PAIRS": "".join("\t{Written: %d, Other: %d},\n" % (pair["written"], pair["other"]) for pair in matrix["alias_pairs"]),
         "ARGS_FIELDS": "".join("\tP%d %s\n" % (slot["index"], "[]%s" % slot["elem"] if slot.get("variadic") else slot["type"])
@@ -483,9 +486,11 @@ class _Context:
 
 
 def _run_go(
-    ctx: _Context, arguments: List[str], env: Dict[str, str], timeout: int, name: str, *, cwd: Optional[Path] = None,
+    ctx: _Context, arguments: List[str], env: Dict[str, str], timeout: int, name: str, *, cwd: Optional[Path] = None, driver: bool = False,
 ) -> Dict[str, Any]:
-    return run_step(name, [ctx.go, *arguments], cwd or ctx.tree, env, timeout, tail_chars=6000)
+    """`driver` 表示运行差分驱动：随机计数可能让参考无限追加，须限制内存。项目自己的包测试不限。"""
+    return run_step(name, [ctx.go, *arguments], cwd or ctx.tree, env, timeout, tail_chars=6000,
+                    address_space=DRIVER_ADDRESS_SPACE if driver else 0)
 
 
 def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -497,7 +502,7 @@ def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> T
         **({"KP_ORACLE_GOLDEN": str(golden)} if golden else {}),
     }
     step = _run_go(ctx, ["test", "-count=1", f"-timeout={ctx.timeout}s", "-run", f"^{ctx.test}$", *ctx.tag_args, ctx.pkg_arg],
-                   env, ctx.timeout + 30, f"oracle-{mode}")
+                   env, ctx.timeout + 30, f"oracle-{mode}", driver=True)
     return outcome(step, result_path), step, {"result_path": result_path}
 
 
@@ -579,7 +584,7 @@ def export_golden(ctx: _Context, base_tree: Path, base_tags: Sequence[str], *, r
         ctx,
         ["test", "-overlay", str(overlay_path), "-vet=off", "-count=1", f"-timeout={ctx.timeout}s",
          "-run", f"^{ctx.test}$", *base_tag_args, ctx.pkg_arg],
-        env, ctx.timeout + 30, "oracle-baseline-export", cwd=base_tree,
+        env, ctx.timeout + 30, "oracle-baseline-export", cwd=base_tree, driver=True,
     )
     return step, golden, export_result
 
@@ -681,7 +686,8 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     matrix = go_diff_matrix.build_matrix(
         signature, evidence["optimization"], evidence["consistency"],
         max_length=int(spec.get("max_length") or 4096), vector_bytes=spec.get("vector_bytes"),
-        no_partial_overlap=str(spec.get("no_partial_overlap") or "").strip(),
+        no_partial_overlap=str(spec.get("no_partial_overlap") or "").strip(), no_overlap=str(spec.get("no_overlap") or "").strip(),
+        guaranteed=spec.get("guaranteed") or (),
         aliases={**evidence["numeric_types"], **go_diff_matrix.numeric_types(spec.get("numeric_type"))},
     )
     entry = str(spec.get("entry") or matrix["entry"]).lstrip("·")
@@ -824,6 +830,11 @@ def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--entry", help="entry symbol (default: the name in the signature)")
     parser.add_argument("--no-partial-overlap", metavar="EVIDENCE",
                         help="why callers never pass partly overlapping slices (file:line); forward and backward overlap cases are then only counted")
+    parser.add_argument("--no-overlap", metavar="EVIDENCE",
+                        help="why callers always pass separate slices (file:line); every overlap case is then only counted")
+    parser.add_argument("--guaranteed", nargs=2, action="append", default=[], metavar=("GUARD", "EVIDENCE"),
+                        help="condition every caller satisfies, such as 'n <= len(p)' or 'len(p) >= 16', and where (file:line); "
+                             "cases outside it are then only counted (repeatable)")
     parser.add_argument("--numeric-type", action="append", default=[],
                         help="underlying type of a named numeric type in the signature, <name>=<basic type> (repeatable; --context carries them)")
     parser.add_argument("--reference", help="pure-Go reference: a Go function name, or a method name with --reference-method")
@@ -858,7 +869,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "work_dir", "tree", "package", "signature", "entry", "reference", "reference_method", "reference_import",
         "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight",
         "baseline_tree", "baseline_tags", "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes",
-        "timeout", "out_dir", "keep_driver", "numeric_type", "no_partial_overlap",
+        "timeout", "out_dir", "keep_driver", "numeric_type", "no_partial_overlap", "no_overlap", "guaranteed",
     )}
     spec["asm_files"] = spec.pop("asm_file")
     spec["function_ids"] = spec.pop("function_id")

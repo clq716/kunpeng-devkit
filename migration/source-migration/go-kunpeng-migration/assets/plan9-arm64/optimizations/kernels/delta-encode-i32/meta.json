@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "delta-encode-i32",
+  "operator_id": "delta-encode-i32",
+  "tier_role": "reference-only",
+  "go_sig": "func DeltaEncodeI32(dst, src []uint32, prev uint32) uint32",
+  "constants": {
+    "prev": {
+      "values": [
+        0
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "DeltaEncodeI32Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "DeltaEncodeI32NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/sequence_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

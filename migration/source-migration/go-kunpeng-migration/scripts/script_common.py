@@ -624,6 +624,22 @@ GO_SCALAR_TYPES = {
     "float64":    (8, 8, "fpr", "FMOVD", "FMOVD"),
 }
 
+_ARRAY_TYPE = re.compile(r"\[(\d+)\](.+)$")
+
+
+def numeric_layout(text: str, aliases: Optional[Dict[str, str]] = None) -> Optional[Tuple[str, Optional[int]]]:
+    """把数值类型或其定长数组展平为（基本类型，个数）；单个数值的个数为 None，不能展平时返回 None。
+
+    `aliases` 是提取器给出的类型文本到展平布局的映射，用来解释具名类型和命名常量长度。
+    """
+    aliases = aliases or {}
+    text, count = aliases.get(text, text), None
+    while found := _ARRAY_TYPE.match(text):
+        count, text = (count or 1) * int(found[1]), aliases.get(found[2], found[2])
+    text = {"byte": "uint8", "rune": "int32"}.get(text, text)
+    return (text, count) if text in GO_SCALAR_TYPES else None
+
+
 # ABI0 中实部在前、虚部在后，分量的大小和对齐复用标量布局。
 GO_COMPLEX_COMPONENTS = {"complex64": "float32", "complex128": "float64"}
 
@@ -863,8 +879,12 @@ def run_process_group(
     shell: bool = False,
     merge_stderr: bool = True,
     kill_grace: float = KILL_GRACE_SEC,
+    address_space: int = 0,
 ) -> Tuple[int, str, str, bool]:
-    """在独立进程组中执行命令；超时时强杀整组并按宽限期回收管道，防止孙进程挂死。"""
+    """在独立进程组中执行命令；超时时强杀整组并按宽限期回收管道，防止孙进程挂死。
+
+    `address_space` 大于 0 时限制每个子进程的虚拟内存字节数，失控的分配由该进程自己报错，不拖垮整机。
+    """
     timed_out = False
     stderr_target = subprocess.STDOUT if merge_stderr else subprocess.PIPE
     with subprocess.Popen(
@@ -880,6 +900,11 @@ def run_process_group(
         encoding="utf-8",
         errors="replace",
     ) as proc:
+        if address_space:
+            with contextlib.suppress(ImportError, AttributeError, OSError, ValueError):
+                import resource
+
+                resource.prlimit(proc.pid, resource.RLIMIT_AS, (address_space, address_space))
         try:
             out, err = proc.communicate(timeout=timeout)
             rc = proc.returncode

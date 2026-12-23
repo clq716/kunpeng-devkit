@@ -293,4 +293,136 @@ KP_ARITH_SVE(f32, float, svfloat32_t, 32, svcntw)
 KP_ARITH_SVE(f64, double, svfloat64_t, 64, svcntd)
 #endif
 
+/* ---- Integer addition of one number to every element; the arithmetic wraps, so signed data uses it as well ---- */
+#define KP_OFFSET_SCALAR(S, T)                                                                                            \
+    static inline void kp_offset_##S##_scalar(T *dst, const T *a, T c, int64_t n) {                                       \
+        for (int64_t i = 0; i < n; i++) dst[i] = (T)(a[i] + c);                                                           \
+    }
+KP_OFFSET_SCALAR(u32, uint32_t)
+KP_OFFSET_SCALAR(u64, uint64_t)
+
+#if defined(__ARM_NEON)
+#define KP_OFFSET_NEON(S, T, VT, LANES)                                                                                   \
+    static inline void kp_offset_##S##_neon(T *dst, const T *a, T c, int64_t n) {                                         \
+        const VT y = vdupq_n_##S(c);                                                                                      \
+        int64_t i = 0;                                                                                                    \
+        for (; i + 4 * LANES <= n; i += 4 * LANES) {                                                                      \
+            VT x0 = vld1q_##S(a + i), x1 = vld1q_##S(a + i + LANES);                                                      \
+            VT x2 = vld1q_##S(a + i + 2 * LANES), x3 = vld1q_##S(a + i + 3 * LANES);                                      \
+            vst1q_##S(dst + i, vaddq_##S(x0, y));                                                                         \
+            vst1q_##S(dst + i + LANES, vaddq_##S(x1, y));                                                                 \
+            vst1q_##S(dst + i + 2 * LANES, vaddq_##S(x2, y));                                                             \
+            vst1q_##S(dst + i + 3 * LANES, vaddq_##S(x3, y));                                                             \
+        }                                                                                                                 \
+        for (; i + LANES <= n; i += LANES) vst1q_##S(dst + i, vaddq_##S(vld1q_##S(a + i), y));                            \
+        kp_offset_##S##_scalar(dst + i, a + i, c, n - i);                                                                 \
+    }
+KP_OFFSET_NEON(u32, uint32_t, uint32x4_t, 4)
+KP_OFFSET_NEON(u64, uint64_t, uint64x2_t, 2)
+#endif
+
+#if defined(__ARM_FEATURE_SVE)
+#define KP_OFFSET_SVE(S, T, BITS, COUNT)                                                                                  \
+    static inline void kp_offset_##S##_sve(T *dst, const T *a, T c, int64_t n) {                                          \
+        for (uint64_t i = 0, end = n > 0 ? (uint64_t)n : 0; i < end; i += COUNT()) {                                      \
+            svbool_t pg = svwhilelt_b##BITS(i, end);                                                                      \
+            svst1_##S(pg, dst + i, svadd_n_##S##_x(pg, svld1_##S(pg, a + i), c));                                         \
+        }                                                                                                                 \
+    }
+KP_OFFSET_SVE(u32, uint32_t, 32, svcntw)
+KP_OFFSET_SVE(u64, uint64_t, 64, svcntd)
+#endif
+
+/* ---- Smallest and largest element in one pass ----
+ * Both start from the first element, an empty input gives two zeros, and a NaN never replaces a bound. */
+#define KP_BOUNDS_SCALAR(S, T)                                                                                            \
+    typedef struct {                                                                                                      \
+        T low, high;                                                                                                      \
+    } kp_bounds_##S;                                                                                                      \
+    static inline kp_bounds_##S kp_bounds_##S##_scalar(const T *a, int64_t n) {                                           \
+        kp_bounds_##S r = {0, 0};                                                                                         \
+        if (n > 0) r.low = r.high = a[0];                                                                                 \
+        for (int64_t i = 1; i < n; i++) {                                                                                 \
+            T v = a[i];                                                                                                   \
+            if (v < r.low) r.low = v;                                                                                     \
+            if (v > r.high) r.high = v;                                                                                   \
+        }                                                                                                                 \
+        return r;                                                                                                         \
+    }
+KP_BOUNDS_SCALAR(i32, int32_t)
+KP_BOUNDS_SCALAR(u32, uint32_t)
+KP_BOUNDS_SCALAR(i64, int64_t)
+KP_BOUNDS_SCALAR(u64, uint64_t)
+KP_BOUNDS_SCALAR(f32, float)
+KP_BOUNDS_SCALAR(f64, double)
+
+#if defined(__ARM_NEON)
+#define KP_LOW_MINMAX(X, m, v) vminq_##X(m, v)
+#define KP_HIGH_MINMAX(X, m, v) vmaxq_##X(m, v)
+#define KP_LOW_COMPARE(X, m, v) vbslq_##X(vcgtq_##X(m, v), v, m)
+#define KP_HIGH_COMPARE(X, m, v) vbslq_##X(vcgtq_##X(v, m), v, m)
+/* Two independent pairs of running bounds hide the latency of the comparison. */
+#define KP_BOUNDS_NEON(S, X, T, VT, LANES, LOW, HIGH)                                                                     \
+    static inline kp_bounds_##S kp_bounds_##S##_neon(const T *a, int64_t n) {                                             \
+        if (n < 2 * LANES) return kp_bounds_##S##_scalar(a, n);                                                           \
+        VT l0 = vdupq_n_##X(a[0]), l1 = l0, h0 = l0, h1 = l0;                                                             \
+        T lows[LANES], highs[LANES];                                                                                      \
+        int64_t i = 0;                                                                                                    \
+        for (; i + 2 * LANES <= n; i += 2 * LANES) {                                                                      \
+            VT v0 = vld1q_##X(a + i), v1 = vld1q_##X(a + i + LANES);                                                      \
+            l0 = LOW(X, l0, v0);                                                                                          \
+            h0 = HIGH(X, h0, v0);                                                                                         \
+            l1 = LOW(X, l1, v1);                                                                                          \
+            h1 = HIGH(X, h1, v1);                                                                                         \
+        }                                                                                                                 \
+        if (i < n) {                                                                                                      \
+            VT v0 = vld1q_##X(a + n - 2 * LANES), v1 = vld1q_##X(a + n - LANES);                                          \
+            l0 = LOW(X, l0, v0);                                                                                          \
+            h0 = HIGH(X, h0, v0);                                                                                         \
+            l1 = LOW(X, l1, v1);                                                                                          \
+            h1 = HIGH(X, h1, v1);                                                                                         \
+        }                                                                                                                 \
+        vst1q_##X(lows, LOW(X, l0, l1));                                                                                  \
+        vst1q_##X(highs, HIGH(X, h0, h1));                                                                                \
+        kp_bounds_##S r = {lows[0], highs[0]};                                                                            \
+        for (int k = 1; k < LANES; k++) {                                                                                 \
+            if (lows[k] < r.low) r.low = lows[k];                                                                         \
+            if (highs[k] > r.high) r.high = highs[k];                                                                     \
+        }                                                                                                                 \
+        return r;                                                                                                         \
+    }
+KP_BOUNDS_NEON(i32, s32, int32_t, int32x4_t, 4, KP_LOW_MINMAX, KP_HIGH_MINMAX)
+KP_BOUNDS_NEON(u32, u32, uint32_t, uint32x4_t, 4, KP_LOW_MINMAX, KP_HIGH_MINMAX)
+KP_BOUNDS_NEON(i64, s64, int64_t, int64x2_t, 2, KP_LOW_COMPARE, KP_HIGH_COMPARE)
+KP_BOUNDS_NEON(u64, u64, uint64_t, uint64x2_t, 2, KP_LOW_COMPARE, KP_HIGH_COMPARE)
+KP_BOUNDS_NEON(f32, f32, float, float32x4_t, 4, KP_LOW_COMPARE, KP_HIGH_COMPARE)
+KP_BOUNDS_NEON(f64, f64, double, float64x2_t, 2, KP_LOW_COMPARE, KP_HIGH_COMPARE)
+#endif
+
+#if defined(__ARM_FEATURE_SVE)
+#define KP_SV_LOW_INT(X, m, v) svmin_##X##_m(pg, m, v)
+#define KP_SV_HIGH_INT(X, m, v) svmax_##X##_m(pg, m, v)
+#define KP_SV_LOW_FLOAT(X, m, v) svsel_##X(svcmplt_##X(pg, v, m), v, m)
+#define KP_SV_HIGH_FLOAT(X, m, v) svsel_##X(svcmpgt_##X(pg, v, m), v, m)
+#define KP_BOUNDS_SVE(S, X, T, VT, BITS, COUNT, LOW, HIGH)                                                                \
+    static inline kp_bounds_##S kp_bounds_##S##_sve(const T *a, int64_t n) {                                              \
+        if (n <= 0) return kp_bounds_##S##_scalar(a, n);                                                                  \
+        VT low = svdup_n_##X(a[0]), high = low;                                                                           \
+        for (uint64_t i = 0, end = (uint64_t)n; i < end; i += COUNT()) {                                                  \
+            svbool_t pg = svwhilelt_b##BITS(i, end);                                                                      \
+            VT v = svld1_##X(pg, a + i);                                                                                  \
+            low = LOW(X, low, v);                                                                                         \
+            high = HIGH(X, high, v);                                                                                      \
+        }                                                                                                                 \
+        kp_bounds_##S r = {svminv_##X(svptrue_b##BITS(), low), svmaxv_##X(svptrue_b##BITS(), high)};                      \
+        return r;                                                                                                         \
+    }
+KP_BOUNDS_SVE(i32, s32, int32_t, svint32_t, 32, svcntw, KP_SV_LOW_INT, KP_SV_HIGH_INT)
+KP_BOUNDS_SVE(u32, u32, uint32_t, svuint32_t, 32, svcntw, KP_SV_LOW_INT, KP_SV_HIGH_INT)
+KP_BOUNDS_SVE(i64, s64, int64_t, svint64_t, 64, svcntd, KP_SV_LOW_INT, KP_SV_HIGH_INT)
+KP_BOUNDS_SVE(u64, u64, uint64_t, svuint64_t, 64, svcntd, KP_SV_LOW_INT, KP_SV_HIGH_INT)
+KP_BOUNDS_SVE(f32, f32, float, svfloat32_t, 32, svcntw, KP_SV_LOW_FLOAT, KP_SV_HIGH_FLOAT)
+KP_BOUNDS_SVE(f64, f64, double, svfloat64_t, 64, svcntd, KP_SV_LOW_FLOAT, KP_SV_HIGH_FLOAT)
+#endif
+
 #endif /* KP_ELEMENTWISE_OPS_H */

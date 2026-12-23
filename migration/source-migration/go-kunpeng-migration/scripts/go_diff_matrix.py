@@ -20,14 +20,14 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from script_common import ensure_plan9_analyzer  # noqa: E402
+from script_common import ensure_plan9_analyzer, numeric_layout  # noqa: E402
 
 ensure_plan9_analyzer()
 
@@ -44,7 +44,7 @@ MISALIGNED_OFFSETS = (1, 3, 7, 15, 17)
 OVERLAP_LENGTHS = (1, 3, 17, 33, 65, 129, 257, 4096)
 OVERLAP_KINDS = ("forward", "backward", "same")
 EXTREME_LENGTH = 64
-SEEDS = {"length": 1, "misaligned": 2, "overlap": 3, "extreme": 4, "planted": 5, "uneven": 6, "boundary": 7, "text": 8}
+SEEDS = {"length": 1, "misaligned": 2, "overlap": 3, "extreme": 4, "planted": 5, "uneven": 6, "boundary": 7, "text": 8, "seeded": 9}
 # 相关输入：切片取同一背景值，只在一个位置放标记值，元素同类型的标量取标记值。随机独立的输入几乎不会命中查找
 # 目标，也不会出现相等前缀，分不出查找、比较和匹配长度这类计算的对错。
 PLANTED_LENGTHS = (1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 64, 100, 257)
@@ -57,6 +57,9 @@ BOUNDARY_VARIANTS = 5
 # 文本用例的字母表是资产数据；长度覆盖短输入、跨一个与跨多个向量。
 VOCABULARIES = Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "tests" / "byte-vocabularies.json"
 TEXT_LENGTHS = (5, 33, 100)
+# 只带定长数组指针的入口没有长度可变，改用多组随机内容；标量取 0 到该上界。
+SEEDED_VARIANTS = 24
+SEEDED_SCALAR_LIMIT = 1000
 DEFAULT_ULP_TOLERANCE = 8
 COMPARISONS = GRADES
 INTEGER_TYPES = ("int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr")
@@ -71,7 +74,7 @@ INT_EXTREMES = (0, 1, -1, 2**63 - 1, -(2**63), 0x5555555555555555 - 2**64, 0xAAA
                 -(2**63), 2**63 - 1, 0x0101010101010101, 0xFF00FF00FF00FF00 - 2**64)
 FLOAT_EXTREMES = (0.0, -0.0, 1.0, -1.0, float("inf"), float("-inf"), float("nan"), 1.7976931348623157e308,
                   -1.7976931348623157e308, 5e-324, -5e-324, 0.5, 1.5, 255.5, 65535.5, 1e10)
-_KINDS = ("length", "misaligned", "overlap", "extreme", "planted", "uneven", "boundary", "text")
+_KINDS = ("length", "misaligned", "overlap", "extreme", "planted", "uneven", "boundary", "text", "seeded")
 _IDENTIFIER = r"[A-Za-z_]\w*"
 _NUMBER = r"\d+"
 _GUARD_FORMS = (
@@ -87,7 +90,8 @@ def describe(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
     """解析 Go 签名并给每个参数、结果定型；无法生成的槽位列在 `unsupported`。
 
     方法签名改写成以接收者为首参数的函数。切片、字符串、数值指针、数值标量与定长数值数组可以生成；
-    结构体、接口、映射、通道、函数与非数值元素不生成。`aliases` 把具名数值类型映射到底层类型，Go 侧仍用原类型名。
+    含指针的结构体、接口、映射、通道、函数与非数值元素不生成。`aliases` 给出具名类型展平后的布局，Go 侧仍用原类型名。
+    元素本身是数组或纯数值结构体时，`lanes` 是每个元素含多少个基本数值，`elem` 是基本数值类型。
     """
     aliases = aliases or {}
     parsed = parse_go_signature(as_function(signature), with_names=True)
@@ -96,19 +100,15 @@ def describe(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
     params, unsupported = [], []
     for index, (kind, name) in enumerate(zip(parsed["params"], parsed["names"]["params"])):
         slot: Dict[str, Any] = {"index": index, "name": name or f"p{index}", "type": kind}
-        base, variadic = None, False
+        base, variadic, kind = None, False, aliases.get(kind, kind)
         if kind.startswith("[]"):
             slot["kind"], base = "slice", kind[2:]
         elif kind.startswith("..."):
             slot["kind"], base, variadic = "slice", kind[3:], True
         elif kind.startswith("["):
-            closing = kind.index("]")
-            slot["kind"], slot["array"], base = "scalar", int(kind[1:closing]), kind[closing + 1:]
+            slot["kind"], (base, slot["array"]) = "scalar", numeric_layout(kind, aliases) or (kind, 0)
         elif kind.startswith("*"):
             slot["kind"], base = "ptr", kind[1:]
-            if base.startswith("["):
-                closing = base.index("]")
-                slot["array"], base = int(base[1:closing]), base[closing + 1:]
         elif kind == "string":
             slot["kind"] = "string"
         elif aliases.get(kind, kind) in VALUE_TYPES:
@@ -117,10 +117,14 @@ def describe(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
             unsupported.append(f"parameter {index + 1} ({slot['name']} {kind})")
             params.append(slot)
             continue
-        slot["variadic"], base = variadic, aliases.get(base, base)
-        if slot["kind"] == "slice":
-            slot["elem"] = "uint8" if base == "byte" else base
-        elif slot["kind"] in ("ptr", "scalar") and base:
+        slot["variadic"] = variadic
+        if base and slot["kind"] in ("slice", "ptr"):
+            # 指向普通数值数组的指针由反射直接填写，其余聚合类型按基本数值造缓冲区。
+            plain = slot["kind"] == "ptr" and re.fullmatch(r"\[\d+\]\w+", aliases.get(base, base)) and base.startswith("[")
+            base, count = numeric_layout(base, aliases) or (base, None)
+            if count is not None:
+                slot["array" if plain else "lanes"] = count
+        if base:
             slot["elem"] = base
         if base and base not in VALUE_TYPES:
             unsupported.append(f"parameter {index + 1} ({slot['name']} {kind})")
@@ -135,9 +139,12 @@ def describe(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
     return {"entry": parsed["name"], "params": params, "results": results, "unsupported": unsupported}
 
 
-def _guards(optimization: Optional[Dict[str, Any]], names: List[str]) -> Dict[str, Any]:
-    """识别调用方保证的守卫：切片最小长度、等长与计数上界；其余原样列出。"""
-    guaranteed = ((optimization or {}).get("go_preconditions") or {}).get("guaranteed") or []
+def _guards(optimization: Optional[Dict[str, Any]], names: List[str], stated: Sequence[Sequence[str]] = ()) -> Dict[str, Any]:
+    """识别调用方保证的守卫：切片最小长度、等长与计数上界；其余原样列出。
+
+    `stated` 是命令行给出的（守卫，依据）；写法不认识时报错，不能悄悄不生效。
+    """
+    guaranteed = [*(((optimization or {}).get("go_preconditions") or {}).get("guaranteed") or []), *(guard for guard, _ in stated)]
     parsed, unparsed = [], []
     for text in guaranteed:
         for term in str(text).split("&&"):
@@ -162,6 +169,11 @@ def _guards(optimization: Optional[Dict[str, Any]], names: List[str]) -> Dict[st
                 break
             else:
                 unparsed.append(term)
+    ignored = [guard for guard, _ in stated if guard.strip() not in {record["guard"] for record in parsed}]
+    if any(not evidence.strip() for _, evidence in stated):
+        raise ValueError("every stated guard needs the place that proves it (file:line)")
+    if ignored:
+        raise ValueError(f"unknown guard {ignored[0]!r}: use `n <= len(p)` or `len(p) >= 16` with parameter names of the signature")
     floors = [record["min"] for record in parsed if record["kind"] in ("length_min", "length_min_exclusive")]
     return {
         "parsed": parsed,
@@ -180,11 +192,12 @@ def _alias_pairs(description: Dict[str, Any], optimization: Optional[Dict[str, A
         written = by_name.get(risk.get("written_param"))
         for other in risk.get("other_params") or []:
             partner = by_name.get(other)
-            if written and partner and written["kind"] == partner["kind"] == "slice" and written["elem"] == partner["elem"]:
+            if (written and partner and written["kind"] == partner["kind"] == "slice"
+                    and (written["elem"], written.get("lanes")) == (partner["elem"], partner.get("lanes"))):
                 pairs.append({"written": written["index"], "other": partner["index"]})
     if not pairs and len(slices) > 1:
         for other in slices[1:]:
-            if other["elem"] == slices[0]["elem"]:
+            if (other["elem"], other.get("lanes")) == (slices[0]["elem"], slices[0].get("lanes")):
                 pairs.append({"written": slices[0]["index"], "other": other["index"]})
         if pairs:
             source = "first-slice heuristic (no alias_risks recorded)"
@@ -240,6 +253,7 @@ def _case(kind: str, length: int, *, residue: int = 0, overlap: str = "none", pa
         "uneven": f"uneven-{length:04d}-s{uneven}",
         "boundary": f"boundary-{length:04d}-{variant}",
         "text": f"text-{length:04d}-{variant}",
+        "seeded": f"seeded-{variant:02d}",
     }[kind]
     return {
         "name": label, "kind": kind, "length": length, "residue": residue, "overlap": overlap, "pair": pair,
@@ -274,19 +288,21 @@ def _planted_cases(max_length: int, vector: int, floor: int) -> List[Dict[str, A
 def build_matrix(
     signature: str, optimization: Optional[Dict[str, Any]] = None, consistency: Optional[Dict[str, Any]] = None, *,
     max_length: int = 4096, vector_bytes: Optional[int] = None, selection: bool = False, seed: int = 0,
-    no_partial_overlap: str = "",
+    no_partial_overlap: str = "", no_overlap: str = "", guaranteed: Sequence[Sequence[str]] = (),
     aliases: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """生成差分矩阵。长度指每个切片参数的元素数，所有切片取同一长度。
 
-    六类用例：`length`（对齐、按边界长度递增，含一个不代表边界的 `bulk` 长度）、`misaligned`（起始地址余数
+    七类用例：`length`（对齐、按边界长度递增，含一个不代表边界的 `bulk` 长度）、`misaligned`（起始地址余数
     同时避开 16 与 64 字节对齐）、`overlap`（写入参数与另一个切片前向、后向或同址重叠）、`extreme`（极值集合
     逐位旋转）、`planted`（元素取同一背景值、只在一个位置放标记值，同类型标量取标记值）、`text`（字节
-    切片取自字母表，校验与分类函数靠随机字节测不出差别）。`selection` 供挑选内核时使用，
+    切片取自字母表，校验与分类函数靠随机字节测不出差别）、`seeded`（入口只有定长数组时的多组随机内容）。`selection` 供挑选内核时使用，
     另加各切片长度不等的 `uneven`（区分按哪个长度循环）和取元素类型最小、最大值的 `boundary`（记为契约之外，
     只提示与参考在溢出处的差别）。`seed` 整体更换随机输入，
-    挑选与正式差分用不同的值。`aliases` 给出具名数值类型的底层类型。`no_partial_overlap`
-    写明调用方从不传入部分重叠切片的依据，给出后前向与后向重叠记为契约之外。低于调用方保证的最小长度、或违反计数上界的用例记为契约之外，只统计不判失败。
+    挑选与正式差分用不同的值。`aliases` 给出具名类型展平后的布局。`no_partial_overlap`
+    写明调用方从不传入部分重叠切片的依据，给出后前向与后向重叠记为契约之外；`no_overlap` 写明
+    调用方总是传入互不重叠切片的依据，给出后同址用例也记为契约之外。`guaranteed` 是静态分析
+    没有识别出的调用方守卫及其依据。低于调用方保证的最小长度、或违反计数上界的用例记为契约之外，只统计不判失败。
     """
     if max_length < 0:
         raise ValueError("--max-length must be non-negative")
@@ -294,10 +310,10 @@ def build_matrix(
     if description["unsupported"]:
         raise ValueError(
             "the signature has slots the matrix cannot generate: " + "; ".join(description["unsupported"])
-            + "; write a dedicated driver with go_verify_gate.py render-diff for this entry"
+            + "; pass --context or --numeric-type '<type>=[N]<element>' for named layouts, or write a dedicated driver with go_verify_gate.py render-diff"
         )
     names = [slot["name"] for slot in description["params"]]
-    guards = _guards(optimization, names)
+    guards = _guards(optimization, names, guaranteed)
     pairs, pair_source = _alias_pairs(description, optimization)
     comparison, basis = comparison_for(signature, consistency)
     slices = [slot for slot in description["params"] if slot["kind"] in ("slice", "string")]
@@ -332,7 +348,7 @@ def build_matrix(
                     if length > max_length:
                         continue
                     cases.append(_case("overlap", length, overlap=overlap, pair=index, shift=shift,
-                                       in_contract=length >= floor and (overlap == "same" or not no_partial_overlap)))
+                                       in_contract=length >= floor and not (no_overlap or no_partial_overlap and overlap != "same")))
     count_guards = [record for record in guards["parsed"] if record["kind"] == "count_bounded"]
     values = [slot for slot in description["params"] if slot["type"] in VALUE_TYPES or slot.get("elem") in VALUE_TYPES]
     float_slots = [slot for slot in values if slot["type"] in FLOAT_TYPES or slot.get("elem") in FLOAT_TYPES]
@@ -348,6 +364,8 @@ def build_matrix(
     vocabularies = load_vocabularies() if any(slot["kind"] == "string" or slot["elem"] in ("uint8", "byte") for slot in slices) else []
     cases.extend(_case("text", length, variant=index, in_contract=length >= floor)
                  for index in range(len(vocabularies)) for length in TEXT_LENGTHS if length <= max_length)
+    if not slices and any(slot["kind"] == "ptr" and (slot.get("array") or slot.get("lanes")) for slot in description["params"]):
+        cases.extend(_case("seeded", min(SEEDED_SCALAR_LIMIT, max_length), variant=variant) for variant in range(SEEDED_VARIANTS))
     if selection and len(slices) > 1:
         cases.extend(_case("uneven", length, uneven=slot["index"], shift=UNEVEN_EXTRA)
                      for length in UNEVEN_LENGTHS for slot in slices)
@@ -371,7 +389,9 @@ def build_matrix(
         "vector_bytes": vector_bytes or 0,
         "alias_pairs": pairs,
         "alias_pairs_source": pair_source,
-        "alias_contract": {"rule": "exact-or-disjoint", "evidence": no_partial_overlap} if no_partial_overlap else None,
+        "alias_contract": {"rule": "disjoint" if no_overlap else "exact-or-disjoint", "evidence": no_overlap or no_partial_overlap}
+                          if no_overlap or no_partial_overlap else None,
+        "stated_guards": [{"guard": guard, "evidence": evidence} for guard, evidence in guaranteed],
         "vocabularies": [item["alphabet"] for item in vocabularies],
         "guards": guards,
         "max_length": max_length,
@@ -385,12 +405,12 @@ def build_matrix(
 
 
 def numeric_types(items: Optional[List[str]]) -> Dict[str, str]:
-    """解析命令行给出的具名数值类型，写法是 `<类型名>=<底层类型>`。"""
+    """解析命令行给出的具名类型布局，写法是 `<类型名>=<底层类型>`，聚合类型写成 `<类型名>=[<个数>]<底层类型>`。"""
     found = {}
     for item in items or []:
         name, _, basic = item.partition("=")
-        if not name or basic not in VALUE_TYPES:
-            raise ValueError(f"--numeric-type must be <type name>=<basic Go type>: {item!r}")
+        if not name or numeric_layout(basic) is None:
+            raise ValueError(f"--numeric-type must be <type name>=<basic Go type or [N]type>: {item!r}")
         found[name] = basic
     return found
 

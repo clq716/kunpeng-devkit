@@ -4,6 +4,14 @@
   "operator_id": "byte-search-count",
   "tier_role": "reference-only",
   "go_sig": "func CountByte(p []byte, needle byte) int64",
+  "constants": {
+    "needle": {
+      "range": [
+        0,
+        255
+      ]
+    }
+  },
   "default_tier": "neon",
   "default_tier_order": [
     "scalar",

@@ -789,15 +789,21 @@ def _scan_narrow_cast_ast(
         for ch in node.get("inner") or []:
             _visit(ch, func)
 
-    # Clang 省略连续声明的相同文件名。每次变化只解析一次，不能让头文件占用主文件的告警名额。
+    def _file(loc: Optional[Dict[str, Any]]) -> Optional[str]:
+        return (loc or {}).get("file") or ((loc or {}).get("expansionLoc") or {}).get("file")
+
+    # Clang 省略与上一处输出相同的文件名。每次变化只解析一次，不能让头文件占用主文件的告警名额。
     current = None
     main = None
+    trailing = None
     for node in ast_doc.get("inner") or ():
         if not isinstance(node, dict):
             continue
-        loc = node.get("loc") or {}
-        expansion = loc.get("expansionLoc") or {}
-        file = loc.get("file") or expansion.get("file")
+        # `#pragma clang attribute` 附加的属性写在编译指示所在的文件，会改变「上一处」。
+        file = _file(node.get("loc")) or trailing
+        attributes = [child for child in node.get("inner") or () if str(child.get("kind")).endswith("Attr")]
+        ranges = [(child.get("range") or {}).get(end) for child in reversed(attributes) for end in ("end", "begin")]
+        trailing = next((name for name in map(_file, ranges) if name), None)
         if file and file != current:
             current = file
             try:

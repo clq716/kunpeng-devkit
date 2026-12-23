@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "vector-bounds-f64",
+  "operator_id": "vector-bounds-f64",
+  "tier_role": "reference-only",
+  "go_sig": "func BoundsF64(a []float64) (low, high float64)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "BoundsF64Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "BoundsF64NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "symbol": "BoundsF64SVE",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

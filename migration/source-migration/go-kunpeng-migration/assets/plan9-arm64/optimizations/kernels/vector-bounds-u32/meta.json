@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "vector-bounds-u32",
+  "operator_id": "vector-bounds-u32",
+  "tier_role": "reference-only",
+  "go_sig": "func BoundsU32(a []uint32) (low, high uint32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "BoundsU32Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "BoundsU32NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "symbol": "BoundsU32SVE",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

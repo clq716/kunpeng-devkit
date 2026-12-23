@@ -623,7 +623,7 @@ def asset_references(
             break
         state["calls"].append({
             "line": call["line"], "function": call["function"], "reachable": call["function"] in reachable,
-            "result": result,
+            "result": result, "returns_void": (call["node"].get("type") or {}).get("qualType") == "void",
             "conditional": call["conditional"],
             "unconditional": not call["conditional"] and call["function"] in uncond_functions,
             "definition_matched": bool(callee_definition)
@@ -1656,10 +1656,9 @@ class _Validator:
             self.fail(name, "-", "regions", "every region bound to the same kernel, or none",
                       sorted({str(region.get("source")) for region in regions}))
             return
-        if any(region.get("source") == ADOPTED for region in regions):
-            if len(regions) != 1 or regions[0].get("region") != FUNCTION_REGION:
-                self.fail(name, "-", "regions", f"one {ADOPTED} region covering the whole function", kinds)
-                return
+        if len(regions) != 1 and any(region.get("source") == ADOPTED and region.get("region") == FUNCTION_REGION for region in regions):
+            self.fail(name, "-", "regions", f"an {ADOPTED} function region on its own, or {ADOPTED} loop regions with segment receipts", kinds)
+            return
         for region, kind in zip(regions, kinds):
             self.check_region(name, entry, region, kind, sources, rows, functions, report, regions)
         self.check_site_owners(name, report)
@@ -1785,23 +1784,29 @@ class _Validator:
         report["regions"].extend(verdicts)
 
     def check_adopted_kernel(self, name: str, label: str, source: str, entry: Dict[str, Any], region: Dict[str, Any]) -> None:
-        """对拍认定的内核：回执、C 源、资产与目标特性须仍是认定时的那一份。"""
+        """对拍认定的内核：回执、C 源、资产与目标特性须仍是认定时的那一份。
+
+        整函数区域的 C 源就是入口的 C；循环段区域的 C 源是一个头文件，入口是否调用它由 `materialize` 按语法树核对。
+        """
         path = Path(str(region.get("receipt") or ""))
         if not path.name or path.is_absolute() or ".." in path.parts or not (self.work_dir / path).is_file():
             self.fail(name, label, source, "an adoption receipt under the work dir", region.get("receipt"))
             return
         receipt = _read_json(self.work_dir / path, self.digests)
         selected = receipt.get("selected") or {}
-        c_file = self.work_dir / str(entry.get("c_file") or "")
+        whole = region.get("region") == FUNCTION_REGION
+        c_file = self.work_dir / str((entry if whole else selected).get("c_file") or "")
         tier = ((self.registry["optimizations"]["kernels"].get(str(region.get("asset"))) or {}).get("tiers") or {}).get(region.get("tier"))
         expected = {
             "status": ("adopted", receipt.get("status")),
-            "function_id": (source, receipt.get("function_id")),
+            "segment": (not whole, bool(receipt.get("segment"))),
+            "package": (self.plan["package"], receipt.get("package")),
             "registry_sha256": (registry_digest(), receipt.get("registry_sha256")),
             "asset": (region.get("asset"), selected.get("asset")),
             "tier": (region.get("tier"), selected.get("tier")),
-            "c_file": (entry.get("c_file"), selected.get("c_file")),
-            "c_func": (entry.get("c_func"), selected.get("c_func")),
+            **({"function_id": (source, receipt.get("function_id")),
+                "c_file": (entry.get("c_file"), selected.get("c_file")),
+                "c_func": (entry.get("c_func"), selected.get("c_func"))} if whole else {}),
             "c_sha256": (_sha256(c_file) if c_file.is_file() else None, selected.get("c_sha256")),
         }
         stale = sorted(key for key, (wanted, actual) in expected.items() if wanted is None or wanted != actual)
@@ -1810,7 +1815,8 @@ class _Validator:
         elif tier is None or not tier_fits(tier, str(entry["target"].get("march") or "")):
             self.fail(name, label, source, "a registered kernel tier whose features the target march provides", region.get("tier"))
         elif receipt.get("requires") and not str(region.get("caller_evidence") or "").strip():
-            self.fail(name, label, source, "caller_evidence: where every caller passes identical or separate buffers (file:line)",
+            buffers = "separate" if "disjoint" in receipt["requires"] else "identical or separate"
+            self.fail(name, label, source, f"caller_evidence: where every caller passes {buffers} buffers (file:line)",
                       receipt["requires"])
         elif bool(tier.get("strict_fp")) != bool(entry.get("strict_fp")):
             self.fail(name, label, source, "the strict_fp setting of the adopted tier", entry.get("strict_fp"))
@@ -2132,7 +2138,8 @@ def _reference_problems(name: str, region: Dict[str, Any], asset: str, function:
         fail(f"a call to {function} reachable from the entry function",
              "reachable from the entry: the call is only in a function the entry never calls")
     for call in live:
-        if call["result"] != "consumed":
+        # 没有返回值的函数经指针写出结果，调用本身就是使用。
+        if call["result"] != "consumed" and not call["returns_void"]:
             fail(f"the result of {function} read before being overwritten or discarded",
                  f"{call['result']}: {_RESULT_LABEL.get(call['result'], call['result'])} (line {call['line']})")
     # 只有无条件证据（调用点与其到入口的整条路径都不在条件之下）才记编译引用；
@@ -2258,7 +2265,8 @@ def _materialize_entry(
             if c2plan9._clang_supports_cflag(clang, tuple(c2plan9.resolve_target_args(None)), flag):
                 variant.setdefault("cflags", []).append(flag)
 
-    def asset_path(kind: str, asset: str) -> Optional[Path]:
+    def asset_path(region: Dict[str, Any]) -> Optional[Path]:
+        kind, asset = region["source"], str(region.get("asset") or "")
         if kind == "skeleton":
             return _skeleton_header(registry, asset)
         if kind == "primitive":
@@ -2266,11 +2274,11 @@ def _materialize_entry(
         if kind == "kernel":
             return _kernel_source(registry, asset, target.get("tier"))[0]
         if kind == ADOPTED:
-            return _kernel_source(registry, asset, next(region["tier"] for region in regions if region["source"] == ADOPTED))[0]
+            return _kernel_source(registry, asset, region["tier"])[0]
         return None
 
     def region_record(region: Dict[str, Any], status: str, **extra: Any) -> None:
-        path = asset_path(region["source"], str(region.get("asset") or ""))
+        path = asset_path(region)
         record.append({
             "id": _region_id(region), "entry": name, "region": region.get("region"), "kind": region["source"], "asset_id": region.get("asset"),
             "site_id": region.get("site_id"), "consumer": region.get("consumer"), "status": status,
@@ -2394,21 +2402,26 @@ def _materialize_entry(
             generated.write_text("".join(lines), encoding="utf-8")
             source_path = generated
     entry_includes = [c_file.parent] + list(include_dirs) + [header.parent for header in skeletons.values() if header.parent not in include_dirs]
-    adopted = next((region for region in regions if region.get("source") == ADOPTED), None)
-    if adopted:
-        # 适配源内含内核原文，编译参数与头文件目录沿用登记的档位。
-        meta = registry["optimizations"]["kernels"][adopted["asset"]]
-        tier = meta["tiers"][adopted["tier"]]
-        apply_alignment(tier)
-        variant.update(tier=adopted["tier"], no_vectorize=bool(tier.get("no_vectorize")))
+    adopted, segments = None, []
+    for region in (item for item in regions if item.get("source") == ADOPTED):
+        # 适配源内含内核原文，头文件目录沿用登记的档位；编译参数只在整函数由该内核实现时沿用。
+        meta = registry["optimizations"]["kernels"][region["asset"]]
+        tier = meta["tiers"][region["tier"]]
         folders = [Path(registry["base_dir"]) / meta["_dir"], *(header.parent for header in c2plan9.kernel_headers(registry["base_dir"], meta, tier))]
         entry_includes += [folder for folder in dict.fromkeys(folders) if folder not in entry_includes]
+        if region.get("region") != FUNCTION_REGION:
+            selected = _read_json(work_dir / region["receipt"], {})["selected"]
+            segments.append((selected["c_func"], region, work_dir / selected["c_file"]))
+            continue
+        adopted = region
+        apply_alignment(tier)
+        variant.update(tier=adopted["tier"], no_vectorize=bool(tier.get("no_vectorize")))
         used.append({"entry": name, "asset": adopted["asset"], "usage": "adopted", "tier": adopted["tier"], "receipt": adopted["receipt"],
                      "status": "compiled_reference"})
         region_record(adopted, "compiled_reference", tier=adopted["tier"], receipt=adopted["receipt"])
     # 同一个入口可被其他骨架函数调用。公开资格由登记声明决定。
     registered = {}
-    symbols = set(primitives)
+    symbols = {*primitives, *(function for function, _, _ in segments)}
     for asset, header in skeletons.items():
         try:
             registered[asset] = skeleton_functions(header, registry["optimizations"]["skeletons"][asset])
@@ -2426,6 +2439,13 @@ def _materialize_entry(
         if not found:
             used.append({"entry": name, "asset": asset, "usage": "consumed", "sites": len(report["symbols"][function]["calls"]), "status": status})
             region_record(region, status)
+    for function, region, _ in segments:
+        found, status = _reference_problems(name, region, region["asset"], function, report, "segment of")
+        problems.extend(found)
+        if not found:
+            used.append({"entry": name, "asset": region["asset"], "usage": "adopted-segment", "tier": region["tier"], "receipt": region["receipt"],
+                         "status": status})
+            region_record(region, status, tier=region["tier"], receipt=region["receipt"])
     for asset, header in sorted(skeletons.items()):
         asset_regions = [region for region in regions if region.get("asset") == asset]
         header_paths = {str(header), os.path.realpath(str(header))}
@@ -2485,8 +2505,9 @@ def _materialize_entry(
         return {"problems": problems}
     return {
         "variant": {**variant, "input": source_path},
-        "assets_used": used, "files": [c_file] + ([generated] if generated and generated != c_file else []) + list(skeletons.values()) + direct_headers,
-        "regions": record, "extra_includes": entry_includes if adopted else entry_includes[:1] + [header.parent for header in skeletons.values()],
+        "assets_used": used, "files": [c_file] + ([generated] if generated and generated != c_file else []) + list(skeletons.values()) + direct_headers
+                 + list(dict.fromkeys(header for _, _, header in segments)),
+        "regions": record, "extra_includes": entry_includes if adopted or segments else entry_includes[:1] + [header.parent for header in skeletons.values()],
         "generated": generated,
     }
 

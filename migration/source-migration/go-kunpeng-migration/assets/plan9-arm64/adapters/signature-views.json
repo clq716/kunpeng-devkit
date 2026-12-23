@@ -15,6 +15,7 @@
   "count_views": [
     {"id": "own-length", "source": "bound-parameter-length", "cost": 0},
     {"id": "count-value", "source": "integer-parameter", "go_types": ["int", "uint", "uintptr", "int64", "uint64"], "free_slots_only": true, "cost": 1},
+    {"id": "slice-count", "source": "integer-parameter", "go_types": ["int", "uint", "uintptr", "int64", "uint64"], "cost": 5},
     {"id": "any-length", "source": "every-length", "free_slots_only": true, "cost": 2},
     {"id": "shortest-length", "source": "minimum-of-lengths", "cost": 3}
   ],
@@ -22,11 +23,12 @@
     {"id": "same-scalar", "match": "same-class-and-width", "cost": 0}
   ],
   "result_views": [
-    {"id": "same-result", "match": "same-class-and-width", "cost": 0}
+    {"id": "same-result", "match": "same-class-and-width", "cost": 0},
+    {"id": "dropped-result", "match": "entry-returns-nothing", "cost": 8}
   ],
   "count_types": ["int", "uint", "uintptr"],
   "reorder_cost": 4,
   "constant_cost": 2,
   "shared_pointer_cost": 5,
-  "limits": {"bindings_per_kernel": 24, "count_choices": 48, "constant_choices": 32}
+  "limits": {"bindings_per_kernel": 24, "count_choices": 48, "constant_choices": 256}
 }

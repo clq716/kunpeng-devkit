@@ -56,9 +56,14 @@ TIMING_LENGTHS = (16, 64, 257, 1000)
 TIMING_TARGET_NS = 300_000
 TIMING_REPEATS = 7
 CASE_SECONDS = 20
-READ_ONLY = ("read-only", "no-memory-writes")
+READ_ONLY = ("read-only", "no-memory-writes", "none")
 # 部分重叠时逐块处理与逐元素处理的结果不同，属于调用契约；同址覆盖仍须一致。
 PARTIAL_OVERLAPS = ("forward", "backward")
+IN_PLACE = "overlap-same"  # 两个切片同址的用例名前缀
+SIMILAR_SHOWN = 8  # 没有获准参考时最多列出几个同签名函数
+# 缓冲区约束 -> 哪类缓冲区与参考不同，以及正式差分里对应的选项
+ALIAS_RULES = {"exact-or-disjoint": ("partly overlapping", "--no-partial-overlap"), "disjoint": ("overlapping or identical", "--no-overlap")}
+EVIDENCE = "<file:line>"
 STATUSES = ("adopted", "no-match", "inconclusive", "no-reference", "skipped")
 
 
@@ -74,12 +79,14 @@ def kernel_catalogue(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         contract = (registry["operators"].get(meta.get("operator_id") or name) or {})
         shape["constants"] = {key: plan9_views.constant_values(rule) for key, rule in (meta.get("constants") or {}).items()}
-        shape["shares"] = int((contract.get("semantic_contract") or {}).get("alias") != "disjoint")
+        semantics = contract.get("semantic_contract") or {}
+        shape["shares"] = int(semantics.get("alias") != "disjoint")
+        shape["writes"] = bool(semantics.get("effects")) and semantics["effects"] not in READ_ONLY
         tiers = {tier: info for tier, info in meta["tiers"].items() if info.get("symbol")}
         if tiers:
             listed.append({
                 "id": name, "shape": shape, "tiers": tiers, "default": meta["default_tier"], "meta": meta,
-                "read_only": (contract.get("semantic_contract") or {}).get("effects") in READ_ONLY,
+                "read_only": semantics.get("effects") in READ_ONLY,
                 "tier_role": tier_role(contract),
             })
     return listed
@@ -133,11 +140,15 @@ def recall(row: Dict[str, Any], kernels: Sequence[Dict[str, Any]], views: Dict[s
 def reference_for(row: Dict[str, Any], entry: str, args: argparse.Namespace) -> Tuple[Optional[Dict[str, Any]], str]:
     """定位可调用的 Go 参考：命令行优先，其次是通过准入的同族参考或跨构建同名实现。"""
     tags = list(args.reference_tags or [])
-    if args.reference:
-        return {"name": args.reference, "tags": tags, "origin": "command line"}, ""
+    chosen = {name: function for name, _, function in (item.rpartition("=") for item in args.reference or [])}
+    if entry in chosen or "" in chosen:
+        return {"name": chosen.get(entry) or chosen[""], "tags": tags, "origin": "command line"}, ""
     record = row.get("oracle_consistency") or {}
     if record.get("admission") != "admitted":
-        return None, "no admitted Go reference; verify a scalar C first, then pass --tree <project root> --reference <entry>"
+        similar = ", ".join(((row.get("go_host") or {}).get("same_signature") or [])[:SIMILAR_SHOWN])
+        return None, "no admitted Go reference; " + (
+            f"Go functions with the same signature in this package: {similar}. Pass --reference {entry}=<function> if one computes the same thing"
+            if similar else "verify a scalar C first, then pass --tree <project root> --reference <entry>")
     reference = record.get("reference") or {}
     if reference.get("receiver"):
         return None, f"the reference {reference.get('function')} is a method; pass --reference with a plain function"
@@ -195,7 +206,7 @@ def load_cases(matrix: Dict[str, Any], golden: Dict[str, Any], shape: Dict[str, 
             if param["kind"] == "scalar":
                 words.append(("word", int.from_bytes(inputs[index].ljust(8, b"\0"), "little")))
                 continue
-            size, offset, home = param["bits"] // 8, 0, index
+            size, offset, home = param["bits"] // 8 * param["lanes"], 0, index
             count = param["array"] or 1
             if param["kind"] in ("slice", "string"):
                 count = case["length"] + (case["shift"] if case["uneven"] == index else 0)
@@ -211,11 +222,16 @@ def load_cases(matrix: Dict[str, Any], golden: Dict[str, Any], shape: Dict[str, 
             words.append(("address", home, offset))
             if param["kind"] in ("slice", "string"):
                 words.append(("word", count))
-        result = expected.get("out.r0")
+        results, position = [], 0
+        for index, item in enumerate(shape["results"]):
+            part = expected[f"out.r{index}"]
+            position = (position + item["bits"] // 8 - 1) // (item["bits"] // 8) * (item["bits"] // 8)
+            results.append((position, bytes.fromhex(part["hex"]), part.get("float_bits", 0)))
+            position += item["bits"] // 8
         cases.append({
             "name": case["name"], "kind": case["kind"], "advisory": advisory, "length": case["length"], "residue": case["residue"],
             "plant": case["plant"], "words": words, "memory": memory, "shared": pair is not None,
-            "result": bytes.fromhex(result["hex"]) if result else b"", "result_float": (result or {}).get("float_bits", 0),
+            "results": results,
         })
     return cases
 
@@ -227,7 +243,7 @@ def written_parameters(cases: Iterable[Dict[str, Any]]) -> List[int]:
 def variation(cases: Sequence[Dict[str, Any]]) -> Dict[str, int]:
     """期望值的变化程度：不同结果的个数，以及与最常见结果不同的用例数。"""
     effects = Counter(
-        (case["result"], tuple(item["after"] if item["before"] != item["after"] else b"" for item in case["memory"])) for case in cases)
+        (tuple(case["results"]), tuple(item["after"] if item["before"] != item["after"] else b"" for item in case["memory"])) for case in cases)
     common = effects.most_common(1)[0][1] if effects else 0
     return {"distinct": len(effects), "varied": len(cases) - common}
 
@@ -256,12 +272,15 @@ def tier_includes(base: Path, kernel: Dict[str, Any], tier: str) -> List[Path]:
     return list(dict.fromkeys(folders))
 
 
-def implementation(base: Path, shape: Dict[str, Any], kernel: Dict[str, Any], tier: str, choice: Dict[str, Any], name: str) -> str:
-    """交付用的 C：内核原文加一个按入口签名书写的适配函数。"""
+def implementation(base: Path, shape: Dict[str, Any], kernel: Dict[str, Any], tier: str, choice: Dict[str, Any], name: str,
+                   segment: bool = False) -> str:
+    """交付用的 C：内核原文加一个按入口签名书写的适配函数；循环段的适配函数强制内联，供入口的 C 包含后调用。"""
     info = kernel["tiers"][tier]
     source = base / "optimizations" / "kernels" / kernel["id"] / info["src"]
+    prefix = "static inline __attribute__((always_inline)) " if segment else ""
     return plan9_views.adapter_source(source.read_text(encoding="utf-8"), f"kernel {kernel['id']} tier {tier}",
-                                      [plan9_views.adapter_function(shape, name, info["symbol"], choice["arguments"])])
+                                      [prefix + plan9_views.adapter_function(shape, name, info["symbol"], choice["arguments"])],
+                                      plan9_views.result_declaration(shape))
 
 
 class Builder:
@@ -303,13 +322,14 @@ class Builder:
     def adapters(self, shape: Dict[str, Any], calls: Sequence[Dict[str, Any]], objects: Dict[Tuple[str, str], Path], output: Path) -> Path:
         """把一批（内核，档位，绑定）的适配函数编译成一个共享库。"""
         prototypes, functions = {}, []
+        declared = {plan9_views.result_declaration(item) for item in (shape, *(call["kernel"]["shape"] for call in calls))}
         for index, call in enumerate(calls):
             symbol = call["kernel"]["tiers"][call["tier"]]["symbol"]
             prototypes[symbol] = plan9_views.kernel_prototype(call["kernel"]["shape"], symbol, call["slice_mode"])
             functions.append("static " + plan9_views.adapter_function(shape, f"kp_entry_{index}", symbol, call["binding"]["arguments"])
                              + _harness(shape, index, f"kp_entry_{index}"))
         source = output.with_suffix(".c")
-        source.write_text("#include <stdint.h>\n" + "".join(prototypes.values()) + "\n".join(functions), encoding="utf-8")
+        source.write_text("#include <stdint.h>\n" + "".join(sorted(declared)) + "".join(prototypes.values()) + "\n".join(functions), encoding="utf-8")
         linked = sorted({str(objects[call["kernel"]["id"], call["tier"]]) for call in calls})
         error = self._run([*self._flags({"march": "armv8-a"}, ()), "-shared", str(source), *linked], output)
         if error:
@@ -394,14 +414,15 @@ def _evaluate(library: Any, index: int, job: Dict[str, Any], arenas: Dict[int, _
         for where in places:
             words, checks = _place(case, arenas, where)
             call(words, result)
-            width = len(case["result"])
-            if not _same(result.raw[:width], case["result"], case["result_float"], job["tolerance"]):
-                problem = f"result {result.raw[:width].hex()} instead of {case['result'].hex()}"
+            wrong = [(result.raw[at:at + len(want)], want) for at, want, bits in case["results"]
+                     if not _same(result.raw[at:at + len(want)], want, bits, job["tolerance"])]
+            if wrong:
+                problem = f"result {wrong[0][0].hex()} instead of {wrong[0][1].hex()}"
             elif any(not _same(ctypes.string_at(target, len(after)), after, bits, job["tolerance"]) for target, after, bits in checks):
                 problem = "memory differs"
             if problem:
                 break
-        if problem and case["advisory"]:
+        if problem and (case["advisory"] or index in job["separate"] and case["name"].startswith(IN_PLACE)):
             notes.append(case["name"])
         elif problem:
             failures.append({"case": case["name"], "detail": problem})
@@ -438,6 +459,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
     """逐个绑定派生子进程试跑，子进程异常退出只算这个绑定失败。"""
     with open(args.job, "rb") as stream:
         job = pickle.load(stream)
+    job["separate"] = set(args.separate)
     library = ctypes.CDLL(str(args.library))
     sizes: Dict[int, int] = {}
     for case in job["cases"]:
@@ -476,9 +498,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
     return 0
 
 
-def _try(library: Path, job: Path, count: int, jobs: int = 1) -> List[Dict[str, Any]]:
+def _try(library: Path, job: Path, kernels: Sequence[Dict[str, Any]], in_place: bool, jobs: int = 1) -> List[Dict[str, Any]]:
+    """试跑一个动态库；`kernels` 与库里的入口逐个对应，契约要求缓冲区互不重叠的内核，
+    同址差别只提示；`in_place` 表示调用方会传入同一缓冲区，同址差别一律算失败。"""
+    count, separate = len(kernels), [str(index) for index, kernel in enumerate(kernels) if not in_place and not kernel["shape"]["shares"]]
     done = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "worker", "--library", str(library), "--job", str(job),
-                           "--count", str(count), "--jobs", str(jobs)], capture_output=True, text=True, timeout=CASE_SECONDS * count + 120)
+                           "--count", str(count), "--jobs", str(jobs), *(["--separate", *separate] if separate else [])],
+                          capture_output=True, text=True, timeout=CASE_SECONDS * count + 120)
     if done.returncode:
         raise RuntimeError(f"trial worker failed for {library.name}: {done.stderr[-400:]}")
     return json.loads(done.stdout)
@@ -492,6 +518,12 @@ def usable_tiers(kernel: Dict[str, Any], march: str) -> List[str]:
 
     names = [name for name, info in kernel["tiers"].items() if tier_fits(info, march)]
     return sorted(names, key=lambda name: (name != kernel["default"], name == "scalar", name))
+
+
+def _alias_rule(outcome: Dict[str, Any]) -> str:
+    """采用这个内核时调用方须满足的缓冲区约束；空串表示任意重叠都与参考一致。"""
+    names = outcome.get("overlap_differences") or []
+    return "disjoint" if any(name.startswith(IN_PLACE) for name in names) else "exact-or-disjoint" if names else ""
 
 
 def _score(timing: Dict[str, float]) -> float:
@@ -508,14 +540,16 @@ def _write_job(path: Path, cases: List[Dict[str, Any]], tolerance: int, timing: 
 def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: argparse.Namespace, pool: ThreadPoolExecutor) -> Dict[str, Any]:
     """处理一个入口：导出期望、逐内核对拍、给通过的档位计时，返回回执。"""
     entry, shape, base = found["entry"], found["shape"], builder.base
-    package = Path(row["file"]).parent.as_posix()
-    stem = f"{slugify(package, 'root')}__{slugify(entry, 'entry')}"
+    segment = row.get("segment_of")
+    package = segment or Path(row["file"]).parent.as_posix()
+    stem = f"{slugify(package, 'root')}__{'segment__' if segment else ''}{slugify(entry, 'entry')}"
     out_dir = args.work_dir / OUT_DIR / stem
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt: Dict[str, Any] = {
         "schema_version": ADOPT_SCHEMA, "entry": entry, "package": package, "function_id": row["function_id"],
         "signature": shape["signature"], "march": args.march, "registry_sha256": registry_digest(), "generated_at": now_iso(),
         "recalled": {item["kernel"]["id"]: len(item["bindings"]) for item in found["kernels"]},
+        **({"segment": True} if segment else {}),
     }
 
     def finish(status: str, reason: str = "", **extra: Any) -> Dict[str, Any]:
@@ -534,6 +568,12 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     if golden is None:
         return finish("no-reference", why)
     cases = load_cases(matrix, golden, shape)
+    # 切片长短不一的用例只在试跑里有，参考在那里 panic 说明它要求等长，不需要向正式差分声明守卫。
+    formal = {case["name"] for case in matrix["cases"] if case["in_contract"] and case["kind"] != "uneven"}
+    panics = formal.intersection(item["name"] for item in golden["cases"] if item.get("panicked"))
+    if panics:
+        # 参考在这些输入上 panic，内核没有对照；调用方是否会传入由人或模型核对。
+        receipt["reference_panics"] = sorted(panics)
     written, varied = written_parameters(cases), variation([case for case in cases if not case["advisory"]])
     receipt.update(comparison=matrix["comparison"], written_parameters=[shape["params"][index]["name"] for index in written],
                    cases={"total": len(matrix["cases"]), "compared": len(cases), **varied})
@@ -572,7 +612,7 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     receipt.update(tried=len({call["kernel"]["id"] for call in calls}), bindings=len(calls), not_compiled=failed)
     if not calls:
         return finish("no-match", "no candidate kernel can be tried")
-    outcomes = _try(builder.adapters(shape, calls, objects, out_dir / "trial.so"), job, len(calls), args.jobs)
+    outcomes = _try(builder.adapters(shape, calls, objects, out_dir / "trial.so"), job, [call["kernel"] for call in calls], args.in_place, args.jobs)
     near = [{"kernel": call["kernel"]["id"], "arguments": call["binding"]["arguments"], "passed": outcome["passed"], "total": outcome["total"],
              "first_failure": outcome["failures"][0]} for call, outcome in zip(calls, outcomes) if outcome["failures"] and outcome["passed"]]
     receipt["closest"] = sorted(near, key=lambda item: -item["passed"])[:5]
@@ -588,7 +628,7 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     if not best:
         return finish("no-match", "every kernel with matching parameters disagrees with the reference")
     finals, objects = prepare([{**call, "tier": tier} for call in best.values() for tier in usable_tiers(call["kernel"], args.march)])
-    outcomes = _try(builder.adapters(shape, finals, objects, out_dir / "tiers.so"), timing_job, len(finals))
+    outcomes = _try(builder.adapters(shape, finals, objects, out_dir / "tiers.so"), timing_job, [call["kernel"] for call in finals], args.in_place)
     results: Dict[str, Dict[str, Any]] = {}
     for call, outcome in zip(finals, outcomes):
         item = results.setdefault(call["kernel"]["id"], {
@@ -599,21 +639,24 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
             "overlap_differences": outcome.get("overlap_differences") or [],
             **({"first_failure": outcome["failures"][0]} if outcome["failures"] else {})}
     receipt["matched"] = list(results.values())
-    options = sorted((_score(outcome["timing_ns"]), index) for index, outcome in enumerate(outcomes) if not outcome["failures"])
+    # 任何档位都不要求缓冲区分开的内核优先，其余按耗时。
+    separate = {call["kernel"]["id"] for call, outcome in zip(finals, outcomes) if _alias_rule(outcome) == "disjoint"}
+    options = sorted((finals[index]["kernel"]["id"] in separate, _score(outcome["timing_ns"]), index)
+                     for index, outcome in enumerate(outcomes) if not outcome["failures"])
     if not options:
         return finish("no-match", "no tier of the matching kernels passes on this machine")
-    chosen, outcome = finals[options[0][1]], outcomes[options[0][1]]
+    chosen, outcome = finals[options[0][-1]], outcomes[options[0][-1]]
     kernel, tier = chosen["kernel"], chosen["tier"]
     info = kernel["tiers"][tier]
-    c_func = f"kp_{slugify(entry, 'entry')}".replace("-", "_").replace(".", "_")
-    c_file = args.work_dir / "build" / "csrc" / package / f"{slugify(entry, 'entry')}.c"
+    c_func = f"kp_{'segment_' if segment else ''}{slugify(entry, 'entry')}".replace("-", "_").replace(".", "_")
+    c_file = args.work_dir / "build" / "csrc" / package / (f"segments/{slugify(entry, 'entry')}.h" if segment else f"{slugify(entry, 'entry')}.c")
     c_file.parent.mkdir(parents=True, exist_ok=True)
-    c_file.write_text(implementation(base, shape, kernel, tier, chosen["binding"], c_func), encoding="utf-8")
-    final = _try(builder.delivered(shape, kernel, tier, c_file, c_func, out_dir / "delivered.so"), job, 1)[0]
+    c_file.write_text(implementation(base, shape, kernel, tier, chosen["binding"], c_func, bool(segment)), encoding="utf-8")
+    final = _try(builder.delivered(shape, kernel, tier, c_file, c_func, out_dir / "delivered.so"), job, [kernel], args.in_place)[0]
     if final["failures"]:
         return finish("no-match", f"the generated C disagrees with the reference: {final['failures'][0]}")
     return finish("adopted", boundary_differences=outcome["boundary_differences"], overlap_differences=outcome["overlap_differences"],
-                  requires=["exact-or-disjoint"] if outcome["overlap_differences"] else [], selected={
+                  requires=[_alias_rule(outcome)] if outcome["overlap_differences"] else [], selected={
         "asset": kernel["id"], "tier": tier, "march": info["march"], "c_file": str(c_file.relative_to(args.work_dir)), "c_func": c_func,
         "c_sha256": hash_file_sha256(c_file), "arguments": chosen["binding"]["arguments"], "strict_fp": bool(info.get("strict_fp")),
         "no_vectorize": bool(info.get("no_vectorize")), "constants": chosen["binding"]["constants"],
@@ -621,16 +664,35 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     })
 
 
+def entry_signature(receipt: Dict[str, Any]) -> str:
+    """带入口名的签名；摘要里的宿主签名可能省略名字。"""
+    signature = receipt["signature"]
+    return f"func {receipt['entry']}{signature[4:]}" if signature.startswith("func(") else signature
+
+
+def verify_arguments(row: Dict[str, Any], receipt: Dict[str, Any], tree: Path) -> List[str]:
+    """正式差分 `go_oracle.py verify` 除目录与工具外的参数；调用方证据要逐个核对，留成尖括号占位。"""
+    reference = receipt["reference"]
+    arguments = ["--package", receipt["package"], "--signature", entry_signature(receipt)]
+    if reference["name"] == receipt["entry"]:
+        arguments += ["--oracle-mode", "baseline-golden", "--baseline-tree", str(tree)]
+        arguments += [text for tag in reference["tags"] for text in ("--baseline-tags", tag)]
+    else:
+        arguments += ["--oracle-mode", "pure-go", "--reference", reference["name"]]
+    for name, layout in ((row.get("go_host") or {}).get("numeric_types") or {}).items():
+        arguments += ["--numeric-type", f"{name}={layout}"]
+    for rule in receipt["requires"]:
+        arguments += [ALIAS_RULES[rule][1], EVIDENCE]
+    return arguments + (["--guaranteed", "<guard>", EVIDENCE] if receipt.get("reference_panics") else [])
+
+
 def plan_entry(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
     """采用结果对应的计划条目：整个入口由一个 `adopted-kernel` 区域认领。"""
     selected = receipt["selected"]
     source = Path(row["file"])
     name = source.name.replace("_amd64", "").removesuffix(".s") + "_arm64.s"
-    signature = receipt["signature"]
-    if signature.startswith("func("):
-        signature = f"func {receipt['entry']}{signature[4:]}"
     entry = {
-        "target": {"symbol": receipt["entry"], "asm_file": (source.parent / name).as_posix(), "go_sig": signature, "march": receipt["march"]},
+        "target": {"symbol": receipt["entry"], "asm_file": (source.parent / name).as_posix(), "go_sig": entry_signature(receipt), "march": receipt["march"]},
         "sources": [row["function_id"]], "c_file": selected["c_file"], "c_func": selected["c_func"],
         "regions": [{
             "id": "whole", "region": "function", "source": "adopted-kernel", "asset": selected["asset"], "tier": selected["tier"],
@@ -643,6 +705,33 @@ def plan_entry(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
     if selected["strict_fp"]:
         entry["strict_fp"] = True
     return entry
+
+
+def segment_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
+    """把独立的 Go 段文件放进临时模块，每个 `--signature` 对应其中一个函数，它既是入口也是参考。"""
+    import go_diff_matrix
+
+    args.tree = args.work_dir / OUT_DIR / "segments" / slugify(args.package, "root") / args.source.stem
+    args.tree.mkdir(parents=True, exist_ok=True)
+    version = subprocess.run([args.go, "env", "GOVERSION"], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    release = ".".join(version.removeprefix("go").split(".")[:2])
+    (args.tree / "go.mod").write_text(f"module segments\n\ngo {release}\n", encoding="utf-8")
+    (args.tree / "segments.go").write_bytes((args.work_dir / args.source).read_bytes())
+    rows = []
+    for signature in args.signature:
+        name = go_diff_matrix.describe(signature)["entry"]
+        rows.append({
+            "function_id": f"segment:{args.package}:{name}", "symbol": name, "file": "segments.go", "segment_of": args.package,
+            "go_host": {"name": name, "signature": signature}, "oracle_consistency": {"admission": "admitted", "kind": CROSS_BUILD},
+        })
+    return rows
+
+
+def plan_region(receipt: Dict[str, Any]) -> Dict[str, Any]:
+    """循环段的计划区域模板；`region` 与 `evidence` 由使用它的入口填写。"""
+    selected = receipt["selected"]
+    return {"id": receipt["entry"], "region": "", "source": "adopted-kernel", "asset": selected["asset"], "tier": selected["tier"],
+            "receipt": receipt["receipt"], "evidence": [], **({"caller_evidence": ""} if receipt["requires"] else {})}
 
 
 def update_plan(path: Path, package: str, briefs: str, entries: List[Dict[str, Any]]) -> None:
@@ -687,14 +776,16 @@ def cmd_shapes(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """`run` 与 `segment` 共用：两者只差入口从哪里来、认定后写成整函数条目还是循环段区域。"""
     if platform.machine() != "aarch64":
-        raise ValueError("run must be executed on the ARM64 target; use `shapes` elsewhere")
+        raise ValueError(f"{args.command} must be executed on the ARM64 target; use `shapes` elsewhere")
     args.work_dir = args.work_dir.resolve()
     if args.preflight is None:
         args.preflight = args.work_dir / "reports" / "preflight.json"
     base = default_assets_dir()
     kernels, views = kernel_catalogue(load_registry(base)), plan9_views.load_views(base)
-    rows, summary, adopted = _rows(args, args.work_dir / args.briefs), [], []
+    segment = args.command == "segment"
+    rows, summary, adopted = segment_rows(args) if segment else _rows(args, args.work_dir / args.briefs), [], []
     builder = Builder(base, args.work_dir / OUT_DIR / "kernels" / registry_digest()[:12], args.clang)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for row in rows:
@@ -711,11 +802,20 @@ def cmd_run(args: argparse.Namespace) -> int:
                 if receipt["boundary_differences"]:
                     line["note"] = ("differs from the Go reference where values reach the limits of their type: "
                                     "compare with the source assembly before accepting " + ", ".join(receipt["boundary_differences"][:4]))
+                if receipt.get("reference_panics"):
+                    line["not_compared"] = ("the Go reference panics on these inputs: check that no caller passes them, then state the guard with "
+                                            "go_oracle.py verify --guaranteed: " + ", ".join(receipt["reference_panics"][:4]))
                 if receipt["requires"]:
-                    line["requires"] = ("partly overlapping buffers give another result than the Go reference: fill caller_evidence in the plan "
-                                        "region and pass the same text to go_oracle.py verify --no-partial-overlap")
-                line["plan_entry"] = plan_entry(row, receipt)
-                adopted.append((Path(row["file"]).parent.as_posix(), line["plan_entry"]))
+                    kind, option = ALIAS_RULES[receipt["requires"][0]]
+                    line["requires"] = (f"{kind} buffers give another result than the Go reference: fill caller_evidence in the plan "
+                                        f"region and pass the same text to go_oracle.py verify {option}")
+                if segment:
+                    header = Path(receipt["selected"]["c_file"])
+                    line.update(include=f"{header.parent.name}/{header.name}", c_func=receipt["selected"]["c_func"], plan_region=plan_region(receipt))
+                else:
+                    line["verify"] = verify_arguments(row, receipt, args.tree.resolve())
+                    line["plan_entry"] = plan_entry(row, receipt)
+                    adopted.append((receipt["package"], line["plan_entry"]))
             elif receipt.get("closest"):
                 line["closest"] = receipt["closest"][:2]
             summary.append(line)
@@ -730,26 +830,35 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    """命令行入口：`shapes` 列出接得上的内核，`run` 在目标机上对拍认定。"""
+    """命令行入口：`shapes` 列出接得上的内核，`run` 在目标机上对拍认定整函数，`segment` 认定一段循环。"""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     shapes = sub.add_parser("shapes", help="list the library kernels each entry can call (no compilation)")
     shapes.add_argument("--briefs", required=True, type=Path)
-    run = sub.add_parser("run", help="compare the kernels with the Go reference on the ARM64 target and adopt one")
-    run.add_argument("--work-dir", required=True, type=Path)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--work-dir", required=True, type=Path)
+    common.add_argument("--go", default="go")
+    common.add_argument("--clang", default="clang")
+    common.add_argument("--march", default=DEFAULT_MARCH, help=f"target -march; tiers needing more are not selected (default: {DEFAULT_MARCH})")
+    common.add_argument("--seed", type=int, default=1, help="input set to draw (default: 1; the formal differential uses 0)")
+    common.add_argument("--max-length", type=int, default=1000, help="longest slice in the trial cases (default: 1000)")
+    common.add_argument("--timeout", type=int, default=300, help="seconds for running the reference (default: 300)")
+    common.add_argument("--in-place", action="store_true",
+                     help="callers pass the same buffer for input and output: reject kernels that need separate buffers")
+    common.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
+    run = sub.add_parser("run", parents=[common], help="compare the kernels with the Go reference on the ARM64 target and adopt one")
+    segment = sub.add_parser("segment", parents=[common], help="adopt kernels for loops written as standalone Go functions")
+    segment.add_argument("--package", required=True, help="project-relative package directory of the entry that uses the loops")
+    segment.add_argument("--source", required=True, type=Path, help="Go file with the loop functions (standard library only), relative to the work dir")
+    segment.add_argument("--signature", required=True, action="append", help='Go signature of one loop function, "func name(params) result" (repeatable)')
+    segment.set_defaults(reference=[], reference_tags=[], plan=None, preflight=None)
     run.add_argument("--briefs", required=True, help="migration-briefs.json, relative to the work dir")
     run.add_argument("--tree", required=True, type=Path, help="tree that holds the Go reference (SOURCE_ROOT; PROJECT_ROOT for a verified scalar)")
-    run.add_argument("--reference", help="Go function to compare with (default: the admitted reference in the briefs)")
+    run.add_argument("--reference", action="append", default=[],
+                     help="Go function to compare with, <entry>=<function> or one name for every entry (repeatable; default: the admitted reference in the briefs)")
     run.add_argument("--reference-tags", action="append", default=[], help="build tag that selects the reference (repeatable)")
-    run.add_argument("--go", default="go")
-    run.add_argument("--clang", default="clang")
-    run.add_argument("--march", default=DEFAULT_MARCH, help=f"target -march; tiers needing more are not selected (default: {DEFAULT_MARCH})")
     run.add_argument("--plan", help="plan.json to create or update, relative to the work dir")
     run.add_argument("--preflight", type=Path, help="preflight.json (default: <work-dir>/reports/preflight.json)")
-    run.add_argument("--seed", type=int, default=1, help="input set to draw (default: 1; the formal differential uses 0)")
-    run.add_argument("--max-length", type=int, default=1000, help="longest slice in the trial cases (default: 1000)")
-    run.add_argument("--timeout", type=int, default=300, help="seconds for running the reference (default: 300)")
-    run.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     for command in (shapes, run):
         command.add_argument("--package", help="project-relative package directory")
         command.add_argument("--entry", action="append", default=[], help="entry name (repeatable; default: every function in scope)")
@@ -758,9 +867,10 @@ def main() -> int:
     worker.add_argument("--job", required=True, type=Path)
     worker.add_argument("--count", required=True, type=int)
     worker.add_argument("--jobs", type=int, default=1)
+    worker.add_argument("--separate", type=int, nargs="*", default=[])
     args = parser.parse_args()
     try:
-        return {"shapes": cmd_shapes, "run": cmd_run, "worker": cmd_worker}[args.command](args)
+        return {"shapes": cmd_shapes, "run": cmd_run, "segment": cmd_run, "worker": cmd_worker}[args.command](args)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"status": "error", "message": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
         return 1

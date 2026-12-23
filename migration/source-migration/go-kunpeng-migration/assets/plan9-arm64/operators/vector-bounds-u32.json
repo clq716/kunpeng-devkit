@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "vector-bounds-u32",
+  "aliases": [],
+  "title": "Smallest and largest uint32 of a slice in one pass",
+  "domain": "numeric-vector",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-bounds-u32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "bounds-reduction",
+    "element_bits": 32,
+    "element_type": "unsigned",
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "read-only",
+    "result": "smallest then largest element, both starting from the first one; two zeros for an empty input"
+  },
+  "go_sig": "func BoundsU32(a []uint32) (low, high uint32)",
+  "match_rules": {
+    "name_tokens": [
+      "minmaxu32",
+      "minmaxuint32",
+      "boundsuint32",
+      "maxminuint32"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "type-limits"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ]
+}

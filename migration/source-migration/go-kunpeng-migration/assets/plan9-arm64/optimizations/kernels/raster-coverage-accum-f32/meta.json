@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "raster-coverage-accum-f32",
+  "operator_id": "raster-coverage-accum-f32",
+  "tier_role": "reference-only",
+  "go_sig": "func RasterCoverageAccumF32(dst []uint8, src []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "RasterCoverageAccumF32Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "RasterCoverageAccumF32NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-add-the-deltas-in-groups-rounding-changes-output-bytes",
+    "do-not-scale-by-256-full-coverage-would-wrap-to-zero"
+  ],
+  "compiler": "c2plan9"
+}

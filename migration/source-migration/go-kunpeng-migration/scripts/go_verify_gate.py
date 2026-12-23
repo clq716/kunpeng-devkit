@@ -435,6 +435,7 @@ def run_step(
     timeout_sec: int,
     tail_chars: int = 1500,
     keep_full_output: bool = False,
+    address_space: int = 0,
 ) -> Dict[str, Any]:
     """以独立进程组执行单条 Go 门禁命令，超时强杀整组并自动标记被 OOM 杀死的包。
 
@@ -443,7 +444,7 @@ def run_step(
     """
     started = time.monotonic()
     rc, full_out, _, timed_out = run_process_group(
-        cmd, cwd=cwd, env=env, timeout=timeout_sec, merge_stderr=True, kill_grace=KILL_GRACE_SEC
+        cmd, cwd=cwd, env=env, timeout=timeout_sec, merge_stderr=True, kill_grace=KILL_GRACE_SEC, address_space=address_space
     )
     elapsed = round(time.monotonic() - started, 3)
     step = _step_result(name, cmd, env, rc, elapsed, full_out, timed_out, tail_chars)

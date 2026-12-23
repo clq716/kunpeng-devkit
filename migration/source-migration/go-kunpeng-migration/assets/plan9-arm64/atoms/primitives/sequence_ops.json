@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "sequence_ops",
+  "header": "sequence_ops.h",
+  "domain": "codec-transform",
+  "replaces_x86": [
+    "VPSLLDQ",
+    "VPERMD",
+    "VPUNPCKLBW",
+    "VPUNPCKHBW",
+    "VPSHUFB"
+  ],
+  "tiers": [
+    "neon",
+    "scalar"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_delta_encode_u32_scalar",
+      "signature": "uint32_t kp_delta_encode_u32_scalar(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t prev)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_decode_u32_scalar",
+      "signature": "uint32_t kp_delta_decode_u32_scalar(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t bias, uint32_t prev)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_encode_u32_neon",
+      "signature": "uint32_t kp_delta_encode_u32_neon(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t prev)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_decode_u32_neon",
+      "signature": "uint32_t kp_delta_decode_u32_neon(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t bias, uint32_t prev)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_encode_u64_scalar",
+      "signature": "uint64_t kp_delta_encode_u64_scalar(uint64_t *dst, const uint64_t *src, int64_t n, uint64_t prev)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_decode_u64_scalar",
+      "signature": "uint64_t kp_delta_decode_u64_scalar(uint64_t *dst, const uint64_t *src, int64_t n, uint64_t bias, uint64_t prev)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_encode_u64_neon",
+      "signature": "uint64_t kp_delta_encode_u64_neon(uint64_t *dst, const uint64_t *src, int64_t n, uint64_t prev)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_delta_decode_u64_neon",
+      "signature": "uint64_t kp_delta_decode_u64_neon(uint64_t *dst, const uint64_t *src, int64_t n, uint64_t bias, uint64_t prev)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_planes_split_scalar",
+      "signature": "void kp_planes_split_scalar(uint8_t *dst, const uint8_t *src, int64_t n, int64_t width, int64_t from)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_planes_split_neon",
+      "signature": "void kp_planes_split_neon(uint8_t *dst, const uint8_t *src, int64_t n, int64_t width)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_planes_merge_scalar",
+      "signature": "void kp_planes_merge_scalar(uint8_t *dst, const uint8_t *src, int64_t n, int64_t width, int64_t from)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_planes_merge_neon",
+      "signature": "void kp_planes_merge_neon(uint8_t *dst, const uint8_t *src, int64_t n, int64_t width)",
+      "tier": "neon",
+      "guard_page_safe": true
+    }
+  ]
+}

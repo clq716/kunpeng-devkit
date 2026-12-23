@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "bytes-plane-split",
+  "aliases": [],
+  "title": "Split multi-byte elements into one plane per byte position",
+  "domain": "codec-transform",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-plane-split",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "byte-plane-split",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "n = len(src) / width; no-op unless len(dst) >= n * width",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "dst[b * n + i] = src[i * width + b] for i < n and b < width",
+    "constants": "width 2, 4 or 8 bytes per element"
+  },
+  "go_sig": "func PlaneSplit(dst, src []byte, width int)",
+  "match_rules": {
+    "name_tokens": [
+      "bytestreamsplitencode",
+      "byteshufflesplit",
+      "planesplit"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "length-not-a-multiple-of-width"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/sequence_ops.h"
+  ]
+}

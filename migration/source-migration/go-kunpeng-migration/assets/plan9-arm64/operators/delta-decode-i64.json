@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "delta-decode-i64",
+  "aliases": [],
+  "title": "Running sum of 64-bit integers with a constant bias",
+  "domain": "codec-transform",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/delta-decode-i64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "biased-running-sum",
+    "element_bits": 64,
+    "element_type": "integer",
+    "access": "contiguous",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "result": "dst[i] = dst[i-1] + src[i] + bias with prev before the first element; returns the last output element, or prev for an empty input"
+  },
+  "go_sig": "func DeltaDecodeI64(dst, src []uint64, bias, prev uint64) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "deltadecode64",
+      "prefixsumbias64"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "wraparound",
+      "in-place"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/sequence_ops.h"
+  ]
+}

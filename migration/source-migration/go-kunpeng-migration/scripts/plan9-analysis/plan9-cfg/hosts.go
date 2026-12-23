@@ -795,11 +795,13 @@ type goHost struct {
 	FileDirectives *[]string `json:"file_directives,omitempty"`
 	// Frame 给出汇编声明的 ABI0 栈帧布局，用来区分 ABI 返回槽写入与业务状态写入。
 	Frame *goFrame `json:"frame,omitempty"`
-	// NumericTypes 给出汇编声明签名里具名数值类型的底层类型，键与签名文本的写法一致。
+	// NumericTypes 给出汇编声明签名里各数值类型展平后的布局，键与签名文本的写法一致。
 	NumericTypes map[string]string `json:"numeric_types,omitempty"`
-	ValueUses    []goValueUse      `json:"function_value_uses,omitempty"`
-	Unresolved   []goIndirect      `json:"unresolved_calls,omitempty"`
-	References   []goReference     `json:"go_references,omitempty"`
+	// SameSignature 列出同包内签名完全相同、有 Go 函数体的包级函数，只作参考的候选，不代表语义相同。
+	SameSignature []string      `json:"same_signature,omitempty"`
+	ValueUses     []goValueUse  `json:"function_value_uses,omitempty"`
+	Unresolved    []goIndirect  `json:"unresolved_calls,omitempty"`
+	References    []goReference `json:"go_references,omitempty"`
 	// 同名 Go 实现的位置，跳转形态由指令图核对。不能作为链接或等价证明。
 	JumpBody *goJumpBody `json:"jump_body,omitempty"`
 	// DispatchVariables 列出分发到该汇编入口的包级函数变量。
@@ -1841,36 +1843,117 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 	return frame
 }
 
-// namedNumericTypes 展开切片、指针与定长数组的元素，收集底层为数值或布尔的具名类型。
-func namedNumericTypes(sig *types.Signature, pkg *types.Package) map[string]string {
-	qualifier := func(other *types.Package) string {
-		if other == pkg {
-			return ""
+// layoutLanesMax 限制展平后的基本数值个数，超出时按不能展平处理。
+const layoutLanesMax = 4096
+
+// flatLayout 把数值、数组和只含同种数值的结构体展平为基本类型名与个数；不能展平时个数为 0。
+func flatLayout(typ types.Type) (string, int64) {
+	switch t := typ.Underlying().(type) {
+	case *types.Basic:
+		if t.Info()&(types.IsInteger|types.IsFloat|types.IsBoolean) != 0 && t.Info()&types.IsUntyped == 0 {
+			return types.Typ[t.Kind()].Name(), 1
 		}
-		return other.Name()
+	case *types.Array:
+		name, lanes := flatLayout(t.Elem())
+		if lanes > 0 && t.Len() > 0 && t.Len() <= layoutLanesMax/lanes {
+			return name, lanes * t.Len()
+		}
+	case *types.Struct:
+		name, total := "", int64(0)
+		for i := 0; i < t.NumFields(); i++ {
+			field, lanes := flatLayout(t.Field(i).Type())
+			if lanes == 0 || name != "" && field != name {
+				return "", 0
+			}
+			name, total = field, total+lanes
+		}
+		if total > 0 && total <= layoutLanesMax {
+			return name, total
+		}
 	}
+	return "", 0
+}
+
+// layoutText 写出展平布局：数值写基本类型名，数组与结构体写成一维数组。
+func layoutText(typ types.Type) string {
+	name, lanes := flatLayout(typ)
+	if lanes == 0 {
+		return ""
+	}
+	if _, basic := typ.Underlying().(*types.Basic); basic {
+		return name
+	}
+	return fmt.Sprintf("[%d]%s", lanes, name)
+}
+
+// typeKey 按签名解析器的写法给出类型文本，byte 与 rune 换成对应的整数类型。
+func typeKey(set *token.FileSet, expr ast.Expr, info *types.Info) string {
+	switch t := expr.(type) {
+	case *ast.ParenExpr:
+		return typeKey(set, t.X, info)
+	case *ast.ArrayType:
+		if t.Len != nil {
+			return "[" + goText(set, t.Len) + "]" + typeKey(set, t.Elt, info)
+		}
+	case *ast.Ident:
+		if basic, ok := types.Unalias(info.TypeOf(expr)).(*types.Basic); ok {
+			return types.Typ[basic.Kind()].Name()
+		}
+	}
+	return goText(set, expr)
+}
+
+// sameSignature 按名称序列出同包内与 sig 完全相同的 Go 函数，汇编声明除外。
+func sameSignature(fn *types.Func, sig *types.Signature, declared map[string][]string) []string {
+	var found []string
+	scope := fn.Pkg().Scope()
+	for _, name := range scope.Names() {
+		other, ok := scope.Lookup(name).(*types.Func)
+		if _, assembly := declared[name]; ok && !assembly && types.Identical(other.Type(), sig) {
+			found = append(found, name)
+		}
+	}
+	return found
+}
+
+// numericLayouts 给出签名里具名数值、命名长度数组与纯数值结构体展平后的布局，键与签名文本的写法一致。
+// 类型取自函数对象：不检查函数体时 types.Info 只记录标识符，数组字面类型查不到。
+func numericLayouts(set *token.FileSet, fn *ast.FuncType, sig *types.Signature, info *types.Info) map[string]string {
 	found := map[string]string{}
-	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
-		for i := 0; i < tuple.Len(); i++ {
-			typ := tuple.At(i).Type()
-			switch t := types.Unalias(typ).(type) {
-			case *types.Slice:
-				typ = t.Elem()
-			case *types.Pointer:
-				typ = t.Elem()
+	collect := func(list *ast.FieldList, vars *types.Tuple) {
+		if list == nil {
+			return
+		}
+		index := 0
+		for _, field := range list.List {
+			expr, typ, prefix := field.Type, vars.At(index).Type(), ""
+			index += max(len(field.Names), 1)
+			switch t := expr.(type) {
+			case *ast.StarExpr:
+				expr = t.X
+			case *ast.Ellipsis:
+				expr = t.Elt
+			case *ast.ArrayType:
+				if t.Len == nil {
+					expr = t.Elt
+				}
+			default:
+				// 具名切片直接作参数时，展开成切片写法。
+				if slice, ok := typ.Underlying().(*types.Slice); ok {
+					typ, prefix = slice.Elem(), "[]"
+				}
 			}
-			if array, ok := types.Unalias(typ).(*types.Array); ok {
-				typ = array.Elem()
+			if outer, ok := typ.(interface{ Elem() types.Type }); ok && expr != field.Type {
+				typ = outer.Elem()
 			}
-			basic, ok := typ.Underlying().(*types.Basic)
-			if !ok || basic.Info()&(types.IsInteger|types.IsFloat|types.IsBoolean) == 0 || basic.Info()&types.IsUntyped != 0 {
-				continue
-			}
-			if label := types.TypeString(typ, qualifier); label != basic.Name() {
-				found[label] = basic.Name()
+			key := typeKey(set, expr, info)
+			if layout := layoutText(typ); layout != "" && prefix+layout != key {
+				found[key] = prefix + layout
 			}
 		}
 	}
+	collect(fn.Params, sig.Params())
+	collect(fn.Results, sig.Results())
 	return found
 }
 
@@ -2832,7 +2915,8 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 						item.Frame = frameLayout(sig, sizes, f.Type, set)
 						if len(item.Assembly) == 1 {
 							item.GCPointerSlots = pointerSlots(set, sig, sizes)
-							item.NumericTypes = namedNumericTypes(sig, fn.Pkg())
+							item.NumericTypes = numericLayouts(set, f.Type, sig, info)
+							item.SameSignature = sameSignature(fn, sig, source.declared[pkg])
 						}
 					}
 				}

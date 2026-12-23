@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "delta-decode-i64",
+  "operator_id": "delta-decode-i64",
+  "tier_role": "reference-only",
+  "go_sig": "func DeltaDecodeI64(dst, src []uint64, bias, prev uint64) uint64",
+  "constants": {
+    "bias": {
+      "values": [
+        0
+      ]
+    },
+    "prev": {
+      "values": [
+        0
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "DeltaDecodeI64Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "DeltaDecodeI64NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/sequence_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

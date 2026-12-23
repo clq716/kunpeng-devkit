@@ -16,6 +16,7 @@ import (
 	oracleOs "os"
 	oracleReflect "reflect"
 	oracleRuntime "runtime"
+	oracleUnsafe "unsafe"
 	"testing"
 {{EXTRA_IMPORTS}})
 
@@ -29,6 +30,16 @@ const (
 // oracleParamKinds classifies the parameters in order: slice, string, ptr (pointer to a number), scalar or array.
 var oracleParamKinds = []string{
 {{PARAM_KINDS}}}
+
+// oracleLanes describes a parameter whose element is an array or a struct of equal numbers. Its storage is a slice of
+// the basic type, and the function under test sees the same memory through the declared type.
+type oracleLanes struct {
+	Count int // basic numbers per element, 0 when the element is a basic number itself
+	Basic oracleReflect.Type
+}
+
+var oracleParamLanes = []oracleLanes{
+{{PARAM_LANES}}}
 
 type oracleCase struct {
 	Name       string `json:"name"`
@@ -247,7 +258,9 @@ func oracleSetSmall(ev oracleReflect.Value, v int64) {
 func oracleTargets(args oracleReflect.Value) []int {
 	elements := map[oracleReflect.Kind]bool{}
 	for i, kind := range oracleParamKinds {
-		if kind == "slice" {
+		if kind == "slice" && oracleParamLanes[i].Count > 0 {
+			elements[oracleParamLanes[i].Basic.Kind()] = true
+		} else if kind == "slice" {
 			elements[args.Field(i).Type().Elem().Kind()] = true
 		} else if kind == "string" {
 			elements[oracleReflect.Uint8] = true
@@ -434,7 +447,6 @@ func oraclePairOffset(c oracleCase, pair oraclePair, i int) int {
 	return 0
 }
 
-// oracleBuild materializes the inputs of one case; two calls with the same case yield identical bytes.
 // oracleVocabularies lists the alphabets of the text cases; the first character of each is a single byte.
 var oracleVocabularies = []string{
 {{VOCABULARIES}}}
@@ -454,6 +466,13 @@ func oracleText(r *oracleRand.Rand, c oracleCase, region oracleReflect.Value) {
 	}
 }
 
+// oracleView returns the storage as a slice of count elements of the declared type.
+func oracleView(storage oracleReflect.Value, element oracleReflect.Type, count int) oracleReflect.Value {
+	array := oracleReflect.NewAt(oracleReflect.ArrayOf(count, element), oracleUnsafe.Pointer(storage.Pointer()))
+	return array.Elem().Slice3(0, count, count)
+}
+
+// oracleBuild materializes the inputs of one case; two calls with the same case yield identical bytes.
 func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 	r := oracleRand.New(oracleRand.NewSource(c.Seed))
 	structValue := oracleReflect.ValueOf(args).Elem()
@@ -468,15 +487,30 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 			pair = oraclePairs[c.Pair]
 			inPair = i == pair.Written || i == pair.Other
 		}
+		lanes := oracleParamLanes[i]
+		if kind == "ptr" && lanes.Count > 0 {
+			kind = "lanes"
+		}
 		switch kind {
-		case "slice", "string":
+		case "slice", "string", "lanes":
 			count := c.Length
+			if kind == "lanes" {
+				count = 1
+			}
 			if c.Uneven == i {
 				count += c.Shift
 			}
 			typ := field.Type()
 			if kind == "string" {
 				typ = oracleReflect.TypeOf([]byte(nil))
+			}
+			extent, offset := oracleExtent(c, inPair), 0
+			if inPair {
+				offset = oraclePairOffset(c, pair, i)
+			}
+			if lanes.Count > 0 {
+				typ = oracleReflect.SliceOf(lanes.Basic)
+				count, extent, offset = count*lanes.Count, extent*lanes.Count, offset*lanes.Count
 			}
 			elem := oracleSize(typ.Elem())
 			if inPair && shared[c.Pair] != nil {
@@ -486,11 +520,11 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 				if guard < 1 {
 					guard = 1
 				}
-				length := 64 + count + oracleExtent(c, inPair) + guard + 1
+				length := 64 + count + extent + guard + 1
 				buffer := oracleReflect.MakeSlice(typ, length, length)
 				start := oracleStart(c.Residue, int(buffer.Pointer()%64), elem)
 				slot.Region = &oracleRegion{
-					Value: buffer, Start: start, End: start + count + oracleExtent(c, inPair) + guard,
+					Value: buffer, Start: start, End: start + count + extent + guard,
 				}
 				// Only the captured region is filled; its bytes never depend on the alignment padding.
 				region := buffer.Slice(start, slot.Region.End)
@@ -508,13 +542,14 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 					shared[c.Pair] = slot.Region
 				}
 			}
-			offset := 0
-			if inPair {
-				offset = oraclePairOffset(c, pair, i)
-			}
-			view := slot.Region.Value.Slice(slot.Region.Start+offset, slot.Region.Start+offset+count)
+			// The capacity ends with the length: a reference that reslices past the length panics instead of writing the guard area.
+			view := slot.Region.Value.Slice3(slot.Region.Start+offset, slot.Region.Start+offset+count, slot.Region.Start+offset+count)
 			if kind == "string" {
 				field.SetString(string(view.Bytes()))
+			} else if kind == "lanes" {
+				field.Set(oracleReflect.NewAt(field.Type().Elem(), oracleUnsafe.Pointer(view.Pointer())))
+			} else if lanes.Count > 0 {
+				field.Set(oracleView(view, field.Type().Elem(), count/lanes.Count))
 			} else {
 				field.Set(view)
 			}
@@ -924,6 +959,13 @@ func {{TEST_NAME}}(t *testing.T) {
 			outcome.Status, outcome.Detail = status, detail
 			return outcome
 		}
+		// Outside the caller's contract a panicking reference leaves nothing to compare, so the candidate is not run.
+		noReference := func(failure string) oracleOutcome {
+			if c.InContract {
+				return fail("failed", "the reference panicked: "+failure)
+			}
+			return fail("out-of-contract", "the reference panicked: "+failure)
+		}
 		args := &oracleArgs{}
 		slots := oracleBuild(c, args)
 		if mode == "replay" {
@@ -943,7 +985,7 @@ func {{TEST_NAME}}(t *testing.T) {
 				Name: c.Name, InputDigest: oracleDigest(pre), Inputs: pre, Expected: oraclePost(slots, reference), Panicked: failure,
 			})
 			if failure != "" {
-				return fail("failed", "the reference panicked: "+failure)
+				return noReference(failure)
 			}
 			outcome.Status = "exported"
 			return outcome
@@ -953,7 +995,7 @@ func {{TEST_NAME}}(t *testing.T) {
 		if mode == "in-process" {
 			first, failure := oracleInvoke(callReference, args)
 			if failure != "" {
-				return fail("failed", "the reference panicked: "+failure)
+				return noReference(failure)
 			}
 			expected = oraclePost(slots, first)
 			reference = first
@@ -964,6 +1006,9 @@ func {{TEST_NAME}}(t *testing.T) {
 				return fail("error", "the input generator is not deterministic")
 			}
 		} else if mode == "replay" {
+			if failure := golden[c.Name].Panicked; failure != "" {
+				return noReference(failure)
+			}
 			expected = golden[c.Name].Expected
 			oracleDecodeOut(&reference, expected)
 		}
