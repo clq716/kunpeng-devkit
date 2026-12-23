@@ -544,6 +544,14 @@ def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[
                    ctx.timeout + 30, "oracle-pkg-tests")
     extra: Dict[str, Any] = {"pkg_tests_passed": step["passed"]}
     verdict: Dict[str, Any] = {"status": "passed" if step["passed"] else "environment", "result": None}
+    if not step["passed"]:
+        infra = step.get("error_kind") or classify_go_infra_error(
+            step.get("output_tail") or "", timed_out=bool(step.get("timed_out"))
+        )
+        if infra:
+            verdict["error_kind"] = infra
+            verdict["reason"] = f"Go module {infra}: " + (step.get("output_tail") or "")[-600:]
+            return verdict, step, extra
     reasons = [] if step["passed"] else ["the package tests failed"]
     if ctx.invariant:
         measured, invariant_step, invariant_extra = _driver_run(ctx, "invariant")
@@ -554,6 +562,8 @@ def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[
                 verdict.update({key: measured[key] for key in ("status", "result")})
             else:
                 verdict.update({"status": "environment", "result": None})
+                if measured.get("error_kind"):
+                    verdict["error_kind"] = measured["error_kind"]
         step = {"pkg_tests": step, "invariant": invariant_step}
     verdict["reason"] = "; ".join(reasons)
     return verdict, step, extra

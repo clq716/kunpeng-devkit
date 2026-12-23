@@ -388,6 +388,7 @@ def build_go_env(
     preflight: Optional[Any] = None,
     state: Optional[Any] = None,
     return_meta: bool = False,
+    create: bool = True,
 ) -> Union[Dict[str, str], Tuple[Dict[str, str], Dict[str, Any]]]:
     """构造统一的 Go 命令环境变量字典；return_meta=True 时同时返回精简摘要。"""
     env, meta = build_project_go_env(
@@ -397,6 +398,7 @@ def build_go_env(
         goos=goos,
         goarch=goarch,
         strip_goroot=strip_goroot,
+        create=create,
     )
     return (env, meta) if return_meta else env
 
@@ -1732,8 +1734,10 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
 
 def cmd_go_env(args: argparse.Namespace) -> int:
-    """执行 `go-env` 子命令：输出解析后的 Go 模块代理与缓存环境摘要或 shell export 行。"""
-    env, meta = build_project_go_env(args.work_dir, preflight=args.preflight, state=args.state)
+    """执行 `go-env` 子命令：只读输出解析后的 Go 模块代理与缓存环境摘要或 shell export 行。"""
+    env, meta = build_project_go_env(
+        args.work_dir, preflight=args.preflight, state=args.state, create=False
+    )
     if args.format == "shell":
         parts = [
             f"{key}={shlex.quote(env.get(key, ''))}"
@@ -2014,6 +2018,18 @@ def _run_baseline_build_step(
     return run_step(name, cmd, project_root, env, timeout_sec, keep_full_output=True)
 
 
+def _filter_listed_packages(output: str, targets: set, module_path: str) -> List[str]:
+    """从 `go list` 输出提取合法包路径，过滤合并的 stderr 日志/警告与无回退目标包。"""
+    packages: List[str] = []
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line or any(ch.isspace() for ch in line) or line.startswith(("go:", "warning:", "#")):
+            continue
+        if not _pkg_in_targets(line, targets, module_path):
+            packages.append(line)
+    return packages
+
+
 def _run_non_target_build(
     name: str,
     go_bin: str,
@@ -2031,19 +2047,22 @@ def _run_non_target_build(
     list_cmd.append("./...")
     list_step = run_step(f"{name}_list", list_cmd, project_root, env, timeout_sec, keep_full_output=True)
     full = list_step.pop("full_output", "") or list_step.get("output_tail", "")
+    if list_step.get("error_kind"):
+        list_step["name"] = name
+        return list_step
     if not list_step["passed"]:
-        list_cmd = [go_bin, "list", "-e", "-f", "{{.ImportPath}}"]
+        list_cmd = [go_bin, "list", "-e", "-f", "{{if not .Error}}{{.ImportPath}}{{end}}"]
         if tags:
             list_cmd += ["-tags", tags]
         list_cmd.append("./...")
         list_step = run_step(f"{name}_list", list_cmd, project_root, env, timeout_sec, keep_full_output=True)
         full = list_step.pop("full_output", "") or list_step.get("output_tail", "")
-    packages = [
-        line.strip() for line in full.splitlines()
-        if line.strip() and not _pkg_in_targets(line.strip(), targets, module_path)
-    ]
+        if list_step.get("error_kind"):
+            list_step["name"] = name
+            return list_step
+    packages = _filter_listed_packages(full, targets, module_path)
     if not packages:
-        return {
+        result: Dict[str, Any] = {
             "name": name,
             "cmd": list_step.get("cmd", []),
             "goos": env.get("GOOS", ""),
@@ -2056,6 +2075,11 @@ def _run_non_target_build(
             "skip_reason": "no_non_target_packages",
             "output_tail": list_step.get("output_tail", ""),
         }
+        if list_step.get("error_kind"):
+            result["error_kind"] = list_step["error_kind"]
+        if list_step.get("go_module_env"):
+            result["go_module_env"] = list_step["go_module_env"]
+        return result
     build_cmd = [go_bin, "build"]
     if tags:
         build_cmd += ["-tags", tags]
@@ -2066,141 +2090,140 @@ def _run_non_target_build(
     return run_step(name, cmd, project_root, env, timeout_sec, keep_full_output=True)
 
 
-def _dry_baseline_env(work_dir: Path, preflight: Dict[str, Any], meta_from_arm: bool = True) -> Tuple[Dict[str, str], Dict[str, Any]]:
-    """dry-run 用：构造环境摘要后清理本次新建的空缓存目录，避免落盘副作用。"""
-    build = work_dir / "build"
-    gocache = build / "gocache"
-    gomodcache = build / "gomodcache"
-    created = {path: not path.exists() for path in (build, gocache, gomodcache)}
-    env, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
-    for path in (gocache, gomodcache, build):
-        if created.get(path):
-            try:
-                path.rmdir()
-            except OSError:
-                pass
-    return env, meta
-
-
-def cmd_baseline(args: argparse.Namespace) -> int:
-    """执行 `baseline` 子命令：阶段 4 入口 probe 摸底或适配后 ready 基线构建。"""
-    project_root = args.project_root.resolve()
-    work_dir = args.work_dir.resolve()
-    preflight_path = args.preflight or (work_dir / "reports" / "preflight.json")
-    preflight = load_json_dict(preflight_path)
-    phase = args.phase
-    neg_tags = detect_negative_tags(preflight_path if preflight_path.is_file() else None, args.neg_tag)
-    out_path = args.out or (
-        work_dir / "reports" / f"baseline_{'probe' if phase == 'probe' else 'ready'}_receipt.json"
-    )
-    module_path = _go_module_path(project_root)
-    host_arch = str((preflight.get("host") or {}).get("arch") or platform.machine() or "")
-    can_amd64 = _can_cross_compile_amd64(preflight, host_arch)
-    targets = _no_fallback_asm_target_packages(preflight, project_root)
-
-    if args.dry_run:
-        _, meta = _dry_baseline_env(work_dir, preflight)
-        planned: List[Dict[str, Any]] = []
-        if phase == "probe":
-            if can_amd64:
-                planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
-            else:
-                planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
-            planned.append({"name": "arm64_probe_build", "cmd": [args.go, "build", "./..."]})
-        else:
-            planned.append({"name": "arm64_build_all", "cmd": [args.go, "build", "./..."]})
-            planned.append({
-                "name": "arm64_non_target_build",
-                "conditional": "only when all arm64 failures are expected_missing_asm",
-                "cmd": [args.go, "build", "<non-target packages>"],
-            })
-            for tag in neg_tags:
-                planned.append({"name": f"arm64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
-            if can_amd64:
-                planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
-            else:
-                planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
-            for tag in neg_tags:
-                if can_amd64:
-                    planned.append({"name": f"amd64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
-                else:
-                    planned.append({"name": f"amd64_neg_{tag}_build", "skipped": True, "skip_reason": "skipped_cgo_cross"})
-        plan = {
-            "schema_version": 1,
-            "mode": "baseline",
-            "phase": phase,
-            "dry_run": True,
-            "project_root": str(project_root),
-            "work_dir": str(work_dir),
-            "go_module_env": meta,
-            "planned_steps": planned,
-        }
-        print(json.dumps(plan, ensure_ascii=False, indent=2))
-        return 0
-
-    env_arm64, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
-    env_amd64 = build_go_env(work_dir, "linux", "amd64", preflight=preflight)
-
-    if phase == "probe":
-        steps: List[Dict[str, Any]] = []
+def _baseline_dry_run(
+    args: argparse.Namespace,
+    project_root: Path,
+    work_dir: Path,
+    preflight: Dict[str, Any],
+    neg_tags: List[str],
+    can_amd64: bool,
+) -> int:
+    """只读打印 baseline 执行计划与解析后的 Go 环境，不创建目录、不调用 go。"""
+    _, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True, create=False)
+    planned: List[Dict[str, Any]] = []
+    if args.phase == "probe":
         if can_amd64:
-            amd_step = run_step(
-                "amd64_build_all", [args.go, "build", "./..."], project_root,
-                env_amd64, args.timeout_sec, keep_full_output=True,
-            )
-            amd_step.pop("full_output", None)
+            planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
         else:
-            amd_step = _skipped_cgo_step("amd64_build_all")
-        steps.append(amd_step)
+            planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+        planned.append({"name": "arm64_probe_build", "cmd": [args.go, "build", "./..."]})
+    else:
+        planned.append({"name": "arm64_build_all", "cmd": [args.go, "build", "./..."]})
+        planned.append({
+            "name": "arm64_non_target_build",
+            "conditional": "only when all arm64 failures are expected_missing_asm",
+            "cmd": [args.go, "build", "<non-target packages>"],
+        })
+        for tag in neg_tags:
+            planned.append({"name": f"arm64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
+        if can_amd64:
+            planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
+        else:
+            planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+        for tag in neg_tags:
+            if can_amd64:
+                planned.append({"name": f"amd64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
+            else:
+                planned.append({"name": f"amd64_neg_{tag}_build", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+    plan = {
+        "schema_version": 1,
+        "mode": "baseline",
+        "phase": args.phase,
+        "dry_run": True,
+        "project_root": str(project_root),
+        "work_dir": str(work_dir),
+        "go_module_env": meta,
+        "planned_steps": planned,
+    }
+    print(json.dumps(plan, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _baseline_probe(
+    args: argparse.Namespace,
+    project_root: Path,
+    out_path: Path,
+    module_path: str,
+    can_amd64: bool,
+    env_arm64: Dict[str, str],
+    env_amd64: Dict[str, str],
+    meta: Dict[str, Any],
+) -> int:
+    """执行阶段 4 入口摸底构建；遇网络超时或鉴权故障立即早停返回 2。"""
+    steps: List[Dict[str, Any]] = []
+    if can_amd64:
+        amd_step = run_step(
+            "amd64_build_all", [args.go, "build", "./..."], project_root,
+            env_amd64, args.timeout_sec, keep_full_output=True,
+        )
+        amd_step.pop("full_output", None)
+    else:
+        amd_step = _skipped_cgo_step("amd64_build_all")
+    steps.append(amd_step)
+
+    arm64_passed = False
+    arm_packages: List[str] = []
+    if not amd_step.get("error_kind"):
         arm_step = run_step(
             "arm64_probe_build", [args.go, "build", "./..."], project_root,
             env_arm64, args.timeout_sec, keep_full_output=True,
         )
         arm_full = arm_step.pop("full_output", "") or arm_step.get("output_tail", "")
-        if arm_step.get("passed"):
-            arm_packages: List[str] = []
-        else:
+        arm64_passed = bool(arm_step.get("passed"))
+        if not arm64_passed:
             groups = _parse_go_build_errors_by_pkg(arm_full, module_path, project_root=project_root)
             arm_packages = sorted(
                 pkg for pkg, lines in groups.items() if any(line.strip() for line in lines)
             )
         steps.append(arm_step)
-        error_kind = _pick_error_kind(steps)
-        amd64_passed = bool(amd_step.get("passed"))
-        arm64_passed = bool(arm_step.get("passed"))
-        passed = amd64_passed and not error_kind
-        receipt: Dict[str, Any] = {
-            "schema_version": 1,
-            "mode": "baseline",
-            "phase": "probe",
-            "passed": passed,
-            "error_kind": error_kind,
-            "go_module_env": meta,
-            "amd64_passed": amd64_passed,
-            "arm64_passed": arm64_passed,
-            "arm64_error_packages": arm_packages,
-            "steps": steps,
-            "receipt_path": str(out_path),
-        }
-        if not passed:
-            if error_kind:
-                receipt["next_action"] = (
-                    "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试，"
-                    "或改用本地 GOMODCACHE 与 GOPROXY=off"
-                )
-            else:
-                receipt["next_action"] = (
-                    "amd64 默认构建失败：核查或回滚阶段 3 依赖切换（go.mod/go.sum/replace）后重跑 baseline --phase probe"
-                )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
-        print(json.dumps(receipt, ensure_ascii=False, indent=2))
-        if error_kind:
-            return 2
-        return 0 if amd64_passed else 1
 
+    error_kind = _pick_error_kind(steps)
+    amd64_passed = bool(amd_step.get("passed"))
+    passed = amd64_passed and not error_kind
+    receipt: Dict[str, Any] = {
+        "schema_version": 1,
+        "mode": "baseline",
+        "phase": "probe",
+        "passed": passed,
+        "error_kind": error_kind,
+        "go_module_env": meta,
+        "amd64_passed": amd64_passed,
+        "arm64_passed": arm64_passed,
+        "arm64_error_packages": arm_packages,
+        "steps": steps,
+        "receipt_path": str(out_path),
+    }
+    if not passed:
+        receipt["next_action"] = (
+            "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试，"
+            "或改用本地 GOMODCACHE 与 GOPROXY=off"
+            if error_kind else
+            "amd64 默认构建失败：核查或回滚阶段 3 依赖切换（go.mod/go.sum/replace）后重跑 baseline --phase probe"
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if error_kind:
+        return 2
+    return 0 if amd64_passed else 1
+
+
+def _baseline_ready(
+    args: argparse.Namespace,
+    project_root: Path,
+    out_path: Path,
+    module_path: str,
+    neg_tags: List[str],
+    can_amd64: bool,
+    targets: set,
+    env_arm64: Dict[str, str],
+    env_amd64: Dict[str, str],
+    meta: Dict[str, Any],
+) -> int:
+    """执行阶段 4 适配后基线构建；遇网络超时或鉴权故障立即早停，避免多步重复超时。"""
     expected_found: set = set()
     unexpected_found: set = set()
+    steps: List[Dict[str, Any]] = []
 
     def consume_failure(step: Dict[str, Any], exempt: bool = True) -> Tuple[List[str], List[str]]:
         """解析失败步骤输出并按包判定 expected_missing_asm 或 unexpected。"""
@@ -2227,72 +2250,78 @@ def cmd_baseline(args: argparse.Namespace) -> int:
             unexpected_found.add("<unknown>")
         return expected, unexpected
 
-    steps = []
-    arm_step = _run_baseline_build_step(
-        "arm64_build_all", args.go, project_root, env_arm64, args.timeout_sec,
-    )
-    if arm_step.get("passed"):
-        arm_step.pop("full_output", None)
-        steps.append(arm_step)
-    else:
-        exp, unexp = consume_failure(arm_step)
-        steps.append(arm_step)
-        if exp and not unexp:
-            non_target_step = _run_non_target_build(
-                "arm64_non_target_build", args.go, project_root, env_arm64,
-                args.timeout_sec, targets, module_path,
-            )
-            if non_target_step.get("passed"):
-                non_target_step.pop("full_output", None)
-            else:
-                consume_failure(non_target_step, exempt=False)
-            steps.append(non_target_step)
-
-    for tag in neg_tags:
-        arm_neg = _run_baseline_build_step(
-            f"arm64_neg_{tag}_build", args.go, project_root, env_arm64, args.timeout_sec, tags=tag,
+    def run_arm_group(build_name: str, non_target_name: str, tag: Optional[str] = None) -> bool:
+        """运行单组 arm64 构建并在全为预期缺失汇编时补跑非目标包；命中基础设施故障返回 True 早停。"""
+        step = _run_baseline_build_step(
+            build_name, args.go, project_root, env_arm64, args.timeout_sec, tags=tag,
         )
-        if arm_neg.get("passed"):
-            arm_neg.pop("full_output", None)
-            steps.append(arm_neg)
-            continue
-        exp, unexp = consume_failure(arm_neg)
-        steps.append(arm_neg)
+        if step.get("passed"):
+            step.pop("full_output", None)
+            steps.append(step)
+            return False
+        if step.get("error_kind"):
+            step.pop("full_output", None)
+            steps.append(step)
+            return True
+        exp, unexp = consume_failure(step)
+        steps.append(step)
         if exp and not unexp:
-            neg_nt = _run_non_target_build(
-                f"arm64_neg_{tag}_non_target_build", args.go, project_root, env_arm64,
+            nt_step = _run_non_target_build(
+                non_target_name, args.go, project_root, env_arm64,
                 args.timeout_sec, targets, module_path, tags=tag,
             )
-            if neg_nt.get("passed"):
-                neg_nt.pop("full_output", None)
+            if nt_step.get("passed"):
+                nt_step.pop("full_output", None)
+            elif nt_step.get("error_kind"):
+                nt_step.pop("full_output", None)
+                steps.append(nt_step)
+                return True
             else:
-                consume_failure(neg_nt, exempt=False)
-            steps.append(neg_nt)
+                consume_failure(nt_step, exempt=False)
+            steps.append(nt_step)
+        return False
 
-    if can_amd64:
-        amd_step = _run_baseline_build_step(
-            "amd64_build_all", args.go, project_root, env_amd64, args.timeout_sec,
-        )
-        if amd_step.get("passed"):
-            amd_step.pop("full_output", None)
-        else:
-            consume_failure(amd_step, exempt=False)
-        steps.append(amd_step)
-    else:
-        steps.append(_skipped_cgo_step("amd64_build_all"))
+    aborted = run_arm_group("arm64_build_all", "arm64_non_target_build")
+    if not aborted:
+        for tag in neg_tags:
+            if run_arm_group(f"arm64_neg_{tag}_build", f"arm64_neg_{tag}_non_target_build", tag=tag):
+                aborted = True
+                break
 
-    for tag in neg_tags:
-        if not can_amd64:
-            steps.append(_skipped_cgo_step(f"amd64_neg_{tag}_build"))
-            continue
-        amd_neg = _run_baseline_build_step(
-            f"amd64_neg_{tag}_build", args.go, project_root, env_amd64, args.timeout_sec, tags=tag,
-        )
-        if amd_neg.get("passed"):
-            amd_neg.pop("full_output", None)
+    if not aborted:
+        if can_amd64:
+            amd_step = _run_baseline_build_step(
+                "amd64_build_all", args.go, project_root, env_amd64, args.timeout_sec,
+            )
+            if amd_step.get("passed"):
+                amd_step.pop("full_output", None)
+            elif amd_step.get("error_kind"):
+                amd_step.pop("full_output", None)
+                aborted = True
+            else:
+                consume_failure(amd_step, exempt=False)
+            steps.append(amd_step)
         else:
-            consume_failure(amd_neg, exempt=False)
-        steps.append(amd_neg)
+            steps.append(_skipped_cgo_step("amd64_build_all"))
+
+    if not aborted:
+        for tag in neg_tags:
+            if not can_amd64:
+                steps.append(_skipped_cgo_step(f"amd64_neg_{tag}_build"))
+                continue
+            amd_neg = _run_baseline_build_step(
+                f"amd64_neg_{tag}_build", args.go, project_root, env_amd64, args.timeout_sec, tags=tag,
+            )
+            if amd_neg.get("passed"):
+                amd_neg.pop("full_output", None)
+                steps.append(amd_neg)
+            elif amd_neg.get("error_kind"):
+                amd_neg.pop("full_output", None)
+                steps.append(amd_neg)
+                break
+            else:
+                consume_failure(amd_neg, exempt=False)
+                steps.append(amd_neg)
 
     error_kind = _pick_error_kind(steps)
     passed = (error_kind is None) and not unexpected_found
@@ -2321,6 +2350,33 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     if error_kind:
         return 2
     return 0 if passed else 1
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """执行 `baseline` 子命令：分发到 dry-run、阶段 4 入口 probe 或适配后 ready 基线构建。"""
+    project_root = args.project_root.resolve()
+    work_dir = args.work_dir.resolve()
+    preflight_path = args.preflight or (work_dir / "reports" / "preflight.json")
+    preflight = load_json_dict(preflight_path)
+    neg_tags = detect_negative_tags(preflight_path if preflight_path.is_file() else None, args.neg_tag)
+    out_path = args.out or (
+        work_dir / "reports" / f"baseline_{'probe' if args.phase == 'probe' else 'ready'}_receipt.json"
+    )
+    module_path = _go_module_path(project_root)
+    host_arch = str((preflight.get("host") or {}).get("arch") or platform.machine() or "")
+    can_amd64 = _can_cross_compile_amd64(preflight, host_arch)
+
+    if args.dry_run:
+        return _baseline_dry_run(args, project_root, work_dir, preflight, neg_tags, can_amd64)
+
+    env_arm64, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
+    env_amd64 = build_go_env(work_dir, "linux", "amd64", preflight=preflight)
+    if args.phase == "probe":
+        return _baseline_probe(args, project_root, out_path, module_path, can_amd64, env_arm64, env_amd64, meta)
+    targets = _no_fallback_asm_target_packages(preflight, project_root)
+    return _baseline_ready(
+        args, project_root, out_path, module_path, neg_tags, can_amd64, targets, env_arm64, env_amd64, meta
+    )
 
 
 def _add_render_subparsers(sub: Any) -> None:

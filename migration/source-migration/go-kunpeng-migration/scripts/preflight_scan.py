@@ -487,7 +487,7 @@ def _resolve_probe_timeout(probe_timeout: Optional[float], config: Dict[str, Any
 def _http_head_reachable(url: str, timeout: float) -> Tuple[bool, Optional[int], int]:
     """对候选代理 URL 发只读 HEAD 探针，返回 (是否可达, HTTP 状态码, 耗时毫秒)。
 
-    收到有效 HTTP 状态码（含 404/405）即说明服务可达；5xx、连接错误与超时记为不可达。
+    仅 2xx/3xx 与 404/405 视为目标代理可达；网关/代理拦截的 400/401/403/407、5xx、连接错误与超时记为不可达。
     """
     start = time.monotonic()
     reachable = False
@@ -498,10 +498,10 @@ def _http_head_reachable(url: str, timeout: float) -> Tuple[bool, Optional[int],
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw_status = getattr(response, "status", None) or response.getcode()
                 status = int(raw_status) if raw_status is not None else None
-                reachable = True
+                reachable = status is not None and (200 <= status < 400 or status in (404, 405))
         except urllib.error.HTTPError as exc:
             status = int(exc.code) if exc.code is not None else None
-            reachable = not (status is not None and 500 <= status < 600)
+            reachable = status is not None and (200 <= status < 400 or status in (404, 405))
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError):
             reachable = False
     elapsed_ms = int((time.monotonic() - start) * 1000)
@@ -614,6 +614,7 @@ def _probe_go_module_env(
         preflight={"host": {"go_module_env": {"mode": mode, "effective": effective}}},
         manifest_path=manifest_path,
         base_env=os.environ,
+        create=False,
     )
     effective["gomodcache"] = str(modcache)
     effective["cache_source"] = cache_source

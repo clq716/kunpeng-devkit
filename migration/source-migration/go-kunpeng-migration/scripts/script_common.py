@@ -361,8 +361,9 @@ def resolve_gomodcache(
     manifest_path: Optional[Union[str, Path]] = None,
     base_env: Optional[Dict[str, str]] = None,
     sources_path: Optional[Union[str, Path]] = None,
+    create: bool = True,
 ) -> Tuple[Path, str]:
-    """按 6 级优先级解析 GOMODCACHE 目录，返回 (路径, cache_source)。"""
+    """按 6 级优先级解析 GOMODCACHE 目录，返回 (路径, cache_source)；create=False 时保持只读。"""
     work = Path(work_dir)
     env = os.environ if base_env is None else base_env
     state_doc = _coerce_json_doc(state, work / "reports" / "migration_state.json")
@@ -371,7 +372,7 @@ def resolve_gomodcache(
     explicit = (env.get("GOMODCACHE") or "").strip()
     if explicit:
         path = Path(explicit)
-        if not path.is_dir():
+        if create and not path.is_dir():
             try:
                 path.mkdir(parents=True, exist_ok=True)
             except OSError:
@@ -393,7 +394,10 @@ def resolve_gomodcache(
     offline = work / "downloads" / "gomodcache"
     pkg_mod = offline / "pkg" / "mod"
     if _has_any_entry(pkg_mod):
-        return offline, "work_dir_offline"
+        return pkg_mod, "work_dir_offline"
+    nested_mod = offline / "mod"
+    if (nested_mod / "cache" / "download").is_dir():
+        return nested_mod, "work_dir_offline"
     if offline.is_dir() and (
         (offline / "cache" / "download").is_dir()
         or any(child.is_dir() and _has_any_entry(child) for child in offline.iterdir())
@@ -411,6 +415,8 @@ def resolve_gomodcache(
         if _dir_writable(cache_root):
             return cache_root, "machine_shared"
     elif _can_create_under(cache_root):
+        if not create:
+            return cache_root, "machine_shared"
         try:
             cache_root.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -419,7 +425,8 @@ def resolve_gomodcache(
             return cache_root, "machine_shared"
 
     fallback = work / "build" / "gomodcache"
-    fallback.mkdir(parents=True, exist_ok=True)
+    if create:
+        fallback.mkdir(parents=True, exist_ok=True)
     return fallback, "work_dir_fallback"
 
 
@@ -450,6 +457,7 @@ def build_project_go_env(
     manifest_path: Optional[Union[str, Path]] = None,
     sources_path: Optional[Union[str, Path]] = None,
     base_env: Optional[Dict[str, str]] = None,
+    create: bool = True,
 ) -> Tuple[Dict[str, str], Dict[str, Any]]:
     """构造项目构建统一的 Go 环境变量与精简摘要，供所有构建/验证脚本共用。"""
     work = Path(work_dir)
@@ -466,7 +474,8 @@ def build_project_go_env(
         env["GOARCH"] = goarch
     env["GOTOOLCHAIN"] = "local"
     cache_dir = Path(gocache) if gocache else work / "build" / "gocache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    if create:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     env["GOCACHE"] = str(cache_dir)
     modcache, cache_source = resolve_gomodcache(
         work,
@@ -475,6 +484,7 @@ def build_project_go_env(
         manifest_path=manifest_path,
         base_env=env,
         sources_path=sources_path,
+        create=create,
     )
     env["GOMODCACHE"] = str(modcache)
 

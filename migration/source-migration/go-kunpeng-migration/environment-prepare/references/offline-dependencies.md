@@ -58,8 +58,8 @@ tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GO
 ## 4. 迁移机侧注入约定
 
 ```bash
-# 模块缓存（项目依赖离线化）
-GOMODCACHE="$WORK_DIR/downloads/gomodcache" GOPROXY=off <go> build ./...
+# 模块缓存（项目依赖离线化；按实际解压结构指向 pkg/mod 或根目录）
+GOMODCACHE="$WORK_DIR/downloads/gomodcache/pkg/mod" GOPROXY=off <go> build ./...
 
 # 工具链：所需 Go 的 bin 放进 PATH，不要全局 export GOROOT（会共用根目录）
 PATH="/opt/kunpeng-migration/tools/go<版本>/bin:$PATH" go version
