@@ -34,6 +34,7 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "go": ("go", "Go root or bin/go; candidate for the project Go"),
     "go_cpg": ("go", "Go root or bin/go used to build the CPG extractor (needs 1.23+)"),
     "go_extra": ("go_list", "further Go versions; the compat build picks from all discovered ones"),
+    "gomodcache": ("dir", "shared machine-level Go module cache directory (optional override for /opt/kunpeng-migration/cache/gomodcache)"),
     "clang": ("exe", "system Clang compiler used by c2plan9.py (cross-compiles --target=aarch64-linux-gnu)"),
     "custom_llvm_clang": ("exe", "custom LLVM19 clang (--go-frame, Sonic Native only)"),
     "asm2arm_tool": ("exe", "asm2arm_tool binary (Sonic Native only)"),
@@ -117,6 +118,10 @@ def normalize(kind: str, raw: str) -> Any:
         if not p.is_file():
             raise RegistryError(f"{p} is not a file")
         return str(p)
+    if kind == "dir":
+        if not p.is_dir():
+            raise RegistryError(f"{p} is not a directory")
+        return str(p)
     raise RegistryError(f"internal error: unknown value kind {kind}")
 
 
@@ -136,6 +141,8 @@ def _entry_ok(kind: str, value: Any) -> Optional[bool]:
         return p.is_file() and os.access(p, os.X_OK)
     if kind == "file":
         return p.is_file()
+    if kind == "dir":
+        return p.is_dir()
     return None
 
 

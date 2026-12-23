@@ -9,7 +9,7 @@
   "baseline": {
     "label": "所有路线的基线工具",
     "tools": ["go", "git", "file", "c_compiler", "build_tool"],
-    "blockers": ["missing_go", "missing_go_version", "missing_git", "missing_file", "missing_c_compiler", "missing_build_tool"]
+    "blockers": ["missing_go", "missing_go_version", "missing_git", "missing_file", "missing_c_compiler", "missing_build_tool", "missing_offline_gomodcache"]
   },
   "tool_aliases": {
     "go_cpg": "go",
