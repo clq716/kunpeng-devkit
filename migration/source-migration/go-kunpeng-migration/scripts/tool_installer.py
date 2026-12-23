@@ -80,6 +80,7 @@ TOOL_BLOCKERS: Dict[str, List[str]] = {
 MANUAL_BLOCKERS = (
     "missing_asm2arm_toolchain", "missing_sve_vl", "non_arm64_host", "missing_cpp_skill",
     "multi_module_ambiguous", "cgo_strategy_needed", "generator_route_choice",
+    "missing_offline_gomodcache",
 )
 
 
@@ -446,8 +447,19 @@ class Installer:
             raise InstallError("未找到可用的 Go，无法执行 go install")
         go_bin = str(Path(go) / "bin" / "go") if Path(go).is_dir() else str(go)
         self._ensure_dir(target)
+        go_module_env = self.sources.get("go_module_env") or {}
+        candidates = go_module_env.get("probe_candidates") or []
+        first = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+        goproxy = str(
+            spec.get("goproxy")
+            or first.get("goproxy")
+            or "https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://goproxy.io|direct"
+        )
+        gosumdb = str(spec.get("gosumdb") or first.get("gosumdb") or "sum.golang.google.cn")
         env = dict(os.environ)
-        env.update(GOBIN=str(target), GOPROXY=str(spec.get("goproxy") or "https://goproxy.cn,https://goproxy.io"), GOFLAGS="")
+        env.update(
+            GOBIN=str(target), GOPROXY=goproxy, GOSUMDB=gosumdb, GOTOOLCHAIN="local", GOFLAGS="",
+        )
         rc, out = _run([go_bin, "install", f"{spec['module']}@{version}"], timeout=self.args.timeout, env=env)
         if rc != 0 or not exe.is_file():
             raise InstallError(f"go install {spec['module']}@{version} 失败：{out[-300:]}")
@@ -456,6 +468,28 @@ class Installer:
             "version": self._verify(exe, list(spec["verify"]["args"])),
             "registry": self._register(spec.get("registry_key"), exe),
         }
+
+    def ensure_shared_gomodcache(self) -> Dict[str, Any]:
+        """初始化机器级共享 Go 模块缓存目录；无权限或失败时记录回退，不阻断安装流程。"""
+        override = getattr(self.args, "cache_root", None)
+        configured = (self.sources.get("go_module_env") or {}).get("cache_root_default")
+        cache_dir = Path(override) if override else Path(str(configured or "/opt/kunpeng-migration/cache/gomodcache"))
+        if self.args.dry_run:
+            return {"path": str(cache_dir), "status": "planned"}
+        if cache_dir.is_dir() and os.access(cache_dir, os.W_OK | os.X_OK):
+            return {"path": str(cache_dir), "status": "ready"}
+        try:
+            self._ensure_dir(cache_dir)
+            if cache_dir.is_dir() and os.access(cache_dir, os.W_OK | os.X_OK):
+                return {"path": str(cache_dir), "status": "created"}
+            raise InstallError(f"{cache_dir} 对当前用户不可写")
+        except (InstallError, OSError) as exc:
+            return {
+                "path": str(cache_dir),
+                "status": "fallback",
+                "reason": str(exc),
+                "fallback": str(self.args.work_dir / "build" / "gomodcache"),
+            }
 
     def execute(self, tool: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         """按工具的 kind 分发安装动作；任何异常均转为 failed 记录写入报告，不抛 traceback。"""
@@ -602,6 +636,7 @@ def _parse_args() -> argparse.Namespace:
     ap.add_argument("--sources", type=Path, default=SOURCES_DEFAULT, help=f"工具下载源清单（默认 {SOURCES_DEFAULT}）")
     ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT, help=f"机器级登记表（默认 {MANIFEST_DEFAULT}）")
     ap.add_argument("--tools-root", type=Path, help="工具安装根目录（默认取 tool-sources.json 的 tools_root_default）")
+    ap.add_argument("--cache-root", type=Path, help="共享 Go 模块缓存目录（默认取 tool-sources.json 的 go_module_env.cache_root_default）")
     ap.add_argument("--only", help="只处理这些工具 id，逗号分隔")
     ap.add_argument("--routes", help="只按这些路线规划，逗号分隔（默认读 preflight.json 的 routing.involved_routes）")
     ap.add_argument("--with-optional", action="store_true", help="同时安装标记 optional 的工具（如 benchstat）")
@@ -650,6 +685,8 @@ def main() -> int:
         entry.update(installer.execute(action["tool"], spec))
         results.append(entry)
 
+    shared_gomodcache = installer.ensure_shared_gomodcache()
+
     summary = {"planned": 0, "installed": 0, "already_ready": 0, "failed": 0, "skipped": 0, "manual": len(manual)}
     for entry in results:
         status = str(entry.get("status") or "")
@@ -669,6 +706,7 @@ def main() -> int:
         "summary": summary,
         "actions": results,
         "manual_blockers": manual,
+        "shared_gomodcache": shared_gomodcache,
     }
     if not args.dry_run:
         write_report(args.work_dir / "reports" / REPORT_NAME, report)

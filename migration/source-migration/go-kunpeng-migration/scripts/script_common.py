@@ -296,8 +296,10 @@ def parse_go_proxy_offline_decision(decision: Any) -> Tuple[str, str]:
         head = head.strip()
         if not note:
             note = inline.strip()
-    if head in ("provide_goproxy", "provide_gomodcache") and note:
-        return head, note
+    if head == "provide_goproxy" and note:
+        return "goproxy", note
+    if head == "provide_gomodcache" and note:
+        return "gomodcache", note
     return head, ""
 
 

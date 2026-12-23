@@ -49,11 +49,13 @@ from script_common import (
     now_iso,
     oracle_receipt_problem,
     oracle_record_problem,
+    parse_go_proxy_offline_decision,
     parse_go_semver,
     signoff_complete,
     parse_sve_vl_choice,
     required_go_version,
     scalar_oracle_record,
+    validate_goproxy_value,
 )
 
 
@@ -177,6 +179,7 @@ BLOCKER_DECISIONS = {
     "missing_git": "env_git",
     "missing_file": "env_file",
     "missing_cpp_skill": "env_cpp_skill",
+    "missing_offline_gomodcache": "env_go_proxy_offline",
     "multi_module_ambiguous": "dep_multi_module",
     "native_c_delegation": "dep_native_c_delegation",
     # 无后缀候选架构归属未判定：决策 id 与预检待确认项 id 一致
@@ -255,6 +258,9 @@ def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
         return bool(tools.get("file"))
     if blocker == "missing_cpp_skill":
         return bool(tools.get("cpp_migration_skill"))
+    if blocker == "missing_offline_gomodcache":
+        gme = host.get("go_module_env") or {}
+        return gme.get("mode") != "offline" or any((gme.get("local_cache_signals") or {}).values())
     if blocker == "asm_arch_unconfirmed":
         # 必须基于重扫成功的当前预检：go_cpg 就绪且待确认清单为空。仅登记工具或决策
         # 不能放行；blocker 在清单中说明仍有缺 Go 或约束损坏的文件，一律不放行。
@@ -955,12 +961,39 @@ def _resolve_confirm_track(
     return track, needs_gen_choice, gen_choice
 
 
+def _go_proxy_offline_decision(
+    combined: Dict[str, str],
+    decision_entries: Optional[Dict[str, Any]],
+) -> Tuple[str, str]:
+    """合并命令行 choice 与已登记决策 note，解析 env_go_proxy_offline 决策。"""
+    raw_choice = str(combined.get("env_go_proxy_offline") or "").strip()
+    entry = (decision_entries or {}).get("env_go_proxy_offline") if isinstance(decision_entries, dict) else None
+    if "=" in raw_choice:
+        return parse_go_proxy_offline_decision(raw_choice)
+    if not raw_choice and isinstance(entry, dict):
+        return parse_go_proxy_offline_decision(entry)
+    note = entry.get("note") if isinstance(entry, dict) else ""
+    return parse_go_proxy_offline_decision({"choice": raw_choice, "note": note})
+
+
+def _nonempty_dir(path_text: str) -> bool:
+    """判断路径是否为存在的非空目录；不可读时按无效处理。"""
+    if not path_text:
+        return False
+    target = Path(path_text)
+    try:
+        return target.is_dir() and any(target.iterdir())
+    except OSError:
+        return False
+
+
 def _validate_confirmation_blockers(
     blockers: List[str],
     combined: Dict[str, str],
     preflight: Dict[str, Any],
     actionable_files: List[Dict[str, Any]],
     track: str,
+    decision_entries: Optional[Dict[str, Any]] = None,
 ) -> None:
     """校验 CGO 决策、禁止回退纯 Go 以及所有 preflight 阻塞项的决策与工具就绪状态。"""
     if "cgo_strategy_needed" in blockers and not (combined.get("cgo_strategy") or combined.get("dep_cgo_strategy")):
@@ -997,6 +1030,32 @@ def _validate_confirmation_blockers(
         if blocker == "native_c_delegation" and choice not in ("delegate", "skip"):
             gate_failures.append(f"{dec_id}: 仅可委托适配或明确跳过该范围，收到 {choice}")
             continue
+        if blocker == "missing_offline_gomodcache":
+            kind, value = _go_proxy_offline_decision(combined, decision_entries)
+            if kind == "goproxy":
+                if not validate_goproxy_value(value):
+                    gate_failures.append(
+                        f"{blocker}: 已登记 {dec_id}=provide_goproxy，但未提供合法的代理 URL；"
+                        "请用 --note <URL> 或 --decision env_go_proxy_offline=provide_goproxy=<URL> 提供"
+                    )
+            elif kind == "gomodcache":
+                if not value or not _nonempty_dir(value):
+                    gate_failures.append(
+                        f"{blocker}: 已登记 {dec_id}=provide_gomodcache，但目录不存在或为空；"
+                        "请用 --note <路径> 或 --decision env_go_proxy_offline=provide_gomodcache=<目录> 提供已预下载的离线 gomodcache 目录"
+                    )
+            elif kind == "retry_after_network":
+                if not _tool_ready(blocker, preflight):
+                    gate_failures.append(
+                        f"{blocker}: 已登记 {dec_id}=retry_after_network，但 preflight.json 仍显示 Go 模块代理离线且无本地缓存；"
+                        "请先重跑阶段 1 预检刷新 preflight.json"
+                    )
+            else:
+                gate_failures.append(
+                    f"{blocker}: 无效决策 {dec_id}={kind or choice}；"
+                    "可选 provide_goproxy / provide_gomodcache / retry_after_network / abort"
+                )
+            continue
         if blocker in DECISION_ONLY_BLOCKERS or choice in SKIP_CHOICES.get(blocker, frozenset()):
             continue
         if not _tool_ready(blocker, preflight):
@@ -1027,6 +1086,34 @@ def _apply_sve_decision(combined: Dict[str, str], preflight: Dict[str, Any], pre
         caps["sve_vl_source"] = "user_decision"
     if neon_only or vl_bytes:
         atomic_write_json(preflight_path, preflight, tmp_name=f".{preflight_path.name}.tmp")
+
+
+def _apply_go_module_env_decision(
+    doc: Dict[str, Any],
+    combined: Dict[str, str],
+    preflight: Dict[str, Any],
+    preflight_path: Path,
+) -> None:
+    """将阶段 3 确认的 Go 模块代理或离线缓存决策写回 preflight.json，供构建脚本读取。"""
+    kind, value = _go_proxy_offline_decision(combined, doc.get("decisions") or {})
+    if not value:
+        return
+    gme = preflight.setdefault("host", {}).setdefault("go_module_env", {})
+    effective = gme.setdefault("effective", {})
+    if kind == "goproxy" and validate_goproxy_value(value):
+        gme["mode"] = "user_decision"
+        effective["goproxy"] = value
+        if value == "off":
+            effective["gosumdb"] = "off"
+    elif kind == "gomodcache":
+        if not _nonempty_dir(value):
+            return
+        gme["mode"] = "offline_cached"
+        effective["gomodcache"] = str(Path(value).resolve())
+        effective["cache_source"] = "user_decision"
+    else:
+        return
+    atomic_write_json(preflight_path, preflight, tmp_name=f".{preflight_path.name}.tmp")
 
 
 def _probe_failures(probes, project_root, work_dir, context):
@@ -1242,7 +1329,9 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     track, needs_gen_choice, gen_choice = _resolve_confirm_track(
         req_track, routing, blockers, gens, actionable_files, combined
     )
-    _validate_confirmation_blockers(blockers, combined, preflight, actionable_files, track)
+    _validate_confirmation_blockers(
+        blockers, combined, preflight, actionable_files, track, doc.get("decisions") or {}
+    )
 
     doc["track"] = track
     if args.reason:
@@ -1265,6 +1354,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
 
     _record_confirm_decisions(doc, dec_map, combined, actionable_files)
     _apply_sve_decision(combined, preflight, args.preflight)
+    _apply_go_module_env_decision(doc, combined, preflight, args.preflight)
     # 确认时的汇编判定上下文入档：验收端据此核对与实际构建输入是否矛盾。
     judgment_context = (proj.get("plan9_asm") or {}).get("constraint_context") or {}
     same_context = bool(judgment_context.get("classified")) and doc.get("asm_judgment_context") == judgment_context

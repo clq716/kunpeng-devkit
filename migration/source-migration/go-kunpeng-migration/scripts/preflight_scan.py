@@ -29,9 +29,13 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+import urllib.error
+import urllib.request
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -59,6 +63,7 @@ from script_common import (  # noqa: E402
     extract_text_symbols,
     is_amd64_recall_candidate,
     isolated_go_environment,
+    load_go_module_env_config,
     load_json_dict,
     load_route_tools,
     now_iso,
@@ -66,6 +71,7 @@ from script_common import (  # noqa: E402
     parse_go_ver_pair,
     pick_executable,
     required_go_version,
+    resolve_gomodcache,
     slugify,
 )
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
@@ -170,7 +176,7 @@ def _check_probe_candidates(rows, project_root, work_dir, context):
             row["non_amd64_go_impl"] = result["implementations"]
 
 
-def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
+def run_cmd(argv: List[str], timeout: int = 10, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """运行短命令并返回 (退出码, 合并输出)；命令缺失或超时不抛异常，返回 -1 与空串。"""
     try:
         proc = subprocess.run(
@@ -180,6 +186,7 @@ def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
             text=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
         return proc.returncode, (proc.stdout or "").strip()
     except (OSError, subprocess.SubprocessError):
@@ -451,7 +458,183 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
     }
 
 
-def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
+def _dir_nonempty(path: Optional[Path]) -> bool:
+    """判断目录是否存在且至少含一个条目；不可读或不存在按空处理。"""
+    if path is None:
+        return False
+    try:
+        return path.is_dir() and any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _resolve_probe_timeout(probe_timeout: Optional[float], config: Dict[str, Any]) -> float:
+    """确定代理探针超时：命令行参数 > 环境变量 > tool-sources.json 配置。"""
+    if probe_timeout is not None:
+        return float(probe_timeout)
+    env_value = os.environ.get("KUNPENG_GOPROXY_PROBE_TIMEOUT")
+    if env_value:
+        try:
+            return float(env_value)
+        except ValueError:
+            pass
+    try:
+        return float(config.get("probe_timeout_sec") or 3)
+    except (TypeError, ValueError):
+        return 3.0
+
+
+def _http_head_reachable(url: str, timeout: float) -> Tuple[bool, Optional[int], int]:
+    """对候选代理 URL 发只读 HEAD 探针，返回 (是否可达, HTTP 状态码, 耗时毫秒)。
+
+    收到有效 HTTP 状态码（含 404/405）即说明服务可达；5xx、连接错误与超时记为不可达。
+    """
+    start = time.monotonic()
+    reachable = False
+    status: Optional[int] = None
+    if url:
+        try:
+            request = urllib.request.Request(url, method="HEAD")
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw_status = getattr(response, "status", None) or response.getcode()
+                status = int(raw_status) if raw_status is not None else None
+                reachable = True
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code) if exc.code is not None else None
+            reachable = not (status is not None and 500 <= status < 600)
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError):
+            reachable = False
+    elapsed_ms = int((time.monotonic() - start) * 1000)
+    return reachable, status, elapsed_ms
+
+
+def _probe_go_module_env(
+    go_bins: List[Dict[str, Any]],
+    manifest: Dict[str, Any],
+    work_dir: Optional[Path],
+    *,
+    no_network_probe: bool = False,
+    probe_timeout: Optional[float] = None,
+    manifest_path: Path = MANIFEST_DEFAULT,
+) -> Dict[str, Any]:
+    """采集 Go 模块代理原始值与本地缓存信号，按需执行只读 HEAD 探针并解析生效环境。"""
+    config = load_go_module_env_config()
+    keys = ("GOPROXY", "GOSUMDB", "GOMODCACHE", "GOPRIVATE", "GONOSUMDB", "GOTOOLCHAIN")
+    raw_json: Dict[str, Any] = {}
+    go_bin = next((str(entry.get("path")) for entry in go_bins if entry.get("path")), None)
+    if go_bin:
+        rc, out = run_cmd(
+            [go_bin, "env", "-json", *keys],
+            timeout=15,
+            env=dict(os.environ, GOTOOLCHAIN="local"),
+        )
+        if rc == 0 and out:
+            try:
+                parsed = json.loads(out)
+            except ValueError:
+                parsed = {}
+            if isinstance(parsed, dict):
+                raw_json = parsed
+    if raw_json:
+        raw = {key.lower(): str(raw_json.get(key, "") or "") for key in keys}
+        has_go = True
+    else:
+        raw = {key.lower(): str(os.environ.get(key, "") or "") for key in keys}
+        has_go = False
+
+    offline_root = (Path(work_dir) / "downloads" / "gomodcache") if work_dir is not None else None
+    work_offline_nonempty = _dir_nonempty(offline_root)
+    host_modcache = raw.get("gomodcache", "")
+    host_gomodcache_nonempty = _dir_nonempty(Path(host_modcache)) if host_modcache else False
+    registered = manifest.get("gomodcache")
+    if isinstance(registered, str) and registered.strip():
+        machine_dir = Path(registered)
+    else:
+        machine_dir = Path(str(config.get("cache_root_default") or ""))
+    machine_shared_nonempty = _dir_nonempty(machine_dir)
+    signals = {
+        "work_dir_offline_nonempty": work_offline_nonempty,
+        "machine_shared_nonempty": machine_shared_nonempty,
+        "host_gomodcache_nonempty": host_gomodcache_nonempty,
+    }
+
+    skip_probe = bool(no_network_probe) or os.environ.get("KUNPENG_NO_NETWORK_PROBE") == "1"
+    official = [str(v).strip() for v in (config.get("default_official_goproxies") or [])]
+    candidates = [c for c in (config.get("probe_candidates") or []) if isinstance(c, dict)]
+    first = candidates[0] if candidates else {}
+    raw_goproxy = raw.get("goproxy", "").strip()
+    effective: Dict[str, Any] = {}
+    probes: List[Dict[str, Any]] = []
+    probe_executed = False
+
+    if raw_goproxy == "off":
+        mode = "offline_explicit"
+        effective["goproxy"] = "off"
+        effective["gosumdb"] = "off"
+    elif raw_goproxy and raw_goproxy not in official:
+        mode = "custom"
+        effective["goproxy"] = raw_goproxy
+        effective["gosumdb"] = raw.get("gosumdb", "").strip()
+    elif skip_probe or not has_go or work_offline_nonempty:
+        if work_offline_nonempty:
+            mode = "offline_cached"
+            effective["goproxy"] = "off"
+            effective["gosumdb"] = "off"
+        else:
+            mode = "probe_skipped"
+            effective["goproxy"] = str(first.get("goproxy") or "")
+            effective["gosumdb"] = str(first.get("gosumdb") or "")
+    else:
+        mode = "offline"
+        timeout_sec = _resolve_probe_timeout(probe_timeout, config)
+        probe_executed = True
+        for candidate in candidates:
+            url = str(candidate.get("probe_url") or "")
+            reachable, status, elapsed_ms = _http_head_reachable(url, timeout_sec)
+            probes.append({
+                "id": str(candidate.get("id") or ""),
+                "url": url,
+                "reachable": reachable,
+                "status": status,
+                "elapsed_ms": elapsed_ms,
+            })
+            if reachable:
+                mode = str(candidate.get("id") or "")
+                effective["goproxy"] = str(candidate.get("goproxy") or "")
+                effective["gosumdb"] = str(candidate.get("gosumdb") or "")
+                break
+        else:
+            mode = "offline"
+            effective["goproxy"] = "off"
+            effective["gosumdb"] = "off"
+
+    probe_work = Path(work_dir) if work_dir is not None else Path.cwd()
+    modcache, cache_source = resolve_gomodcache(
+        probe_work,
+        preflight={"host": {"go_module_env": {"mode": mode, "effective": effective}}},
+        manifest_path=manifest_path,
+        base_env=os.environ,
+    )
+    effective["gomodcache"] = str(modcache)
+    effective["cache_source"] = cache_source
+    effective["gotoolchain"] = "local"
+    return {
+        "raw": raw,
+        "local_cache_signals": signals,
+        "mode": mode,
+        "probe_executed": probe_executed,
+        "probes": probes,
+        "effective": effective,
+    }
+
+
+def probe_host(
+    manifest_path: Path,
+    work_dir: Optional[Path],
+    *,
+    no_network_probe: bool = False,
+    probe_timeout: Optional[float] = None,
+) -> Dict[str, Any]:
     """采集宿主机画像：CPU/SVE、Go 安装、辅助工具与磁盘；结果供阶段 1 报告与后续阶段复用。"""
     manifest = load_json_dict(manifest_path)
     arch = platform.machine()
@@ -460,6 +643,10 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     go_cpg_info = select_go_cpg(go_bins, _go_entry(manifest.get("go_cpg")))
     manifest_missing_keys = _check_manifest_missing_keys(manifest)
     aux = _probe_aux_tools(manifest, work_dir, manifest_path)
+    go_module_env = _probe_go_module_env(
+        go_bins, manifest, work_dir, no_network_probe=no_network_probe,
+        probe_timeout=probe_timeout, manifest_path=manifest_path,
+    )
 
     disk_target = work_dir if (work_dir and work_dir.exists()) else Path.cwd()
     st = shutil.disk_usage(disk_target)
@@ -534,6 +721,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "python": platform.python_version(),
         },
         "disk_free_gb": round(st.free / (1024 ** 3), 2),
+        "go_module_env": go_module_env,
     }
 
 
@@ -1368,6 +1556,18 @@ def _asm_aggregates(asm_files: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _has_external_require(build_sys: Dict[str, Any]) -> bool:
+    """判断项目 go.mod（含子模块）是否声明了外部 require。"""
+    go_mods = build_sys.get("go_mods") or []
+    if go_mods:
+        if any(m.get("requires") for m in go_mods if isinstance(m, dict)):
+            return True
+    go_mod = build_sys.get("go_mod") or {}
+    if isinstance(go_mod, dict) and (go_mod.get("requires") or int(go_mod.get("require_count") or 0) > 0):
+        return True
+    return False
+
+
 def _collect_confirmation_blockers(
     confirmation_blockers: List[str],
     host: Optional[Dict[str, Any]],
@@ -1440,6 +1640,12 @@ def _collect_confirmation_blockers(
         confirmation_blockers.append("cgo_strategy_needed")
     if sonic_native or (actionable_amd64_asms and bool(avo_generators)):
         confirmation_blockers.append("generator_route_choice")
+    gme = (host or {}).get("go_module_env") or {}
+    if gme.get("mode") == "offline" and _has_external_require(build_sys):
+        signals = gme.get("local_cache_signals") or {}
+        has_local_provision = bool(build_sys.get("has_vendor")) or any(bool(v) for v in signals.values())
+        if not has_local_provision:
+            confirmation_blockers.append("missing_offline_gomodcache")
 
 
 def _derive_routing(
@@ -1697,6 +1903,9 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"objdump={host['tools'].get('objdump') or 'none'} | "
         f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'} | "
         f"qemu-x86_64={qemu}",
+        f"Go Env    : mode={((host.get('go_module_env') or {}).get('mode') or 'unknown')} | "
+        f"GOPROXY={(((host.get('go_module_env') or {}).get('effective') or {}).get('goproxy') or '-')} | "
+        f"GOMODCACHE={(((host.get('go_module_env') or {}).get('effective') or {}).get('gomodcache') or '-')}",
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} "
         f"(arm64_cap={sum(1 for g in proj['generators']['avo'] if g.get('has_arm64_capability'))}) | "
@@ -1744,6 +1953,7 @@ PENDING_BLOCKERS = {
     "env_git": "missing_git",
     "env_file": "missing_file",
     "env_cpp_skill": "missing_cpp_skill",
+    "env_go_proxy_offline": "missing_offline_gomodcache",
 }
 
 
@@ -2073,6 +2283,20 @@ def _stage1_base_env_items(
                 {"id": "abort", "label": "中止"},
             ],
             "阶段 2 用 file 判定 vendor 二进制架构，阶段 3 切换依赖时校验产物架构；缺失时相关检查不报错但结果不可信",
+        ))
+
+    if "missing_offline_gomodcache" in blockers:
+        items.append(_pending_item(
+            "env_go_proxy_offline", "环境检测",
+            "项目声明了外部 Go 模块依赖，但 Go 模块代理探针全部不可达且未发现本地缓存或 vendor。如何处理？",
+            [
+                {"id": "provide_goproxy", "label": "提供可达的内网或企业 Go 模块代理地址（推荐）"},
+                {"id": "provide_gomodcache", "label": "提供已预下载的离线 gomodcache 目录路径"},
+                {"id": "retry_after_network", "label": "恢复网络或放置离线缓存包后重跑阶段 1 预检"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "阶段 1 已按国内镜像与官方代理做只读 HEAD 探测；离线时需提供代理地址或预下载 gomodcache 目录，"
+            "也可先放置离线缓存或恢复网络后重跑预检",
         ))
 
     if "missing_cpp_skill" in blockers:
@@ -2532,7 +2756,7 @@ GENERATED_PENDING_IDS = frozenset({
     "env_host_arch", "env_go_toolchain", "env_go_version", "env_go_cpg",
     "env_clang_toolchain", "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_ai_migration",
     "env_build_tool", "env_git", "env_file",
-    "env_cpp_skill", "env_disk_space",
+    "env_cpp_skill", "env_go_proxy_offline", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
     "dep_standalone_cpp", "dep_native_c_delegation", "dep_testdata_missing", "dep_test_network",
     "asm_arch_unconfirmed",
@@ -2782,11 +3006,16 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
     go_rows = [[g.get("path", ""), g.get("version", "")] for g in (tools.get("go_installations") or [])]
     lines += _md_table(["Go 路径", "版本"], go_rows or [["-", "未检测到 Go"]])
     go_cpg_disp = f"{tools.get('go_cpg')} ({tools.get('go_cpg_version')})" if tools.get("go_cpg") else "缺失（存在可迁移 .s 时需安装并登记 go_cpg）"
+    gme = host.get("go_module_env") or {}
+    gme_effective = gme.get("effective") or {}
     lines += [
         "",
         f"- 项目要求版本：{required_go_version(build) or '未声明'}",
         f"- CPG 提取器 Go (>= 1.23)：{go_cpg_disp}",
         f"- 兼容旧版 Go（满足 go.mod 的最旧版本）：{tools.get('compat_go') or '未检测到（将跳过旧版兼容构建校验）'}",
+        f"- Go 模块代理模式：{gme.get('mode') or '未探测'}",
+        f"- 生效 GOPROXY：{gme_effective.get('goproxy') or '-'}",
+        f"- 共享 GOMODCACHE：{gme_effective.get('gomodcache') or '-'}",
         "",
         "## 表三 编译依赖状态",
         "",
@@ -3067,6 +3296,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--output", type=Path, help="Write JSON report to this path")
     ap.add_argument("--summary", action="store_true", help="Print human-readable summary to stderr")
     ap.add_argument("--from-json", type=Path, help="Reuse an existing preflight.json instead of rescanning")
+    ap.add_argument(
+        "--no-network-probe", action="store_true",
+        help="Skip the Go module proxy HEAD probe (also set by KUNPENG_NO_NETWORK_PROBE=1)",
+    )
+    ap.add_argument(
+        "--probe-timeout", type=float, default=None,
+        help="Go module proxy HEAD probe timeout seconds (default: tool-sources.json probe_timeout_sec, overridable via KUNPENG_GOPROXY_PROBE_TIMEOUT)",
+    )
     ap.add_argument("--stage-reports", choices=["1", "2", "all"], help="Render 阶段 1 / 阶段 2 markdown artifacts into <work-dir>/reports")
     ap.add_argument("--confirmed", type=Path, help="kunpeng_confirmed.md used to build stage_2_switch_list.md")
     ap.add_argument("--dep-analysis", type=Path, help="Optional JSON with per-module static verdicts for the 阶段 2 report")
@@ -3109,7 +3346,10 @@ def main() -> int:
             sys.stderr.write(f"preflight_scan: --from-json {args.from_json} 不是 preflight 文档（缺 host/project 对象）\n")
             return 2
     else:
-        host = probe_host(args.manifest, args.work_dir)
+        host = probe_host(
+            args.manifest, args.work_dir,
+            no_network_probe=args.no_network_probe, probe_timeout=args.probe_timeout,
+        )
         doc = {
             "schema_version": 2,
             "host": host,
