@@ -1,6 +1,6 @@
 # 归一化 Walsh-Hadamard 变换
 
-`$PLAN9_ANALYZER/assets/plan9-analysis/recognition/pair-stages-f32.json` 中的通道图按完整读写、舍入顺序与循环控制识别 64 点和 256 点入口。两种长度复用[同一实现](../../../assets/plan9-arm64/optimizations/skeletons/fwht-f32.h)。名称、签名、双端实现或一组有限样例都不能证明可替换。未证明下列条件时保留未决项，禁止直接选用。
+`assets/plan9-analysis/recognition/pair-stages-f32.json` 中的通道图按完整读写、舍入顺序与循环控制识别 64 点和 256 点入口。两种长度复用[同一实现](../../../assets/plan9-arm64/optimizations/skeletons/fwht-f32.h)。名称、签名、双端实现或一组有限样例都不能证明可替换。未证明下列条件时保留未决项，禁止直接选用。
 
 ## 源端证据
 

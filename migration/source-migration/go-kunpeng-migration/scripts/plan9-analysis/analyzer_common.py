@@ -12,10 +12,10 @@ import subprocess
 import sys
 from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
-TOOL_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = Path(__file__).resolve().parent
+TOOL_ROOT = SRC_DIR
 PLAN9_CFG_DIR = SRC_DIR / "plan9-cfg"
-ANALYSIS_ASSETS_DIR = TOOL_ROOT / "assets" / "plan9-analysis"
+ANALYSIS_ASSETS_DIR = SRC_DIR.parents[1] / "assets" / "plan9-analysis"
 KILL_GRACE_SEC = 5
 
 
@@ -55,7 +55,7 @@ GO_COMPLEX_COMPONENTS = {"complex64": "float32", "complex128": "float64"}
 
 
 def ensure_import_paths() -> None:
-    """Ensure standalone `src/` and `src/plan9-cfg/` are on `sys.path` without adding any external paths."""
+    """Ensure built-in `plan9-analysis/` and `plan9-cfg/` directories are on `sys.path` without adding any external paths."""
     for entry in (str(PLAN9_CFG_DIR), str(SRC_DIR)):
         if entry not in sys.path:
             sys.path.insert(0, entry)

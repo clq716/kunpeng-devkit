@@ -1,6 +1,6 @@
 # AMD64 调用与访问边界
 
-阶段 4 面向「Go 侧调用栈完整且不含外部 `CALL`」的生效 amd64 函数保留单函数分析证据，不再跨过程展开普通被调函数的副作用与返回值。入口为 `tools/plan9-analyzer/src/plan9_frame.py`、`src/plan9-cfg/repo_callers.go` 与 `src/plan9-cfg/cpg.py`。
+阶段 4 面向「Go 侧调用栈完整且不含外部 `CALL`」的生效 amd64 函数保留单函数分析证据，不再跨过程展开普通被调函数的副作用与返回值。入口为 `scripts/plan9-analysis/plan9_frame.py`、`scripts/plan9-analysis/plan9-cfg/repo_callers.go` 与 `scripts/plan9-analysis/plan9-cfg/cpg.py`。
 
 ## 函数准入与调用边界
 
@@ -43,7 +43,7 @@
 
 ```bash
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-python3 -B -m pytest -q -p no:cacheprovider tools-test/plan9-analyzer-selftest/test_repo_callstack_scope.py "$T"/testcases/test_scripts/test_analysis_{address_expr,isa,repeat,avx_lanes,mxcsr,vector_assets,hash_width,contracts}.py "$T"/testcases/test_scripts/test_zcode_b3.py
+python3 -B -m pytest -q -p no:cacheprovider migration/source-migration-test/plan9-analysis-selftest/test_repo_callstack_scope.py "$T"/testcases/test_scripts/test_analysis_{address_expr,isa,repeat,avx_lanes,mxcsr,vector_assets,hash_width,contracts}.py "$T"/testcases/test_scripts/test_zcode_b3.py
 ```
 
 应检查同包与跨包直调、CPUID 分派、`runtime·memmove(SB)` 内置特例、`JMP` 保留、未知目标、条件写、多个出口、循环和未知输入。语料对比须同时复核绑定、缺口、剩余操作、准入范围与可达集合。

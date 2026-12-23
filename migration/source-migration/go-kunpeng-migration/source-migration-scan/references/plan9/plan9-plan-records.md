@@ -6,7 +6,7 @@
 
 | 数据 | 位置 | 写入方 |
 | :--- | :--- | :--- |
-| 源端图与摘要 | `analysis/<tag>/` | `plan9_analyzer.py analyze --save-cpg` |
+| 源端图与摘要 | `analysis/<tag>/` | `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` |
 | 迁移摘要与绑定 | `matching/<tag>/` | `plan9_match.py` |
 | 实现计划 | `build/csrc/<包>/plan.json` | 模型 |
 | 批次清单 | `build/csrc/<包>/<包名>__<输出名>_batch.json`、`materialize.json` | `plan9_plan.py materialize` |

@@ -1,21 +1,22 @@
-# plan9-analyzer
+# plan9-analyzer 使用与语义说明
 
-独立分析 Go 项目中调用栈完整且不含外部调用的 AMD64 Plan 9 汇编。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存、区域模式与优化提示。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
+内置分析 Go 项目中调用栈完整且不含外部调用的 AMD64 Plan 9 汇编。脚本位于 `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/`，规则资产位于同一 Skill 的 `assets/plan9-analysis/`。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存、区域模式与优化提示。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
 
-需要 Python 3.9+。本机首次构建提取器需要 Go 1.23+。提取器源码及依赖位于 `src/plan9-cfg/`，默认离线构建。省略项目根、只读取已有 CPG 时无须安装 Go。
+需要 Python 3.9+。本机首次构建提取器需要 Go 1.23+。提取器源码及依赖位于 `scripts/plan9-analysis/plan9-cfg/`，默认离线构建。省略项目根、只读取已有 CPG 时无须安装 Go。
 
 ## 准备与判定
 
-以下命令从工具目录执行。把项目路径、项目 Go 和构建 Go 换成本机路径。工作目录必须位于项目外。
+以下命令从仓库根目录执行，先设置 `ANALYZER`，后续代码块沿用该变量。把项目路径、项目 Go 和构建 Go 换成本机路径。工作目录必须位于项目外。
 
 ```bash
+ANALYZER=migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/plan9_analyzer.py
 PROJECT=/path/to/go-repo
 WORK=/tmp/plan9-work
 BUILD_GO="$(command -v go)"
 PROJECT_GO="$BUILD_GO"
-python3 -B plan9_analyzer.py version
-python3 -B plan9_analyzer.py prepare --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
-python3 -B plan9_analyzer.py classify --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
+python3 -B "$ANALYZER" version
+python3 -B "$ANALYZER" prepare --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
+python3 -B "$ANALYZER" classify --project-root "$PROJECT" --work-dir "$WORK" --build-go "$BUILD_GO"
 ```
 
 `version` 返回分析规则数量、`assets_sha256`、`engine_sha256` 和运行环境。`prepare` 校验构建输入后返回提取器的 `binary` 路径。`classify` 按构建条件判定两端的生效文件，可重复传 `--file` 缩小范围。判定失败的文件列在 `reasons`，不得视为未生效。
@@ -24,7 +25,7 @@ python3 -B plan9_analyzer.py classify --project-root "$PROJECT" --work-dir "$WOR
 
 ```bash
 EXTRACTOR="$WORK/build/plan9-cfg/plan9-cfg"
-python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+python3 -B "$ANALYZER" analyze --project-root "$PROJECT" --work-dir "$WORK" \
   --project-go "$PROJECT_GO" --extractor "$EXTRACTOR" --package-dir . --tag root --save-cpg
 ```
 
@@ -33,7 +34,7 @@ python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK
 显式模式可重复传 `--amd64` 和 `--arm64`，不得同时传 `--package-dir`。需要补充其他包的帧或头文件布局时，可重复传 `--layout-dir`，仅补充布局，不选择额外汇编。
 
 ```bash
-python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+python3 -B "$ANALYZER" analyze --project-root "$PROJECT" --work-dir "$WORK" \
   --project-go "$PROJECT_GO" --build-go "$BUILD_GO" --tag explicit --save-cpg \
   --amd64 pkg/func_amd64.s --arm64 pkg/func_arm64.s
 ```
@@ -47,12 +48,12 @@ python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK
 默认在 `<work-dir>/analysis/<tag>/` 发布 `index.json`、`briefs.json` 和 `briefs.md`。指定 `--save-cpg` 时同时发布 `cpg.json`。使用 `--out-dir` 可直接指定输出目录。未选择包或显式文件时，按构建约束从项目发现 AMD64 源。
 
 ```bash
-python3 -B plan9_analyzer.py analyze --project-root "$PROJECT" --work-dir "$WORK" \
+python3 -B "$ANALYZER" analyze --project-root "$PROJECT" --work-dir "$WORK" \
   --out-dir "$WORK/all" --save-cpg
 OUT="$WORK/analysis/root"
-python3 -B plan9_analyzer.py analyze --cpg "$OUT/cpg.json" --summary-only
-python3 -B plan9_analyzer.py query --cpg "$OUT/cpg.json" --function pkg.Fn --region body --json
-python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/cfg.md"
+python3 -B "$ANALYZER" analyze --cpg "$OUT/cpg.json" --summary-only
+python3 -B "$ANALYZER" query --cpg "$OUT/cpg.json" --function pkg.Fn --region body --json
+python3 -B "$ANALYZER" render-cfg --input "$OUT/cpg.json" --output "$WORK/cfg.md"
 ```
 
 索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。索引另记录 `scope`、`out_of_scope`、`hw_probes` 及跨包调用哈希 `cross_package_call_sha256`；`function.json` 与 `briefs.json` 包含单函数优化证据 `optimization`。按当前索引核对摘要及 CPG 的校验值。
@@ -176,10 +177,10 @@ Linux AMD64 上，Go 汇编器在普通链接和共享链接下以不同方式�
 ## 批量分析及规则审查
 
 ```bash
-python3 -B plan9_analyzer.py batch --corpus-root /path/to/corpus --out-dir "$WORK/batch" --jobs 4 --audit
-python3 -B plan9_analyzer.py audit graph
-python3 -B plan9_analyzer.py audit impact --node rule:indexed-read-before-write
-python3 -B plan9_analyzer.py audit gaps --analysis-dir "$OUT"
+python3 -B "$ANALYZER" batch --corpus-root /path/to/corpus --out-dir "$WORK/batch" --jobs 4 --audit
+python3 -B "$ANALYZER" audit graph
+python3 -B "$ANALYZER" audit impact --node rule:indexed-read-before-write
+python3 -B "$ANALYZER" audit gaps --analysis-dir "$OUT"
 ```
 
 `--corpus-root` 支持平铺项目和 `owner/repo` 目录。若根目录同时含 `index.json`、`packages.jsonl` 与 `projects/`，则按 `index.json` 的 `projects[].project_id` 选择 `projects/<owner>/<repo>/src`。重复标识、越界路径和缺失源码会终止本批。提取属性只说明入选范围，实际生效文件仍按构建条件判定。

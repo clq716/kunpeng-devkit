@@ -8,7 +8,7 @@
 
 ## 选择包内汇编
 
-`plan9_analyzer.py analyze --package-dir "$PACKAGE"` 只检查指定包，不递归。沿用提取器、项目 Go 版本、标签、AMD64 等级和 CGO 配置。按实际生效条件选取 AMD64 独有源和 ARM64 对照。正例是用标签选出无架构后缀的汇编。严禁只收集文件名含架构的源。
+`scripts/plan9-analysis/plan9_analyzer.py analyze --package-dir "$PACKAGE"` 只检查指定包，不递归。沿用提取器、项目 Go 版本、标签、AMD64 等级和 CGO 配置。按实际生效条件选取 AMD64 独有源和 ARM64 对照。正例是用标签选出无架构后缀的汇编。严禁只收集文件名含架构的源。
 
 显式模式用一个或多个 `--amd64 "$ASM_FILE"` 指定生效的来源，配对时逐个传 `--arm64`。两种模式不得混用。目录模式遇到两端共用文件、条件不明、文件变化或缺 AMD64 来源时停止。先核对真实构建和来源范围，禁止删除共享文件后重跑。
 

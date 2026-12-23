@@ -2,7 +2,7 @@
 
 集中维护多个脚本复用的确定性基础能力：JSON 容错读写、原子落盘、时间戳与 slug、
 文件哈希、Go 版本与构建标签头注释解析、整字 ABI 核对、汇编 TEXT 符号提取、SVE VL 选择解析、
-可执行文件查找、进程组超时控制与 Clang 向量化诊断解析，以及独立 `plan9-analyzer` 工具的定位。
+可执行文件查找、进程组超时控制与 Clang 向量化诊断解析，以及内置 `plan9-analysis` 分析器的定位。
 """
 
 from __future__ import annotations
@@ -23,10 +23,16 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 # ponytail: 逃出进程组的孙进程最多再等 KILL_GRACE_SEC，其输出被丢弃；需要完整输出时改为写临时文件再读回。
 KILL_GRACE_SEC = 5
 
-PLAN9_ANALYZER_ENV = "PLAN9_ANALYZER_HOME"
-_ANALYZER_FILES = (
-    "src/plan9_api.py", "plan9_analyzer.py", "src/analyzer_common.py", "src/plan9-cfg/analysis_report.py",
-    "src/plan9-cfg/go.mod", "assets/plan9-analysis/instructions/amd64.json",
+_ANALYZER_SCRIPT_FILES = (
+    "plan9_api.py",
+    "plan9_analyzer.py",
+    "analyzer_common.py",
+    "plan9-cfg/analysis_report.py",
+    "plan9-cfg/go.mod",
+)
+_ANALYZER_ASSET_FILES = (
+    "instructions/amd64.json",
+    "architecture/amd64.json",
 )
 
 ROUTE_TOOLS_DEFAULT = (
@@ -47,35 +53,33 @@ _VEC_REMARK_RE = re.compile(
 
 
 def plan9_analyzer_root() -> Path:
-    """定位独立的 `plan9-analyzer` 工具根目录。
+    """定位 Skill 内置的 `scripts/plan9-analysis` 分析器目录。
 
-    先读环境变量 `PLAN9_ANALYZER_HOME`，否则从本文件向上查找含 `tools/plan9-analyzer` 的目录。
-    目录缺失或内容不完整时抛错，调用方不得静默降级。
+    同时校验脚本目录与 `assets/plan9-analysis/` 核心规则文件完整；缺失时抛错，调用方不得静默降级。
     """
-    override = os.environ.get(PLAN9_ANALYZER_ENV, "").strip()
-    if override:
-        root = Path(override).expanduser().resolve()
-    else:
-        candidates = (base / "tools" / "plan9-analyzer" for base in Path(__file__).resolve().parents)
-        root = next((p for p in candidates if p.is_dir()), None)
-        if not root:
-            raise FileNotFoundError(f"未找到 tools/plan9-analyzer，请用 {PLAN9_ANALYZER_ENV} 指向工具根目录")
-    for name in _ANALYZER_FILES:
+    scripts_dir = Path(__file__).resolve().parent
+    root = scripts_dir / "plan9-analysis"
+    if not root.is_dir():
+        raise FileNotFoundError(f"未找到内置分析器目录: {root}")
+    for name in _ANALYZER_SCRIPT_FILES:
         if not (root / name).is_file():
-            raise FileNotFoundError(f"{PLAN9_ANALYZER_ENV} 对应的本地分析器缺少 {name}: {root}")
+            raise FileNotFoundError(f"内置分析器缺少脚本文件 {name}: {root}")
+    assets = scripts_dir.parent / "assets" / "plan9-analysis"
+    for name in _ANALYZER_ASSET_FILES:
+        if not (assets / name).is_file():
+            raise FileNotFoundError(f"内置分析器缺少规则资产 {name}: {assets}")
     return root
 
 
 def ensure_plan9_analyzer() -> Path:
-    """加载指定目录的公开接口。同一进程不得混用两个版本的分析器。"""
+    """加载 Skill 内置分析器的公开接口。同一进程不得混用两个版本的分析器。"""
     root = plan9_analyzer_root()
-    src = root / "src"
-    if str(src) not in sys.path:
-        sys.path.insert(0, str(src))
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
     import plan9_api
 
-    if Path(plan9_api.__file__).resolve() != src / "plan9_api.py" or getattr(plan9_api, "API_VERSION", None) != 2:
-        raise RuntimeError(f"需要 plan9-analyzer API v2，请检查 {PLAN9_ANALYZER_ENV} 并重新启动当前命令: {root}")
+    if Path(plan9_api.__file__).resolve() != root / "plan9_api.py" or getattr(plan9_api, "API_VERSION", None) != 2:
+        raise RuntimeError(f"需要内置 plan9-analysis API v2，请检查导入路径并重新启动当前命令: {root}")
     return root
 
 

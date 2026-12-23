@@ -2,7 +2,7 @@
 """Read-only dual-architecture scanner for local Go repositories.
 
 Discovers *_amd64.s, *_arm64.s, pure-Go fallbacks, test files, avo generators,
-and upstream C hints, then runs the standalone plan9-analyzer's public analyze
+and upstream C hints, then runs the Skill's built-in scripts/plan9-analysis analyzer public analyze
 subcommand on both architectures in a single pass. Never writes inside target repos.
 """
 

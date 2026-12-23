@@ -6,7 +6,7 @@
 ## 1. 来源分类与路径边界
 
 - 选定 `generator_route=avo`（`track=generator`）时，标有 `generated_by == avo` 的文件用 `avo` 重新生成，不手改产物；同仓其余手写 `.s` 仍走三库算子与 `c2plan9.py` 流程。
-- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走 `plan9_analyzer.py analyze --save-cpg`、`plan9_match.py`、`plan9_plan.py materialize` 与 `c2plan9.py` 流程，
+- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg`、`plan9_match.py`、`plan9_plan.py materialize` 与 `c2plan9.py` 流程，
   新增独立的 `*_arm64.s` 并保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不得因目标仓库 `AGENTS.md` 的提示私自切换路径。
 
 ## 2. 阶段 2 与阶段 3：静态识别与强制确认

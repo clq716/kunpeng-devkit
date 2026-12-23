@@ -4,7 +4,7 @@
 
 ## 匹配条件
 
-- `$PLAN9_ANALYZER/assets/plan9-analysis/recognition/regions.json` 的 `whole_profiles` 列出同目录下的形态文件。一份文件共用一套 ABI0 参数与结果布局，每个槽写成 `[Go 类型, FP 偏移, 字节数]`。指令只引用偏移。
+- `assets/plan9-analysis/recognition/regions.json` 的 `whole_profiles` 列出同目录下的形态文件。一份文件共用一套 ABI0 参数与结果布局，每个槽写成 `[Go 类型, FP 偏移, 字节数]`。指令只引用偏移。
 - `kernels` 的键也是算子的 `requires_operations` 中的操作名。算子必须同时声明 `requires_facts.whole_shape` 等于该键。生成档位、目标实现与效果契约放在 ARM64 资产库。
 - 每块按指令顺序列出操作码和操作数，末项列出完整出边。从 `entry` 沿出边角色关联块。跳转只允许当前 TEXT 内已解析的标签，或[重算后与目标行相符的 PC 相对跳转](plan9-external-jumps.md)，返回目标用空串。块、指令、出边都必须恰好覆盖，不允许省略冷路径。
 - 字符串操作数是寄存器角色。相同角色绑定同一寄存器，不同角色不得合并。整数是立即数，`{"fp": 8}` 表示 FP 槽，`{"at": "out", "offset": 1}` 表示基址加字节偏移，省略偏移即为零。

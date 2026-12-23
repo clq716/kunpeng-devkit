@@ -476,7 +476,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             if info.get("lifted"):
                 lines.append(f"- Behavior view `{source_dir}/{info['lifted']}` "
                              "(one line per operation; read it after this summary)")
-        # 完整函数 ID 可直接复制到 plan9_analyzer.py query --function。
+        # 完整函数 ID 可直接复制到 scripts/plan9-analysis/plan9_analyzer.py query --function。
         lines.append(f"- **Function ID**: `{b['function_id']}`")
         lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
         if b.get("scope_status") in ("out-of-scope", "hw-probe"):

@@ -4,12 +4,12 @@
 
 阶段 4 由工具解析生效且符合准入边界的 amd64 汇编，输出计算语义、算子候选、参数绑定、优化结构证据、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[收敛与重构方案](AMD64静态分析收敛与重构方案.md)、[优化方案](AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
 
-路径同时跨越独立引擎 `tools/plan9-analyzer/` 与迁移 Skill `migration/source-migration/go-kunpeng-migration/`。两个入口共用分析引擎，默认 `--scope` 为 `repo-callstack`。
+静态分析引擎与规则资产均内置于迁移 Skill `migration/source-migration/go-kunpeng-migration/`：脚本位于 `scripts/plan9-analysis/`，规则资产位于 `assets/plan9-analysis/`。两个入口共用分析引擎，默认 `--scope` 为 `repo-callstack`。
 
 | 入口 | 输入与输出 |
 |---|---|
-| `plan9_analyzer.py analyze` / `scripts/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可按 `--scope` 筛选并发导出 `analysis/[tag]/`，`--summary-only` 复用同一判定向标准输出写筛查结果 |
-| `scripts/plan9-cfg/brief.py --analysis-dir` | 阶段 4 的当前 CPG。保留摘要和计划接口，额外导出函数明细 |
+| `scripts/plan9-analysis/plan9_analyzer.py analyze` / `scripts/plan9-analysis/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可按 `--scope` 筛选并发导出 `analysis/[tag]/`，`--summary-only` 复用同一判定向标准输出写筛查结果 |
+| `scripts/plan9-analysis/plan9-cfg/brief.py --analysis-dir` | 阶段 4 的当前 CPG。保留摘要和计划接口，额外导出函数明细 |
 
 ## 区域查询
 
@@ -34,7 +34,7 @@
 
 ## 数据流
 
-1. `prepare.py` 用随附 vendor 离线构建 Go 前端。`run.py` 校验选中文件、构建条件与 `cross_package_call_sha256`。`hosts.go` 与 `repo_callers.go` 提取操作数、基本块、Go 声明、ABI0 槽位与仓内同包/跨包调用方。
+1. `scripts/plan9-analysis/plan9-cfg/prepare.py` 用随附 vendor 离线构建 Go 前端。`run.py` 校验选中文件、构建条件与 `cross_package_call_sha256`。`hosts.go` 与 `repo_callers.go` 提取操作数、基本块、Go 声明、ABI0 槽位与仓内同包/跨包调用方。
 2. `cpg.py` 计算可达性、活跃集、到达定义、控制依赖和自然循环。`plan9_frame.py` 校验单函数 ABI0 帧、`runtime·memmove(SB)` 特例、单指令 `JMP` 转发与 `--scope` 准入分类；`plan9_flow.py` 索引图边，`may_alias` 不能证明同址。
 3. `static_ir.py` 从 CPG 提取逐条语义。操作 ID 如 `b003/i2`，定义值如 `b003/i2:AX`。合流保留全部到达定义。读改写拆成同源事件，加载的值与运算结果分开。
 4. `plan9_query.py` 编译带类型的查询并在编译期展开 `"symmetric"` 交换律规则。`plan9_patterns.py` 按索引连接并以规范 `id` 去重输出。`plan9_provenance.py` 验证值流与合流来源。`plan9_relations.py` 检查控制路径和访存范围。各函数独立计费和缓存。

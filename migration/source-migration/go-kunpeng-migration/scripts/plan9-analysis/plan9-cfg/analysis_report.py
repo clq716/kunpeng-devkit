@@ -14,7 +14,7 @@ import run
 import static_ir
 import plan9_loop_opt
 import plan9_patterns
-from analyzer_common import ANALYSIS_ASSETS_DIR
+from analyzer_common import ANALYSIS_ASSETS_DIR, SRC_DIR
 from plan9_frame import matches_arg_size, unknown_memory
 from plan9_flow import ValueFlow
 from plan9_isa import ABI0_ZERO_SIZE_EXEMPT_FLAG, MEMORY_ORDERING, VECTOR_SEGMENTS as SEGMENT_BITS, VECTOR_UNITS, operation_of
@@ -94,10 +94,12 @@ def assets_digest():
 
 def engine_digest():
     """独立工具以源码分发，每次发布或复用结果前核对实际分析代码。"""
-    root = ROOT.parents[1]
     digest = sha256()
-    for path in [root / "plan9_analyzer.py", *sorted((root / "src").rglob("*.py"))]:
-        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+    for path in sorted(
+        p for p in SRC_DIR.rglob("*.py")
+        if "vendor" not in p.parts and "__pycache__" not in p.parts
+    ):
+        digest.update(path.relative_to(SRC_DIR).as_posix().encode() + b"\0")
         digest.update(sha256(path.read_bytes()).digest())
     prepare.digest_extractor(digest, Path(__file__).parent)
     return digest.hexdigest()

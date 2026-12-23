@@ -16,7 +16,7 @@ from script_common import confirmed_build_go
 print(confirmed_build_go(sys.argv[1]) or "")
 ' "$WORK_DIR")" || exit 1
 test -x "$BUILD_GO" || exit 1
-python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare --build-go "$BUILD_GO" \
+python3 -B "$S/plan9-analysis/plan9_analyzer.py" prepare --build-go "$BUILD_GO" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" || exit 1
 EXTRACTOR="$WORK_DIR/build/plan9-cfg/plan9-cfg"
 ```
@@ -24,7 +24,7 @@ EXTRACTOR="$WORK_DIR/build/plan9-cfg/plan9-cfg"
 每包独立设置 `TARGET_SLUG`。`PACKAGE` 为项目相对目录，根包用 `.`。失败停本包，禁用旧结果。
 
 ```bash
-python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" analyze \
+python3 -B "$S/plan9-analysis/plan9_analyzer.py" analyze \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --project-go "$PROJECT_GO" \
   --package-dir "$PACKAGE" --tag "$TARGET_SLUG" --extractor "$EXTRACTOR" \
   "${ASM_CONTEXT[@]}" --save-cpg || exit 1

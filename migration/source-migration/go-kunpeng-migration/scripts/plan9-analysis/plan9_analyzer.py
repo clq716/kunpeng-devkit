@@ -18,8 +18,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-_TOOL_ROOT = Path(__file__).resolve().parent
-_SRC_DIR = _TOOL_ROOT / "src"
+_SRC_DIR = Path(__file__).resolve().parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 

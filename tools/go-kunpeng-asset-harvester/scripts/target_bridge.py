@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bridge to go-kunpeng-migration and the standalone plan9-analyzer tool.
+"""Bridge to go-kunpeng-migration and its built-in plan9-analysis analyzer.
 
 Asset registry, c2plan9 and upstream_c_sniff are reused from go-kunpeng-migration;
-plan9-cfg extraction runs through the standalone tools/plan9-analyzer public CLI
+plan9-cfg extraction runs through the Skill's built-in scripts/plan9-analysis public CLI
 (`prepare` / `analyze`), located via the Skill's script_common.plan9_analyzer_root().
 
 Python 3.9+ stdlib only. Non-interactive, JSON stdout, diagnostic errors.
@@ -51,6 +51,8 @@ def resolve_target_skill(target_skill: Optional[str | Path] = None) -> Path:
         base / "scripts" / "plan9_match.py",
         base / "scripts" / "asset_registry.py",
         base / "scripts" / "c2plan9.py",
+        base / "scripts" / "plan9-analysis" / "plan9_analyzer.py",
+        base / "assets" / "plan9-analysis",
         base / "assets" / "plan9-arm64" / "atoms",
         base / "assets" / "plan9-arm64" / "operators",
         base / "assets" / "plan9-arm64" / "optimizations",
@@ -64,10 +66,10 @@ def resolve_target_skill(target_skill: Optional[str | Path] = None) -> Path:
 
 
 def analyzer_home(target_skill: Path) -> Path:
-    """Resolve the standalone plan9-analyzer root via the Skill's script_common.
+    """Resolve the Skill's built-in plan9-analysis root via script_common.
 
-    Honors PLAN9_ANALYZER_HOME and same-repo lookup; raises FileNotFoundError
-    with a diagnostic message when the tool is absent. No silent fallback.
+    Raises FileNotFoundError with a diagnostic message when the analyzer is
+    absent. No silent fallback.
     """
     script_common = load_python_module(
         "_kp_target_script_common",

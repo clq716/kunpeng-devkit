@@ -20,7 +20,7 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 ## 硬约束
 
 - 只读采集：严禁修改任何被扫描的本地开源仓库源码。
-- `scripts/target_bridge.py` 通过迁移 Skill 定位独立工具 `tools/plan9-analyzer`，可用 `PLAN9_ANALYZER_HOME` 指定本地目录。使用 `prepare` 和 `analyze --save-cpg` 获取 AMD64 的 L0–L3 证据与双架构 CPG。仅有 ARM64 时通过 `plan9_api.run` 取图。
+- `scripts/target_bridge.py` 通过迁移 Skill 定位内置的 `scripts/plan9-analysis/plan9_analyzer.py` 分析器。使用 `prepare` 和 `analyze --save-cpg` 获取 AMD64 的 L0–L3 证据与双架构 CPG。仅有 ARM64 时通过 `plan9_api.run` 取图。
 - 三库匹配、C 转汇编和上游 C 探测复用迁移 Skill 的 `plan9_match.py`、`asset_registry.py`、`c2plan9.py` 与 `upstream_c_sniff.py`，不得复制脚本。
 - 资产与溯源分离：合入 `assets/plan9-arm64/` 的文件严禁出现开源项目名、仓库组织名、私有结构体偏移或 libc 依赖；“基于哪些项目沉淀了哪些资产”的台账统一写入 `doc/source-migration/go-kunpeng-migration/`。
 - 先聚类后提炼：批量处理多仓时先全量执行纯脚本扫描与跨仓语义指纹聚类，每个簇只选 1–2 个母本交由模型提炼，并按 10% 局部差异四分流规则避免算子膨胀。

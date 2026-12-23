@@ -4,7 +4,7 @@
 
 ## 1. 两阶段顺序
 
-1. 用 `plan9_analyzer.py query --region` 按自然循环读 `lifted.txt` 与解码后的常量表，写出不含向量技巧的纯标量 `scalar.c`，放在 `build/csrc/<包>/`。
+1. 用 `scripts/plan9-analysis/plan9_analyzer.py query --region` 按自然循环读 `lifted.txt` 与解码后的常量表，写出不含向量技巧的纯标量 `scalar.c`，放在 `build/csrc/<包>/`。
 2. 用 `go_oracle.py verify` 跑运行期预言机验证 `scalar.c`，见[差分预言机](plan9-diff-oracle.md)。有 `qemu-x86_64` 时以交叉编译的原版 `amd64.s` 导出黄金向量对拍；同包有通过准入的 Go 参考时与纯 Go 基线对拍。`qemu-x86_64` 是否可用见阶段 1 环境报告，未安装不阻塞主流程。
 3. 验证通过后才据 `scalar.c` 写向量 C/ACLE。没有运行期预言机时如实记为等待人工签收，`gate` 拦截该入口。
 

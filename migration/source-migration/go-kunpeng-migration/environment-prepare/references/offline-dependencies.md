@@ -8,7 +8,7 @@
 
 ## 2. 提取器构建（CPG，阶段 4）
 
-从完整仓库或 `PLAN9_ANALYZER_HOME` 定位本地分析器。`src/plan9-cfg/vendor/` 已包含 gasm-sdk v0.38.0，无需模块代理。`prepare` 要求 Go 1.23+，可用本机工具链或预下载的 tarball。
+从 Skill 内置的 `scripts/plan9-analysis/` 定位本地分析器。`scripts/plan9-analysis/plan9-cfg/vendor/` 已包含 gasm-sdk v0.38.0，无需模块代理。`prepare` 要求 Go 1.23+，可用本机工具链或预下载的 tarball。
 
 国内环境常用中国镜像或国内代理（`mirrors.aliyun.com/golang/`、`goproxy.cn`、`ghfast.top` 等地址列表见 [build-tools-reference.md](build-tools-reference.md)），预下载示例：
 
@@ -25,12 +25,12 @@ python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key go_cpg --path /o
 重新预检并确认 `asm_judgment_context.go_bin` 已指向可执行的 Go 1.23+。按[操作说明](../../source-migration-scan/references/plan9/plan9-operator-workflow.md)读取 `BUILD_GO` 并构建。不得用另一份 PATH 工具覆盖已确认的版本。
 
 ```bash
-python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" prepare --build-go "$BUILD_GO" \
+python3 -B "$SKILL_DIR/scripts/plan9-analysis/plan9_analyzer.py" prepare --build-go "$BUILD_GO" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" || exit 1
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 新工作目录期望 0
 ```
 
-提取器使用内置依赖，`--goproxy` 与 `--gosumdb` 默认均为 `off`。缺少提取器源码或 `vendor/` 时先修复本地工具目录。项目自身的 Go 模块依赖另行准备。
+提取器使用内置依赖，`--goproxy` 与 `--gosumdb` 默认均为 `off`。缺少提取器源码或 `vendor/` 时先修复 Skill 内置分析器目录。项目自身的 Go 模块依赖另行准备。
 
 ## 3. 预下载清单（有网机器按阶段 1/2 产出执行）
 

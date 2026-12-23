@@ -1928,7 +1928,7 @@ def _stage1_go_items(
                 {"id": "provide_path", "label": "我提供本机已安装 Go >= 1.23 的绝对路径"},
                 {"id": "abort", "label": "中止"},
             ],
-            "存在可迁移 amd64 汇编，阶段 4 运行 plan9_analyzer.py prepare 构建 CPG 提取器需要 Go >= 1.23",
+            "存在可迁移 amd64 汇编，阶段 4 运行 scripts/plan9-analysis/plan9_analyzer.py prepare 构建 CPG 提取器需要 Go >= 1.23",
         ))
     return items
 
