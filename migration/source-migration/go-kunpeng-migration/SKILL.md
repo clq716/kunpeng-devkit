@@ -186,7 +186,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      差分先用 `go_oracle.py verify`：按入口签名与一致性分级生成差分矩阵，经三档预言机对拍，失败时收缩出带 `failure_class` 的最小反例。签名含结构体、接口等矩阵生成不了的槽位时，改用 `go_verify_gate.py render-diff --entry <符号>` 手写差分驱动，允许 ULP 容差的浮点输出用 `render-float-diff`，量化结果须精确比较。手写驱动可重复声明入口，每次调用候选入口前须执行 `hitCount(t, hits, "<符号>")`；每个驱动都是独立文件，设置不同的 `--test-name` 后可同包使用。
      `pkg` 传入 `--diff-manifest <清单> --diff-mode <stream|fixed-size|float-ulp>` 时，每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数。禁止跳过用例、提前返回或只声明不计数。旧清单兼容范围见下方工作流。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> [--oracle-receipt <差分回执，通道 C 入口必填>] --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；所有源符号须有已完成的交付或下述已核实的查询记录），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --gate-receipt <单包回执> [--oracle-mode <档> --verification-status <状态> [--oracle-receipt <差分回执>]]（通道 C 入口必带） --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；所有源符号须有已完成的交付或下述已核实的查询记录），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
    - 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对。混合文件逐个用 `entry --route na` 核实查询。证据不足不得豁免，计算入口必须实际交付。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash

@@ -20,7 +20,7 @@
 | `oracle_receipt` | `verified` 时的对拍回执路径 |
 | `scalar_verified`、`review_required` | 由状态推出，不得手填相反的值 |
 
-`plan9_plan.py` 只校验声明的一致性：`verified` 须附通过的回执且覆盖来源，`signed-off` 须有状态文件里由 `signoff` 写入的签收，`pending` 与 `needs-human-signoff` 照常物化。结论写进 `materialize.json` 的 `scalar_oracles`。
+`plan9_plan.py` 只校验声明的一致性：`verified` 须附通过的回执且覆盖来源，`signed-off` 须有状态文件里由 `signoff` 写入的签收，`pending` 与 `needs-human-signoff` 照常物化。结论写进 `materialize.json` 的 `scalar_oracles`，需要标量验证的来源写进同一产物的 `channel_c_entries`。
 
 ## 3. 对拍回执
 
@@ -44,10 +44,10 @@ python3 -B "$S/state_manager.py" signoff --work-dir "$WORK_DIR" --pkg "$PKG_REL"
   --by "<签收人>" --note "<核对了什么、为何允许交付>"
 ```
 
-按源符号登记为完成的通道 C 入口按物化记录补录标量验证结论，没有放行记录时拒绝登记。`gate` 对 `review_required` 且 `verification_status` 为 `needs-human-signoff` 的入口一律阻断；`verified` 复核回执仍通过，`signed-off` 复核状态文件里的签收。签收只能录入一次。
+通道 C 入口登记为完成（目标状态 `migrated` 同样）必须带标量验证记录：命令行给出，或按物化记录补录；两者都没有、或记录是 `pending` 时拒绝登记。入口属于通道 C 的事实取物化记录的 `channel_c_entries`，没有记录链时按 `matching/*/migration-briefs.json` 兜底。`gate` 核对所有交付了汇编的通道 C 入口：缺记录、记录不合法，或 `verification_status` 为 `pending`、`needs-human-signoff`，一律阻断；`verified` 复核回执仍通过，`signed-off` 复核状态文件里的签收。签收只能录入一次。
 
 - 正例（Good）：`oracle_mode=qemu-golden`、`verification_status=verified`，回执通过且 `function_id` 是该入口的来源。
-- 反例（Bad）：只有包单测却记为已验证；在计划里手写 `signoff`；模型自行执行 `signoff`。
+- 反例（Bad）：只有包单测却记为已验证；通道 C 入口不带记录登记为完成，或从状态文件里删掉它的记录；在计划里手写 `signoff`；模型自行执行 `signoff`。
 
 ## 5. 拒绝项与处理
 
@@ -59,3 +59,5 @@ python3 -B "$S/state_manager.py" signoff --work-dir "$WORK_DIR" --pkg "$PKG_REL"
 | `human sign-off record is missing` | 先由人执行 `signoff`，不得在计划里手写 |
 | `recorded only on request` | 签收人须在环境里设置 `KUNPENG_MIGRATION_HUMAN_SIGNOFF=1`，模型不得代签 |
 | `is not released: needs human sign-off` | 补测通过并重新登记，或由人签收后重跑 `gate` |
+| `is a channel C entry ... registering it done needs a scalar verification record`、`without a scalar oracle record` | 带 `--oracle-mode` 与 `--verification-status` 登记，或在计划里声明 `scalar_oracle` 后重新物化 |
+| `cannot be registered done while its scalar verification is pending` | 先验证 `scalar.c`，再登记为完成 |

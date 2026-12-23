@@ -24,7 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -390,8 +390,9 @@ def _generation_record_link(
         info["assets_used"] = [dict(item) for item in output.get("assets_used") or [] if item.get("entry") == symbol]
         info["materialize_record"] = output["materialize_record"]
         info["batch_manifest"] = output["batch_manifest"]
-        # 物化时固定下来的通道 C 标量验证结论：登记时据此补录入口记录，门禁据此核对。
+        # 物化时固定下来的通道 C 标量验证结论与来源清单：登记时据此补录或拒绝，门禁据此核对。
         info["scalar_oracles"] = dict(output.get("scalar_oracles") or {})
+        info["channel_c_entries"] = dict(output.get("channel_c_entries") or {})
         try:
             import plan9_plan
 
@@ -1966,17 +1967,65 @@ def _scalar_receipt_problem(
                 "on the current assembly")
 
 
+def _brief_channel_c(work_dir: Path) -> Dict[Tuple[str, str], List[str]]:
+    """各匹配结果的摘要里标为通道 C 的函数，键为（包目录, 符号），值为函数 ID。
+
+    只读兜底：登记没有走完整的物化记录、门禁只拿到状态文件时，按摘要判断入口是否属于通道 C。
+    摘要缺失或读不出时当作没有，不猜。
+    """
+    found: Dict[Tuple[str, str], List[str]] = {}
+    for path in sorted(Path(work_dir).glob("matching/*/migration-briefs.json")):
+        try:
+            briefs = (json.loads(path.read_text(encoding="utf-8")) or {}).get("briefs") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for row in briefs:
+            if not isinstance(row, dict) or row.get("channel") != "C":
+                continue
+            key = (_norm_pkg(Path(str(row.get("file") or "")).parent.as_posix()), str(row.get("symbol") or "").lstrip("·"))
+            function_id = str(row.get("function_id") or "")
+            if function_id and function_id not in found.setdefault(key, []):
+                found[key].append(function_id)
+    return found
+
+
+def _channel_c_sources(
+    records: Sequence[str], package: str, symbol: str, names: Sequence[str], work_dir: Path, fixed: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """入口需要标量验证的来源函数，为空表示不是通道 C 入口。
+
+    两处任一给出来源即按通道 C 处理：物化记录固定的 `channel_c_entries`（`fixed`，或由构建记录 `records` 引用），
+    以及匹配摘要里标为通道 C 的来源。入口自己的符号与它覆盖的来源符号任一是通道 C 都算。
+    """
+    recorded = [str(fid) for fid in ((fixed or {}).get("channel_c_entries") or {}).get(symbol) or []]
+    for record in records:
+        try:
+            inputs = json.loads(Path(record).read_text(encoding="utf-8")).get("inputs") or {}
+            path = Path(str((inputs.get("materialize_record") or {}).get("path") or ""))
+            outputs = json.loads(path.read_text(encoding="utf-8")).get("outputs") or [] if str(path) else []
+        except (OSError, ValueError, AttributeError):
+            continue
+        recorded += [str(fid) for output in outputs if isinstance(output, dict)
+                     for fid in (output.get("channel_c_entries") or {}).get(symbol) or []]
+    wanted = {str(name).lstrip("·") for name in (*names, symbol)} - {""}
+    recalled = [fids for (folder, name), fids in _brief_channel_c(work_dir).items() if folder == package and name in wanted]
+    return sorted({*recorded, *(fid for fids in recalled for fid in fids)})
+
+
 def _entry_scalar_oracle(
     doc: Dict[str, Any], args: argparse.Namespace, record_info: Optional[Dict[str, Any]], work_dir: Path,
 ) -> Optional[Dict[str, Any]]:
-    """入口的标量还原记录：命令行给出时按命令行，否则取物化记录里该入口的记录；两者都没有时返回 None。
+    """入口的标量还原记录：命令行给出时按命令行，否则取物化记录里该入口的记录，两者都没有时返回 None。
 
     命令行可以如实记录 `pending` 与 `needs-human-signoff`，由门禁拦截；`verified` 与 `signed-off` 必须当场满足
-    放行规则。登记为完成的通道 C 入口没有放行记录时拒绝登记。
+    放行规则。通道 C 入口登记为完成（目标状态 `migrated` 同样）时必须有记录：没有记录直接拒绝，`pending` 不能
+    登记为完成，`needs-human-signoff` 如实登记后留给门禁。入口是否属于通道 C 取物化记录固定的清单，没有清单时
+    按匹配摘要兜底。
     """
     symbol, package = args.symbol, _norm_pkg(args.pkg)
     signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
     mode, status = getattr(args, "oracle_mode", None), getattr(args, "verification_status", None)
+    done = str(args.status) == "done" or str(getattr(args, "target_status", "") or "") == "migrated"
     fixed = None
     if mode or status:
         if not (mode and status):
@@ -1990,6 +2039,13 @@ def _entry_scalar_oracle(
     else:
         fixed = ((record_info or {}).get("scalar_oracles") or {}).get(symbol)
         if not fixed:
+            sources = _channel_c_sources([], package, symbol, getattr(args, "source_symbol", None) or [], work_dir, record_info)
+            if done and sources:
+                raise ValueError(
+                    f"entry {symbol} is a channel C entry (sources: {', '.join(sources)}); registering it done needs a "
+                    "scalar verification record: pass --oracle-mode and --verification-status, or declare scalar_oracle "
+                    "in the plan before materialize"
+                )
             return None
         record = scalar_oracle_record(
             fixed["oracle_mode"], fixed["verification_status"], fixed.get("scalar_oracle_src") or "",
@@ -1997,13 +2053,14 @@ def _entry_scalar_oracle(
         )
         # 物化记录带着需要标量验证的来源函数，回执按函数 ID 核对归属。
         record["function_ids"] = list(fixed.get("sources") or [])
+    if done and record["verification_status"] == "pending":
+        raise ValueError(f"entry {symbol}: a channel C entry cannot be registered done while its scalar verification is pending")
     if record["verification_status"] == "signed-off":
         record["signoff"] = signoff
     asm_path = _declared_asm_file(str(args.asm_file or ""), args.project_root if args.project_root else None)
     problem = (oracle_record_problem(record, signoff)
                or _scalar_receipt_problem(record, symbol, package, work_dir, asm_path))
-    must_release = record["verification_status"] in ("verified", "signed-off") or (fixed and args.status == "done")
-    if problem and must_release:
+    if problem and record["verification_status"] in ("verified", "signed-off"):
         raise ValueError(f"entry {symbol}: {problem}")
     return record
 
@@ -2033,17 +2090,34 @@ def _check_scalar_oracles(doc: Dict[str, Any], work_dir: Path, failures: List[st
 
     签收记录取状态文件里由 `signoff` 命令写入的那一份，登记在入口记录里的只是它的副本。回执记了受测候选的摘要时，
     与该入口登记的汇编逐文件核对。
+
+    入口范围不只看带了记录的条目：交付了汇编的入口按生成记录固定的 `channel_c_entries` 与匹配摘要并集判定，
+    通道 C 入口缺记录同样是失败。route 为 na 或按性能理由交付纯 Go 的入口没有汇编，不在此列。
     """
     for entry in doc.get("entries") or []:
+        symbol, package = entry.get("symbol", ""), _norm_pkg(entry.get("package", ""))
+        if _is_na_route(entry.get("route") or ""):
+            continue
+        declared, records, routes = "", [], []
+        for target in doc.get("required_targets") or []:
+            mapping = (target.get("symbol_map") or {}).get(symbol) if _norm_pkg(target.get("package")) == package else None
+            if mapping:
+                declared, routes = _declared_asm(target, symbol), [*routes, mapping.get("route") or ""]
+                records.append(str(mapping.get("build_record") or ""))
+        if routes and all(_is_na_route(route) or _is_perf_justified(route) for route in routes):
+            continue
         record = entry.get("scalar_oracle")
         if not record:
+            records += [str(item) for item in [entry.get("build_record"), *(entry.get("build_records") or [])] if item]
+            sources = _channel_c_sources(records, package, symbol, entry.get("source_symbols") or [], work_dir)
+            if sources:
+                failures.append(
+                    f"Entry {entry.get('package')}/{symbol} is a channel C entry (sources: {', '.join(sources)}) without a "
+                    "scalar oracle record; register it with state_manager.py entry --oracle-mode <mode> "
+                    "--verification-status <status>, or declare scalar_oracle in the plan before materialize"
+                )
             continue
-        symbol, package = entry.get("symbol", ""), _norm_pkg(entry.get("package", ""))
         signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
-        declared = ""
-        for target in doc.get("required_targets") or []:
-            if _norm_pkg(target.get("package")) == package and symbol in (target.get("symbol_map") or {}):
-                declared = _declared_asm(target, symbol)
         problem = (oracle_record_problem(record, signoff)
                    or _scalar_receipt_problem(record, symbol, package, work_dir, _declared_asm_file(declared, proj)))
         if problem:

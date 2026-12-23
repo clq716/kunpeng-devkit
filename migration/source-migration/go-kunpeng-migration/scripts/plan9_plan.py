@@ -1060,6 +1060,8 @@ class _Validator:
         self.failures: List[Dict[str, Any]] = []
         self.pending: List[Dict[str, Any]] = []
         self.reports: List[Dict[str, Any]] = []
+        # 转发入口别名到它需要标量验证的来源：随物化记录固定，不进批次清单。
+        self.forward_channels: Dict[str, List[str]] = {}
 
     @classmethod
     def from_file(cls, work_dir, path, project_root):
@@ -1405,6 +1407,8 @@ class _Validator:
                     claimed.add(fid)
                     names.add(alias)
                     spec = {"go_name": alias, "source": fid, "target_source": body}
+                    if pending := self.channel_c_sources([fid], rows):
+                        self.forward_channels[alias] = pending
                     if isinstance(proof, dict):
                         report.setdefault("independent", []).append({**spec, **proof})
                         continue
@@ -1488,7 +1492,11 @@ class _Validator:
         if declared:
             wrapper_report = self.check_wrapper(name, wrapper, target_sig, sources, rows)
         report = {"entry": name, "sources": sources, "wrapper": wrapper_report, "regions": [], "coverage": None}
-        scalar = self.check_scalar_oracle(name, entry, sources, rows)
+        # 通道 C 的来源按当前事实复算并随报告固定：物化记录、登记与门禁据此判断入口是否需要标量验证记录。
+        pending = self.channel_c_sources(sources, rows)
+        if pending:
+            report["channel_c_sources"] = pending
+        scalar = self.check_scalar_oracle(name, entry, sources, rows, pending)
         if scalar:
             report["scalar_oracle"] = scalar
         self.reports.append(report)
@@ -1570,15 +1578,18 @@ class _Validator:
         return pending
 
     def check_scalar_oracle(
-        self, name: str, entry: Dict[str, Any], sources: List[str], rows: Dict[str, Dict[str, Any]]
+        self, name: str, entry: Dict[str, Any], sources: List[str], rows: Dict[str, Dict[str, Any]],
+        pending: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """核对通道 C 入口声明的标量还原记录；记录可有可无，声明了就必须自洽且能举证。
 
         `scalar_verified` 须附通过对拍回执并覆盖这些来源；`signed-off` 须在状态文件里有人工签收，计划里不能自写签收。
         `pending` 与 `needs-human-signoff` 是如实声明的中间状态，计划照常物化，由发布门禁拦截。
-        没有记录时返回 None：是否放行由 `state_manager.py gate` 判断，这里不强制。
+        没有记录时返回 None：是否放行由 `state_manager.py entry` 与 `gate` 按物化记录里的 `channel_c_entries` 判断，
+        这里不强制。`pending` 是调用方已算出的通道 C 来源，省略时在这里复算。
         """
-        pending = self.channel_c_sources(sources, rows)
+        if pending is None:
+            pending = self.channel_c_sources(sources, rows)
         record = entry.get("scalar_oracle")
         if not pending:
             if record is not None:
@@ -2450,17 +2461,23 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     package = plan["package"]
     # 每个入口的来源按源文件、源符号与语义变体记录，登记时据此计算覆盖，不靠拆名字。
     entry_sources = {}
+    # 通道 C 的来源清单随物化记录固定：登记与门禁据此要求标量验证记录，不听信登记时的自述。
+    channel_c_entries: Dict[str, Dict[str, List[str]]] = {}
     generation = list(_generation_entries(plan["entries"], result["entries"]))
     for entry, report in generation:
         target = entry["target"]
         group = entry_sources.setdefault(target["asm_file"], {})
-        mapping = {target["symbol"]: entry["sources"]}
-        mapping.update({f["go_name"]: [f["source"]] for f in report.get("forwarders", [])})
-        for symbol, sources in mapping.items():
+        channels = channel_c_entries.setdefault(target["asm_file"], {})
+        mapping = {target["symbol"]: (entry["sources"], report.get("channel_c_sources"))}
+        mapping.update({f["go_name"]: ([f["source"]], validator.forward_channels.get(f["go_name"]))
+                        for f in report.get("forwarders", [])})
+        for symbol, (sources, pending) in mapping.items():
             group[symbol] = [
                 {"function_id": source, **validator.origins[source],
                  "variant": str(target.get("variant") or "")} for source in sources
             ]
+            if pending:
+                channels[symbol] = list(pending)
     out_dir = Path(plan.get("csrc_dir") or Path("build/csrc") / package)
     out_dir = out_dir if out_dir.is_absolute() else work_dir / out_dir
     problems: List[Dict[str, Any]] = []
@@ -2535,6 +2552,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "regions": group["regions"], "generated": [str(path) for path in group["generated"]],
             "entry_sources": entry_sources.get(str(asm_file), {}),
             "scalar_oracles": group.get("scalar_oracles") or {},
+            "channel_c_entries": channel_c_entries.get(asm_file, {}),
             "compile_options": {
                 "include_dirs": [str(path) for path in directories],
                 "defines": [item.get("defines") or {} for item in group["variants"]],
