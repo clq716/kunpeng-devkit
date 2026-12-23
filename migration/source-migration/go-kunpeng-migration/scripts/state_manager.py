@@ -2022,6 +2022,10 @@ def _entry_scalar_oracle(
     登记为完成，`needs-human-signoff` 如实登记后留给门禁。入口是否属于通道 C 取物化记录固定的清单，没有清单时
     按匹配摘要兜底。
     """
+    route = str(getattr(args, "route", None) or "")
+    # 不交付汇编的 na 与 perf-justified-pure-go 与门禁 _check_scalar_oracles 同口径豁免标量验证记录。
+    if _is_na_route(route) or _is_perf_justified(route):
+        return None
     symbol, package = args.symbol, _norm_pkg(args.pkg)
     signoff = (doc.get("signoffs") or {}).get(f"{package}/{symbol}")
     mode, status = getattr(args, "oracle_mode", None), getattr(args, "verification_status", None)
