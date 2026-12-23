@@ -28,7 +28,7 @@
 | Sonic Native `asm2arm_build.py` 缺 clang（`--go-frame`）或 SVE `--vl` | 仅 Sonic Native 专有链依赖该工具链；阶段 1 不自动安装它。阶段 3 确认后执行 `asm2arm_build.py setup`，由 asm2arm_tool 仓库里的 `build_tool.sh`（`scripts/` 子目录）安装依赖与 LLVM，不得自行构建 LLVM；仍缺则查登记表或改选 `skill-builtin` 路线。 | 补齐工具链或切换 `skill-builtin` 后重跑预检 |
 | `plan9_verify_entries.py` 噪声大 | 用 `run` 加 `--rounds-adaptive` 重测 1 次；`quick-verify` 内部固定自适应，不需要该开关。 | 不得退回纯 Go |
 | 目标在 `<128B` 输入上退化 `> 3%` | 非单调用短核加长度阈值分派，并登记 `state_manager.py entry --cutoff-applied`；确实无法消除时登记 `--exempt-reason "<理由>"`，gate 要求二者至少有一项。 | 不得退回纯 Go |
-| `state_manager.py gate` 报 `ABBA did not beat baseline` 或 `lost ABBA decisively` | 候选慢于基线超出噪声带宽；读 `plan9_verify_entries.py feedback` 调优后重测。 | 优化并重测，严禁回退纯 Go |
+| `state_manager.py gate` 报 `ABBA did not beat baseline` 或 `lost ABBA decisively` | 候选慢于基线超出噪声带宽；读 `plan9_verify_entries.py feedback` 调优后带 `--retune-of` 重测。 | 调优重测后仍全区间退化由 gate 降为披露；按性能理由交付纯 Go 只走[三把锁](../source-migration-scan/references/plan9/plan9-diff-oracle.md)，严禁自行回退 |
 | `state_manager.py gate` 报 `missing ABI0 verification` 或缺 `final` ABBA | 检查 `arm64_file` 的 `TEXT` 符号、`//go:build` + `// +build` 标签、`reports/repo_gate_receipt.json` 与 `build/verify/abba/final/results.json`。 | 补跑 `quick-verify` 与 `repo` 后重跑 `gate` |
 | `state_manager.py gate` 报 `ABBA evidence has no tier` | 手写验证清单缺少 `tier`。 | 用 `plan9_verify_entries.py scaffold` / `quick-verify` 生成并重跑 |
 | 残留 `zz_go_layout_probe_test.go` | 探针进程被强杀或用了 `--keep-probe`。 | `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` |

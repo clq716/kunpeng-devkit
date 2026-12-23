@@ -37,7 +37,7 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 
 - 主机与指令集：架构、CPU 型号、`/proc/cpuinfo` 的 `Features`（`asimd`/`sve`/`sve2`/`crc32`/`aes`/`pmull`/`atomics`/`asimddp`/`i8mm`），以及 SVE 向量长度 `sve_vl_bytes` / `sve_vl_bits`（优先实时 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length`）。
 - Go 与编译工具链：已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、系统 Clang、`objdump`/`llvm-objdump`、`readelf`、GCC 与交叉编译器、`g++`/`clang++`。
-- 构建与迁移工具：`git`、`file`、CMake、`make`/`ninja`、`bazel`/`blade`、`benchstat`、AI Migration Tool（`ai-migration`）、`asm2arm_tool`（Sonic Native 可选）与同级 `cpp-kunpeng-migration` Skill。
+- 构建与迁移工具：`git`、`file`、CMake、`make`/`ninja`、`bazel`/`blade`、`benchstat`、AI Migration Tool（`ai-migration`）、`asm2arm_tool`（Sonic Native 可选）、`qemu-x86_64`（只读探测，供差分预言机导出 x86 黄金数据，缺失不阻断也不自动安装）与同级 `cpp-kunpeng-migration` Skill。
 - 容量与构建系统：工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）、项目主构建系统。
 
 ## 自动修复范围

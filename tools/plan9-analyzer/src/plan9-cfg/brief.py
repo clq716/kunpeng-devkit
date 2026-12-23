@@ -291,7 +291,23 @@ def _index_host_uses(
                 records.append((host, record))
 
     for host in hosts:
-        for call in host.get("calls") or ():
+        calls = host.get("calls") or ()
+        forwarded = host.get("wrapper_for")
+        if forwarded:
+            # 薄包装对入口的调用不带守卫，入口的执行条件只取决于薄包装的调用方：薄包装调用方的调用点
+            # 代替薄包装自己的调用点。薄包装没有调用方时保留它自己的调用，入口的调用状态不变。
+            if host.get("wrapper_callers"):
+                calls = ()
+                for use in host["wrapper_callers"]:
+                    caller = {"name": use["function"], "receiver": use.get("receiver", ""), "file": use["file"],
+                              "baseline_counterpart": use.get("baseline_counterpart")}
+                    add(forwarded, "callers", caller, dict(use["call"], via=host["name"]))
+            if details and forwarded in active and host.get("wrapper_value_uses"):
+                # 薄包装被当作函数值使用时，入口可能从定位不到的调用点到达。
+                add(forwarded, "unknown_calls", host, [
+                    {"callee": host["name"], "line": gap["line"]} for gap in host["wrapper_value_uses"]
+                ])
+        for call in calls:
             add(call.get("target"), "callers", host, call)
         for call in host.get("function_value_dispatches") or ():
             for target in dispatch_targets(call):
@@ -317,11 +333,11 @@ def _index_host_uses(
 
 
 def _host_uses(found):
-    """按宿主顺序构造调用与函数值使用记录，跨包记录与包级使用附后。"""
+    """按宿主顺序构造调用与函数值使用记录，跨包记录与包级使用附后。经薄包装到达入口的调用点带 via。"""
     out: Dict[str, List[Dict[str, Any]]] = {"callers": [], "dispatch": [], "value_uses": [], "unknown_calls": []}
     for host, call in found.get("callers") or ():
         baseline = host.get("baseline_counterpart") or {}
-        out["callers"].append({
+        record = {
             "function": host["name"], "receiver": host.get("receiver", ""), "file": host["file"], "line": call["line"],
             "guards": _caller_guards(call),
             "arguments": call.get("arguments") or [],
@@ -335,7 +351,10 @@ def _host_uses(found):
             ],
             "continuation_calls": call.get("continuation_calls") or [],
             "baseline_file": baseline.get("file", ""),
-        })
+        }
+        if call.get("via"):
+            record["via"] = call["via"]
+        out["callers"].append(record)
     for _, call in found.get("cross_callers") or ():
         out["callers"].append({
             "cross_package": True,
@@ -353,6 +372,7 @@ def _host_uses(found):
             "continuation": [],
             "continuation_calls": [],
             "baseline_file": "",
+            **({"via": call["via"]} if call.get("via") else {}),
         })
     for host, call in found.get("dispatch") or ():
         baseline = host.get("baseline_counterpart") or {}

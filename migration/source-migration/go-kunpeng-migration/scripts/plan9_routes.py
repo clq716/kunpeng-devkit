@@ -469,7 +469,8 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **Scope**: `{b['scope_status']}` (`{b.get('scope_reason', '')}`), call status `{b['call_status']}`")
             for caller in b["callers"][:4]:
                 prefix = f"[cross-pkg: {caller['package']}] " if caller.get("cross_package") else ""
-                lines.append(f"- **Caller** {prefix}`{caller['function']}` `{caller.get('file', '')}` L{caller['line']}")
+                via = f" via wrapper `{caller['via']}`" if caller.get("via") else ""
+                lines.append(f"- **Caller** {prefix}`{caller['function']}`{via} `{caller.get('file', '')}` L{caller['line']}")
             for item in b["dispatch"][:3]:
                 prefix = f"[cross-pkg: {item['package']}] " if item.get("cross_package") else ""
                 lines.append(f"- **Dispatch** {prefix}via `{item['variable']}` in `{item['function']}` `{item.get('file', '')}` L{item['line']}")
@@ -515,8 +516,10 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             results = ", ".join(caller["results"])
             after = "; ".join(step["text"][:70] for step in caller["continuation"][:2])
             prefix = f"[cross-pkg: {caller['package']}] " if caller.get("cross_package") else ""
+            # 经同包或导出的薄包装到达入口的调用点带 via：薄包装自己的调用没有守卫。
+            via = f" via wrapper `{caller['via']}`" if caller.get("via") else ""
             lines.append(
-                f"- **Caller** {prefix}`{caller['function']}` L{caller['line']}: guards=[{guards}] results=[{results}] "
+                f"- **Caller** {prefix}`{caller['function']}`{via} L{caller['line']}: guards=[{guards}] results=[{results}] "
                 f"alternate={caller['alternate_calls'][:3]} after=[{after}]"
             )
         for item in b["dispatch"][:3]:

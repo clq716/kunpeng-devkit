@@ -104,12 +104,12 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 基线构建通过后：
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
 - `perf-kernel` 路径：
-  - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
+  - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁为省事剪枝目标回退纯 Go；按性能理由交付纯 Go 只走主 Skill 原则 3 的三把锁）。
   - 按[操作说明](references/plan9/plan9-operator-workflow.md)由单 Agent 在工作副本内按包串行推进。先用 `plan9_analyzer.py prepare --build-go "$BUILD_GO"` 准备 1 次提取器。
   - 仅在跨包筛查源端缺口时，用 `python3 -B "$PLAN9_ANALYZER/plan9_analyzer.py" analyze --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --extractor "$EXTRACTOR" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --summary-only`。筛查结果不可代替按包分析、资产匹配、计划或验收，正常迁移无需重复筛查。
   - 循环 `next-batch --max-parallel 1` 认领包。每包先运行 `analyze --save-cpg`，再运行 `plan9_match.py`。核对源端 `gaps.json` 与匹配结果 `matches.json`、`bindings.json`、`residuals.json`，按 `migration-briefs.md` 中的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产。
     响应浮点逐元素候选时先区分[双输入](references/plan9/plan9-fp-pair.md)和[标量广播](references/plan9/plan9-fp-map.md)。
-    可直调的整核或骨架可用 [`plan9_plan.py suggest`](references/plan9/plan9-suggest.md) 起草，逐项核实后补齐未解决的来源。每个入口先写入 `plan.json`，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先做与 `validate` 相同的完整校验，校验失败或存在 pending 项即中止且不写清单），成功后才用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译（串行约束见主 SKILL.md 基本原则 7）。
+    可直调的整核或骨架可用 [`plan9_plan.py suggest`](references/plan9/plan9-suggest.md) 起草，逐项核实后补齐未解决的来源。每个入口先写入 `plan.json`，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先做与 `validate` 相同的完整校验，校验失败或存在 pending 项即中止且不写清单），成功后才用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的直出层内核可直接编译，`References` 行的参考层只作阅读材料（[分层](references/plan9/plan9-asset-tiers.md)；串行约束见主 SKILL.md 基本原则 7）。
   - 按 [查询函数登记条件](references/plan9/plan9-source-disposition.md) 复核整文件空探测。计算与查询共用一个文件时，须逐个核实查询符号。严禁整文件跳过计算入口。
   - 定宽读写或掩码须按[调用方与数据布局](references/plan9/plan9-fixed-width-calls.md)补上层对照。窄整数或双返回核对 [ABI0 写宽和布局](references/plan9/go-runtime-abi.md)第 7 节。
   - 每个入口生成后跑 1 次 `go_oracle.py verify` 做差分：失败按 `next_action` 修改 C/ACLE、重新物化后再跑，同一入口默认最多 3 次；通道 C 入口把通过的回执登记为 `--oracle-receipt`。矩阵、三档预言机与分流见[差分预言机](references/plan9/plan9-diff-oracle.md)。

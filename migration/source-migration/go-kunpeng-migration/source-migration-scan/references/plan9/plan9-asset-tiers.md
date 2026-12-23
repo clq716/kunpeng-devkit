@@ -37,4 +37,7 @@
 ```bash
 python3 -B "$SKILL_DIR/scripts/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" validate --strict
 python3 -B "$SKILL_DIR/scripts/asset_registry.py" --assets-dir "$SKILL_DIR/assets/plan9-arm64" catalog --primitives [--domain <领域>]
+python3 -B "$SKILL_DIR/scripts/plan9_target_graph.py" impact --node <类型:ID> --direction downstream
 ```
+
+改资产前后用 `plan9_target_graph.py graph` 核对依赖图，用 `impact --node <类型:ID>` 查某个规则、算子或原语的上游、下游与受影响的用例。

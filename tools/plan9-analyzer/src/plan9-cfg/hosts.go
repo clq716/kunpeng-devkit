@@ -555,15 +555,16 @@ type goCallee struct {
 	Plain bool `json:"plain"`
 }
 
-// goPlainCall 是对包级名字的直接调用。该名字是同包函数、汇编入口还是函数值分发变量，
-// 要等全部声明收齐后才能判定。
-type goPlainCall struct {
-	Target string `json:"target"`
-	Line   int    `json:"line"`
-	Column int    `json:"column"`
-	// Variable 是包含该调用的闭包被赋给的包级变量名，空串表示不在闭包里。
-	Variable string    `json:"variable,omitempty"`
-	Guards   []goGuard `json:"lexical_guards,omitempty"`
+// goWrapperCall 是薄包装的一个调用点。Call 与调用方宿主上的直接调用记录同一形态，Target 是薄包装自己的名字；
+// Function、Receiver、File 与 Baseline 取自调用方。
+type goWrapperCall struct {
+	Function string `json:"function"`
+	Receiver string `json:"receiver,omitempty"`
+	File     string `json:"file"`
+	// Kind 区分直接调用与经局部别名的调用。
+	Kind     string      `json:"kind"`
+	Baseline *goLocation `json:"baseline_counterpart,omitempty"`
+	Call     goCall      `json:"call"`
 }
 
 // goDispatch 是经包级函数变量发起的调用，Targets 列出该变量可能持有的汇编入口。
@@ -816,7 +817,13 @@ type goHost struct {
 	// ReferenceGaps 列出沿调用链回查时无法继续唯一解析的位置。
 	ReferenceGaps []goReferenceGap `json:"reference_gaps,omitempty"`
 	// PlainCalls 记录对包级名字的调用，供调用链回查；名字指向谁要等全部声明收齐后才能判定。
-	PlainCalls []goPlainCall `json:"-"`
+	PlainCalls []goCall `json:"-"`
+	// WrapperFor 非空表示该宿主是薄包装，值是它转发的汇编入口。薄包装对入口的调用不带守卫，入口的执行条件
+	// 只取决于薄包装的调用方：WrapperCallers 是这些调用方的调用点，代替薄包装自己的调用成为入口的调用点；
+	// WrapperValueUses 是薄包装被当作函数值使用的位置，这些位置的调用方无法静态确定。
+	WrapperFor       string           `json:"wrapper_for,omitempty"`
+	WrapperCallers   []goWrapperCall  `json:"wrapper_callers,omitempty"`
+	WrapperValueUses []goReferenceGap `json:"wrapper_value_uses,omitempty"`
 	// node 是该宿主对应的函数声明，供调用链回查函数体内的值使用。
 	node *ast.FuncDecl
 }
@@ -1100,7 +1107,7 @@ type callWalker struct {
 	indirect   []goIndirect
 	candidates []pendingDispatch
 	assigns    []goAssign
-	plain      []goPlainCall
+	plain      []goCall
 }
 
 func newCallWalker(set *token.FileSet, file string, targets map[string][]string, spans [][2]token.Pos) *callWalker {
@@ -1345,11 +1352,8 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 			target, kind = alias, "aliased"
 		} else {
 			if packageLevel(fun) {
-				plain := goPlainCall{Target: fun.Name, Line: p.Line, Column: p.Column, Variable: w.closureVar}
-				for _, level := range guards {
-					plain.Guards = append(plain.Guards, level.guard)
-				}
-				w.plain = append(w.plain, plain)
+				// 普通的包级调用与汇编直接调用用同一套记录：薄包装的调用方要带实参、守卫、续写与互补分支。
+				w.plain = append(w.plain, w.callRecord(expr, guards, tail, results, returned, fun.Name, kindPlain))
 			}
 			if isPackageVar(w.spans, fun) {
 				candidate := pendingDispatch{
@@ -1373,6 +1377,12 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 		w.indirect = append(w.indirect, goIndirect{Callee: shorten(goText(w.set, expr.Fun)), Line: p.Line, Column: p.Column, Reason: "indirect-call"})
 		return
 	}
+	w.calls = append(w.calls, w.callRecord(expr, guards, tail, results, returned, target, kind))
+}
+
+// callRecord 记录一个调用点：目标、实参与各层词法守卫，以及被调函数返回后的续写与互补分支。
+func (w *callWalker) callRecord(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.Stmt, results []string, returned bool, target, kind string) goCall {
+	p := w.set.Position(expr.Pos())
 	call := goCall{Target: target, Line: p.Line, Column: p.Column, CallKind: kind, Results: results, Returned: returned, Variable: w.closureVar}
 	for _, a := range expr.Args {
 		call.Arguments = append(call.Arguments, goText(w.set, a))
@@ -1386,7 +1396,7 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 		call.Continuation, call.ContinuationSites = w.continuation(tail)
 		call.ContinuationCalls = calleeNames(call.ContinuationSites)
 	}
-	w.calls = append(w.calls, call)
+	return call
 }
 
 // scan 记录一个语句或条件表达式里的汇编调用与函数值使用；闭包体单独遍历，不沿用外层守卫。
@@ -1567,14 +1577,100 @@ func (w *callWalker) simple(s ast.Stmt, guards []guardLevel, tail [][]ast.Stmt) 
 
 // hostCalls 遍历 Go 函数体，返回汇编调用、函数值使用、包级变量函数值赋值、可能的函数值分发调用、
 // 对包级名字的调用，以及仅在汇编函数被当值使用时才保留的间接调用。
-func hostCalls(w *callWalker, body *ast.BlockStmt) ([]goCall, []goValueUse, []goAssign, []pendingDispatch, []goPlainCall, []goIndirect) {
+func hostCalls(w *callWalker, body *ast.BlockStmt) ([]goCall, []goValueUse, []goAssign, []pendingDispatch, []goCall, []goIndirect) {
 	w.block(body.List, nil, nil)
 	slices.SortStableFunc(w.calls, func(a, b goCall) int { return a.Line - b.Line })
-	slices.SortStableFunc(w.plain, func(a, b goPlainCall) int { return a.Line - b.Line })
+	slices.SortStableFunc(w.plain, func(a, b goCall) int { return a.Line - b.Line })
 	if len(w.uses) == 0 {
 		return w.calls, w.uses, w.assigns, w.candidates, w.plain, nil
 	}
 	return w.calls, w.uses, w.assigns, w.candidates, w.plain, w.indirect
+}
+
+// valueUseIdents 列出 root 里被当作值使用的包级名字：不是调用的被调函数，也不是选择器的字段或字面量的键。
+func valueUseIdents(root ast.Node) []*ast.Ident {
+	called, selected := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if ident, ok := node.Fun.(*ast.Ident); ok {
+				called[ident] = true
+			}
+		case *ast.SelectorExpr:
+			selected[node.Sel] = true
+		case *ast.KeyValueExpr:
+			if ident, ok := node.Key.(*ast.Ident); ok {
+				selected[ident] = true
+			}
+		}
+		return true
+	})
+	var idents []*ast.Ident
+	ast.Inspect(root, func(n ast.Node) bool {
+		ident, ok := n.(*ast.Ident)
+		if !ok || called[ident] || selected[ident] || !packageLevel(ident) {
+			return true
+		}
+		idents = append(idents, ident)
+		return true
+	})
+	return idents
+}
+
+// kindPlain 标记对包级名字的调用，名字指向谁要等全部声明收齐后才能判定。
+const kindPlain = "plain"
+
+// thinWrapperTarget 判定同包薄包装并返回它转发的汇编入口，其余返回空串。薄包装是无接收者、非泛型的函数，
+// 函数体只有一条语句，把形参按原顺序原样传给直接调用的汇编入口，结果直接返回或没有结果。
+func thinWrapperTarget(item *goHost, nameOf map[string]string) string {
+	if item.Role != "implementation" || item.Receiver != "" || item.node == nil || item.node.Body == nil {
+		return ""
+	}
+	if len(item.Calls) != 1 || len(item.Dispatches) != 0 {
+		return ""
+	}
+	forward, f := item.Calls[0], item.node
+	if f.Type.TypeParams != nil || len(f.Body.List) != 1 || forward.CallKind != "direct" || len(forward.Guards) != 0 || nameOf[forward.Target] == "" {
+		return ""
+	}
+	var expr ast.Expr
+	switch stmt := f.Body.List[0].(type) {
+	case *ast.ReturnStmt:
+		if len(stmt.Results) != 1 {
+			return ""
+		}
+		expr = stmt.Results[0]
+	case *ast.ExprStmt:
+		expr = stmt.X
+	default:
+		return ""
+	}
+	invoke, ok := ast.Unparen(expr).(*ast.CallExpr)
+	if !ok || invoke.Ellipsis.IsValid() {
+		return ""
+	}
+	if fun, ok := invoke.Fun.(*ast.Ident); !ok || nameOf[forward.Target] != fun.Name {
+		return ""
+	}
+	var params []string
+	for _, field := range f.Type.Params.List {
+		if len(field.Names) == 0 {
+			return ""
+		}
+		for _, ident := range field.Names {
+			params = append(params, ident.Name)
+		}
+	}
+	if len(params) != len(invoke.Args) {
+		return ""
+	}
+	for index, arg := range invoke.Args {
+		ident, ok := ast.Unparen(arg).(*ast.Ident)
+		if !ok || ident.Name != params[index] {
+			return ""
+		}
+	}
+	return forward.Target
 }
 
 func assemblyTargetNames(targets map[string][]string) map[string]string {
@@ -2879,6 +2975,8 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 		caller, column, line int
 		kind, variable       string
 		guards               []goGuard
+		// plain 是普通包级调用的完整记录，汇编调用与函数值分发的边没有。
+		plain *goCall
 	}
 	nameOf := assemblyTargetNames(targets)
 	// resolve 把包级名字解析成被调函数名：唯一汇编入口或唯一 Go 实现；函数值变量只有一个已知函数取值时跟随该值。
@@ -2908,9 +3006,10 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 				edges[nameOf[target]] = append(edges[nameOf[target]], edge{caller: i, column: via.Column, line: via.Line, kind: hopFunctionValue, variable: via.Variable, guards: via.Guards})
 			}
 		}
-		for _, call := range item.PlainCalls {
+		for index := range item.PlainCalls {
+			call := &item.PlainCalls[index]
 			if callee, kind, ok := resolve(call.Target); ok && callee != item.Name {
-				edges[callee] = append(edges[callee], edge{caller: i, column: call.Column, line: call.Line, kind: kind, variable: call.Variable, guards: call.Guards})
+				edges[callee] = append(edges[callee], edge{caller: i, column: call.Column, line: call.Line, kind: kind, variable: call.Variable, guards: call.Guards, plain: call})
 			}
 		}
 	}
@@ -2937,38 +3036,60 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 		})
 		return ordered
 	}
+	// 同包薄包装对入口的调用不带任何守卫，入口的执行条件只取决于薄包装的调用方：薄包装调用方的调用点
+	// 代替薄包装自己的调用成为入口的调用点。只跨一跳，薄包装的薄包装不再上溯。
+	wrappers := map[string]bool{}
+	for i := range items {
+		if target := thinWrapperTarget(&items[i], nameOf); target != "" {
+			items[i].WrapperFor = target
+			wrappers[items[i].Name] = true
+		}
+	}
 	// valueUses 索引把同包函数当值使用的位置；这些函数的调用方不能只凭调用点确定。
 	valueUses := map[string][]goReferenceGap{}
 	for _, item := range items {
 		if item.node == nil || item.node.Body == nil {
 			continue
 		}
-		called, selected := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
-		ast.Inspect(item.node.Body, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.CallExpr:
-				if ident, ok := node.Fun.(*ast.Ident); ok {
-					called[ident] = true
-				}
-			case *ast.SelectorExpr:
-				selected[node.Sel] = true
-			case *ast.KeyValueExpr:
-				if ident, ok := node.Key.(*ast.Ident); ok {
-					selected[ident] = true
-				}
-			}
-			return true
-		})
-		ast.Inspect(item.node.Body, func(n ast.Node) bool {
-			ident, ok := n.(*ast.Ident)
-			if !ok || called[ident] || selected[ident] || !packageLevel(ident) {
-				return true
-			}
+		for _, ident := range valueUseIdents(item.node.Body) {
 			if callee, _, ok := resolve(ident.Name); ok && callee != item.Name {
 				valueUses[callee] = append(valueUses[callee], goReferenceGap{Reason: "function-value-use", Function: callee, File: item.File, Line: set.Position(ident.Pos()).Line})
 			}
-			return true
-		})
+		}
+	}
+	// 包级变量初值不在任何函数体里：薄包装在这里被当作值使用时同样记下。
+	for _, parsed := range files {
+		for _, decl := range parsed.ast.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				for _, value := range spec.(*ast.ValueSpec).Values {
+					for _, ident := range valueUseIdents(value) {
+						if wrappers[ident.Name] {
+							valueUses[ident.Name] = append(valueUses[ident.Name], goReferenceGap{Reason: "function-value-use", Function: ident.Name, File: parsed.file, Line: set.Position(ident.Pos()).Line})
+						}
+					}
+				}
+			}
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.WrapperFor == "" {
+			continue
+		}
+		item.WrapperValueUses = valueUses[item.Name]
+		for _, e := range sortEdges(edges[item.Name]) {
+			if e.plain == nil {
+				continue
+			}
+			caller := items[e.caller]
+			item.WrapperCallers = append(item.WrapperCallers, goWrapperCall{
+				Function: caller.Name, Receiver: caller.Receiver, File: caller.File, Kind: e.kind, Baseline: caller.Baseline, Call: *e.plain,
+			})
+		}
 	}
 	// 自汇编入口逐层向外回查：每层只在调用边唯一可解析时继续，用已访问集合终止递归环。
 	for entry := range items {

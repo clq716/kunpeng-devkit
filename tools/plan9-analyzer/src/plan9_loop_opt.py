@@ -1,5 +1,6 @@
 """Single-function structural optimization hints, memory strides, alias risks, and Go preconditions."""
 
+import re
 from collections import Counter, defaultdict, deque
 
 from plan9_isa import GPRS, VECTOR_UNITS, VECTOR_WIDTHS
@@ -401,13 +402,250 @@ def _alias_risks(host, sinks):
     return out
 
 
+# Go 运算符按长度降序排列，切分时先匹配最长的。
+_GO_OPERATORS = (
+    "<<=", ">>=", "&^=", "...", "<<", ">>", "&^", "<-", "&&", "||", ">=", "<=", "==", "!=", "++", "--",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+)
+_GO_COMPARES = frozenset((">=", "<=", "==", "!=", ">", "<"))
+_MIRRORED = {">": "<", "<": ">", ">=": "<=", "<=": ">="}
+_NEGATED = {">": "<=", "<": ">=", ">=": "<", "<=": ">", "==": "!=", "!=": "=="}
+_INT_LITERAL = re.compile(r"^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*)$")
+# len 与 cap 的结果是 int：整型右移到边界值时加一或减一会溢出，这种字面量不移位。
+_INT_SHIFT_LIMIT = {">": 2**63 - 1, "<": -(2**63)}
+# 比较与逻辑运算符的优先级低于算术运算符：操作数里含它们时，括号决定结合顺序。
+_LOW_PRECEDENCE = frozenset(("&&", "||")) | _GO_COMPARES
+
+
+def _literal_end(text, start):
+    """返回从 start 开始的字符串或字符字面量的结束位置。"""
+    quote = text[start]
+    if quote == "`":
+        end = text.find("`", start + 1)
+        return len(text) if end < 0 else end + 1
+    index = start + 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == quote:
+            return index + 1
+        else:
+            index += 1
+    return len(text)
+
+
+def _go_tokens(text):
+    """把 Go 表达式切成 (类别, 文本) 序列，类别为 word、literal 或 op；空白与注释丢弃。"""
+    tokens = []
+    index, size = 0, len(text)
+    while index < size:
+        char = text[index]
+        if char.isspace():
+            index += 1
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = size if end < 0 else end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = size if end < 0 else end + 2
+        elif char in "\"'`":
+            end = _literal_end(text, index)
+            tokens.append(("literal", text[index:end]))
+            index = end
+        elif char.isalnum() or char == "_":
+            start = index
+            while index < size and (text[index].isalnum() or text[index] == "_"):
+                index += 1
+            tokens.append(("word", text[start:index]))
+        else:
+            for operator in _GO_OPERATORS:
+                if text.startswith(operator, index):
+                    tokens.append(("op", operator))
+                    index += len(operator)
+                    break
+            else:
+                tokens.append(("op", char))
+                index += 1
+    return tokens
+
+
+def _join_tokens(tokens):
+    """按最少空格拼回表达式：两个单元直接相连会粘成别的单元时才补一个空格，字符串与字符字面量原样保留。"""
+    out, previous = "", None
+    for token in tokens:
+        if previous is not None and _glued(previous, token):
+            out += " "
+        out += token[1]
+        previous = token
+    return out
+
+
+def _glued(left, right):
+    """两个单元不补空格直接相连会粘成一个单元或改变含义时返回 True。"""
+    if left[0] != "op" or right[0] != "op":
+        return left[0] != "op" and right[0] != "op"
+    return _go_tokens(left[1] + right[1]) != [left, right]
+
+
+def _top_level_ops(tokens):
+    """括号外层的运算符序列；括号不配对时返回 None。"""
+    ops, depth = [], 0
+    for kind, value in tokens:
+        if kind == "op" and value in "([{":
+            depth += 1
+        elif kind == "op" and value in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif kind == "op" and depth == 0:
+            ops.append(value)
+    return None if depth else ops
+
+
+def _split_tokens(tokens, separators):
+    """按括号外层的 separators 切成若干段；括号不配对时返回 None。"""
+    parts, current, depth = [], [], 0
+    for kind, value in tokens:
+        if kind == "op" and value in "([{":
+            depth += 1
+        elif kind == "op" and value in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        if kind == "op" and depth == 0 and value in separators:
+            parts.append(current)
+            current = []
+        else:
+            current.append((kind, value))
+    if depth:
+        return None
+    parts.append(current)
+    return parts
+
+
+def _parenthesized(tokens):
+    """整段表达式被一对括号包住时返回 True。"""
+    return len(tokens) >= 3 and tokens[0] == ("op", "(") and tokens[-1] == ("op", ")") and _top_level_ops(tokens[1:-1]) is not None
+
+
+def _strip_parens(tokens):
+    """去掉包住整个表达式的括号对。"""
+    while _parenthesized(tokens):
+        tokens = tokens[1:-1]
+    return tokens
+
+
+def _strip_operand_parens(tokens):
+    """去掉包住整个操作数的括号对；操作数里含比较或逻辑运算符时括号必须保留，`(a > b) == (c > d)` 不是 `a > b == c > d`。"""
+    while _parenthesized(tokens) and not _LOW_PRECEDENCE.intersection(_top_level_ops(tokens[1:-1]) or ()):
+        tokens = tokens[1:-1]
+    return tokens
+
+
+def _int_value(tokens):
+    """单个整数字面量的值（Go 的 0 前缀八进制也算），其余返回 None。"""
+    if len(tokens) != 1 or tokens[0][0] != "word" or not _INT_LITERAL.match(tokens[0][1]):
+        return None
+    text = tokens[0][1]
+    try:
+        return int(text, 8) if text.startswith("0") and text.isdigit() else int(text, 0)
+    except ValueError:
+        return None
+
+
+def _integer_operands(left, right):
+    """比较两侧都是整型：任一侧在自己的最外层调用 len 或 cap（比较两侧同型），或两侧都是整数字面量。
+
+    嵌在别的调用或下标里的 len 说明不了外侧的类型，例如 `m[len(k)] > 8`。
+    """
+    for side in (left, right):
+        depth = 0
+        for index, (kind, value) in enumerate(side):
+            if kind == "op" and value in "([{":
+                depth += 1
+            elif kind == "op" and value in ")]}":
+                depth -= 1
+            elif not depth and kind == "word" and value in ("len", "cap") and index + 1 < len(side) and side[index + 1] == ("op", "("):
+                return True
+    return _int_value(left) is not None and _int_value(right) is not None
+
+
+def _comparison(tokens):
+    """顶层恰有一个比较运算符时返回 (左, 运算符, 右)，其余返回 None。"""
+    ops = _top_level_ops(tokens)
+    picks = [value for value in ops or () if value in _GO_COMPARES]
+    if ops is None or len(picks) != 1:
+        return None
+    left, right = _split_tokens(tokens, (picks[0],))
+    return (left, picks[0], right) if left and right else None
+
+
+def _conjunctions(tokens):
+    """顶层纯合取按 && 拆成各项；含 ||、括号不配对或不是合取时返回 None。"""
+    ops = _top_level_ops(tokens)
+    if ops is None or "||" in ops:
+        return None
+    parts = _split_tokens(tokens, ("&&",))
+    return parts if parts and len(parts) > 1 else None
+
+
+def _comparison_text(left, op, right):
+    """把比较写成唯一形式：镜像写法翻成左侧为表达式，右侧字面量写成十进制，整型比较的 > 与 < 化为 >= 与 <=。
+
+    只对能证明是整型的比较移位：浮点的 `x > 16` 与 `x >= 17` 不等价。
+    """
+    left, right = _strip_operand_parens(left), _strip_operand_parens(right)
+    left_text, right_text = _join_tokens(left), _join_tokens(right)
+    if _int_value(left) is not None and _int_value(right) is None:
+        left, right, op = right, left, _MIRRORED[op]
+        left_text, right_text = right_text, left_text
+    value = _int_value(right)
+    if value is not None:
+        right_text = str(value)
+        if _integer_operands(left, right) and value != _INT_SHIFT_LIMIT.get(op):
+            if op == ">":
+                op, right_text = ">=", str(value + 1)
+            elif op == "<":
+                op, right_text = "<=", str(value - 1)
+    return f"{left_text} {op} {right_text}"
+
+
+def _guard_forms(condition, branch):
+    """一个词法守卫的规范文本。else 分支的守卫取反：简单比较换成取反后的比较，其余写成 !(...)；
+    then 分支的顶层合取拆成单项。各项再去掉多余括号并归一比较写法。"""
+    tokens = _strip_parens(_go_tokens(condition))
+    if not tokens:
+        return []
+    # 前置的 !(...) 等价于 else 分支的守卫：去掉取反后按取反的分支处理；取反的不是括号整体时原样保留。
+    marks = 0
+    while tokens[:1] == [("op", "!")]:
+        marks += 1
+        tokens = tokens[1:]
+    if marks and _parenthesized(tokens):
+        tokens, branch = _strip_parens(tokens), branch != bool(marks % 2)
+    else:
+        tokens = [("op", "!")] * marks + tokens
+    if not branch:
+        parts = _comparison(tokens)
+        if parts and (parts[1] in ("==", "!=") or _integer_operands(parts[0], parts[2])):
+            return [_comparison_text(parts[0], _NEGATED[parts[1]], parts[2])]
+        return ["!(" + _join_tokens(tokens) + ")"]
+    forms = []
+    for part in _conjunctions(tokens) or [tokens]:
+        part = _strip_parens(part)
+        if not part:
+            continue
+        parts = _comparison(part)
+        forms.append(_comparison_text(*parts) if parts else _join_tokens(part))
+    return forms
+
+
 def _format_guards(site):
+    """调用点的守卫文本：各层词法守卫归一化后取集合，then 分支的顶层合取按单项计。"""
     texts = []
     for guard in site.get("guards") or ():
-        cond = (guard.get("condition") or "").strip()
-        if not cond:
-            continue
-        texts.append(cond if guard.get("branch", True) else f"!({cond})")
+        if (guard.get("condition") or "").strip():
+            texts.extend(_guard_forms(guard["condition"], guard.get("branch", True)))
     return sorted(set(texts))
 
 
@@ -433,6 +671,8 @@ def _go_preconditions(callers, dispatches, call_status, unknown_calls, function_
         }
         if site.get("variable"):
             entry["variable"] = site["variable"]
+        if site.get("via"):
+            entry["via"] = site["via"]
         per_caller.append(entry)
     per_caller.sort(key=lambda item: (item["package"], item["file"], item["line"], item["function"]))
     guaranteed = []

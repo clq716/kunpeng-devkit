@@ -51,7 +51,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 
 `migration_summary_report.md` 由 `state_manager.py render` 确定性生成，共十二节：
 
-1. 重要提示与建议：必须执行 / 建议关注 / 本次迁移产出。
+1. 重要提示与建议：必须执行 / 性能退化披露（调优重测后仍全区间退化的候选，按严格汇编模式交付）/ 建议关注 / 本次迁移产出。
 2. 各阶段执行时长：阶段 1–6 逐行加合计行；未闭合的阶段显示「进行中」。
 3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证与功能失败、未知待验证依赖、x86 运行测试未执行。
 4. 关键决策与用户确认。
@@ -110,7 +110,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 ## 6. 快速检查清单
 
 - [ ] 阶段 5 `state_manager.py gate` 已通过，`migration_state.json` 的 `gate.passed` 为 true
-- [ ] 每个交付入口都必须有满足容差的 final 实测，核对包、交付名、胜选档位与 `selected_isa`。逐入口重读 `entry` 指定的原始回执，未指定时才查 `build/verify/abba/final/results.json`。不得跨入口套用分派或豁免
+- [ ] 每个交付入口都必须有满足容差的 final 实测，核对包、交付名、胜选档位与 `selected_isa`。逐入口重读 `entry` 指定的原始回执，未指定时才查 `build/verify/abba/final/results.json`。不得跨入口套用分派或豁免；按性能理由交付纯 Go 的 `perf-justified-pure-go` 入口除外，改为核对三把锁与报告披露
 - [ ] `render` 已生成三份报告，且报告含「必须执行」「建议关注」「待验证与未实测项」三段
 - [ ] 报告「各阶段执行时长」含阶段 1–6 与合计行，阶段 6 已闭合不再显示「进行中」
 - [ ] 编译命令取自回执实际值，产物路径无法确认时写「未记录」

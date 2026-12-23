@@ -61,7 +61,7 @@ python3 -B plan9_analyzer.py render-cfg --input "$OUT/cpg.json" --output "$WORK/
 
 当 `--function` 裁掉其他汇编函数时，保存的 CPG 标记 `partial_assembly_scope=true`。重放时复核图内 TEXT 和 DATA 引用，并保留可能来自图外的已知内部入口。完整图根据当前引用重新判断。
 
-AMD64 的显式包名保留汇编拼写。例如 `example·org∕m∕p·T·Read(SB)` 的包是 `example·org∕m∕p`，成员是 `T·Read`。仓内跨包调用通过 `repo_callers.go` 离线扫描根 `go.mod` 下的非 `_test.go` 生产文件采集，记录 `cross_package_calls`、`cross_package_dispatches` 与 `cross_package_call_sha256`。默认 `repo-callstack` 模式拒绝含外部 `CALL` 或 `DUFFCOPY`/`DUFFZERO` 的函数，仅保留单处直接 `CALL runtime·memmove(SB)` 后立即 `RET` 的内置特例，并放行块内及同包单指令无帧 `JMP` 转发。
+AMD64 的显式包名保留汇编拼写。例如 `example·org∕m∕p·T·Read(SB)` 的包是 `example·org∕m∕p`，成员是 `T·Read`。仓内跨包调用通过 `repo_callers.go` 离线扫描仓库里的非 `_test.go` 生产文件采集：根 `go.mod`、`go.work` 的 `use` 目录与嵌套的 `go.mod` 各按自己的模块路径解析导入，不在任何模块里的包算不出导入路径，按没有跨包调用方处理；导出的薄包装按它转发的入口记账并带 `via`。结果记录 `cross_package_calls`、`cross_package_dispatches` 与 `cross_package_call_sha256`。默认 `repo-callstack` 模式拒绝含外部 `CALL` 或 `DUFFCOPY`/`DUFFZERO` 的函数，仅保留单处直接 `CALL runtime·memmove(SB)` 后立即 `RET` 的内置特例，并放行块内及同包单指令无帧 `JMP` 转发。
 
 Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2` 等重名，这时 `fp_name` 记录汇编实际槽名。无名的两个结果分别用 `ret`、`ret1`，显式声明为 `arg1` 和 `arg2` 的结果仍用原名。跨包结构体参数帧布局仅依赖 `local_layout.go` 生成的完整帧结构证明，名称冲突或旧图无法区分占位名时保留未证结论。
 
@@ -147,7 +147,7 @@ AMD64 的 `go_register_aliases` 将小写 `g` 归入 `R14`，保留源码原文�
 
 合流基址和变址的跨块复用需核对控制流和到达定义，仅限无回边的唯一直连块且无改写。单块循环只在每次迭代都向同一入口地址纯写时向外传递。其他环及其后继只在块内按地址精确匹配。掩码、多地址或其他符号访存不据此推断。
 
-在循环、步长与优化准备阶段，`plan9_loop_opt.py` 为单函数输出 `optimization`（含 `loop_roles`、`memory_strides`、`alias_risks`、`go_preconditions` 与 `unroll_hints`），并在 `lifted.txt` 头部及各 `loop` 区块头摘要展示。
+在循环、步长与优化准备阶段，`plan9_loop_opt.py` 为单函数输出 `optimization`（含 `loop_roles`、`memory_strides`、`alias_risks`、`go_preconditions` 与 `unroll_hints`），并在 `lifted.txt` 头部及各 `loop` 区块头摘要展示。调用方守卫先归一再取交集：镜像写法翻成左侧为表达式，`len`/`cap` 参与的整型比较把 `>`、`<` 化为 `>=`、`<=`，else 分支取反，顶层合取拆成单项；证明不了是整型的比较只镜像、不移位。同包薄包装（函数体只有一条把形参原样转给汇编入口的语句）对入口的调用不带守卫，入口的调用点换成薄包装调用方的调用点并带 `via`，只跨一跳；薄包装被当作函数值使用时前提记为不完整。
 
 窄加载只定义它覆盖的位。后续写出低字节时，不依赖保留的高位。读高字节至少要求覆盖对应的 8 位。同一寄存器参与寻址时，地址仍依赖完整寄存器。无法定位写入或排序访存时，沿可能别名边保留显式未证写入，不将未决写入自动推定为该值的来源。
 
