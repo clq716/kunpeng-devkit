@@ -14,13 +14,14 @@
 
 ## 2. Go 参考的一致性准入
 
-`alternative-implementation`、`alternate-branch-logic`、`caller-baseline` 与 `wrapper-baseline` 角色的参考是同族 Go 实现，须通过准入才能当规格与差分对照。准入静态核对三项，任一项分歧即判 `semantic-mismatch`，参考降级为阅读线索，入口转通道 C。
+`alternative-implementation`、`alternate-branch-logic`、`caller-baseline` 与 `wrapper-baseline` 角色的参考是同族 Go 实现，须通过准入才能当规格与差分对照。分派点有多个实现时按签名兼容优先逐个核对，取第一个通过者。任一项分歧即判 `semantic-mismatch`，全部被拒时入口转通道 C，参考只供阅读。
 
 | 核对项 | 结论 | 含义 |
 | :--- | :--- | :--- |
 | 签名 | `compatible`、`adapter`、`incompatible` | 参数与结果个数须相同。仅指针、数组、切片或接收者不同记为 `adapter`，差分时按位置传入同一块内存 |
 | 写回 | `match`、`mismatch`、`unknown` | 汇编入口与 Go 参考经参数写入的位置须一致，参数名可以不同。源码不完整记为 `unknown` |
 | 调用守卫 | `alternate`、`domain-restricted`、`continuation` | `domain-restricted` 表示守卫依赖数据，差分须限定在该范围。`continuation` 表示参考消费入口结果，不是对照 |
+| 实现 | `placeholder` | 空函数体、只有 panic 或只返回常量，一律拒绝 |
 
 通过的分级只是差分要采用的比较方式。`bit-exact` 逐位比对；`float-ulp` 按浮点容差，签名含浮点或指令含 `fp_vec_arith` 时给出；`round-trip` 按往返不变量，由探针记录给出。探针记录经 `plan9_match.py --oracle-probes <json>` 接入，以 `function_id` 为键，可改判任一分级。静态分级不证明输出等价，等价由差分确认；差分用例由 `go_diff_matrix.py` 按分级生成，见[差分预言机](plan9-diff-oracle.md)。
 
@@ -33,8 +34,8 @@
 
 | 核对项 | 结论 | 含义 |
 | :--- | :--- | :--- |
-| 签名、写回 | 同上 | 与同族参考相同 |
-| 转发汇编 | `clear`、`mismatch`、`unknown` | 孪生与入口同名，没有调用方把它列为另一支，调用守卫不适用；改为核对它没有调用本包由汇编实现的函数。源码不完整记为 `unknown`，不予准入 |
+| 签名、写回、实现 | 同上 | 与同族参考相同 |
+| 转发汇编 | `clear`、`mismatch`、`unknown` | 孪生不适用调用守卫，改核对它没有调用本包汇编函数。源码不完整记为 `unknown`，不予准入 |
 
 通过后 `c_seed_route` 为 `cross-build-baseline`，上下文包 `reference` 带 `build_conditions` 与 `differential: cross-build-tags`。孪生与入口同名，不能同进程对拍：`go_oracle.py verify` 跳过 `pure-go` 档，改用 `--baseline-tree "$SOURCE_ROOT"` 或 `--baseline-tags` 走 `baseline-golden`，或用 `go_dual_build_diff.py`。交付 arm64 汇编后须收窄孪生构建标签，避免同名冲突。
 

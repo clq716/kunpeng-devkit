@@ -57,6 +57,8 @@ tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GO
 
 ## 4. 迁移机侧注入约定
 
+代理为 `off` 且未注入缓存时，门禁脚本只读使用宿主 `GOMODCACHE`。仍缺依赖时注入：
+
 ```bash
 # 模块缓存（项目依赖离线化；按实际解压结构指向 pkg/mod 或根目录）
 GOMODCACHE="$WORK_DIR/downloads/gomodcache/pkg/mod" GOPROXY=off <go> build ./...

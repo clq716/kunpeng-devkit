@@ -510,6 +510,12 @@ def build_project_go_env(
     else:
         goproxy, proxy_source = default_goproxy, "default_mirror"
     env["GOPROXY"] = goproxy
+    if goproxy == "off" and cache_source in ("manifest_shared", "machine_shared", "work_dir_fallback"):
+        # 离线时共享缓存可能是空的：把预检记录的宿主模块缓存当作只读文件代理，不联网，也不写入宿主缓存。
+        recorded = (((preflight_doc.get("host") or {}).get("go_module_env") or {}).get("raw") or {}).get("gomodcache")
+        downloads = Path(str(recorded or "")) / "cache" / "download"
+        if recorded and downloads.is_dir() and downloads.resolve() != (modcache / "cache" / "download").resolve():
+            env["GOPROXY"], proxy_source = f"{downloads.resolve().as_uri()},off", "host_cache"
 
     base_gosumdb = (env.get("GOSUMDB") or "").strip()
     if base_gosumdb and base_gosumdb != "sum.golang.org":

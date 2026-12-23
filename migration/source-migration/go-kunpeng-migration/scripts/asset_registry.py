@@ -1768,7 +1768,11 @@ def _admit_reference(fn_info: Dict[str, Any], reference: Dict[str, Any], kind: s
         guards = _call_guards(reference.get("function") or "", fn_info.get("callers") or [])
         checks["call_guards"] = guards["verdict"]
         findings.extend(guards["findings"])
-    rejected = bool({"incompatible", "mismatch", "continuation"} & set(checks.values()))
+    # 空函数体、panic 或常量返回的占位函数没有算法内容，写回恰好一致也不能当对照。
+    if effects.get("placeholder") and effects.get("complete"):
+        checks["implementation"] = "placeholder"
+        findings.append("implementation placeholder: the function body is empty, panics or only returns constants")
+    rejected = bool({"incompatible", "mismatch", "continuation", "placeholder"} & set(checks.values()))
     if kind == CROSS_BUILD and checks["assembly_forwarding"] != "clear":
         rejected = True
     probe = fn_info.get("oracle_probe") or {}
@@ -1798,9 +1802,10 @@ def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """纯 Go 参考的一致性准入与分级。
 
     候选依次是：已定位的入口基线（它是权威，被拒即拒）；其他构建下与入口同签名的实现，按迁移目标 arm64、其他非 amd64
-    架构、排除汇编的标签、其余条件排序；同分派族的 Go 参考。后两类按顺序取第一个通过核对的，都没通过才报告排在最前的
-    那个被拒结论。静态核对签名、经参数的写回与调用守卫，跨构建孪生
-    不核对调用守卫，改为核对它没有转给本包的汇编声明。任一项分歧即拒绝，参考判为 `semantic-mismatch`。
+    架构、排除汇编的标签、其余条件排序；同分派族的全部 Go 参考，签名兼容的先于需要适配的。后两类按顺序取第一个
+    通过核对的，都没通过才报告排在最前的被拒结论，占位函数排在有实现的候选之后。静态核对签名、经参数的写回与调用守卫，
+    跨构建孪生不核对调用守卫，改为核对它没有转给本包的汇编声明。只有空函数体、panic 或常量返回的占位函数一律拒绝。
+    任一项分歧即拒绝，参考判为 `semantic-mismatch`。
     通过的参考按是否涉及浮点给出默认比较方式，带探针记录时以探针结论为准。写回核对读取
     `fn_info["reference_effects"]`（由 `reference_effects` 扫出并随摘要行保存的事实）；没有事实时该项记为
     `unknown`，不拒绝。没有候选参考时返回 None。
@@ -1813,12 +1818,16 @@ def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     # 孪生逐个试，都没通过再试同族参考：被拒的孪生不能替一个自己通过了核对的同族参考下结论。
     twins = sorted((item for item in fn_info.get("other_build_implementations") or []
                     if item.get("signature_verdict") == "compatible"), key=_cross_build_rank)
-    family = next((r for r in references if FAMILY_REFERENCE_ROLES & set(r.get("roles") or [])), None)
-    candidates = [(twin, CROSS_BUILD) for twin in twins] + ([(family, "family-reference")] if family else [])
+    # 一个分派点可以同时列出不同元素类型的实现，排在最前的未必与入口同签名，所以同族参考也逐个试。
+    order = {"compatible": 0, "adapter": 1}
+    family = sorted((r for r in references if FAMILY_REFERENCE_ROLES & set(r.get("roles") or [])),
+                    key=lambda r: order.get(_signature_relation(r.get("signature"), fn_info.get("go_sig"))["verdict"], 2))
+    candidates = [(twin, CROSS_BUILD) for twin in twins] + [(item, "family-reference") for item in family]
     if not candidates:
         return None
     verdicts = [_admit_reference(fn_info, item, kind) for item, kind in candidates]
-    return next((verdict for verdict in verdicts if verdict["admission"] == "admitted"), verdicts[0])
+    admitted = next((verdict for verdict in verdicts if verdict["admission"] == "admitted"), None)
+    return admitted or min(verdicts, key=lambda verdict: "implementation" in verdict["checks"])
 
 
 _FLOAT_TYPE = re.compile(r"\bfloat(?:32|64)\b")

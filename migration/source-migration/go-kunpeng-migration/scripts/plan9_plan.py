@@ -2495,7 +2495,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
         group = outputs.setdefault(entry["target"]["asm_file"], {"variants": [], "assets_used": [], "files": [], "regions": [], "extra_includes": [], "generated": []})
         if report.get("scalar_oracle"):
             # 通道 C 入口的标量验证结论随物化记录固定下来，登记与门禁据此核对，不再听信登记时的自述。
-            group.setdefault("scalar_oracles", {})[target["symbol"]] = report["scalar_oracle"]
+            group.setdefault("scalar_oracles", {})[entry["target"]["symbol"]] = report["scalar_oracle"]
         if report.get("forwarders"):
             outcome["variant"]["forwarders"] = report["forwarders"]
             for kind in sorted(_template_kinds([outcome["variant"]])):

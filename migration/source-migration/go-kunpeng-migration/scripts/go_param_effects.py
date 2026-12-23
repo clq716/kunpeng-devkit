@@ -153,15 +153,36 @@ def _split_top_level(tokens: List[Token], separator: str) -> List[List[Token]]:
     parts.append(part)
     return parts
 
+
+_CONSTANT_NAMES = frozenset({"true", "false", "nil"})
+
+
+def is_placeholder(body: str, has_params: bool) -> bool:
+    """函数体是否只是占位：没有语句、只有 panic，或带参数却只返回常量。这样的函数没有实现入口的算法。"""
+    listed = statements(tokenize(body))
+    for statement in listed:
+        kind, text, _ = statement[0]
+        if kind != "name":
+            return False
+        if text == "panic" and len(statement) > 1 and statement[1][1] == "(":
+            continue
+        constant = all(item[0] in ("number", "literal") or item[0] == "name" and item[1] in _CONSTANT_NAMES
+                       or item[0] == "op" and item[1] in ("-", ",") for item in statement[1:])
+        if text != "return" or not constant or not has_params:
+            return False
+    return True
+
+
 def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
     """返回签名的参数名，以及函数体里经指针、切片或数组参数发生的写入、外传、重绑定与调用的本包函数名。
 
     写入与外传按参数下标给出，两侧参数名可以不同。`parse_signature` 须接受 `(签名, with_names=True)`
     并给出 `names.params` 与 `params`。签名解析不出或没有源码时 `resolved` 为 False，调用方按证据不足处理。
+    `placeholder` 标出只有空函数体、panic 或常量返回的占位函数。
     """
     parsed = parse_signature(signature, with_names=True) if signature else None
     if not parsed or not source:
-        return {"resolved": False, "names": [], "writes": [], "may_write": [], "rebound": [], "calls": []}
+        return {"resolved": False, "names": [], "writes": [], "may_write": [], "rebound": [], "calls": [], "placeholder": False}
     index_of = {
         name: index for index, (name, kind) in enumerate(zip(parsed["names"]["params"], parsed["params"]))
         if name and kind.startswith(("*", "["))
@@ -260,6 +281,7 @@ def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
         "may_write": sorted(may_write - writes - rebound),
         "rebound": sorted(rebound),
         "calls": sorted(calls),
+        "placeholder": "{" in source and is_placeholder(body, bool(parsed["params"])),
     }
 
 

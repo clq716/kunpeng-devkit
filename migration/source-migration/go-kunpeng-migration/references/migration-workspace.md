@@ -33,7 +33,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 ### 可写目标与路径重绑定
 - 执行扫描、生成、切换或构建前，检查符号链接目标、`go.work`、本地 `replace`、构建脚本绝对路径、输出目录、挂载和缓存。
 - 需要写入的依赖、子仓库和工具输出一律放到 `WORK_DIR`，从副本解析并重新绑定路径；临时重定位仅用于验证，交付配置保持可移植。
-- 运行 Go 命令时指定工作目录内的 `GOCACHE`、`GOMODCACHE` 和项目所需的 `GOWORK`。执行前无法确认写入范围的命令先修正路径。
+- 运行 Go 命令时用 `go_verify_gate.py go-env` 给出的 `GOCACHE`、`GOMODCACHE` 与代理，并指定项目所需的 `GOWORK`。执行前无法确认写入范围的命令先修正路径。
 
 ## 包级检查点
 

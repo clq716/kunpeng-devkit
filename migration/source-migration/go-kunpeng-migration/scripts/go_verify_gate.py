@@ -1192,6 +1192,9 @@ def cmd_repo(args: argparse.Namespace) -> int:
         return 0
 
     started_at = now_iso()
+    # 重跑会覆盖同一份回执；保留首次运行的开始时间，阶段 5 的起点才不会被推后。
+    previous = load_json_dict(out_path)
+    first_started_at = str(previous.get("first_started_at") or previous.get("started_at") or started_at)
     started = time.monotonic()
     steps: List[Dict[str, Any]] = []
     all_ok = True
@@ -1235,7 +1238,8 @@ def cmd_repo(args: argparse.Namespace) -> int:
             continue
 
     receipt = {
-        "schema_version": 1, "mode": "repo", "started_at": started_at, "finished_at": now_iso(),
+        "schema_version": 1, "mode": "repo", "first_started_at": first_started_at,
+        "started_at": started_at, "finished_at": now_iso(),
         "parallel": short_parallel, "full_parallel": full_parallel, "short_parallel": short_parallel,
         "compat_go": compat_go, "oom_recovered": oom_recovered, "neg_tags": neg_tags,
         "passed": all_ok, "total_elapsed_s": round(time.monotonic() - started, 3),

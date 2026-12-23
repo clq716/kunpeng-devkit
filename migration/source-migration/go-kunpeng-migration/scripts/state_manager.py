@@ -373,7 +373,8 @@ def _generation_record_link(
     names = [str(item.get("go_name")) for item in record.get("entries") or []]
     if symbol not in names:
         return info, [
-            f"generation record {record_path} no longer covers entry {symbol} (has: {', '.join(names) or 'none'})"
+            f"generation record {record_path} no longer covers entry {symbol} (has: {', '.join(names) or 'none'}); "
+            f"if the entry was renamed, register the new name with --replaces {symbol}"
         ]
     problems: List[str] = []
     recorded = str((record.get("output") or {}).get("sha256") or "")
@@ -842,6 +843,26 @@ def _state_project_root(doc: Dict[str, Any]) -> Optional[Path]:
     return Path(source_root) if source_root and Path(source_root).is_dir() else None
 
 
+def _record_phase_event(phases: Dict[str, Any], ph_id: str, event: str, at: str) -> bool:
+    """写入阶段时间戳，返回是否写入。重跑确认、重复登记或回头返工都不得改动已经生效的阶段边界。
+
+    开始时间以首次登记为准，中止之后重新开始的除外。结束时间在后面的阶段开始之前可以顺延，之后保持不变，
+    返工耗时计入当时所在的阶段，各阶段区间才不会重叠。
+    """
+    ph = phases.setdefault(ph_id, {})
+    if event == "start":
+        started = str(ph.get("start") or "")
+        kept = bool(started) and str(ph.get("abort") or "") < started
+    elif event == "end":
+        later = PHASE_IDS[PHASE_IDS.index(ph_id) + 1:]
+        kept = bool(ph.get("end")) and any((phases.get(item) or {}).get("start") for item in later)
+    else:
+        kept = False
+    if not kept:
+        ph[event] = at
+    return not kept
+
+
 def cmd_phase(args: argparse.Namespace) -> int:
     """记录指定阶段的 start/end/abort 时间戳；阶段 6 结束前强制校验交付物与门禁状态。"""
     doc = load_state(args.work_dir)
@@ -858,9 +879,11 @@ def cmd_phase(args: argparse.Namespace) -> int:
                 f"最终交付被拒绝：本次迁移用过 --allow-partial 绕过门禁（{used}）。"
                 "请在门禁通过后重新执行 render 与 patch（不带 --allow-partial），再闭合阶段 6。"
             )
-    ph = doc["phases"].setdefault(ph_id, {})
-    ph[args.event] = now_iso()
+    recorded = _record_phase_event(doc["phases"], ph_id, args.event, now_iso())
     save_state(args.work_dir, doc)
+    if not recorded:
+        print(json.dumps({"phase": ph_id, "event": args.event, "recorded": False,
+                          "kept": doc["phases"][ph_id][args.event]}, ensure_ascii=False))
     return 0
 
 
@@ -1450,7 +1473,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             nxt = phases.get(("2", "3", "4")[idx]) or {}
             ph["end"] = _clamp_phase_ts(nxt.get("start"), ph.get("start"), now) or now
         prev_ts = ph.get("end") or now
-    phases["3"]["end"] = now
+    _record_phase_event(phases, "3", "end", now)
     phases.setdefault("4", {}).setdefault("start", now)
 
     save_state(args.work_dir, doc)
@@ -2512,6 +2535,43 @@ def _cmd_source_disposition(args: argparse.Namespace) -> int:
     return 0
 
 
+def _retire_replaced_entry(doc: Dict[str, Any], args: argparse.Namespace) -> None:
+    """入口改名后撤下旧名的登记，移入 `retired_entries` 备查。
+
+    只接受确实被取代的旧名：新入口本次按完成登记并列出旧名的全部源符号，旧名在它登记的汇编里已经没有 TEXT。
+    任何一条不满足都拒绝，撤下登记不能用来绕过仍在交付的入口的证据核对。已由同一新入口退役的旧名重复传入时不再处理。
+    """
+    old = str(args.replaces or "").lstrip("·")
+    pkg = _norm_pkg(args.pkg)
+    label = f"entry {args.symbol}: --replaces {old}"
+    sources = {str(symbol).lstrip("·") for symbol in args.source_symbol or []}
+    if old == args.symbol or args.status != "done" or not sources:
+        raise ValueError(f"{label} needs a different old name, --status done and the --source-symbol list of the new entry")
+    held = [t for t in doc.get("required_targets") or []
+            if _norm_pkg(t.get("package")) == pkg and old in (t.get("symbol_map") or {})]
+    if not held:
+        if any(_norm_pkg(item.get("package")) == pkg and (item.get("symbol"), item.get("replaced_by")) == (old, args.symbol)
+               for item in doc.get("retired_entries") or []):
+            return
+        raise ValueError(f"{label} is not registered in package {args.pkg!r}")
+    root = args.project_root or default_project_root(args.work_dir)
+    for target in held:
+        item = target["symbol_map"][old]
+        missing = sorted(_mapping_sources(item) - sources)
+        if missing:
+            raise ValueError(f"{label} still covers source symbols {missing}; pass them with --source-symbol")
+        asm = Path(str((item.get("target_key") or {}).get("asm_file") or target.get("arm64_file") or ""))
+        asm = asm if asm.is_absolute() else Path(root) / asm
+        if asm.is_file() and old in inspect_asm_header(asm.read_text(encoding="utf-8", errors="ignore"))["text_symbols"]:
+            raise ValueError(f"{label} is still defined in {asm}; regenerate the file without it first")
+    entries = [e for e in doc["entries"] if _norm_pkg(e.get("package")) == pkg and e.get("symbol") == old]
+    doc["entries"] = [e for e in doc["entries"] if e not in entries]
+    doc.setdefault("retired_entries", []).append({
+        "package": args.pkg, "symbol": old, "replaced_by": args.symbol, "retired_at": now_iso(), "entries": entries,
+        "mappings": {str(t.get("id")): t["symbol_map"].pop(old) for t in held},
+    })
+
+
 def cmd_entry(args: argparse.Namespace) -> int:
     """登记单条 Plan 9 入口迁移与性能证据，并同步更新 required_targets 台账。"""
     if _is_na_route(args.route):
@@ -2567,6 +2627,8 @@ def cmd_entry(args: argparse.Namespace) -> int:
             "updated_at": now_iso(),
         })
 
+    if getattr(args, "replaces", None):
+        _retire_replaced_entry(doc, args)
     _sync_entry_ledger(doc, args, metrics, abba_for_target, new_note, replace_note)
     _review_dispositions(doc, args.work_dir, args.project_root or default_project_root(args.work_dir), args=args)
     save_state(args.work_dir, doc)
@@ -4955,7 +5017,7 @@ def _write_user_decisions_markdown(doc: Dict[str, Any], work_dir: Path) -> Optio
 
 
 def _resolve_repo_receipt_start(work_dir: Optional[Path]) -> Optional[str]:
-    """从全仓回归回执中推断阶段 5 开始时间，优先读取 started_at，其次按耗时反推。"""
+    """从全仓回归回执中推断阶段 5 开始时间：首次运行的开始时间、本次运行的开始时间，都没有时按耗时反推。"""
     if not work_dir:
         return None
     for candidate in (
@@ -4965,7 +5027,7 @@ def _resolve_repo_receipt_start(work_dir: Optional[Path]) -> Optional[str]:
         rdoc = load_json_dict(candidate)
         if not rdoc:
             continue
-        started_at = str(rdoc.get("started_at") or "").strip()
+        started_at = str(rdoc.get("first_started_at") or rdoc.get("started_at") or "").strip()
         if started_at:
             try:
                 datetime.strptime(started_at, "%Y-%m-%d %H:%M:%S")
@@ -5013,7 +5075,8 @@ def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> 
     ordered = PHASE_IDS[:-1]
     ph5 = phases.setdefault(REGRESSION_PHASE, {})
     if not ph5.get("start"):
-        ph5["start"] = _clamp_phase_ts(repo_start, None, now) or now
+        ph4 = phases.get("4") or {}
+        ph5["start"] = _clamp_phase_ts(repo_start, ph4.get("end") or ph4.get("start"), now) or now
     if gate_passed:
         ph6 = phases.setdefault(DELIVERY_PHASE, {})
         if not ph6.get("start"):
@@ -5416,6 +5479,9 @@ def _add_execution_subparsers(sub: Any) -> None:
         help="Generation record written by c2plan9.py --batch ... --build-record; required for c2plan9 entries and "
              "checked against the materialize record, batch manifest and current files",
     )
+    p_ent.add_argument("--replaces", metavar="OLD_SYMBOL",
+                       help="Old name of a renamed entry: retire its registration once this entry covers all of its source "
+                            "symbols and the old TEXT is gone from the assembly")
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
     p_ent.add_argument("--oracle-mode", choices=list(ORACLE_MODES),

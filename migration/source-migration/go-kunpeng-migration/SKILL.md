@@ -38,7 +38,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ## 整体流程（6 阶段 + 三条路径）
 
-每个阶段开始与结束各登记一次 `state_manager.py phase --phase <n> --event start|end`。命令在子 Skill 里，这里只列入口、产物与硬约束。
+每个阶段开始与结束各登记一次 `state_manager.py phase --phase <n> --event start|end`；重复登记不改动已生效的起止时间，返工耗时计入当时所在阶段。命令在子 Skill 里，这里只列入口、产物与硬约束。
 
 ### 阶段 1：环境检测与准备（[environment-prepare/SKILL.md](environment-prepare/SKILL.md)）
 

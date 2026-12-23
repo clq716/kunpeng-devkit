@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 5：全仓回归与验收
 
-所有构建均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
+所有构建均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 内执行。`GOCACHE`、`GOMODCACHE` 与模块代理由门禁脚本设置，不得把 `GOMODCACHE` 手工指向空目录；需要直接运行 `go` 时，先执行 `eval "$(python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" go-env --work-dir "$WORK_DIR" --format shell)"` 载入同一套环境变量。
 
 ## 1. 全仓双架构回归与门禁放行（阶段 5 仅执行 1 次）
 
