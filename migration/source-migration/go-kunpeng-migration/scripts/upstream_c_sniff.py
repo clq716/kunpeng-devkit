@@ -97,7 +97,7 @@ def _has_ignore_build_tag(text: str) -> bool:
 @lru_cache(maxsize=1)
 def _x86_patterns():
     """预检、上游 C 源匹配与 CGO 核验使用相同的头文件和标识符规则。"""
-    path = _SCRIPT_DIR.parent / "assets/plan9-analysis/recognition/c-x86.json"
+    path = _SCRIPT_DIR.parent / "assets/c-source/x86.json"
     rules = json.loads(path.read_text(encoding="utf-8"))
     if rules.get("schema_version") != 1:
         raise ValueError(f"Unsupported C recognition schema in {path}")
