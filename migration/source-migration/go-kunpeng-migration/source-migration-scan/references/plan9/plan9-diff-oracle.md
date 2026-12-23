@@ -19,11 +19,11 @@
 
 | 档 | 前提 | 做法 |
 | :--- | :--- | :--- |
-| `pure-go` | 有通过准入的纯 Go 参考 | 目标机同进程对拍候选与参考 |
+| `pure-go` | 有通过准入、与入口不同名的纯 Go 参考 | 目标机同进程对拍候选与参考 |
 | `qemu-golden` | 没有 `pure-go`，预检装有 `qemu-x86_64` | 交叉编译静态测试桩，在模拟器里用原版 `amd64` 导出黄金输入输出，目标机原生回放 |
 | `pkg-tests-only` | 以上都不可用 | 只跑仓内 `go test` 与不变式，不变式不过即失败，通过才等待人工签收 |
 
-`SIGILL` 等模拟错误自动降到下一档并记入 `downgrades`。每次生成临时驱动 `<入口>_oracle_test.go`，跑完即删除，同一包同时只保留一个。
+`SIGILL` 等模拟错误自动降到下一档并记入 `downgrades`。每次生成的临时驱动 `<入口>_oracle_test.go` 跑完即删除，同一包同时只保留一个。
 
 ```bash
 python3 -B "$S/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" \
@@ -32,11 +32,11 @@ python3 -B "$S/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT
 python3 -B "$S/go_oracle.py" counterexample --receipt <回执> --work-dir "$WORK_DIR" [--dry-run]
 ```
 
-回执 `build/verify/oracle/<包>__<入口>.oracle.json` 带 `oracle_mode`、`passed`、`verification_status` 与覆盖的函数 ID，可作 `--oracle-receipt` 登记。只有包单测时状态是 `needs-human-signoff`，`gate` 拦截到人工签收为止。
+回执 `build/verify/oracle/<包>__<入口>.oracle.json` 带 `oracle_mode`、`passed`、`verification_status` 与覆盖的函数 ID，可作 `--oracle-receipt` 登记。只有包单测时状态为 `needs-human-signoff`，`gate` 拦截到签收为止。
 
 ## 3. 失败类别与有界修复
 
-最小反例写在 `build/verify/oracle/<包>__<入口>.counterexample.json`：`failure_class`、`case_kind`、`length`、`overlap`、输入与期望、实际输出的十六进制、`first_diff_offset` 与尝试序号。
+最小反例写在 `build/verify/oracle/<包>__<入口>.counterexample.json`：`failure_class`、`case_kind`、`length`、输入与期望、实际输出的十六进制、`first_diff_offset` 与尝试序号。
 
 | `failure_class` | 依据 | 动作 |
 | :--- | :--- | :--- |

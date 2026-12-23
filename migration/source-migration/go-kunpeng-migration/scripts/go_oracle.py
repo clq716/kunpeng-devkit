@@ -39,6 +39,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 import go_diff_matrix  # noqa: E402
+from asset_registry import CROSS_BUILD  # noqa: E402
 from go_verify_gate import PLACEHOLDER_RE, SKILL_DIR, build_go_env, run_step  # noqa: E402
 from script_common import RUNTIME_ORACLES, atomic_write_json, hash_file_sha256, now_iso, slugify  # noqa: E402
 
@@ -78,6 +79,10 @@ ACTIONS = {
     "whole_semantic_mismatch": "Stop vector-level tuning; return to channel C and re-check scalar.c or the baseline consistency.",
 }
 STOP_ACTION = "Attempts exhausted: stop and hand the entry over to a human; raising --max-attempts is the human's decision."
+CROSS_BUILD_REASON = (
+    "the cross-build twin shares the entry's Go name; run the cross-build tag differential (go_dual_build_diff.py) "
+    "instead of an in-process comparison"
+)
 
 
 # ---------------------------------------------------------------- 渲染差分驱动
@@ -181,6 +186,10 @@ def _admitted(consistency: Optional[Dict[str, Any]]) -> bool:
     return bool(consistency) and consistency.get("admission") == "admitted"
 
 
+def _cross_build(consistency: Optional[Dict[str, Any]]) -> bool:
+    return bool(consistency) and consistency.get("kind") == CROSS_BUILD
+
+
 def _installed(qemu: Optional[Dict[str, Any]]) -> bool:
     return bool(qemu) and qemu.get("status") in ("available", "limited") and bool(qemu.get("path"))
 
@@ -193,13 +202,17 @@ def schedule(
     if forced:
         if forced not in TIERS:
             raise ValueError(f"--oracle-mode must be one of {', '.join(TIERS)}: {forced!r}")
+        if forced == "pure-go" and _cross_build(consistency):
+            raise ValueError(f"pure-go does not apply to a {CROSS_BUILD} reference: {CROSS_BUILD_REASON}")
         if forced == "pure-go" and not reference:
             raise ValueError("pure-go needs the pure-Go reference: --reference, or a context package with an admitted one")
         if forced == "qemu-golden" and not _installed(qemu):
             raise ValueError("qemu-golden needs qemu-x86_64 in the preflight host tools or --qemu")
         return [{"mode": forced}]
     plan: List[Dict[str, str]] = []
-    if _admitted(consistency) and reference:
+    if _cross_build(consistency):
+        plan.append({"skipped": "pure-go", "reason": CROSS_BUILD_REASON})
+    elif _admitted(consistency) and reference:
         plan.append({"mode": "pure-go"})
     else:
         plan.append({"skipped": "pure-go", "reason": "no pure-Go reference was given" if not reference
@@ -545,7 +558,8 @@ def _reference_spec(spec: Dict[str, Any], consistency: Optional[Dict[str, Any]])
     """参考调用：命令行给出时按命令行，否则取上下文包里通过准入的参考函数。"""
     name = spec.get("reference")
     method, imported = bool(spec.get("reference_method")), spec.get("reference_import") or ""
-    if not name and _admitted(consistency):
+    # 跨构建孪生与入口同名：它不是同进程对照，只有命令行明确给出的参考才按参考调用。
+    if not name and _admitted(consistency) and not _cross_build(consistency):
         reference = consistency.get("reference") or {}
         name, method = reference.get("function") or "", bool(reference.get("receiver"))
     if not name:

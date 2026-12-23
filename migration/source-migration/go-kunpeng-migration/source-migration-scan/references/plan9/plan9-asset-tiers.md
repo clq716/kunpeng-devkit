@@ -16,7 +16,19 @@
 - 正例（Good）：函数名含 `popcount`、签名是 `[]uint64`，摘要的 `References` 列出按字节数位数的 `popcount-bitset`，模型照它改写出适配 64 位元素的 C，并跑差分。
 - 反例（Bad）：把 `References` 里的内核当作 `full` 候选直接送 `c2plan9.py`；因为参考清单里没有想要的核就给它补一条带 `applicability` 的声明而不做验收。
 
-## 2. 原语的三种角色
+## 2. 摘要里的候选列表
+
+Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `candidates` 和匹配目录的 `matches.json`。参考层不判适用性，列于 `References` 行。
+
+- `Key conflicts`：语义召回且判为 `incompatible` 的候选，不得使用。
+- `Candidates`：先列可执行绑定，再列可用站点与可补证的候选，同级按适用性、分数、ID 排序，与输入顺序无关。
+- 只凭被替换的 x86 指令（`atom:`）或通用信号（`isa:`、`opcode:`、`signal:`）召回、又没有证明局部条件的候选是弱提示，不进入默认列表。
+- `Candidate display` 行写出显示数、召回总数、隐藏原因与明细位置，没有候选时不输出。弱提示不会挤掉可用项和冲突。
+
+- 正例。召回 18 项且展示 14 项，其中冲突 7 项。另 4 项只有被替换的指令证据，查函数目录的 `matches.json`。
+- 反例（Bad）：用召回总数回答展示了多少；为了凑满 10 行把 `atom:` 召回的原语放回默认列表。
+
+## 3. 原语的三种角色
 
 | 角色 | 判定 | 用法 |
 | :--- | :--- | :--- |
@@ -28,7 +40,7 @@
 
 `analysis_binding` 已冻结：`maintenance/analysis-bindings.lock.json` 列出带契约的原语，增删都要在同一提交里改锁。不再为长尾原语补写契约，缺的积木直接 `#include`。
 
-## 3. 治理规则
+## 4. 治理规则
 
 `validate --strict` 拒绝四类问题：`tier_role` 缺失或与规则推出的不一致；`meta.json` 与算子的 `tier_role` 不同；已实现的算子既无 `applicability`、`match_rules` 又只有 `priority`（壳文件）；锁文件与带契约的原语集合不一致。
 

@@ -30,7 +30,7 @@ from script_common import ensure_plan9_analyzer  # noqa: E402
 
 ensure_plan9_analyzer()
 
-from asset_registry import CHANNEL_B_SEEDS, load_registry, primitive_catalogue, reference_sources  # noqa: E402
+from asset_registry import CHANNEL_B_SEEDS, CROSS_BUILD, load_registry, primitive_catalogue, reference_sources  # noqa: E402
 from plan9_api import evidence, run  # noqa: E402
 from plan9_binding import registry_digest  # noqa: E402
 
@@ -55,6 +55,24 @@ def _recalled(row: Dict[str, Any], registry: Dict[str, Any]) -> List[Dict[str, A
             path = (optimizations.get("kernels" if item.get("kind") == "kernel" else "skeletons", {}).get(item["id"]) or {}).get("_dir")
         located.append({**item, "path": path})
     return located
+
+
+def cross_build_fields(consistency: Dict[str, Any]) -> Dict[str, Any]:
+    """对照是其他构建下的同名实现时，标明它生效的构建条件与应采用的差分方式。
+
+    孪生与入口同名，同进程对拍等于拿候选比自己。差分要用 `go_dual_build_diff.py` 在启用汇编的构建与让孪生生效的
+    构建之间做；交付的 arm64 汇编生效后，孪生的构建约束须收窄，二者不能在同一构建里同时定义这个名字。
+    """
+    reference = consistency.get("reference") or {}
+    if consistency.get("kind") != CROSS_BUILD:
+        return {}
+    return {
+        "build_conditions": list(reference.get("conditions") or []),
+        "differential": "cross-build-tags",
+        "differential_note": "Run go_dual_build_diff.py between the build that enables the candidate assembly and the build that "
+                             "enables this implementation; never call it in process, it shares the entry's Go name. Narrow its "
+                             "build constraint so it does not define the name in the delivered arm64 build.",
+    }
 
 
 def build_context(
@@ -89,7 +107,7 @@ def build_context(
                 (item.get("signature") for item in row.get("go_references") or [] if item.get("ref") == reference.get("ref")), ""),
             "source": source.get("text", ""), "complete": bool(source) and not source.get("truncated"),
             "upstream_c": row.get("upstream_c_source"),
-        },
+        } | cross_build_fields(consistency),
         "abi0": {
             "signature": host.get("signature", ""), "frame": fn.get("frame"), "text_frame": fn.get("text_frame"),
             "gc_pointer_slots": host.get("gc_pointer_slots") or [],

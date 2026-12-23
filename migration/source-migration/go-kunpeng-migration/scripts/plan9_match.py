@@ -68,9 +68,11 @@ def build_briefs(
     doc = brief.build_briefs(graph, project_root, report=report, consume=consume, summary_only=summary_only, scope=scope)
     if not summary_only:
         references = doc.get("references")
+        declared = plan9_routes.declared_asm(doc)
         for row in doc["briefs"]:
             plan9_routes.refine_strategy(row)
-            plan9_routes.refine_routes(row, references, project_root, (oracle_probes or {}).get(row["function_id"]))
+            plan9_routes.refine_routes(row, references, project_root, (oracle_probes or {}).get(row["function_id"]),
+                                       declared.get(Path(str(row.get("file") or "")).parent.as_posix(), frozenset()))
             if row.get("scope_status") in ("out-of-scope", "hw-probe"):
                 plan9_routes.mark_skipped(row, registry)
         plan9_routes.finish(doc)
@@ -169,6 +171,7 @@ def match(work_dir, analysis_dir, project_root=None, oracle_probes=None):
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".matching-") as temp:
         stage = Path(temp)
         item_by_id = {item["function_id"]: item for item in index["functions"]}
+        declared = plan9_routes.declared_asm(doc)
         functions = []
         for row in doc["briefs"]:
             if row.get("scope_status") in ("out-of-scope", "hw-probe"):
@@ -183,7 +186,8 @@ def match(work_dir, analysis_dir, project_root=None, oracle_probes=None):
             functions.append(_map_function(matcher, source, stage, item, row, digest))
             plan9_routes.refine_strategy(row)
             # 参考源码取自已发布的分析文档；带项目目录时改读完整函数体，避免只核对截断的片段。
-            plan9_routes.refine_routes(row, references, project, probes.get(row["function_id"]))
+            plan9_routes.refine_routes(row, references, project, probes.get(row["function_id"]),
+                                       declared.get(Path(str(row.get("file") or "")).parent.as_posix(), frozenset()))
         plan9_routes.finish(doc)
         info = dict(analysis_dir=str(source), analysis_index_sha256=original,
                     analysis_assets_sha256=index["assets_sha256"], assets_sha256=digest,

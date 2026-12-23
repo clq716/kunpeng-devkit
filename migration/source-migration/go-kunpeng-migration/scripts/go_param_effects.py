@@ -154,14 +154,14 @@ def _split_top_level(tokens: List[Token], separator: str) -> List[List[Token]]:
     return parts
 
 def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
-    """返回签名的参数名，以及函数体里经指针、切片或数组参数发生的写入、外传与重绑定。
+    """返回签名的参数名，以及函数体里经指针、切片或数组参数发生的写入、外传、重绑定与调用的本包函数名。
 
     写入与外传按参数下标给出，两侧参数名可以不同。`parse_signature` 须接受 `(签名, with_names=True)`
     并给出 `names.params` 与 `params`。签名解析不出或没有源码时 `resolved` 为 False，调用方按证据不足处理。
     """
     parsed = parse_signature(signature, with_names=True) if signature else None
     if not parsed or not source:
-        return {"resolved": False, "names": [], "writes": [], "may_write": [], "rebound": []}
+        return {"resolved": False, "names": [], "writes": [], "may_write": [], "rebound": [], "calls": []}
     index_of = {
         name: index for index, (name, kind) in enumerate(zip(parsed["names"]["params"], parsed["params"]))
         if name and kind.startswith(("*", "["))
@@ -170,6 +170,7 @@ def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
     writes: Set[int] = set()
     may_write: Set[int] = set()
     rebound: Set[int] = set()
+    calls: Set[str] = set()
     aliases: Dict[str, int] = {}
 
     def parameter(text: str) -> Optional[int]:
@@ -214,6 +215,10 @@ def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
                 # 名字或选择子后紧跟左括号是调用或类型转换；关键字后的括号是控制流头部。
                 before = statement[index - 1] if index else None
                 if before and before[0] == "name" and before[1] not in _KEYWORDS:
+                    # 选择子后面的名字是方法或别的包的函数，只有裸名字才是对本包函数的调用。
+                    qualifier = statement[index - 2] if index > 1 else None
+                    if not (qualifier and qualifier[0] == "op" and qualifier[1] == "."):
+                        calls.add(before[1])
                     close = _matching(statement, index)
                     for position, argument in enumerate(_split_top_level(statement[index + 1:close], ",")):
                         argument_roots = roots(argument)
@@ -254,6 +259,7 @@ def scan(signature: str, source: str, parse_signature) -> Dict[str, Any]:
         "writes": sorted(writes - rebound),
         "may_write": sorted(may_write - writes - rebound),
         "rebound": sorted(rebound),
+        "calls": sorted(calls),
     }
 
 

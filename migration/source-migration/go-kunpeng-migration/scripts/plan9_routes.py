@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from asset_registry import (
-    ADDRESS_REVIEW, PLATFORM_REVIEW, REVIEW_ROUTES,
+    ADDRESS_REVIEW, CROSS_BUILD, PLATFORM_REVIEW, REVIEW_ROUTES,
     annotate_variant_families, collect_magic_constants, finalize_variant_routes,
     fn_info_from_brief_row, match_function, migration_channel, oracle_consistency, reference_effects,
     scope_degradation, select_c_seed_route, weak_hint, weak_hint_kind,
@@ -205,20 +205,31 @@ def refine_strategy(row: Dict[str, Any]) -> None:
         )
 
 
+def declared_asm(doc: Dict[str, Any]) -> Dict[str, FrozenSet[str]]:
+    """按包目录列出由汇编实现的 Go 函数名：判断一个参考是否只是转给本包汇编的包装时用。"""
+    declared: Dict[str, set] = {}
+    for row in doc.get("briefs") or []:
+        name = (row.get("go_host") or {}).get("name")
+        if name and row.get("symbol"):
+            declared.setdefault(Path(str(row.get("file") or "")).parent.as_posix(), set()).add(name)
+    return {package: frozenset(names) for package, names in declared.items()}
+
+
 def refine_routes(
     row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
-    probe: Optional[Dict[str, Any]] = None,
+    probe: Optional[Dict[str, Any]] = None, asm_declared: FrozenSet[str] = frozenset(),
 ) -> None:
     """参考源码与探针记录齐备后复核 C 参考路线、通道与一致性准入。
 
     `enrich` 运行时摘要文档的 Go 参考记录尚未收齐，这里用完整证据重判一次；证据相同时结果不变。
-    扫出的经参数写入事实存回摘要行（`reference_effects`），独立复算读同一份事实。
+    扫出的经参数写入事实存回摘要行（`reference_effects`），独立复算读同一份事实。`asm_declared` 是入口所在包里
+    由汇编实现的函数名（`declared_asm`），用来核对其他构建下的同名实现没有转给汇编。
     `probe` 是该入口的探针定级记录，给出时覆盖静态默认的比较方式。
     """
     if (row.get("scope_status") in ("out-of-scope", "hw-probe") or row.get("migration_route") in REVIEW_ROUTES
             or row.get("variant_role") == "redundant-x86-tier"):
         return
-    effects = reference_effects(row, references, project_root)
+    effects = reference_effects(row, references, project_root, asm_declared)
     if effects:
         row["reference_effects"] = effects
     fn_info = fn_info_from_brief_row(row)
@@ -432,10 +443,13 @@ def _render_consistency(consistency: Dict[str, Any]) -> str:
     reference = consistency.get("reference") or {}
     start, end = reference.get("lines") or ["", ""]
     checks = ", ".join(f"{name}={value}" for name, value in (consistency.get("checks") or {}).items())
+    # 跨构建孪生没有角色，改写它生效所需的构建条件。
+    label = ("+".join(reference.get("roles") or []) if reference.get("roles")
+             else "needs " + (", ".join(reference.get("conditions") or []) or "unknown conditions"))
     text = (
         f"- **Oracle consistency**: `{consistency.get('grade')}` ({consistency.get('basis')}, {consistency.get('admission')}) "
         f"for Go reference `{reference.get('function', '')}` `{reference.get('file', '')}:{start}-{end}` "
-        f"({'+'.join(reference.get('roles') or [])}) | checks: {checks or 'n/a'}"
+        f"({label}) | checks: {checks or 'n/a'}"
     )
     findings = consistency.get("findings") or []
     return text + (" | " + "; ".join(findings) if findings else "")
@@ -495,9 +509,12 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **Go References** by role ({purpose}): {refs}")
         lines.append(brief.render_baseline(b))
         if b.get("other_build_implementations"):
+            admitted = ((b.get("oracle_consistency") or {}).get("kind") == CROSS_BUILD
+                        and (b["oracle_consistency"].get("reference") or {}).get("ref"))
             others = "; ".join(
                 f"`{r['function']}` `{r['file']}:{r['lines'][0]}` "
                 f"({r['signature_verdict']}, needs {', '.join(r['conditions']) or 'unknown conditions'})"
+                + (" [admitted cross-build baseline]" if r["ref"] == admitted else "")
                 for r in b["other_build_implementations"][:4]
             )
             lines.append(f"- **Other-build implementations** (not active in this build, reference only): {others}")

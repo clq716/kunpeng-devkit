@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,8 +30,12 @@ REVIEW_ROUTES = frozenset((PLATFORM_REVIEW, CONTROL_FLOW_REVIEW, ADDRESS_REVIEW)
 # 同分派族的 Go 参考：同一分派里被选中的另一支实现、调用方或包装层的基线。须经一致性准入才能充当规格与预言机。
 FAMILY_REFERENCE_ROLES = frozenset({"alternative-implementation", "alternate-branch-logic", "caller-baseline", "wrapper-baseline"})
 GO_PURE_FALLBACK, GO_FAMILY_REFERENCE = "go-pure-fallback", "go-family-reference"
-# 通道 B 的 C 参考：已定位的入口基线、准入通过的同族参考或有出处证据的上游 C。
-CHANNEL_B_SEEDS = (GO_PURE_FALLBACK, GO_FAMILY_REFERENCE, "upstream-c")
+# 其他构建下与入口同名的实现：与入口同签，经准入后是跨构建对照，差分须按构建标签做，不能同进程调用。
+CROSS_BUILD = "cross-build-baseline"
+# 通道 B 的 C 参考：已定位的入口基线、准入通过的跨构建孪生或同族参考，或有出处证据的上游 C。
+CHANNEL_B_SEEDS = (GO_PURE_FALLBACK, CROSS_BUILD, GO_FAMILY_REFERENCE, "upstream-c")
+# 构建标签里排除汇编的几个：带上它们时实现必然是纯 Go。
+NEGATIVE_ASM_TAGS = ("purego", "noasmtest", "noasm", "nounasm")
 # 一致性分级即差分采用的比较方式；判为语义分歧的参考降级为阅读线索。
 GRADES = ("bit-exact", "float-ulp", "round-trip")
 MISMATCH = "semantic-mismatch"
@@ -1665,11 +1669,21 @@ def select_c_seed_route(
     roles = sorted({role for reference in fn_info.get("go_references") or [] for role in reference.get("roles") or []})
     if consistency:
         reference = consistency["reference"]
-        name = f"`{reference.get('function', '')}` ({'+'.join(reference.get('roles') or [])})"
+        conditions = ", ".join(reference.get("conditions") or []) or "unknown conditions"
+        name = (f"`{reference.get('function', '')}` ({'+'.join(reference.get('roles') or [])})"
+                if reference.get("roles") else f"`{reference.get('function', '')}` (needs {conditions})")
         if rejected:
             notes.append(
                 f"Go reference {name} was graded {MISMATCH} ({'; '.join(consistency['findings'])}): reading clue only, "
                 "implement from the behavior evidence"
+            )
+        elif consistency["kind"] == CROSS_BUILD:
+            lines = (reference.get("lines") or ["", ""])
+            return CROSS_BUILD, (
+                f"Cross-build Go implementation {name} in `{reference.get('file', '')}:{lines[0]}-{lines[1]}` passed the static "
+                f"admission (grade `{consistency['grade']}`, {consistency['basis']}): it shares the entry's Go name, so compare "
+                "across build tags with go_dual_build_diff.py instead of an in-process oracle; reading material and differential "
+                "oracle, not the ARM64 deliverable"
             )
         elif consistency["kind"] == "family-reference":
             lines = (reference.get("lines") or ["", ""])
@@ -1683,23 +1697,26 @@ def select_c_seed_route(
     return "c2plan9-isa-synthesize", "; ".join(notes)
 
 
-def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """纯 Go 参考的一致性准入与分级。
+def _cross_build_rank(reference: Dict[str, Any]) -> Tuple[int, str]:
+    """跨构建孪生的优先级：迁移目标 arm64 上的实现、其他非 amd64 架构、排除汇编的标签、其余条件；同级按位置。
 
-    静态核对签名、经参数的写回与调用守卫，任一项分歧即拒绝，参考判为 `semantic-mismatch`。
-    通过的参考按是否涉及浮点给出默认比较方式，带探针记录时以探针结论为准。写回核对读取
-    `fn_info["reference_effects"]`（由 `reference_effects` 扫出并随摘要行保存的事实）；没有事实时该项记为
-    `unknown`，不拒绝。没有候选参考时返回 None。
+    分析器给每个孪生列出让它生效的单项条件（`GOARCH=...`、`tags ...` 等）。只在 amd64 或其他标签下才生效的实现
+    可能转给汇编，排在最后，仍要过转发核对。
     """
-    references = fn_info.get("go_references") or []
-    reference = next((r for r in references if "entry-baseline" in (r.get("roles") or [])), None)
-    kind = "entry-baseline"
-    located = bool(fn_info.get("pure_go_fallback")) and (fn_info.get("fallback_status") or {}).get("verdict") == "located"
-    if not (located and reference):
-        reference = next((r for r in references if FAMILY_REFERENCE_ROLES & set(r.get("roles") or [])), None)
-        kind = "family-reference"
-    if reference is None:
-        return None
+    conditions = reference.get("conditions") or []
+    if "GOARCH=arm64" in conditions:
+        rank = 0
+    elif any(item.startswith("GOARCH=") and item != "GOARCH=amd64" for item in conditions):
+        rank = 1
+    elif any(item in ("tags " + tag for tag in NEGATIVE_ASM_TAGS) for item in conditions):
+        rank = 2
+    else:
+        rank = 3
+    return rank, str(reference.get("ref") or "")
+
+
+def _admit_reference(fn_info: Dict[str, Any], reference: Dict[str, Any], kind: str) -> Dict[str, Any]:
+    """对一个候选参考做静态核对并给出准入结论：签名、经参数的写回，同族参考再核对调用守卫，跨构建孪生再核对是否转发汇编。"""
     checks: Dict[str, str] = {}
     findings: List[str] = []
     signature = _signature_relation(reference.get("signature"), fn_info.get("go_sig"))
@@ -1727,10 +1744,26 @@ def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     checks["side_effects"] = compared["verdict"]
     if compared["reason"]:
         findings.append(f"side effects {compared['verdict']}: {compared['reason']}")
-    guards = _call_guards(reference.get("function") or "", fn_info.get("callers") or [])
-    checks["call_guards"] = guards["verdict"]
-    findings.extend(guards["findings"])
+    if kind == CROSS_BUILD:
+        # 孪生与入口同名，没有哪个调用方会把它列为另一支实现，调用守卫不适用。转给本包汇编声明的孪生不是独立实现。
+        forwards, asm_calls = effects.get("forwards_to_assembly"), effects.get("asm_calls") or []
+        if forwards is None:
+            checks["assembly_forwarding"] = "unknown"
+            findings.append("assembly forwarding unverified: the twin's complete source or the package's assembly declarations "
+                            "are unavailable")
+        elif forwards:
+            checks["assembly_forwarding"] = "mismatch"
+            findings.append("assembly forwarding mismatch: the twin forwards to assembly "
+                            + ", ".join(f"`{name}`" for name in asm_calls))
+        else:
+            checks["assembly_forwarding"] = "clear"
+    else:
+        guards = _call_guards(reference.get("function") or "", fn_info.get("callers") or [])
+        checks["call_guards"] = guards["verdict"]
+        findings.extend(guards["findings"])
     rejected = bool({"incompatible", "mismatch", "continuation"} & set(checks.values()))
+    if kind == CROSS_BUILD and checks["assembly_forwarding"] != "clear":
+        rejected = True
     probe = fn_info.get("oracle_probe") or {}
     if rejected:
         grade, basis = MISMATCH, "static"
@@ -1738,17 +1771,47 @@ def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         grade, basis = probe["grade"], "probe"
     else:
         grade, basis = static_grade(fn_info.get("go_sig"), "fp_vec_arith" in (fn_info.get("amd64_signals") or []))
+    described = {key: effects.get(key) or reference.get(key)
+                 for key in ("function", "receiver", "ref", "file", "lines", "roles", "relation")}
+    if kind == CROSS_BUILD:
+        described["conditions"] = list(reference.get("conditions") or [])
     return {
         "kind": kind,
         "admission": "admitted" if grade != MISMATCH else "rejected",
-        "reference": {key: effects.get(key) or reference.get(key)
-                      for key in ("function", "receiver", "ref", "file", "lines", "roles", "relation")},
+        "reference": described,
         "checks": checks,
         "findings": findings,
         "grade": grade,
         "basis": basis,
         "note": ORACLE_NOTE,
     }
+
+
+def oracle_consistency(fn_info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """纯 Go 参考的一致性准入与分级。
+
+    候选依次是：已定位的入口基线（它是权威，被拒即拒）；其他构建下与入口同签名的实现，按迁移目标 arm64、其他非 amd64
+    架构、排除汇编的标签、其余条件排序；同分派族的 Go 参考。后两类按顺序取第一个通过核对的，都没通过才报告排在最前的
+    那个被拒结论。静态核对签名、经参数的写回与调用守卫，跨构建孪生
+    不核对调用守卫，改为核对它没有转给本包的汇编声明。任一项分歧即拒绝，参考判为 `semantic-mismatch`。
+    通过的参考按是否涉及浮点给出默认比较方式，带探针记录时以探针结论为准。写回核对读取
+    `fn_info["reference_effects"]`（由 `reference_effects` 扫出并随摘要行保存的事实）；没有事实时该项记为
+    `unknown`，不拒绝。没有候选参考时返回 None。
+    """
+    references = fn_info.get("go_references") or []
+    reference = next((r for r in references if "entry-baseline" in (r.get("roles") or [])), None)
+    located = bool(fn_info.get("pure_go_fallback")) and (fn_info.get("fallback_status") or {}).get("verdict") == "located"
+    if located and reference:
+        return _admit_reference(fn_info, reference, "entry-baseline")
+    # 孪生逐个试，都没通过再试同族参考：被拒的孪生不能替一个自己通过了核对的同族参考下结论。
+    twins = sorted((item for item in fn_info.get("other_build_implementations") or []
+                    if item.get("signature_verdict") == "compatible"), key=_cross_build_rank)
+    family = next((r for r in references if FAMILY_REFERENCE_ROLES & set(r.get("roles") or [])), None)
+    candidates = [(twin, CROSS_BUILD) for twin in twins] + ([(family, "family-reference")] if family else [])
+    if not candidates:
+        return None
+    verdicts = [_admit_reference(fn_info, item, kind) for item, kind in candidates]
+    return next((verdict for verdict in verdicts if verdict["admission"] == "admitted"), verdicts[0])
 
 
 _FLOAT_TYPE = re.compile(r"\bfloat(?:32|64)\b")
@@ -2128,17 +2191,23 @@ def replay_variant_routes(document: Any, results: List[Dict[str, Any]], isa_tags
 _ORACLE_ROLES = frozenset({"entry-baseline", *FAMILY_REFERENCE_ROLES})
 
 
+def _oracle_candidates(row: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """可以充当对照的参考：入口基线、同族参考，以及其他构建下与入口同名的实现。"""
+    for reference in row.get("go_references") or []:
+        if set(reference.get("roles") or []) & _ORACLE_ROLES:
+            yield reference
+    yield from row.get("other_build_implementations") or []
+
+
 def reference_sources(
     row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """入口基线与同族参考的 Go 源码，按参考键索引。
+    """入口基线、同族参考与跨构建孪生的 Go 源码，按参考键索引。
 
     优先读项目里的完整函数体；没有项目目录或文件读不到时用文档里截断的片段，并标明 `truncated`。
     """
     sources: Dict[str, Dict[str, Any]] = {}
-    for reference in row.get("go_references") or []:
-        if not set(reference.get("roles") or []) & _ORACLE_ROLES:
-            continue
+    for reference in _oracle_candidates(row):
         record = (references or {}).get(reference.get("ref"))
         if not record:
             continue
@@ -2160,22 +2229,31 @@ def reference_sources(
 
 def reference_effects(
     row: Dict[str, Any], references: Optional[Dict[str, Dict[str, Any]]] = None, project_root: Optional[Path] = None,
+    asm_declared: Optional[Iterable[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """入口基线与同族参考经参数写入的事实，按参考键索引。
+    """入口基线、同族参考与跨构建孪生经参数写入的事实，按参考键索引。
 
-    由参考的 Go 源码扫出：写入、外传、重绑定，以及源码是否完整。事实和指纹一样随摘要行保存
-    （`reference_effects`），进程内匹配、文件流水线与独立复算读同一份事实，准入结论才一致。
+    由参考的 Go 源码扫出：写入、外传、重绑定，以及源码是否完整。跨构建孪生另记它调用了哪些函数、是否转给本包的
+    汇编声明（`forwards_to_assembly`）；`asm_declared` 是本包由汇编实现的 Go 函数名，没有给出或源码不完整时记 None，
+    表示未知。事实和指纹一样随摘要行保存（`reference_effects`），进程内匹配、文件流水线与独立复算读同一份事实，
+    准入结论才一致。
     """
     sources = reference_sources(row, references, project_root)
     effects: Dict[str, Dict[str, Any]] = {}
-    for reference in row.get("go_references") or []:
+    for reference in _oracle_candidates(row):
         key = reference.get("ref")
-        if key in sources:
-            effects[key] = {
-                **go_param_effects.scan(reference.get("signature"), sources[key]["text"], parse_go_signature),
-                "complete": not sources[key]["truncated"],
-                "file": sources[key]["file"], "lines": sources[key]["lines"],
-            }
+        if key not in sources:
+            continue
+        complete = not sources[key]["truncated"]
+        scanned = go_param_effects.scan(reference.get("signature"), sources[key]["text"], parse_go_signature)
+        effects[key] = {
+            **scanned, "complete": complete,
+            "file": sources[key]["file"], "lines": sources[key]["lines"],
+        }
+        if "conditions" in reference:
+            asm_calls = sorted(set(scanned["calls"]) & set(asm_declared or ()))
+            forwards = None if not scanned["resolved"] or not complete or asm_declared is None else bool(asm_calls)
+            effects[key].update(forwards_to_assembly=forwards, asm_calls=asm_calls)
     return effects
 
 

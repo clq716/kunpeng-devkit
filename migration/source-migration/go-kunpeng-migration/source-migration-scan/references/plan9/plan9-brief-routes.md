@@ -28,14 +28,15 @@
 | `standard-kernel` | 已选中 `full` 内核 |
 | `upstream-c` | 上游 C 的 `confidence` 为 `high` 或 `medium`；`low`（如只有一条显式引用）不算 |
 | `go-pure-fallback` | `pure_go_fallback` 非空且 `fallback_status.verdict` 为 `located` |
+| `cross-build-baseline` | 有签名兼容的其他构建同名实现并通过[一致性准入](plan9-channels.md) |
 | `go-family-reference` | 有同族角色的参考并通过[一致性准入](plan9-channels.md) |
 | `c2plan9-isa-synthesize` | 以上都没有，`c_seed_reason` 以 `No algorithm reference` 开头 |
 
-`go-pure-fallback` 与 `go-family-reference` 都要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `migration-briefs.json` 与源端的操作、区域和出口实现。局部绑定不改变整函数参考。
+`go-pure-fallback`、`cross-build-baseline` 与 `go-family-reference` 都要求将 Go 参考译成 freestanding C，用 `c2plan9.py` 生成 ARM64 汇编。Go 只供阅读和差分。无参考时按 `migration-briefs.json` 与源端的操作、区域和出口实现。局部绑定不改变整函数参考。
 
 `Call path: no caller in this build context` 只说明本构建无调用方。须查更高 GOAMD64 档位和其他标签，不得放弃迁移。
 
-`go_references` 包含尾跳目标、后续逻辑、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现。未通过准入的都只作阅读线索，不能作为整函数参考。
+`go_references` 包含尾跳目标、后续逻辑、互补分支、调用方或包装层基线和其他分发实现。`other_build_implementations` 是其他构建的同名实现，通过准入的是跨构建对照。未通过准入的都只作阅读线索，不能作为整函数参考。
 
 旧摘要可能只有 `pure_go_fallback` 而没有 `fallback_status`。这种回退没有资格记录，可能来自续写：复算时保留文件与函数名作线索，`c_seed_reason` 写明 `re-extract`，重新提取后才有可用的入口基线。
 
@@ -59,15 +60,7 @@
 
 ## 3. 默认列表与隐藏的候选
 
-Markdown 各列前 10 行冲突与候选，详见 `migration-briefs.json` 的 `candidates` 和匹配目录的 `matches.json`。参考层不判适用性，列于 `References` 行，见[分层与治理](plan9-asset-tiers.md)。
-
-- `Key conflicts`：语义召回且判为 `incompatible` 的候选，不得使用。
-- `Candidates`：先列可执行绑定，再列可用站点与可补证的候选，同级按适用性、分数、ID 排序，与输入顺序无关。
-- 只凭被替换的 x86 指令（`atom:`）或通用信号（`isa:`、`opcode:`、`signal:`）召回、又没有证明局部条件的候选是弱提示，不进入默认列表。
-- `Candidate display` 行写出显示数、召回总数、隐藏原因与明细位置，没有候选时不输出。弱提示不会挤掉可用项和冲突。
-
-- 正例。召回 18 项且展示 14 项，其中冲突 7 项。另 4 项只有被替换的指令证据，查函数目录的 `matches.json`。
-- 反例（Bad）：用召回总数回答展示了多少；为了凑满 10 行把 `atom:` 召回的原语放回默认列表。
+冲突、默认候选与隐藏候选的规则见[分层与治理](plan9-asset-tiers.md)。
 
 ## 4. 同族变体
 

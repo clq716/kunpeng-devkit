@@ -7,7 +7,7 @@
 | `Channel` | 条件 | 做法 |
 | :--- | :--- | :--- |
 | `A` | 整核 `full`，`c_seed_route` 为 `standard-kernel` | 直接编译内核档位 |
-| `B` | `c_seed_route` 为 `go-pure-fallback`、`go-family-reference` 或 `upstream-c` | 读上下文包，据参考写 C/ACLE |
+| `B` | `c_seed_route` 为 `go-pure-fallback`、`cross-build-baseline`、`go-family-reference` 或 `upstream-c` | 读上下文包，据参考写 C/ACLE |
 | `C` | 其余可实施入口，没有整核也没有可用参考 | 先还原并验证标量 C，见[标量验证](plan9-scalar.md) |
 
 评审路线、`out-of-scope`、`hw-probe` 与冗余 x86 档位不归通道。通道由匹配器按事实算出，进程内匹配、`plan9_match.py` 与 `asset_registry.py match --brief-json` 结论一致。
@@ -26,6 +26,20 @@
 
 - 正例（Good）：分派函数在汇编入口与同签名的 Go 实现之间选择，Go 实现三项核对通过，`c_seed_route` 为 `go-family-reference`。
 - 反例（Bad）：参考多一个参数，仍拿它当差分对照；把调用后的续写函数当成整函数基线。
+
+### 跨构建孪生
+
+其他构建下与入口同名的实现（摘要的 `other_build_implementations`）在已定位的入口基线之后、同族参考之前参与准入。只取 `signature_verdict` 为 `compatible` 者，按迁移目标 arm64、其他非 amd64 架构、排除汇编的标签（`purego`、`noasm` 一类）、其余条件排序，前面的没通过核对再试后面的。
+
+| 核对项 | 结论 | 含义 |
+| :--- | :--- | :--- |
+| 签名、写回 | 同上 | 与同族参考相同 |
+| 转发汇编 | `clear`、`mismatch`、`unknown` | 孪生与入口同名，没有调用方把它列为另一支，调用守卫不适用；改为核对它没有调用本包由汇编实现的函数。源码不完整记为 `unknown`，不予准入 |
+
+通过后 `c_seed_route` 为 `cross-build-baseline`，上下文包的 `reference` 带 `build_conditions`（生效条件）与 `differential`（`cross-build-tags`）。孪生与入口同名，同进程对拍等于拿候选比自己：`go_oracle.py verify` 跳过 `pure-go` 档，差分用 `go_dual_build_diff.py` 在启用汇编的构建与让孪生生效的构建之间做。交付的 arm64 汇编生效后须收窄孪生的构建约束，二者不能在同一构建里定义同一个名字。
+
+- 正例（Good）：`//go:build !amd64` 的同名实现签名兼容、写回一致且不调用本包汇编，入口进入通道 B，差分按构建标签做。
+- 反例（Bad）：把孪生当同进程参考，对它跑 `go_oracle.py verify --oracle-mode pure-go`；孪生只是 `return hashAsm(...)` 这样的包装，仍当作独立实现。
 
 ## 3. 通道 B 上下文包
 
