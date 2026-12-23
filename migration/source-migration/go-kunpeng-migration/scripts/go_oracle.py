@@ -70,6 +70,8 @@ _KIND_ORDER = {"length": 0, "misaligned": 1, "overlap": 2, "extreme": 3, "crash"
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 _QUALIFIED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?$")
 _PACKAGE_LINE = re.compile(r"^package\s+([A-Za-z_]\w*)\s*$", re.M)
+# Go 导入路径禁止的字符（go/parser 的 isValidImport），再加反斜杠：转义序列不能混进字符串字面量。
+_IMPORT_ILLEGAL = frozenset("!\"#$%&'()*,:;<=>?[\\]^{|}`\ufffd")
 ACTIONS = {
     "local_boundary_or_alias": "Patch the C/ACLE guard or the pointer branch for the failing case; keep the algorithm.",
     "compile_or_lowering": "Switch the ACLE formulation or drop a tier (SVE to NEON to scalar); do not change the algorithm.",
@@ -81,7 +83,8 @@ STOP_ACTION = "Attempts exhausted: stop and hand the entry over to a human; rais
 # ---------------------------------------------------------------- 渲染差分驱动
 
 def test_name_for(entry: str) -> str:
-    return f"Test{entry}Oracle"
+    """差分驱动的测试函数名。`go vet` 要求 `Test` 后第一个字母不能是小写，未导出入口的首字母升为大写。"""
+    return f"Test{entry[0].upper()}{entry[1:]}Oracle"
 
 
 def _go_bool(value: bool) -> str:
@@ -108,6 +111,26 @@ def _call_text(name: str, params: Sequence[Dict[str, Any]], results: Sequence[Di
     return "\t\t%s = %s\n" % (", ".join(f"out.R{r['index']}" for r in results), call)
 
 
+def _import_line(reference: Optional[Dict[str, Any]]) -> str:
+    """参考在别的包里时渲染一行 Go 导入；没有导入路径返回空串。
+
+    限定名与路径末段不同时显式起别名（`--reference-alias`）。路径按 Go 的导入路径规则校验，限定名须是 Go 标识符：
+    两者都进源码的字符串字面量与选择子，不能靠转义混进别的内容。方法调用写不成包限定名，不能与导入同用。
+    """
+    path = (reference or {}).get("import") or ""
+    if not path:
+        return ""
+    if reference.get("method"):
+        raise ValueError("--reference-method cannot be combined with --reference-import: a method is called on its receiver")
+    qualifier = str(reference.get("name") or "").split(".", 1)[0]
+    if qualifier == "_" or not _IDENTIFIER.match(qualifier):
+        raise ValueError(f"--reference-alias must be a Go identifier other than _: {qualifier!r}")
+    if any(not char.isprintable() or char.isspace() or char in _IMPORT_ILLEGAL for char in path):
+        raise ValueError(f"--reference-import is not a Go import path: {path!r}")
+    alias = "" if qualifier == path.rstrip("/").rsplit("/", 1)[-1] else qualifier + " "
+    return f'\t{alias}{json.dumps(path, ensure_ascii=False)}\n'
+
+
 def render_driver(
     matrix: Dict[str, Any], *, package: str, entry: str, test_name: str,
     reference: Optional[Dict[str, Any]] = None, invariant: Optional[str] = None,
@@ -132,6 +155,7 @@ def render_driver(
         "CALL_REFERENCE": reference_call,
         "ROUND_TRIP": '\t\treturn (%s), %s\n' % (invariant, json.dumps(invariant)) if invariant else '\t\treturn true, ""\n',
         "TEST_NAME": test_name,
+        "EXTRA_IMPORTS": _import_line(reference),
     }
     rendered = PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], ORACLE_TEMPLATE.read_text(encoding="utf-8"))
     leftover = PLACEHOLDER_RE.findall(rendered)
@@ -463,19 +487,39 @@ def _run_qemu_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dic
     return verdict, replay_step, extra
 
 
+def _candidate_digests(tree: Path, names: Sequence[str]) -> List[Dict[str, str]]:
+    """受测候选文件的摘要。路径按项目根解析；越出项目树或不是普通文件时报错，不去别处找。"""
+    candidate = []
+    for name in names:
+        path = (tree / name).resolve()
+        if not path.is_relative_to(tree) or not path.is_file():
+            raise ValueError(f"--asm-file must name a regular file inside the project tree, project relative: {name}")
+        candidate.append({"file": name, "sha256": hash_file_sha256(path)})
+    return candidate
+
+
 def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """只跑仓内既有测试；比对方式是往返不变量且有表达式时一并核对不变式。"""
+    """只跑仓内既有测试；比对方式是往返不变量且有表达式时一并核对不变式。
+
+    不变量不过与候选不一致、进程崩溃同样算失败：包单测通过不能替它放行，结论原样透传给最小反例与归因。
+    """
     step = _run_go(ctx, ["test", "-count=1", f"-timeout={ctx.timeout}s", *ctx.tag_args, ctx.pkg_arg], ctx.native_env,
                    ctx.timeout + 30, "oracle-pkg-tests")
     extra: Dict[str, Any] = {"pkg_tests_passed": step["passed"]}
-    passed, reasons = step["passed"], [] if step["passed"] else ["the package tests failed"]
+    verdict: Dict[str, Any] = {"status": "passed" if step["passed"] else "environment", "result": None}
+    reasons = [] if step["passed"] else ["the package tests failed"]
     if ctx.invariant:
-        verdict, invariant_step, _ = _driver_run(ctx, "invariant")
-        extra["invariant_passed"] = verdict["status"] == "passed"
+        measured, invariant_step, invariant_extra = _driver_run(ctx, "invariant")
+        extra.update(invariant_passed=measured["status"] == "passed", result_path=invariant_extra.get("result_path"))
         if not extra["invariant_passed"]:
-            reasons.append("the round-trip invariant failed: " + str(verdict.get("reason") or "see the invariant result"))
+            reasons.append("the round-trip invariant failed: " + str(measured.get("reason") or "see the invariant result"))
+            if measured["status"] in ("mismatch", "crashed"):
+                verdict.update({key: measured[key] for key in ("status", "result")})
+            else:
+                verdict.update({"status": "environment", "result": None})
         step = {"pkg_tests": step, "invariant": invariant_step}
-    return {"status": "passed" if passed else "environment", "result": None, "reason": "; ".join(reasons)}, step, extra
+    verdict["reason"] = "; ".join(reasons)
+    return verdict, step, extra
 
 
 def _run_tier(ctx: _Context, mode: str) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -558,10 +602,11 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     test = test_name_for(entry)
     matrix_path = out_dir / f"{stem}.matrix.json"
     atomic_write_json(matrix_path, matrix)
-    driver = Path(spec["tree"]).resolve(strict=True) / package / f"{entry}_oracle_test.go"
+    tree = Path(spec["tree"]).resolve(strict=True)
+    driver = tree / package / f"{entry}_oracle_test.go"
     if driver.exists():
         raise ValueError(f"{driver} already exists; keep one oracle driver per package at a time (remove it first)")
-    candidate = [{"file": name, "sha256": hash_file_sha256(driver.parent.parent / name)} for name in spec.get("asm_files") or []]
+    candidate = _candidate_digests(tree, spec.get("asm_files") or [])
     receipt: Dict[str, Any] = {
         "schema_version": ORACLE_SCHEMA, "entry": entry, "symbol": entry, "package": package,
         "function_ids": sorted({*(spec.get("function_ids") or []), *([evidence["function_id"]] if evidence["function_id"] else [])}),

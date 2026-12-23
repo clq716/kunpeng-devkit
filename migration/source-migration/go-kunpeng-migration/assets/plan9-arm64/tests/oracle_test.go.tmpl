@@ -16,7 +16,7 @@ import (
 	"reflect"
 	"runtime"
 	"testing"
-)
+{{EXTRA_IMPORTS}})
 
 const (
 	oracleEntry      = "{{ENTRY}}"
@@ -430,17 +430,24 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 				for j := 0; j < field.Len(); j++ {
 					oracleAssign(r, c, field.Index(j), j)
 				}
+			} else if c.Extreme < 0 && (oracleIsSigned(field.Kind()) || oracleIsUnsigned(field.Kind())) {
+				// Counts and indices stay within range of the slices; the extreme cases probe the other values.
+				// Go's remainder keeps the sign of the dividend, so a signed count takes the unsigned remainder.
+				// A narrow kind cannot hold every length: its remainder stays inside the kind's range first.
+				span, width := uint64(c.Length+1), field.Type().Bits()
+				if oracleIsSigned(field.Kind()) {
+					if width < 64 && span > uint64(1)<<(width-1) {
+						span = uint64(1) << (width - 1)
+					}
+					field.SetInt(int64(r.Uint64() % span))
+				} else {
+					if width < 64 && span > uint64(1)<<width {
+						span = uint64(1) << width
+					}
+					field.SetUint(r.Uint64() % span)
+				}
 			} else {
 				oracleAssign(r, c, field, 0)
-				if c.Extreme < 0 {
-					// Counts and indices stay within range of the slices; the extreme cases probe the other values.
-					bound := uint64(c.Length + 1)
-					if oracleIsSigned(field.Kind()) {
-						field.SetInt(field.Int() % int64(bound))
-					} else if oracleIsUnsigned(field.Kind()) {
-						field.SetUint(field.Uint() % bound)
-					}
-				}
 			}
 		}
 		slots[i] = slot
@@ -456,27 +463,39 @@ func oracleAssign(r *rand.Rand, c oracleCase, ev reflect.Value, index int) {
 	}
 }
 
-// oracleApply restores the inputs recorded in the golden file.
+// oracleApply restores every input recorded in the golden file.
 func oracleApply(slots []oracleSlot, c oracleCase, inputs []oraclePart) error {
 	if len(inputs) != len(slots) {
 		return fmt.Errorf("the golden file records %d inputs, the driver has %d parameters", len(inputs), len(slots))
 	}
+	// Overlapping views share one backing slice: it is restored from the first slot that uses it.
+	restored := map[*oracleRegion]string{}
 	for i, slot := range slots {
 		data, err := hex.DecodeString(inputs[i].Hex)
 		if err != nil {
 			return fmt.Errorf("%s: %v", inputs[i].Name, err)
 		}
-		if slot.Region == nil {
-			return oracleFromHex(slot.Field, data)
+		switch {
+		case slot.Region == nil:
+			err = oracleFromHex(slot.Field, data)
+		case slot.Region.Value.Kind() != reflect.Slice:
+			err = oracleFromHex(slot.Region.Value, data)
+		case restored[slot.Region] != "":
+			// The record of a later slot on the same backing slice must agree with what was restored.
+			current, _ := oracleImage(slot.Region.view())
+			if !bytes.Equal(current, data) {
+				err = fmt.Errorf("differs from %s on the shared backing slice", restored[slot.Region])
+			}
+		default:
+			restored[slot.Region] = inputs[i].Name
+			err = oracleFromHex(slot.Region.Value.Slice(slot.Region.Start, slot.Region.End), data)
 		}
-		if slot.Region.Value.Kind() != reflect.Slice {
-			return oracleFromHex(slot.Region.Value, data)
+		if err != nil {
+			return fmt.Errorf("%s: %v", inputs[i].Name, err)
 		}
-		err = oracleFromHex(slot.Region.Value.Slice(slot.Region.Start, slot.Region.End), data)
-		if err == nil && slot.Kind == "string" {
+		if slot.Kind == "string" {
 			slot.Field.SetString(string(slot.Region.Value.Slice(slot.Region.Start, slot.Region.Start+c.Length).Bytes()))
 		}
-		return err
 	}
 	return nil
 }
@@ -810,18 +829,25 @@ func {{TEST_NAME}}(t *testing.T) {
 			outcome.ExpectedHex, _ = oracleJoin(expected)
 			return fail("failed", "the candidate panicked: "+failure)
 		}
-		offset, maxULP, compared, differing, detail := oracleCompare(expected, actual, oracleComparison == "bit-exact")
+		var compared, differing int
+		var maxULP uint64
+		offset, detail := -1, ""
+		if oracleComparison == "round-trip" {
+			// A round trip is judged by the invariant alone: equivalent outputs may differ byte for byte.
+			if mode != "invariant" {
+				if ok, why := invariant(args, reference); !ok {
+					detail = "the reference violates the invariant: " + why
+				}
+			}
+			if detail == "" {
+				if ok, why := invariant(args, candidate); !ok {
+					detail = "round-trip invariant: " + why
+				}
+			}
+		} else {
+			offset, maxULP, compared, differing, detail = oracleCompare(expected, actual, oracleComparison == "bit-exact")
+		}
 		outcome.ComparedBytes, outcome.DiffBytes = compared, differing
-		if oracleComparison == "round-trip" && mode != "invariant" {
-			if ok, why := invariant(args, reference); !ok {
-				detail = "the reference violates the invariant: " + why
-			}
-		}
-		if detail == "" && oracleComparison == "round-trip" {
-			if ok, why := invariant(args, candidate); !ok {
-				detail = "round-trip invariant: " + why
-			}
-		}
 		if mode == "invariant" && oracleComparison != "round-trip" {
 			outcome.Status = "skipped"
 			outcome.Detail = "no invariant to check"
