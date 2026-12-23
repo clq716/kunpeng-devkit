@@ -18,7 +18,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +39,8 @@ from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
     amd64_target_state,  # noqa: E402
     KILL_GRACE_SEC,
+    build_project_go_env,
+    classify_go_infra_error,
     hash_file_sha256,
     inspect_asm_header,
     load_json_dict,
@@ -375,21 +380,25 @@ def detect_negative_tags(preflight_path: Optional[Path], extra_tags: Optional[Li
     return ordered
 
 
-def build_go_env(work_dir: Path, goos: str, goarch: str, strip_goroot: bool = False) -> Dict[str, str]:
-    """构造带隔离 GOCACHE/GOMODCACHE 与目标 GOOS/GOARCH 的 Go 命令环境变量字典。"""
-    env = dict(os.environ)
-    if strip_goroot:
-        env.pop("GOROOT", None)
-    env["GOOS"] = goos
-    env["GOARCH"] = goarch
-    gocache = work_dir / "build" / "gocache"
-    gomodcache = work_dir / "build" / "gomodcache"
-    gocache.mkdir(parents=True, exist_ok=True)
-    env["GOCACHE"] = str(gocache)
-    if "GOMODCACHE" not in env:
-        gomodcache.mkdir(parents=True, exist_ok=True)
-        env["GOMODCACHE"] = str(gomodcache)
-    return env
+def build_go_env(
+    work_dir: Path,
+    goos: Optional[str] = None,
+    goarch: Optional[str] = None,
+    strip_goroot: bool = False,
+    preflight: Optional[Any] = None,
+    state: Optional[Any] = None,
+    return_meta: bool = False,
+) -> Union[Dict[str, str], Tuple[Dict[str, str], Dict[str, Any]]]:
+    """构造统一的 Go 命令环境变量字典；return_meta=True 时同时返回精简摘要。"""
+    env, meta = build_project_go_env(
+        work_dir,
+        preflight=preflight,
+        state=state,
+        goos=goos,
+        goarch=goarch,
+        strip_goroot=strip_goroot,
+    )
+    return (env, meta) if return_meta else env
 
 
 def _step_result(
@@ -436,6 +445,14 @@ def run_step(
     )
     elapsed = round(time.monotonic() - started, 3)
     step = _step_result(name, cmd, env, rc, elapsed, full_out, timed_out, tail_chars)
+    if not step["passed"]:
+        error_kind = classify_go_infra_error(full_out, timed_out=timed_out)
+        if error_kind:
+            step["error_kind"] = error_kind
+            step["go_module_env"] = {
+                key: env.get(key, "")
+                for key in ("GOPROXY", "GOSUMDB", "GOMODCACHE", "GOTOOLCHAIN")
+            }
     if not step["passed"] and not timed_out:
         oom_pkgs = detect_oom_killed_packages(full_out)
         if oom_pkgs:
@@ -538,6 +555,7 @@ def verify_asm_and_nm(
     asm_file: Union[None, Path, Sequence[Path]],
     expect_symbols: List[str],
     timeout_sec: int,
+    preflight: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """核验生成 `*_arm64.s` 的双构建标签、生成器溯源标记，并通过单次 `go tool nm` 验证 `.abi0` 导出符号。"""
     if asm_file is None:
@@ -568,7 +586,7 @@ def verify_asm_and_nm(
     else:
         symbols = list(dict.fromkeys(list(expect_symbols) + [s for _, _, _, _, psyms in asm_meta for s in psyms]))
 
-    env = build_go_env(work_dir, "linux", "arm64")
+    env = build_go_env(work_dir, "linux", "arm64", preflight=preflight)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="nm-gate-", dir=work_dir / "build" if (work_dir / "build").is_dir() else None) as td:
         target_obj, err_step = _locate_nm_target(go_bin, project_root, pkg_spec, env, timeout_sec, Path(td) / "pkg.test")
@@ -1092,7 +1110,9 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     steps: List[Dict[str, Any]] = [diff_step] if diff_step is not None else []
     all_ok = True
     for item in plan:
-        env = build_go_env(work_dir, item["goos"], item["goarch"])
+        env = build_go_env(
+            work_dir, item["goos"], item["goarch"], preflight=getattr(args, "preflight", None)
+        )
         res = run_step(item["name"], item["cmd"], project_root, env, item["timeout"])
         steps.append(res)
         if not res["passed"]:
@@ -1103,7 +1123,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     asm_results: Dict[str, Any] = {}
     if all_ok and (args.asm_file or args.expect_symbol):
         nm_info = verify_asm_and_nm(
-            args.go, project_root, work_dir, pkg_spec, args.asm_file, args.expect_symbol or [], args.timeout_sec
+            args.go, project_root, work_dir, pkg_spec, args.asm_file, args.expect_symbol or [], args.timeout_sec,
+            preflight=getattr(args, "preflight", None),
         )
         steps.append(nm_info["step"])
         abi0_verified = bool(nm_info["abi0_verified"])
@@ -1176,7 +1197,10 @@ def cmd_repo(args: argparse.Namespace) -> int:
     compare_vet = bool(getattr(args, "compare_baseline_vet", False))
     baseline_compared: List[Dict[str, Any]] = []
     for item in plan:
-        env = build_go_env(work_dir, item["goos"], item["goarch"], strip_goroot=bool(item.get("strip_goroot")))
+        env = build_go_env(
+            work_dir, item["goos"], item["goarch"], strip_goroot=bool(item.get("strip_goroot")),
+            preflight=getattr(args, "preflight", None),
+        )
         # Plugins loaded into a race binary must use the same runtime instrumentation.
         if item.get("race_subbuilds"):
             env["GOFLAGS"] = (env.get("GOFLAGS", "") + " -race").strip()
@@ -1629,7 +1653,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     prof_dir = work_dir / "build" / "profile"
     prof_dir.mkdir(parents=True, exist_ok=True)
-    env = build_go_env(work_dir, "linux", "arm64")
+    env = build_go_env(work_dir, "linux", "arm64", preflight=getattr(args, "preflight", None))
 
     total_actionable = sum(len(v) for v in by_pkg.values())
     min_targets = max(1, int(getattr(args, "min_targets", 4)))
@@ -1705,6 +1729,598 @@ def cmd_profile(args: argparse.Namespace) -> int:
     out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
+
+
+def cmd_go_env(args: argparse.Namespace) -> int:
+    """执行 `go-env` 子命令：输出解析后的 Go 模块代理与缓存环境摘要或 shell export 行。"""
+    env, meta = build_project_go_env(args.work_dir, preflight=args.preflight, state=args.state)
+    if args.format == "shell":
+        parts = [
+            f"{key}={shlex.quote(env.get(key, ''))}"
+            for key in ("GOPROXY", "GOSUMDB", "GOMODCACHE", "GOCACHE", "GOTOOLCHAIN")
+        ]
+        sys.stdout.write("export " + " ".join(parts) + "\n")
+    else:
+        print(json.dumps(meta, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _go_module_path(project_root: Path) -> str:
+    """读取项目根 go.mod 声明的 module 路径；缺失时返回空串。"""
+    gomod = project_root / "go.mod"
+    if not gomod.is_file():
+        return ""
+    try:
+        text = gomod.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+    match = re.search(r"(?m)^\s*module\s+(\S+)", text)
+    return match.group(1).strip().strip('"') if match else ""
+
+
+def _canonical_pkg_for_dir(rel_dir: str, module_path: str) -> str:
+    """将相对包目录转换为优先的包标识（有 module 路径用 import 路径，否则用 ./rel）。"""
+    rel = (rel_dir or ".").strip().strip("/") or "."
+    if rel == ".":
+        return module_path or "."
+    if module_path:
+        return f"{module_path}/{rel}"
+    return "./" + rel
+
+
+def _dir_aliases(rel_dir: str, module_path: str) -> set:
+    """生成包目录的相对路径、./ 形式与完整 import 路径别名集合。"""
+    rel = (rel_dir or ".").strip().strip("/") or "."
+    aliases = {rel}
+    if rel == ".":
+        aliases.update({"./.", "<module>"})
+        if module_path:
+            aliases.add(module_path)
+    else:
+        aliases.add("./" + rel)
+        if module_path:
+            aliases.add(f"{module_path}/{rel}")
+    return aliases
+
+
+def _pkg_aliases(name: str, module_path: str) -> set:
+    """将包名（import 路径、./rel、相对目录）展开为可比较的别名集合。"""
+    key = (name or "").strip()
+    if not key:
+        return set()
+    if key in (".", "./.", "<module>"):
+        return _dir_aliases(".", module_path)
+    if key.startswith("./"):
+        return _dir_aliases(key[2:] or ".", module_path)
+    if module_path and (key == module_path or key.startswith(module_path + "/")):
+        rel = "." if key == module_path else key[len(module_path) + 1:]
+        return _dir_aliases(rel, module_path)
+    return {key}
+
+
+def _pkg_in_targets(pkg: str, targets: set, module_path: str) -> bool:
+    """判断错误输出中的包名是否命中无纯 Go 回退目标包集合。"""
+    return bool(_pkg_aliases(pkg, module_path) & targets)
+
+
+def _has_pure_go_arm64_fallback(pkg_dir: Path) -> bool:
+    """判断包目录是否存在纯 Go arm64 回退文件（arm64 标签、回退命名后缀或纯 Go 实现）。"""
+    if not pkg_dir.is_dir():
+        return False
+    fallback_suffixes = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
+    for path in sorted(pkg_dir.glob("*.go")):
+        if path.name.endswith("_test.go") or path.name.endswith("_amd64.go"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "import \"C\"" in text or "#cgo " in text:
+            continue
+        if path.name.endswith("_arm64.go") or path.name.endswith(fallback_suffixes):
+            return True
+        head = "\n".join(text.splitlines()[:12])
+        for match in re.finditer(r"(?m)^//(?:go:build|\s*\+build)\s+(.+)$", head):
+            expr = match.group(1)
+            if re.search(r"\b(?:arm64|purego|noasm)\b", expr) and "!arm64" not in expr:
+                return True
+            if "!amd64" in expr and "!arm64" not in expr:
+                return True
+    return False
+
+
+def _no_fallback_asm_target_packages(preflight: Dict[str, Any], project_root: Path) -> set:
+    """收集无纯 Go 回退的 amd64 目标包别名集合（手写/avo 与 Sonic Native 两类）。"""
+    module_path = _go_module_path(project_root)
+    proj = preflight.get("project") or {}
+    plan9 = proj.get("plan9_asm") or {}
+    dirs = set()
+    for entry in plan9.get("files") or []:
+        if not isinstance(entry, dict):
+            continue
+        if amd64_target_state(entry) != "target":
+            continue
+        if entry.get("has_sibling_arm64") or entry.get("kernel_kind") == "hw-probe":
+            continue
+        if entry.get("has_go_fallback"):
+            continue
+        rel = str(entry.get("path") or "")
+        if rel:
+            dirs.add(Path(rel).parent.as_posix())
+    if (proj.get("generators") or {}).get("sonic_native"):
+        for entry in plan9.get("sonic_native_asm_files") or []:
+            rel = str(entry.get("path") if isinstance(entry, dict) else entry or "")
+            if not rel:
+                continue
+            asm_path = project_root / rel
+            if not asm_path.is_file():
+                continue
+            if _has_pure_go_arm64_fallback(asm_path.parent):
+                continue
+            dirs.add(Path(rel).parent.as_posix())
+    aliases: set = set()
+    for rel_dir in dirs:
+        aliases |= _dir_aliases(rel_dir, module_path)
+    return aliases
+
+
+def _rel_from_module_suffix(path_text: str, module_path: str) -> Optional[str]:
+    """尝试从绝对路径中截出 module 路径之后的后缀作为相对目录。"""
+    if not module_path:
+        return None
+    suffix = "/" + module_path.strip("/")
+    idx = path_text.rfind(suffix)
+    if idx == -1:
+        return None
+    rest = path_text[idx + len(suffix):].strip("/")
+    return rest or "."
+
+
+def _pkg_from_source_file(line: str, module_path: str, project_root: Optional[Path]) -> Optional[str]:
+    """从 `file.go:line:col: ...` 诊断行推导所属包名。"""
+    match = re.match(r"^([^\s:]+\.(?:go|s|S|c|cc|cpp)):\d+", line)
+    if not match:
+        return None
+    source = Path(match.group(1))
+    rel_dir: Optional[str] = None
+    if source.is_absolute():
+        if project_root is not None:
+            try:
+                rel_dir = source.resolve().parent.relative_to(Path(project_root).resolve()).as_posix()
+            except (ValueError, OSError):
+                rel_dir = None
+        if rel_dir is None:
+            rel_dir = _rel_from_module_suffix(str(source.parent), module_path)
+    else:
+        rel_dir = source.parent.as_posix()
+    if rel_dir is None:
+        return None
+    return _canonical_pkg_for_dir(rel_dir, module_path)
+
+
+def _pkg_from_abs_dir(path_text: str, module_path: str, project_root: Optional[Path]) -> Optional[str]:
+    """从绝对目录路径推导所属包名。"""
+    target = Path(path_text)
+    if project_root is not None:
+        try:
+            rel = target.resolve().relative_to(Path(project_root).resolve()).as_posix()
+            return _canonical_pkg_for_dir(rel, module_path)
+        except (ValueError, OSError):
+            pass
+    rel = _rel_from_module_suffix(path_text, module_path)
+    return _canonical_pkg_for_dir(rel, module_path) if rel is not None else None
+
+
+def _top_level_package(line: str, module_path: str, project_root: Optional[Path]) -> str:
+    """将没有 `# <pkg>` 标题的顶层诊断行归入对应包或 `<module>`。"""
+    match = re.search(r"build constraints exclude all Go files in\s+(\S+)", line)
+    if match:
+        pkg = _pkg_from_abs_dir(match.group(1).rstrip(":,"), module_path, project_root)
+        if pkg:
+            return pkg
+    match = re.match(r"package\s+(\S+?):", line)
+    if match:
+        return match.group(1)
+    pkg = _pkg_from_source_file(line, module_path, project_root)
+    return pkg if pkg else "<module>"
+
+
+def _parse_go_build_errors_by_pkg(
+    output: str, module_path: str, project_root: Optional[Path] = None
+) -> Dict[str, List[str]]:
+    """按 `# <pkg>` 标题归组 Go 编译诊断行，顶层行归入对应目录或 `<module>`。"""
+    groups: Dict[str, List[str]] = {}
+    current: Optional[str] = None
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            current = None
+            continue
+        header = re.match(r"^#\s+(\S+)", line)
+        if header:
+            current = header.group(1).strip()
+            groups.setdefault(current, [])
+            continue
+        if current is not None and not line.startswith("go: "):
+            groups.setdefault(current, []).append(line)
+            continue
+        current = None
+        package = _top_level_package(line, module_path, project_root)
+        groups.setdefault(package, []).append(line)
+    return groups
+
+
+def _is_missing_asm_diag(line: str) -> bool:
+    """判断单条诊断是否属于缺失汇编实现特征，排除混杂的语法/类型/未定义错误。"""
+    low = (line or "").lower()
+    if any(marker in low for marker in ("undefined:", "redeclared", "cgo:")):
+        return False
+    return ("missing function body" in low) or ("build constraints exclude all go files" in low)
+
+
+def _can_cross_compile_amd64(preflight: Dict[str, Any], host_arch: str) -> bool:
+    """判断当前主机能否执行 amd64 构建；arm64 + CGO 且缺交叉编译器时需要跳过。"""
+    arch = (host_arch or "").lower()
+    if arch not in ("arm64", "aarch64"):
+        return True
+    proj = preflight.get("project") or {}
+    cgo_files = (proj.get("cgo") or {}).get("files") or []
+    context_cgo = ((proj.get("plan9_asm") or {}).get("constraint_context") or {}).get("cgo") is True
+    if not cgo_files and not context_cgo:
+        return True
+    return shutil.which("x86_64-linux-gnu-gcc") is not None
+
+
+def _skipped_cgo_step(name: str) -> Dict[str, Any]:
+    """构造 arm64 主机缺交叉 C 编译器时跳过 amd64 构建的占位步骤。"""
+    return {
+        "name": name,
+        "cmd": [],
+        "goos": "linux",
+        "goarch": "amd64",
+        "rc": 0,
+        "elapsed_s": 0.0,
+        "passed": True,
+        "timed_out": False,
+        "skipped": True,
+        "skip_reason": "skipped_cgo_cross",
+        "output_tail": "",
+    }
+
+
+def _pick_error_kind(steps: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """从各步骤汇总基础设施故障类型，鉴权失败优先于网络超时。"""
+    kinds = [str(step.get("error_kind") or "") for step in steps]
+    if "dependency_auth" in kinds:
+        return "dependency_auth"
+    if "network_timeout" in kinds:
+        return "network_timeout"
+    return None
+
+
+def _run_baseline_build_step(
+    name: str,
+    go_bin: str,
+    project_root: Path,
+    env: Dict[str, str],
+    timeout_sec: int,
+    tags: Optional[str] = None,
+) -> Dict[str, Any]:
+    """执行全仓 `go build ./...`（可带 tags），保留完整输出供按包解析后弹出。"""
+    cmd = [go_bin, "build"]
+    if tags:
+        cmd += ["-tags", tags]
+    cmd.append("./...")
+    return run_step(name, cmd, project_root, env, timeout_sec, keep_full_output=True)
+
+
+def _run_non_target_build(
+    name: str,
+    go_bin: str,
+    project_root: Path,
+    env: Dict[str, str],
+    timeout_sec: int,
+    targets: set,
+    module_path: str,
+    tags: Optional[str] = None,
+) -> Dict[str, Any]:
+    """排除无回退目标包后编译其余业务包，确认它们真实编译通过。"""
+    list_cmd = [go_bin, "list"]
+    if tags:
+        list_cmd += ["-tags", tags]
+    list_cmd.append("./...")
+    list_step = run_step(f"{name}_list", list_cmd, project_root, env, timeout_sec, keep_full_output=True)
+    full = list_step.pop("full_output", "") or list_step.get("output_tail", "")
+    if not list_step["passed"]:
+        list_cmd = [go_bin, "list", "-e", "-f", "{{.ImportPath}}"]
+        if tags:
+            list_cmd += ["-tags", tags]
+        list_cmd.append("./...")
+        list_step = run_step(f"{name}_list", list_cmd, project_root, env, timeout_sec, keep_full_output=True)
+        full = list_step.pop("full_output", "") or list_step.get("output_tail", "")
+    packages = [
+        line.strip() for line in full.splitlines()
+        if line.strip() and not _pkg_in_targets(line.strip(), targets, module_path)
+    ]
+    if not packages:
+        return {
+            "name": name,
+            "cmd": list_step.get("cmd", []),
+            "goos": env.get("GOOS", ""),
+            "goarch": env.get("GOARCH", ""),
+            "rc": list_step.get("rc", 0),
+            "elapsed_s": list_step.get("elapsed_s", 0.0),
+            "passed": bool(list_step.get("passed")),
+            "timed_out": bool(list_step.get("timed_out")),
+            "skipped": True,
+            "skip_reason": "no_non_target_packages",
+            "output_tail": list_step.get("output_tail", ""),
+        }
+    build_cmd = [go_bin, "build"]
+    if tags:
+        build_cmd += ["-tags", tags]
+    if len(packages) == 1:
+        cmd = build_cmd + ["-o", os.devnull, packages[0]]
+    else:
+        cmd = build_cmd + list(packages)
+    return run_step(name, cmd, project_root, env, timeout_sec, keep_full_output=True)
+
+
+def _dry_baseline_env(work_dir: Path, preflight: Dict[str, Any], meta_from_arm: bool = True) -> Tuple[Dict[str, str], Dict[str, Any]]:
+    """dry-run 用：构造环境摘要后清理本次新建的空缓存目录，避免落盘副作用。"""
+    build = work_dir / "build"
+    gocache = build / "gocache"
+    gomodcache = build / "gomodcache"
+    created = {path: not path.exists() for path in (build, gocache, gomodcache)}
+    env, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
+    for path in (gocache, gomodcache, build):
+        if created.get(path):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+    return env, meta
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+    """执行 `baseline` 子命令：阶段 4 入口 probe 摸底或适配后 ready 基线构建。"""
+    project_root = args.project_root.resolve()
+    work_dir = args.work_dir.resolve()
+    preflight_path = args.preflight or (work_dir / "reports" / "preflight.json")
+    preflight = load_json_dict(preflight_path)
+    phase = args.phase
+    neg_tags = detect_negative_tags(preflight_path if preflight_path.is_file() else None, args.neg_tag)
+    out_path = args.out or (
+        work_dir / "reports" / f"baseline_{'probe' if phase == 'probe' else 'ready'}_receipt.json"
+    )
+    module_path = _go_module_path(project_root)
+    host_arch = str((preflight.get("host") or {}).get("arch") or platform.machine() or "")
+    can_amd64 = _can_cross_compile_amd64(preflight, host_arch)
+    targets = _no_fallback_asm_target_packages(preflight, project_root)
+
+    if args.dry_run:
+        _, meta = _dry_baseline_env(work_dir, preflight)
+        planned: List[Dict[str, Any]] = []
+        if phase == "probe":
+            if can_amd64:
+                planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
+            else:
+                planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+            planned.append({"name": "arm64_probe_build", "cmd": [args.go, "build", "./..."]})
+        else:
+            planned.append({"name": "arm64_build_all", "cmd": [args.go, "build", "./..."]})
+            planned.append({
+                "name": "arm64_non_target_build",
+                "conditional": "only when all arm64 failures are expected_missing_asm",
+                "cmd": [args.go, "build", "<non-target packages>"],
+            })
+            for tag in neg_tags:
+                planned.append({"name": f"arm64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
+            if can_amd64:
+                planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
+            else:
+                planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+            for tag in neg_tags:
+                if can_amd64:
+                    planned.append({"name": f"amd64_neg_{tag}_build", "cmd": [args.go, "build", "-tags", tag, "./..."]})
+                else:
+                    planned.append({"name": f"amd64_neg_{tag}_build", "skipped": True, "skip_reason": "skipped_cgo_cross"})
+        plan = {
+            "schema_version": 1,
+            "mode": "baseline",
+            "phase": phase,
+            "dry_run": True,
+            "project_root": str(project_root),
+            "work_dir": str(work_dir),
+            "go_module_env": meta,
+            "planned_steps": planned,
+        }
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        return 0
+
+    env_arm64, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
+    env_amd64 = build_go_env(work_dir, "linux", "amd64", preflight=preflight)
+
+    if phase == "probe":
+        steps: List[Dict[str, Any]] = []
+        if can_amd64:
+            amd_step = run_step(
+                "amd64_build_all", [args.go, "build", "./..."], project_root,
+                env_amd64, args.timeout_sec, keep_full_output=True,
+            )
+            amd_step.pop("full_output", None)
+        else:
+            amd_step = _skipped_cgo_step("amd64_build_all")
+        steps.append(amd_step)
+        arm_step = run_step(
+            "arm64_probe_build", [args.go, "build", "./..."], project_root,
+            env_arm64, args.timeout_sec, keep_full_output=True,
+        )
+        arm_full = arm_step.pop("full_output", "") or arm_step.get("output_tail", "")
+        if arm_step.get("passed"):
+            arm_packages: List[str] = []
+        else:
+            groups = _parse_go_build_errors_by_pkg(arm_full, module_path, project_root=project_root)
+            arm_packages = sorted(
+                pkg for pkg, lines in groups.items() if any(line.strip() for line in lines)
+            )
+        steps.append(arm_step)
+        error_kind = _pick_error_kind(steps)
+        amd64_passed = bool(amd_step.get("passed"))
+        arm64_passed = bool(arm_step.get("passed"))
+        passed = amd64_passed and not error_kind
+        receipt: Dict[str, Any] = {
+            "schema_version": 1,
+            "mode": "baseline",
+            "phase": "probe",
+            "passed": passed,
+            "error_kind": error_kind,
+            "go_module_env": meta,
+            "amd64_passed": amd64_passed,
+            "arm64_passed": arm64_passed,
+            "arm64_error_packages": arm_packages,
+            "steps": steps,
+            "receipt_path": str(out_path),
+        }
+        if not passed:
+            if error_kind:
+                receipt["next_action"] = (
+                    "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试，"
+                    "或改用本地 GOMODCACHE 与 GOPROXY=off"
+                )
+            else:
+                receipt["next_action"] = (
+                    "amd64 默认构建失败：核查或回滚阶段 3 依赖切换（go.mod/go.sum/replace）后重跑 baseline --phase probe"
+                )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        if error_kind:
+            return 2
+        return 0 if amd64_passed else 1
+
+    expected_found: set = set()
+    unexpected_found: set = set()
+
+    def consume_failure(step: Dict[str, Any], exempt: bool = True) -> Tuple[List[str], List[str]]:
+        """解析失败步骤输出并按包判定 expected_missing_asm 或 unexpected。"""
+        full = step.pop("full_output", "") or step.get("output_tail", "")
+        groups = _parse_go_build_errors_by_pkg(full, module_path, project_root=project_root)
+        expected: List[str] = []
+        unexpected: List[str] = []
+        for package, lines in groups.items():
+            diagnostics = [line for line in lines if line.strip()]
+            if not diagnostics:
+                continue
+            is_expected = (
+                exempt
+                and _pkg_in_targets(package, targets, module_path)
+                and all(_is_missing_asm_diag(line) for line in diagnostics)
+            )
+            if is_expected:
+                expected.append(package)
+                expected_found.add(package)
+            else:
+                unexpected.append(package)
+                unexpected_found.add(package)
+        if not expected and not unexpected:
+            unexpected_found.add("<unknown>")
+        return expected, unexpected
+
+    steps = []
+    arm_step = _run_baseline_build_step(
+        "arm64_build_all", args.go, project_root, env_arm64, args.timeout_sec,
+    )
+    if arm_step.get("passed"):
+        arm_step.pop("full_output", None)
+        steps.append(arm_step)
+    else:
+        exp, unexp = consume_failure(arm_step)
+        steps.append(arm_step)
+        if exp and not unexp:
+            non_target_step = _run_non_target_build(
+                "arm64_non_target_build", args.go, project_root, env_arm64,
+                args.timeout_sec, targets, module_path,
+            )
+            if non_target_step.get("passed"):
+                non_target_step.pop("full_output", None)
+            else:
+                consume_failure(non_target_step, exempt=False)
+            steps.append(non_target_step)
+
+    for tag in neg_tags:
+        arm_neg = _run_baseline_build_step(
+            f"arm64_neg_{tag}_build", args.go, project_root, env_arm64, args.timeout_sec, tags=tag,
+        )
+        if arm_neg.get("passed"):
+            arm_neg.pop("full_output", None)
+            steps.append(arm_neg)
+            continue
+        exp, unexp = consume_failure(arm_neg)
+        steps.append(arm_neg)
+        if exp and not unexp:
+            neg_nt = _run_non_target_build(
+                f"arm64_neg_{tag}_non_target_build", args.go, project_root, env_arm64,
+                args.timeout_sec, targets, module_path, tags=tag,
+            )
+            if neg_nt.get("passed"):
+                neg_nt.pop("full_output", None)
+            else:
+                consume_failure(neg_nt, exempt=False)
+            steps.append(neg_nt)
+
+    if can_amd64:
+        amd_step = _run_baseline_build_step(
+            "amd64_build_all", args.go, project_root, env_amd64, args.timeout_sec,
+        )
+        if amd_step.get("passed"):
+            amd_step.pop("full_output", None)
+        else:
+            consume_failure(amd_step, exempt=False)
+        steps.append(amd_step)
+    else:
+        steps.append(_skipped_cgo_step("amd64_build_all"))
+
+    for tag in neg_tags:
+        if not can_amd64:
+            steps.append(_skipped_cgo_step(f"amd64_neg_{tag}_build"))
+            continue
+        amd_neg = _run_baseline_build_step(
+            f"amd64_neg_{tag}_build", args.go, project_root, env_amd64, args.timeout_sec, tags=tag,
+        )
+        if amd_neg.get("passed"):
+            amd_neg.pop("full_output", None)
+        else:
+            consume_failure(amd_neg, exempt=False)
+        steps.append(amd_neg)
+
+    error_kind = _pick_error_kind(steps)
+    passed = (error_kind is None) and not unexpected_found
+    receipt = {
+        "schema_version": 1,
+        "mode": "baseline",
+        "phase": "ready",
+        "passed": passed,
+        "ready_for_asm": passed,
+        "error_kind": error_kind,
+        "go_module_env": meta,
+        "expected_missing_asm_packages": sorted(expected_found),
+        "unexpected_error_packages": sorted(unexpected_found),
+        "steps": steps,
+        "receipt_path": str(out_path),
+    }
+    if not passed:
+        receipt["next_action"] = (
+            "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试"
+            if error_kind else
+            "适配后基线构建未通过：按 unexpected_error_packages 修复源码或构建约束后重跑 baseline --phase ready"
+        )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    if error_kind:
+        return 2
+    return 0 if passed else 1
 
 
 def _add_render_subparsers(sub: Any) -> None:
@@ -1823,6 +2439,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--out", type=Path)
     p_prof.add_argument("--dry-run", action="store_true")
 
+    p_go_env = sub.add_parser("go-env", help="Print resolved Go module proxy/cache environment for project commands")
+    p_go_env.add_argument("--work-dir", required=True, type=Path)
+    p_go_env.add_argument("--preflight", type=Path)
+    p_go_env.add_argument("--state", type=Path)
+    p_go_env.add_argument("--format", choices=["json", "shell"], default="json")
+
+    p_base = sub.add_parser("baseline", help="阶段 4 pre-edit probe or post-adaptation ready baseline build")
+    p_base.add_argument("--project-root", required=True, type=Path)
+    p_base.add_argument("--work-dir", required=True, type=Path)
+    p_base.add_argument("--preflight", type=Path)
+    p_base.add_argument("--go", default="go")
+    p_base.add_argument("--phase", required=True, choices=["probe", "ready"])
+    p_base.add_argument("--neg-tag", action="append", default=[])
+    p_base.add_argument("--timeout-sec", type=int, default=180)
+    p_base.add_argument("--out", type=Path)
+    p_base.add_argument("--dry-run", action="store_true")
+
     _add_render_subparsers(sub)
     return ap
 
@@ -1835,6 +2468,8 @@ def main() -> int:
             "pkg": cmd_pkg,
             "repo": cmd_repo,
             "profile": cmd_profile,
+            "go-env": cmd_go_env,
+            "baseline": cmd_baseline,
             "render-guard": cmd_render_guard,
             "render-bench": cmd_render_bench,
             "render-float-diff": cmd_render_float_diff,
