@@ -12,12 +12,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "HexEncodeScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "HexEncodeNEON",
       "march": "armv8-a+simd",
       "requires": []
     }

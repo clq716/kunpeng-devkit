@@ -13,12 +13,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "ExampleOpScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "ExampleOpNEON",
       "march": "armv8-a",
       "requires": [
         "asimd"
@@ -26,6 +28,7 @@
     },
     "sve": {
       "src": "sve.c",
+      "symbol": "ExampleOpSVE",
       "march": "armv8-a+sve",
       "requires": [
         "sve"

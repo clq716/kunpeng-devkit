@@ -40,6 +40,9 @@ type oracleCase struct {
 	Seed       int64  `json:"seed"`
 	Extreme    int    `json:"extreme"`
 	InContract bool   `json:"in_contract"`
+	Plant      int    `json:"plant"`
+	Variant    int    `json:"variant"`
+	Uneven     int    `json:"uneven"`
 }
 
 var oracleCases = []oracleCase{
@@ -102,6 +105,7 @@ type oracleGoldenCase struct {
 	InputDigest string       `json:"input_digest"`
 	Inputs      []oraclePart `json:"inputs"`
 	Expected    []oraclePart `json:"expected"`
+	Panicked    string       `json:"panicked,omitempty"`
 }
 
 type oracleGolden struct {
@@ -210,6 +214,72 @@ func oracleSetExtreme(ev reflect.Value, rotation, i int) {
 		ev.SetUint(uint64(oracleIntExtremes[index]))
 	default:
 		panic("oracle: unsupported kind " + ev.Kind().String())
+	}
+}
+
+// oracleMarks are the background and marker values of planted cases; the case variant picks a pair.
+var oracleMarks = []int64{1, 2, 0x20, -1, 0, -128}
+
+func oracleIndex(list []int, value int) int {
+	for k, item := range list {
+		if item == value {
+			return k
+		}
+	}
+	return -1
+}
+
+func oracleSetSmall(ev reflect.Value, v int64) {
+	switch {
+	case oracleIsFloat(ev.Kind()):
+		ev.SetFloat(float64(v))
+	case ev.Kind() == reflect.Bool:
+		ev.SetBool(v&1 == 1)
+	case oracleIsSigned(ev.Kind()):
+		ev.SetInt(v)
+	default:
+		ev.SetUint(uint64(v))
+	}
+}
+
+// oracleTargets lists the scalar parameters that share an element type with a slice: they carry the marker values.
+func oracleTargets(args reflect.Value) []int {
+	elements := map[reflect.Kind]bool{}
+	for i, kind := range oracleParamKinds {
+		if kind == "slice" {
+			elements[args.Field(i).Type().Elem().Kind()] = true
+		} else if kind == "string" {
+			elements[reflect.Uint8] = true
+		}
+	}
+	var targets []int
+	for i, kind := range oracleParamKinds {
+		if kind == "scalar" && elements[args.Field(i).Kind()] {
+			targets = append(targets, i)
+		}
+	}
+	return targets
+}
+
+// oraclePlant fills one slice of a planted case. Every slice holds the same background; the first one carries the
+// marker at one position. A negative position draws all elements from a four-value set instead.
+func oraclePlant(r *rand.Rand, c oracleCase, region reflect.Value, first bool, targets int) {
+	background := oracleMarks[c.Variant%len(oracleMarks)]
+	marker := oracleMarks[(c.Variant/2+1)%len(oracleMarks)]
+	if targets > 0 {
+		background, marker = 1, int64(2+c.Plant%targets)
+	} else if marker == background {
+		marker = oracleMarks[(c.Variant+1)%len(oracleMarks)]
+	}
+	for j := 0; j < region.Len(); j++ {
+		switch {
+		case c.Plant < 0:
+			oracleSetSmall(region.Index(j), 1+r.Int63n(4))
+		case first && j == c.Plant:
+			oracleSetSmall(region.Index(j), marker)
+		default:
+			oracleSetSmall(region.Index(j), background)
+		}
 	}
 }
 
@@ -364,11 +434,31 @@ func oraclePairOffset(c oracleCase, pair oraclePair, i int) int {
 }
 
 // oracleBuild materializes the inputs of one case; two calls with the same case yield identical bytes.
+// oracleVocabularies lists the alphabets of the text cases; the first character of each is a single byte.
+var oracleVocabularies = []string{
+{{VOCABULARIES}}}
+
+// oracleText fills the first length bytes with whole characters of the alphabet and the rest with its first one.
+func oracleText(r *rand.Rand, c oracleCase, region reflect.Value) {
+	alphabet := []rune(oracleVocabularies[c.Variant])
+	for j := 0; j < region.Len(); {
+		unit := string(alphabet[0])
+		if picked := string(alphabet[r.Intn(len(alphabet))]); j+len(picked) <= c.Length {
+			unit = picked
+		}
+		for k := 0; k < len(unit); k++ {
+			region.Index(j).SetUint(uint64(unit[k]))
+			j++
+		}
+	}
+}
+
 func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 	r := rand.New(rand.NewSource(c.Seed))
 	structValue := reflect.ValueOf(args).Elem()
 	slots := make([]oracleSlot, len(oracleParamKinds))
 	shared := map[int]*oracleRegion{}
+	targets, firstSlice := oracleTargets(structValue), true
 	for i, kind := range oracleParamKinds {
 		field := structValue.Field(i)
 		slot := oracleSlot{Name: fmt.Sprintf("p%d", i), Kind: kind, Field: field}
@@ -379,6 +469,10 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 		}
 		switch kind {
 		case "slice", "string":
+			count := c.Length
+			if c.Uneven == i {
+				count += c.Shift
+			}
 			typ := field.Type()
 			if kind == "string" {
 				typ = reflect.TypeOf([]byte(nil))
@@ -391,17 +485,24 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 				if guard < 1 {
 					guard = 1
 				}
-				length := 64 + c.Length + oracleExtent(c, inPair) + guard + 1
+				length := 64 + count + oracleExtent(c, inPair) + guard + 1
 				buffer := reflect.MakeSlice(typ, length, length)
 				start := oracleStart(c.Residue, int(buffer.Pointer()%64), elem)
 				slot.Region = &oracleRegion{
-					Value: buffer, Start: start, End: start + c.Length + oracleExtent(c, inPair) + guard,
+					Value: buffer, Start: start, End: start + count + oracleExtent(c, inPair) + guard,
 				}
 				// Only the captured region is filled; its bytes never depend on the alignment padding.
 				region := buffer.Slice(start, slot.Region.End)
-				for j := 0; j < region.Len(); j++ {
-					oracleAssign(r, c, region.Index(j), j)
+				if c.Kind == "planted" {
+					oraclePlant(r, c, region, firstSlice, len(targets))
+				} else if c.Kind == "text" && typ.Elem().Kind() == reflect.Uint8 {
+					oracleText(r, c, region)
+				} else {
+					for j := 0; j < region.Len(); j++ {
+						oracleAssign(r, c, region.Index(j), j)
+					}
 				}
+				firstSlice = false
 				if inPair {
 					shared[c.Pair] = slot.Region
 				}
@@ -410,7 +511,7 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 			if inPair {
 				offset = oraclePairOffset(c, pair, i)
 			}
-			view := slot.Region.Value.Slice(slot.Region.Start+offset, slot.Region.Start+offset+c.Length)
+			view := slot.Region.Value.Slice(slot.Region.Start+offset, slot.Region.Start+offset+count)
 			if kind == "string" {
 				field.SetString(string(view.Bytes()))
 			} else {
@@ -418,10 +519,12 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 			}
 		case "ptr":
 			target := reflect.New(field.Type().Elem())
-			if c.Extreme >= 0 {
-				oracleSetExtreme(target.Elem(), c.Extreme, 0)
+			if target.Elem().Kind() == reflect.Array {
+				for j := 0; j < target.Elem().Len(); j++ {
+					oracleAssign(r, c, target.Elem().Index(j), j)
+				}
 			} else {
-				oracleSetSeeded(r, target.Elem())
+				oracleAssign(r, c, target.Elem(), 0)
 			}
 			field.Set(target)
 			slot.Region = &oracleRegion{Value: target.Elem()}
@@ -430,6 +533,14 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 				for j := 0; j < field.Len(); j++ {
 					oracleAssign(r, c, field.Index(j), j)
 				}
+			} else if k := oracleIndex(targets, i); c.Kind == "planted" && k >= 0 {
+				oracleSetSmall(field, int64(2+k))
+			} else if c.Kind == "text" && field.Kind() == reflect.Uint8 {
+				unit := []rune(oracleVocabularies[c.Variant])
+				if picked := unit[r.Intn(len(unit))]; picked < 0x80 {
+					unit[0] = picked
+				}
+				field.SetUint(uint64(unit[0]))
 			} else if c.Extreme < 0 && (oracleIsSigned(field.Kind()) || oracleIsUnsigned(field.Kind())) {
 				// Counts and indices stay within range of the slices; the extreme cases probe the other values.
 				// Go's remainder keeps the sign of the dividend, so a signed count takes the unsigned remainder.
@@ -455,7 +566,27 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 	return slots
 }
 
+// oracleSetBoundary cycles through the smallest, largest, zero and unit values of the element's own width.
+func oracleSetBoundary(ev reflect.Value, index int) {
+	if oracleIsFloat(ev.Kind()) || ev.Kind() == reflect.Bool {
+		oracleSetExtreme(ev, 0, index)
+		return
+	}
+	low := uint64(1) << (ev.Type().Bits() - 1)
+	bits := []uint64{low, low - 1, 0, 1, ^uint64(0)}[index%5]
+	if oracleIsSigned(ev.Kind()) {
+		shift := 64 - ev.Type().Bits()
+		ev.SetInt(int64(bits<<shift) >> shift)
+	} else {
+		ev.SetUint(bits << (64 - ev.Type().Bits()) >> (64 - ev.Type().Bits()))
+	}
+}
+
 func oracleAssign(r *rand.Rand, c oracleCase, ev reflect.Value, index int) {
+	if c.Kind == "boundary" {
+		oracleSetBoundary(ev, index+c.Variant)
+		return
+	}
 	if c.Extreme >= 0 {
 		oracleSetExtreme(ev, c.Extreme, index)
 	} else {
@@ -494,7 +625,7 @@ func oracleApply(slots []oracleSlot, c oracleCase, inputs []oraclePart) error {
 			return fmt.Errorf("%s: %v", inputs[i].Name, err)
 		}
 		if slot.Kind == "string" {
-			slot.Field.SetString(string(slot.Region.Value.Slice(slot.Region.Start, slot.Region.Start+c.Length).Bytes()))
+			slot.Field.SetString(string(slot.Region.Value.Slice(slot.Region.Start, slot.Region.Start+slot.Field.Len()).Bytes()))
 		}
 	}
 	return nil
@@ -687,13 +818,24 @@ func oracleRun(call func(*oracleArgs) oracleOut, args *oracleArgs, failure *stri
 	return out
 }
 
+// oracleFiles keeps the output files open: replacing a file for every case would wait for the disk each time.
+var oracleFiles = map[string]*os.File{}
+
+// oracleWrite rewrites the document in place; the bytes survive a crash of this process because the kernel holds them.
 func oracleWrite(path string, doc interface{}) {
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return
 	}
-	if os.WriteFile(path+".tmp", data, 0o644) == nil {
-		_ = os.Rename(path+".tmp", path)
+	file := oracleFiles[path]
+	if file == nil {
+		if file, err = os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644); err != nil {
+			return
+		}
+		oracleFiles[path] = file
+	}
+	if _, err = file.WriteAt(data, 0); err == nil {
+		_ = file.Truncate(int64(len(data)))
 	}
 }
 
@@ -760,8 +902,9 @@ func {{TEST_NAME}}(t *testing.T) {
 			golden[item.Name] = item
 		}
 	}
+	// An interrupted golden file is never used, so it is written once at the end; the report is kept up to date.
 	flush := func() {
-		if mode == "export" {
+		if mode == "export" && len(export.Cases) == len(oracleCases) {
 			export.Complete = len(export.Cases) == len(oracleCases)
 			export.Passed = export.Complete && report.Failed == 0 && report.Errors == 0
 			oracleWrite(goldenPath, export)
@@ -796,7 +939,7 @@ func {{TEST_NAME}}(t *testing.T) {
 		if mode == "export" {
 			reference, failure := oracleInvoke(callReference, args)
 			export.Cases = append(export.Cases, oracleGoldenCase{
-				Name: c.Name, InputDigest: oracleDigest(pre), Inputs: pre, Expected: oraclePost(slots, reference),
+				Name: c.Name, InputDigest: oracleDigest(pre), Inputs: pre, Expected: oraclePost(slots, reference), Panicked: failure,
 			})
 			if failure != "" {
 				return fail("failed", "the reference panicked: "+failure)

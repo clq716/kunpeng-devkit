@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "purpose": "Alphabets for the text cases of the differential matrix. Random bytes almost never form valid text, so validators, classifiers and scanners need inputs drawn from the alphabets below. Each character is one unit; the first one must be a single byte and pads the end.",
+  "vocabularies": [
+    {"id": "printable", "alphabet": "aZbY19 !#$%&'()*+,-./:;<=>?@[]^_`{|}~"},
+    {"id": "letters", "alphabet": "aAbBcCmMnNxXyYzZ"},
+    {"id": "digits", "alphabet": "0123456789"},
+    {"id": "hex", "alphabet": "0123456789abcdefABCDEF"},
+    {"id": "base64", "alphabet": "ABCMNOXYZabcmnoxyz0123456789+/"},
+    {"id": "whitespace", "alphabet": " \t\n\r"},
+    {"id": "escapes", "alphabet": "ab\"\\\n\t\u0001<>&{}[]:,"},
+    {"id": "multibyte", "alphabet": "a b\u00e9\u00df\u4e2d\u6587\u20ac\ud83d\ude00\ud834\udd1e"}
+  ]
+}

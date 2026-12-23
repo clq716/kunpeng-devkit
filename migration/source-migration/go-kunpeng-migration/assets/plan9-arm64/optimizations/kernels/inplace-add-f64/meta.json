@@ -11,6 +11,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_inplace_add_f64",
       "c_func": "kp_inplace_add_f64",
       "march": "armv8-a+simd",
       "requires": [

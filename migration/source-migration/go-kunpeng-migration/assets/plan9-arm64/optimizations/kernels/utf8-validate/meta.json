@@ -12,12 +12,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_utf8_validate_scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_utf8_validate_neon",
       "march": "armv8-a+simd",
       "requires": []
     }

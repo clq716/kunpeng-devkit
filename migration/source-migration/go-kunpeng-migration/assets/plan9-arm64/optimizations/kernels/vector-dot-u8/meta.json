@@ -13,17 +13,20 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "DotU8Scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "DotU8NEON",
       "march": "armv8-a+simd",
       "requires": []
     },
     "dotprod": {
       "src": "dotprod.c",
+      "symbol": "DotU8DotProd",
       "march": "armv8-a+simd+dotprod",
       "requires": [
         "asimddp"

@@ -411,6 +411,9 @@ def _render_optimization(opt: Optional[Dict[str, Any]]) -> List[str]:
     return lines
 
 
+TRIAL_LIMIT = 6
+
+
 def _render_data_tables(tables: Optional[List[Dict[str, Any]]]) -> List[str]:
     """只读表摘要：符号、长度、字节视图与引用站点；完整整型视图在行为视图 lifted.txt 里。"""
     return [
@@ -418,6 +421,16 @@ def _render_data_tables(tables: Optional[List[Dict[str, Any]]]) -> List[str]:
         + ",".join(f"{ref['op']}+{ref['offset']}/{ref['width_bits']}b" for ref in table.get("refs") or ())
         for table in tables or ()
     ]
+
+
+def _render_trial(trial: Optional[Dict[str, Any]]) -> List[str]:
+    """参数接得上的库内核：先在目标机试跑，认定后不必再读候选。"""
+    names = (trial or {}).get("kernels") or []
+    if not names:
+        return []
+    shown = ", ".join(f"`{name}`" for name in names[:TRIAL_LIMIT]) + (f" (+{len(names) - TRIAL_LIMIT} more)" if len(names) > TRIAL_LIMIT else "")
+    return [f"- **Trial run**: {len(names)} library kernel(s) accept these parameters: {shown}. Run `plan9_adopt.py run` on the ARM64 "
+            "target before reading the candidates; parameters say nothing about the algorithm"]
 
 
 def _render_degradation(degradation: Optional[Dict[str, Any]]) -> List[str]:
@@ -669,6 +682,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **Upstream C Source**: `{loc}` (`{ucs.get('func') or '-'}` | kind=`{ucs.get('kind')}`, confidence=`{ucs.get('confidence')}`)")
         # 实施路线说明怎样产出 ARM64 汇编；算法参考说明编写 C 时可以参照什么，两者独立选择。
         lines.append(f"- **Migration Route**: `{b.get('migration_route', 'c2plan9-isa-synthesize')}` | {b.get('migration_reason', '')}")
+        lines.extend(_render_trial(b.get("trial")))
         lines.append(
             f"- **C seed** (`c_seed_route`): `{b.get('c_seed_route', 'c2plan9-isa-synthesize')}` | {b.get('c_seed_reason', '')}"
         )

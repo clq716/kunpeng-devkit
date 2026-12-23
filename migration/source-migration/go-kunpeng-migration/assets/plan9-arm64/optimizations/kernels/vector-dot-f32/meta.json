@@ -13,17 +13,20 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "DotF32Scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "DotF32NEON",
       "march": "armv8-a+simd",
       "requires": []
     },
     "sve": {
       "src": "sve.c",
+      "symbol": "DotF32SVE",
       "march": "armv8-a+sve",
       "requires": [
         "sve"

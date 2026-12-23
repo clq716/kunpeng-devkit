@@ -45,7 +45,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
 
 ## 2. 实现计划与编译
 
-1. 先[核对目标声明、TEXT 与负向构建](plan9-suggest.md)（`target_review`）。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
+1. 摘要有 `Trial run` 行先[试跑库内核](plan9-adopt.md)，认定的入口直接到第 3 步。其余先[核对目标声明、TEXT 与负向构建](plan9-suggest.md)（`target_review`）。全部入口须写入 `$WORK_DIR/build/csrc/<包>/plan.json`，注明源函数、各区域实现来源与证据指令。
 2. 通道 C 入口先还原并验证标量 C，见[标量验证](plan9-scalar.md)。
 3. `plan9_plan.py materialize` 先完整校验。失败或有 `pending` 须停下按入口、区域补证，成功后才执行 `c2plan9.py --batch`。仅诊断用 `validate`。
 4. 短标量叶函数走 C 批次。[外跳](plan9-external-jumps.md)须先验证转发条件。

@@ -11,6 +11,7 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_swizzle_br_u8_scalar",
    "c_func": "kp_swizzle_br_u8_scalar",
    "march": "armv8-a",
    "requires": [],

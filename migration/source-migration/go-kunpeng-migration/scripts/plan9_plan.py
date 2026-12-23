@@ -67,7 +67,9 @@ import clang_ast  # noqa: E402
 from script_common import C_SLICE_MODES, hash_file_sha256 as _sha256  # noqa: E402
 
 SCHEMA_VERSION = 2
-SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written")
+# 对拍认定的内核由 plan9_adopt.py 写出 C 与回执，独占整个入口。
+ADOPTED = "adopted-kernel"
+SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written", ADOPTED)
 LIBRARY_SOURCES = ("kernel", "skeleton", "primitive")
 IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 # 资产特性名到 `-march` 关键字的归一表：内核档位的 requires 与骨架头文件的 __ARM_FEATURE_ 守卫都按它核对。
@@ -212,6 +214,11 @@ def _missing_tier_features(tier, march):
         else:
             features.discard("simd")
     return required - features
+
+
+def tier_fits(tier: Dict[str, Any], march: str) -> bool:
+    """目标 `-march` 是否提供内核档位声明的特性与它自己编译时用到的特性；SIMD 是 ARMv8-A 的基线。"""
+    return not _missing_tier_features(tier, march) and not _march_features(tier["march"]) - _march_features(march) - {"simd"}
 
 
 def _skeleton_header(registry: Dict[str, Any], skeleton: str) -> Optional[Path]:
@@ -1649,6 +1656,10 @@ class _Validator:
             self.fail(name, "-", "regions", "every region bound to the same kernel, or none",
                       sorted({str(region.get("source")) for region in regions}))
             return
+        if any(region.get("source") == ADOPTED for region in regions):
+            if len(regions) != 1 or regions[0].get("region") != FUNCTION_REGION:
+                self.fail(name, "-", "regions", f"one {ADOPTED} region covering the whole function", kinds)
+                return
         for region, kind in zip(regions, kinds):
             self.check_region(name, entry, region, kind, sources, rows, functions, report, regions)
         self.check_site_owners(name, report)
@@ -1765,11 +1776,44 @@ class _Validator:
             if source_kind in LIBRARY_SOURCES:
                 blocks = self.region_blocks(row, function, region_id, declared)
                 self.check_library_binding(name, label, source, row, region, operation, evidence, features, verdict, blocks)
+            elif source_kind == ADOPTED:
+                self.check_adopted_kernel(name, label, source, entry, region)
             else:
                 self.check_own_code(name, label, source, row, region, operation, verdict, function, declared, features)
             verdict["sources_checked"] = checked
             verdicts.append(verdict)
         report["regions"].extend(verdicts)
+
+    def check_adopted_kernel(self, name: str, label: str, source: str, entry: Dict[str, Any], region: Dict[str, Any]) -> None:
+        """对拍认定的内核：回执、C 源、资产与目标特性须仍是认定时的那一份。"""
+        path = Path(str(region.get("receipt") or ""))
+        if not path.name or path.is_absolute() or ".." in path.parts or not (self.work_dir / path).is_file():
+            self.fail(name, label, source, "an adoption receipt under the work dir", region.get("receipt"))
+            return
+        receipt = _read_json(self.work_dir / path, self.digests)
+        selected = receipt.get("selected") or {}
+        c_file = self.work_dir / str(entry.get("c_file") or "")
+        tier = ((self.registry["optimizations"]["kernels"].get(str(region.get("asset"))) or {}).get("tiers") or {}).get(region.get("tier"))
+        expected = {
+            "status": ("adopted", receipt.get("status")),
+            "function_id": (source, receipt.get("function_id")),
+            "registry_sha256": (registry_digest(), receipt.get("registry_sha256")),
+            "asset": (region.get("asset"), selected.get("asset")),
+            "tier": (region.get("tier"), selected.get("tier")),
+            "c_file": (entry.get("c_file"), selected.get("c_file")),
+            "c_func": (entry.get("c_func"), selected.get("c_func")),
+            "c_sha256": (_sha256(c_file) if c_file.is_file() else None, selected.get("c_sha256")),
+        }
+        stale = sorted(key for key, (wanted, actual) in expected.items() if wanted is None or wanted != actual)
+        if stale:
+            self.fail(name, label, source, "the receipt of this C source, asset and function; rerun plan9_adopt.py", stale)
+        elif tier is None or not tier_fits(tier, str(entry["target"].get("march") or "")):
+            self.fail(name, label, source, "a registered kernel tier whose features the target march provides", region.get("tier"))
+        elif receipt.get("requires") and not str(region.get("caller_evidence") or "").strip():
+            self.fail(name, label, source, "caller_evidence: where every caller passes identical or separate buffers (file:line)",
+                      receipt["requires"])
+        elif bool(tier.get("strict_fp")) != bool(entry.get("strict_fp")):
+            self.fail(name, label, source, "the strict_fp setting of the adopted tier", entry.get("strict_fp"))
 
     def check_library_binding(
         self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
@@ -2221,6 +2265,8 @@ def _materialize_entry(
             return _primitive(registry, asset)[3]
         if kind == "kernel":
             return _kernel_source(registry, asset, target.get("tier"))[0]
+        if kind == ADOPTED:
+            return _kernel_source(registry, asset, next(region["tier"] for region in regions if region["source"] == ADOPTED))[0]
         return None
 
     def region_record(region: Dict[str, Any], status: str, **extra: Any) -> None:
@@ -2348,6 +2394,18 @@ def _materialize_entry(
             generated.write_text("".join(lines), encoding="utf-8")
             source_path = generated
     entry_includes = [c_file.parent] + list(include_dirs) + [header.parent for header in skeletons.values() if header.parent not in include_dirs]
+    adopted = next((region for region in regions if region.get("source") == ADOPTED), None)
+    if adopted:
+        # 适配源内含内核原文，编译参数与头文件目录沿用登记的档位。
+        meta = registry["optimizations"]["kernels"][adopted["asset"]]
+        tier = meta["tiers"][adopted["tier"]]
+        apply_alignment(tier)
+        variant.update(tier=adopted["tier"], no_vectorize=bool(tier.get("no_vectorize")))
+        folders = [Path(registry["base_dir"]) / meta["_dir"], *(header.parent for header in c2plan9.kernel_headers(registry["base_dir"], meta, tier))]
+        entry_includes += [folder for folder in dict.fromkeys(folders) if folder not in entry_includes]
+        used.append({"entry": name, "asset": adopted["asset"], "usage": "adopted", "tier": adopted["tier"], "receipt": adopted["receipt"],
+                     "status": "compiled_reference"})
+        region_record(adopted, "compiled_reference", tier=adopted["tier"], receipt=adopted["receipt"])
     # 同一个入口可被其他骨架函数调用。公开资格由登记声明决定。
     registered = {}
     symbols = set(primitives)
@@ -2428,7 +2486,8 @@ def _materialize_entry(
     return {
         "variant": {**variant, "input": source_path},
         "assets_used": used, "files": [c_file] + ([generated] if generated and generated != c_file else []) + list(skeletons.values()) + direct_headers,
-        "regions": record, "extra_includes": entry_includes[:1] + [header.parent for header in skeletons.values()], "generated": generated,
+        "regions": record, "extra_includes": entry_includes if adopted else entry_includes[:1] + [header.parent for header in skeletons.values()],
+        "generated": generated,
     }
 
 

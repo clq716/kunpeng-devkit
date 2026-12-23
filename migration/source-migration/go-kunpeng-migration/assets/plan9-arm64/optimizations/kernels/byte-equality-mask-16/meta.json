@@ -11,6 +11,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_byte_equality_mask_16",
       "march": "armv8-a+simd",
       "requires": [
         "simd"

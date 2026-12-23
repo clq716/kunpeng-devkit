@@ -11,6 +11,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_ordered_two_sum_f32_128",
       "align_loops": 16,
       "c_func": "kp_ordered_two_sum_f32_128",
       "march": "armv8-a+simd",

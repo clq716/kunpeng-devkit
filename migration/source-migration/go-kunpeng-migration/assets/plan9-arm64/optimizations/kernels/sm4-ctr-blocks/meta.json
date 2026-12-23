@@ -11,6 +11,7 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_sm4_ctr_blocks1_scalar",
    "march": "armv8-a",
    "requires": []
   }

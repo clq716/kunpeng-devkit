@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "signature-views",
+  "title": "Declarative views that feed the parameters of a library kernel from the parameters of a source entry",
+  "notes": [
+    "A view only says that a value can be passed; whether the kernel computes the same result is decided by the differential run.",
+    "Lower cost is tried first. Costs order the candidates and never reject one.",
+    "Add a rule here to support a new signature shape. Constants baked into a kernel belong to the kernel's own parameters."
+  ],
+  "pointer_views": [
+    {"id": "same-element", "match": "same-class-and-width", "scale": 1, "cost": 0},
+    {"id": "byte-view", "match": "integer-bytes", "scale": "entry-element-bytes", "cost": 6}
+  ],
+  "count_views": [
+    {"id": "own-length", "source": "bound-parameter-length", "cost": 0},
+    {"id": "count-value", "source": "integer-parameter", "go_types": ["int", "uint", "uintptr", "int64", "uint64"], "free_slots_only": true, "cost": 1},
+    {"id": "any-length", "source": "every-length", "free_slots_only": true, "cost": 2},
+    {"id": "shortest-length", "source": "minimum-of-lengths", "cost": 3}
+  ],
+  "scalar_views": [
+    {"id": "same-scalar", "match": "same-class-and-width", "cost": 0}
+  ],
+  "result_views": [
+    {"id": "same-result", "match": "same-class-and-width", "cost": 0}
+  ],
+  "count_types": ["int", "uint", "uintptr"],
+  "reorder_cost": 4,
+  "limits": {"bindings_per_kernel": 24, "count_choices": 48}
+}

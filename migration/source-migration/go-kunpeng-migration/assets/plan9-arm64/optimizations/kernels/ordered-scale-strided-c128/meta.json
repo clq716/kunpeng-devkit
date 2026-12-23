@@ -11,6 +11,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_ordered_scale_strided_c128",
       "c_func": "kp_ordered_scale_strided_c128",
       "march": "armv8-a+simd",
       "requires": [

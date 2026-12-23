@@ -13,17 +13,20 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "OrBytesScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "OrBytesNEON",
       "march": "armv8-a+simd",
       "requires": []
     },
     "sve": {
       "src": "sve.c",
+      "symbol": "OrBytesSVE",
       "march": "armv8-a+sve",
       "requires": [
         "sve"

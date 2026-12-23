@@ -11,6 +11,7 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_mldsa_ntt_mul_base_scalar",
    "march": "armv8-a",
    "requires": []
   }

@@ -11,6 +11,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_ordered_dot_widen_strided_f32",
       "align_loops": 16,
       "c_func": "kp_ordered_dot_widen_strided_f32",
       "march": "armv8-a+simd",

@@ -13,17 +13,20 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "InternetSumScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "InternetSumNEON",
       "march": "armv8-a+simd",
       "requires": []
     },
     "sve": {
       "src": "sve.c",
+      "symbol": "InternetSumSVE",
       "march": "armv8-a+sve",
       "requires": [
         "sve"

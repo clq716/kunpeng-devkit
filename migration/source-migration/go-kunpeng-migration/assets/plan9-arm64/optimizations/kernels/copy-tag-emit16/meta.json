@@ -9,6 +9,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "EmitCopy16Scalar",
       "c_func": "EmitCopy16Scalar",
       "march": "armv8-a",
       "requires": [],

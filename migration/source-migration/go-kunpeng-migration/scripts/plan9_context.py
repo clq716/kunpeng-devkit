@@ -111,6 +111,7 @@ def build_context(
         "abi0": {
             "signature": host.get("signature", ""), "frame": fn.get("frame"), "text_frame": fn.get("text_frame"),
             "gc_pointer_slots": host.get("gc_pointer_slots") or [],
+            "numeric_types": host.get("numeric_types") or {},
         },
         "optimization": row.get("optimization"),
         "data_tables": fn.get("data_tables", row.get("data_tables")),

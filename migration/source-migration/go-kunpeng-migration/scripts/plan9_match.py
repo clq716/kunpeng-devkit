@@ -15,7 +15,9 @@ from script_common import ensure_plan9_analyzer
 
 ensure_plan9_analyzer()
 from plan9_api import brief, evidence, graph_for_analysis, plan9_patterns, run
+import plan9_adopt
 import plan9_routes
+import plan9_views
 from asset_registry import GRADES, MISMATCH, load_registry
 from plan9_binding import Matcher, MatchingReport, registry_digest
 
@@ -190,6 +192,9 @@ def match(work_dir, analysis_dir, project_root=None, oracle_probes=None):
             plan9_routes.refine_routes(row, references, project, probes.get(row["function_id"]),
                                        declared.get(Path(str(row.get("file") or "")).parent.as_posix(), frozenset()))
         plan9_routes.finish(doc)
+        kernels, views = plan9_adopt.kernel_catalogue(registry), plan9_views.load_views()
+        for row in doc["briefs"]:
+            row["trial"] = plan9_adopt.trial_summary(row, kernels, views)
         info = dict(analysis_dir=str(source), analysis_index_sha256=original,
                     analysis_assets_sha256=index["assets_sha256"], assets_sha256=digest,
                     engine_sha256=index["engine_sha256"], cpg_sha256=index.get("cpg_sha256"))

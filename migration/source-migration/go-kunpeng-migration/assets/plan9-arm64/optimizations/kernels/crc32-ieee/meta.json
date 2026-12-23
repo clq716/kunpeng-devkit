@@ -12,12 +12,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "UpdateCRC32IEEEScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "hw_crc32": {
       "src": "hw_crc32.c",
+      "symbol": "UpdateCRC32IEEEHW",
       "march": "armv8-a+crc",
       "requires": [
         "crc32"

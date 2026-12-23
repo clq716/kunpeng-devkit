@@ -75,7 +75,7 @@ _TOOL_FAIL_TEXT = re.compile(
     r"^go: |go\.mod file not found|missing go\.sum entry|cannot find module|no required module provides|"
     r"permission denied|executable file not found", re.M
 )
-_KIND_ORDER = {"length": 0, "misaligned": 1, "overlap": 2, "extreme": 3, "crash": 4, "process": 5}
+_KIND_ORDER = {"length": 0, "misaligned": 1, "overlap": 2, "extreme": 3, "planted": 3, "text": 3, "crash": 4, "process": 5}
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 _QUALIFIED = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?$")
 _PACKAGE_LINE = re.compile(r"^package\s+([A-Za-z_]\w*)\s*$", re.M)
@@ -107,9 +107,10 @@ def _go_bool(value: bool) -> str:
 def _case_lines(cases: Sequence[Dict[str, Any]]) -> str:
     return "".join(
         '\t{Name: "%s", Kind: "%s", Length: %d, Residue: %d, Overlap: "%s", Pair: %d, Shift: %d, Seed: %d, '
-        "Extreme: %d, InContract: %s},\n" % (
+        "Extreme: %d, InContract: %s, Plant: %d, Variant: %d, Uneven: %d},\n" % (
             case["name"], case["kind"], case["length"], case["residue"], case["overlap"], case["pair"], case["shift"],
-            case["seed"], case["extreme"], _go_bool(case["in_contract"]),
+            case["seed"], case["extreme"], _go_bool(case["in_contract"]), case.get("plant", -1), case.get("variant", 0),
+            case.get("uneven", -1),
         )
         for case in cases
     )
@@ -168,6 +169,7 @@ def render_driver(
         "CALL_REFERENCE": reference_call,
         "ROUND_TRIP": '\t\treturn (%s), %s\n' % (invariant, json.dumps(invariant)) if invariant else '\t\treturn true, ""\n',
         "TEST_NAME": test_name,
+        "VOCABULARIES": "".join("\t%s,\n" % json.dumps(item, ensure_ascii=False) for item in matrix.get("vocabularies") or []),
         "EXTRA_IMPORTS": _import_line(reference),
     }
     rendered = PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], ORACLE_TEMPLATE.read_text(encoding="utf-8"))
@@ -534,31 +536,7 @@ def _run_baseline_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any],
             "status": "environment", "result": None,
             "reason": f"baseline package directory not found: {base_pkg_dir}",
         }, {}, {}
-    golden = ctx.out_dir / f"{ctx.stem}.golden.json"
-    export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
-    base_driver = ctx.out_dir / f"{ctx.stem}.baseline_oracle_test.go"
-    overlay_path = ctx.out_dir / f"{ctx.stem}.baseline_overlay.json"
-    golden.unlink(missing_ok=True)
-    export_result.unlink(missing_ok=True)
-    base_driver.write_text(
-        render_driver(ctx.matrix, package=go_package_name(base_pkg_dir), entry=ctx.entry, test_name=ctx.test,
-                      reference=None, invariant=ctx.invariant),
-        encoding="utf-8",
-    )
-    virtual_target = str(base_pkg_dir / f"{ctx.entry}_oracle_test.go")
-    atomic_write_json(overlay_path, {"Replace": {virtual_target: str(base_driver)}})
-    base_tags = baseline.get("tags") or []
-    base_tag_args = ["-tags", ",".join(base_tags)] if base_tags else []
-    env = {
-        **ctx.native_env, "KP_ORACLE_MODE": "export", "KP_ORACLE_RESULT": str(export_result),
-        "KP_ORACLE_GOLDEN": str(golden),
-    }
-    step = _run_go(
-        ctx,
-        ["test", "-overlay", str(overlay_path), "-count=1", f"-timeout={ctx.timeout}s",
-         "-run", f"^{ctx.test}$", *base_tag_args, ctx.pkg_arg],
-        env, ctx.timeout + 30, "oracle-baseline-export", cwd=base_tree,
-    )
+    step, golden, export_result = export_golden(ctx, base_tree, baseline.get("tags") or [])
     problem = _export_problem(step, export_result, golden, len(ctx.matrix["cases"]))
     if problem:
         verdict: Dict[str, Any] = {"status": "environment", "result": _read_json(export_result), "reason": problem}
@@ -569,6 +547,41 @@ def _run_baseline_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any],
     verdict, replay_step, extra = _driver_run(ctx, "replay", golden=golden)
     extra.update(baseline_export=step, golden=golden)
     return verdict, replay_step, extra
+
+
+def export_golden(ctx: _Context, base_tree: Path, base_tags: Sequence[str], *, reference: Optional[Dict[str, Any]] = None,
+                  hide_tests: bool = False) -> Tuple[Dict[str, Any], Path, Path]:
+    """在基线树里原生运行参考并导出每例的输入与期望；驱动经 `go test -overlay` 注入，基线树不落文件。
+
+    `reference` 缺省时调用与入口同名的函数。`hide_tests` 屏蔽包内已有的测试文件，避免只有测试才用到的依赖拖累编译。
+    """
+    base_pkg_dir = base_tree / ctx.package
+    golden = ctx.out_dir / f"{ctx.stem}.golden.json"
+    export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
+    base_driver = ctx.out_dir / f"{ctx.stem}.baseline_oracle_test.go"
+    overlay_path = ctx.out_dir / f"{ctx.stem}.baseline_overlay.json"
+    golden.unlink(missing_ok=True)
+    export_result.unlink(missing_ok=True)
+    base_driver.write_text(
+        render_driver(ctx.matrix, package=go_package_name(base_pkg_dir), entry=(reference or {}).get("name") or ctx.entry,
+                      test_name=ctx.test, reference=reference, invariant=ctx.invariant),
+        encoding="utf-8",
+    )
+    replaced = {str(path): "" for path in base_pkg_dir.glob("*_test.go")} if hide_tests else {}
+    replaced[str(base_pkg_dir / f"{ctx.entry}_oracle_test.go")] = str(base_driver)
+    atomic_write_json(overlay_path, {"Replace": replaced})
+    base_tag_args = ["-tags", ",".join(base_tags)] if base_tags else []
+    env = {
+        **ctx.native_env, "KP_ORACLE_MODE": "export", "KP_ORACLE_RESULT": str(export_result),
+        "KP_ORACLE_GOLDEN": str(golden),
+    }
+    step = _run_go(
+        ctx,
+        ["test", "-overlay", str(overlay_path), "-vet=off", "-count=1", f"-timeout={ctx.timeout}s",
+         "-run", f"^{ctx.test}$", *base_tag_args, ctx.pkg_arg],
+        env, ctx.timeout + 30, "oracle-baseline-export", cwd=base_tree,
+    )
+    return step, golden, export_result
 
 
 def _candidate_digests(tree: Path, names: Sequence[str]) -> List[Dict[str, str]]:
@@ -668,6 +681,8 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     matrix = go_diff_matrix.build_matrix(
         signature, evidence["optimization"], evidence["consistency"],
         max_length=int(spec.get("max_length") or 4096), vector_bytes=spec.get("vector_bytes"),
+        no_partial_overlap=str(spec.get("no_partial_overlap") or "").strip(),
+        aliases={**evidence["numeric_types"], **go_diff_matrix.numeric_types(spec.get("numeric_type"))},
     )
     entry = str(spec.get("entry") or matrix["entry"]).lstrip("·")
     if not entry or not _IDENTIFIER.match(entry):
@@ -807,6 +822,10 @@ def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--package", required=True, help="project-relative Go package directory of the entry")
     parser.add_argument("--signature", help="Go signature of the candidate entry")
     parser.add_argument("--entry", help="entry symbol (default: the name in the signature)")
+    parser.add_argument("--no-partial-overlap", metavar="EVIDENCE",
+                        help="why callers never pass partly overlapping slices (file:line); forward and backward overlap cases are then only counted")
+    parser.add_argument("--numeric-type", action="append", default=[],
+                        help="underlying type of a named numeric type in the signature, <name>=<basic type> (repeatable; --context carries them)")
     parser.add_argument("--reference", help="pure-Go reference: a Go function name, or a method name with --reference-method")
     parser.add_argument("--reference-method", action="store_true", help="the reference is a method called on the first parameter")
     parser.add_argument("--reference-import", help="import path of the reference package")
@@ -839,7 +858,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "work_dir", "tree", "package", "signature", "entry", "reference", "reference_method", "reference_import",
         "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight",
         "baseline_tree", "baseline_tags", "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes",
-        "timeout", "out_dir", "keep_driver",
+        "timeout", "out_dir", "keep_driver", "numeric_type", "no_partial_overlap",
     )}
     spec["asm_files"] = spec.pop("asm_file")
     spec["function_ids"] = spec.pop("function_id")

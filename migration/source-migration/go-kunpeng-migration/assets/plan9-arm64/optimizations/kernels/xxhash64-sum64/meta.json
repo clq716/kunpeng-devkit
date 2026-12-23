@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "xxhash64_sum64_scalar",
       "c_func": "xxhash64_sum64_scalar",
       "march": "armv8-a",
       "requires": []

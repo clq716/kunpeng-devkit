@@ -16,7 +16,7 @@ metadata:
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight` 或把可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。唯一例外是按性能理由交付纯 Go：`perf-first` 交付策略、全区间退化的 ABBA 回执、人工签收三把锁缺一不可，经 `state_manager.py entry --route perf-justified-pure-go` 登记。Sonic Native 作用域文件不在此列，其 arm64 产物由 `asm2arm_tool` 从 C 源码生成（见 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md)）。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 由 `tool_installer.py` 自动安装并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 每包只运行 1 次 `pkg --stage quick`；差分预言机对同一入口默认最多 3 次失败尝试，候选文件变了才计一次，用完返回退出码 3 并停机转人工；阶段 5 只运行 1 次全仓 `repo` 与 1 次 `quick-verify` ABBA，退化时调优后带 `--retune-of` 重测 1 次。严禁对负向标签叠加 `-race`。
-6. 三库与受控生成：阶段 4 由 `scripts/plan9-analysis/plan9_analyzer.py` 提取源端证据，`scripts/plan9_match.py` 调用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/` 三库。名称、ISA 与指令特征只用于召回；只有适用性为 `full` 的直出层内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用，`References` 行的参考层只供改写 C，不得当整核直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py materialize` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。严禁手改机器码或栈元数据，严禁跳过计划校验另写未登记的整核。
+6. 三库与受控生成：阶段 4 由 `scripts/plan9-analysis/plan9_analyzer.py` 提取源端证据，`scripts/plan9_match.py` 调用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/` 三库。名称、ISA 与指令特征只用于召回；只有适用性为 `full` 的直出层内核，以及经 `scripts/plan9_adopt.py` 在目标机对拍认定的内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用，`References` 行的参考层未经认定只供改写 C，不得当整核直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py materialize` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。严禁手改机器码或栈元数据，严禁跳过计划校验另写未登记的整核。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`（仅 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝）。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
@@ -81,7 +81,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 #### 4.3b Plan 9 逐包迁移
 
-`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件。
+`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，有 `Trial run` 行的入口先在目标机运行 `plan9_adopt.py run`，认定后不再读候选，其余候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件。
 
 1. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
 2. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
@@ -124,6 +124,7 @@ Plan 9 专题参考在 `source-migration-scan/references/plan9/`：
 | 触发场景 | 文件 |
 | :--- | :--- |
 | 骨架提供唯一 `entry_point`，要验证整个入口并生成适配 C | `plan9-direct-entry.md` |
+| 摘要有 `Trial run` 行，要试跑库内核、读回执或处理重叠与极值差异 | `plan9-adopt.md` |
 | 三库资产结构、候选适用性与适用条件字段 | `operator-libraries.md` |
 | 参考层能否直接用、原语该受控注入还是直接 `#include`、资产维护与晋升 | `plan9-asset-tiers.md` |
 | 通道 A/B/C 归属、同族或跨构建 Go 参考能否当预言机、通道 C 标量对拍与签收 | `plan9-channels.md`、`plan9-scalar.md` |

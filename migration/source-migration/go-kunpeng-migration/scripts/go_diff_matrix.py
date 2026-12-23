@@ -44,7 +44,19 @@ MISALIGNED_OFFSETS = (1, 3, 7, 15, 17)
 OVERLAP_LENGTHS = (1, 3, 17, 33, 65, 129, 257, 4096)
 OVERLAP_KINDS = ("forward", "backward", "same")
 EXTREME_LENGTH = 64
-SEEDS = {"length": 1, "misaligned": 2, "overlap": 3, "extreme": 4}
+SEEDS = {"length": 1, "misaligned": 2, "overlap": 3, "extreme": 4, "planted": 5, "uneven": 6, "boundary": 7, "text": 8}
+# 相关输入：切片取同一背景值，只在一个位置放标记值，元素同类型的标量取标记值。随机独立的输入几乎不会命中查找
+# 目标，也不会出现相等前缀，分不出查找、比较和匹配长度这类计算的对错。
+PLANTED_LENGTHS = (1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 64, 100, 257)
+# 放在 0、首尾、中间、16 元素边界两侧，以及恰好在末尾之后（查越界读取）；-1 表示取值集合很小的随机内容。
+PLANTED_LOW_ENTROPY = -1
+UNEVEN_LENGTHS = (0, 1, 7, 16, 33, 100)
+UNEVEN_EXTRA = 5
+BOUNDARY_LENGTHS = (1, 8, 33)
+BOUNDARY_VARIANTS = 5
+# 文本用例的字母表是资产数据；长度覆盖短输入、跨一个与跨多个向量。
+VOCABULARIES = Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "tests" / "byte-vocabularies.json"
+TEXT_LENGTHS = (5, 33, 100)
 DEFAULT_ULP_TOLERANCE = 8
 COMPARISONS = GRADES
 INTEGER_TYPES = ("int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr")
@@ -59,7 +71,7 @@ INT_EXTREMES = (0, 1, -1, 2**63 - 1, -(2**63), 0x5555555555555555 - 2**64, 0xAAA
                 -(2**63), 2**63 - 1, 0x0101010101010101, 0xFF00FF00FF00FF00 - 2**64)
 FLOAT_EXTREMES = (0.0, -0.0, 1.0, -1.0, float("inf"), float("-inf"), float("nan"), 1.7976931348623157e308,
                   -1.7976931348623157e308, 5e-324, -5e-324, 0.5, 1.5, 255.5, 65535.5, 1e10)
-_KINDS = ("length", "misaligned", "overlap", "extreme")
+_KINDS = ("length", "misaligned", "overlap", "extreme", "planted", "uneven", "boundary", "text")
 _IDENTIFIER = r"[A-Za-z_]\w*"
 _NUMBER = r"\d+"
 _GUARD_FORMS = (
@@ -71,12 +83,13 @@ _GUARD_FORMS = (
 )
 
 
-def describe(signature: str) -> Dict[str, Any]:
+def describe(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """解析 Go 签名并给每个参数、结果定型；无法生成的槽位列在 `unsupported`。
 
     方法签名改写成以接收者为首参数的函数。切片、字符串、数值指针、数值标量与定长数值数组可以生成；
-    结构体、接口、映射、通道、函数与非数值元素不生成。
+    结构体、接口、映射、通道、函数与非数值元素不生成。`aliases` 把具名数值类型映射到底层类型，Go 侧仍用原类型名。
     """
+    aliases = aliases or {}
     parsed = parse_go_signature(as_function(signature), with_names=True)
     if not parsed:
         raise ValueError(f"not a single Go signature: {signature!r}")
@@ -93,15 +106,18 @@ def describe(signature: str) -> Dict[str, Any]:
             slot["kind"], slot["array"], base = "scalar", int(kind[1:closing]), kind[closing + 1:]
         elif kind.startswith("*"):
             slot["kind"], base = "ptr", kind[1:]
+            if base.startswith("["):
+                closing = base.index("]")
+                slot["array"], base = int(base[1:closing]), base[closing + 1:]
         elif kind == "string":
             slot["kind"] = "string"
-        elif kind in VALUE_TYPES:
+        elif aliases.get(kind, kind) in VALUE_TYPES:
             slot["kind"] = "scalar"
         else:
             unsupported.append(f"parameter {index + 1} ({slot['name']} {kind})")
             params.append(slot)
             continue
-        slot["variadic"] = variadic
+        slot["variadic"], base = variadic, aliases.get(base, base)
         if slot["kind"] == "slice":
             slot["elem"] = "uint8" if base == "byte" else base
         elif slot["kind"] in ("ptr", "scalar") and base:
@@ -112,7 +128,8 @@ def describe(signature: str) -> Dict[str, Any]:
     results = []
     for index, kind in enumerate(parsed["results"]):
         base = re.sub(r"^(?:\[\]|\*)?", "", kind)
-        if not (kind == "string" or kind in VALUE_TYPES or (kind.startswith(("[]", "*")) and base in VALUE_TYPES)):
+        base = aliases.get(base, base)
+        if not (kind == "string" or aliases.get(kind, kind) in VALUE_TYPES or (kind.startswith(("[]", "*")) and base in VALUE_TYPES)):
             unsupported.append(f"result {index + 1} ({kind})")
         results.append({"index": index, "type": kind, "elem": base or None})
     return {"entry": parsed["name"], "params": params, "results": results, "unsupported": unsupported}
@@ -212,32 +229,68 @@ def _extreme_in_contract(slot: Dict[str, Any], rotation: int, length: int, guard
 
 
 def _case(kind: str, length: int, *, residue: int = 0, overlap: str = "none", pair: int = 0, shift: int = 0,
-          extreme: int = -1, in_contract: bool = True) -> Dict[str, Any]:
+          extreme: int = -1, in_contract: bool = True, plant: int = PLANTED_LOW_ENTROPY, variant: int = 0,
+          uneven: int = -1) -> Dict[str, Any]:
     label = {
         "length": f"length-{length:04d}",
         "misaligned": f"misaligned-{length:04d}-r{residue:02d}",
-        "overlap": f"overlap-{overlap}-s{shift}-{length:04d}",
+        "overlap": f"overlap-{overlap}-" + (f"pair{pair}-" if pair else "") + f"s{shift}-{length:04d}",
         "extreme": f"extreme-{extreme:02d}",
+        "planted": f"planted-{length:04d}-" + (f"p{plant:04d}" if plant >= 0 else f"mixed{variant}"),
+        "uneven": f"uneven-{length:04d}-s{uneven}",
+        "boundary": f"boundary-{length:04d}-{variant}",
+        "text": f"text-{length:04d}-{variant}",
     }[kind]
     return {
         "name": label, "kind": kind, "length": length, "residue": residue, "overlap": overlap, "pair": pair,
-        "shift": shift, "seed": SEEDS[kind], "extreme": extreme, "in_contract": in_contract,
+        "shift": shift, "seed": SEEDS[kind] + (variant << 8), "extreme": extreme, "in_contract": in_contract,
+        "plant": plant, "variant": variant, "uneven": uneven,
     }
+
+
+def load_vocabularies(path: Path = VOCABULARIES) -> List[Dict[str, str]]:
+    """读取文本用例的字母表；首字符须是单字节，用来补齐末尾。"""
+    listed = json.loads(path.read_text(encoding="utf-8"))["vocabularies"]
+    for item in listed:
+        if not item.get("id") or len(item.get("alphabet") or "") < 2 or len(item["alphabet"][0].encode()) != 1:
+            raise ValueError(f"{path.name}: every vocabulary needs an id and an alphabet that starts with a single-byte character: {item}")
+    return listed
+
+
+def _planted_cases(max_length: int, vector: int, floor: int) -> List[Dict[str, Any]]:
+    """相关输入用例：标记位置覆盖首尾、中间、向量边界两侧与末尾之后，背景值和标记值随序号轮换。"""
+    cases: List[Dict[str, Any]] = []
+    for length in PLANTED_LENGTHS:
+        if length > max_length:
+            continue
+        spots = {0, length // 2, length - 1, length, 15, 16} | ({vector - 1, vector} if vector > 1 else set())
+        for plant in sorted(spot for spot in spots if spot <= length):
+            cases.append(_case("planted", length, plant=plant, variant=len(cases), in_contract=length >= floor))
+        for variant in range(2):
+            cases.append(_case("planted", length, variant=variant, in_contract=length >= floor))
+    return cases
 
 
 def build_matrix(
     signature: str, optimization: Optional[Dict[str, Any]] = None, consistency: Optional[Dict[str, Any]] = None, *,
-    max_length: int = 4096, vector_bytes: Optional[int] = None,
+    max_length: int = 4096, vector_bytes: Optional[int] = None, selection: bool = False, seed: int = 0,
+    no_partial_overlap: str = "",
+    aliases: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """生成差分矩阵。长度指每个切片参数的元素数，所有切片取同一长度。
 
-    四类用例：`length`（对齐、按边界长度递增，含一个不代表边界的 `bulk` 长度）、`misaligned`（起始地址余数
+    六类用例：`length`（对齐、按边界长度递增，含一个不代表边界的 `bulk` 长度）、`misaligned`（起始地址余数
     同时避开 16 与 64 字节对齐）、`overlap`（写入参数与另一个切片前向、后向或同址重叠）、`extreme`（极值集合
-    逐位旋转）。低于调用方保证的最小长度、或违反计数上界的用例记为契约之外，只统计不判失败。
+    逐位旋转）、`planted`（元素取同一背景值、只在一个位置放标记值，同类型标量取标记值）、`text`（字节
+    切片取自字母表，校验与分类函数靠随机字节测不出差别）。`selection` 供挑选内核时使用，
+    另加各切片长度不等的 `uneven`（区分按哪个长度循环）和取元素类型最小、最大值的 `boundary`（记为契约之外，
+    只提示与参考在溢出处的差别）。`seed` 整体更换随机输入，
+    挑选与正式差分用不同的值。`aliases` 给出具名数值类型的底层类型。`no_partial_overlap`
+    写明调用方从不传入部分重叠切片的依据，给出后前向与后向重叠记为契约之外。低于调用方保证的最小长度、或违反计数上界的用例记为契约之外，只统计不判失败。
     """
     if max_length < 0:
         raise ValueError("--max-length must be non-negative")
-    description = describe(signature)
+    description = describe(signature, aliases)
     if description["unsupported"]:
         raise ValueError(
             "the signature has slots the matrix cannot generate: " + "; ".join(description["unsupported"])
@@ -279,7 +332,7 @@ def build_matrix(
                     if length > max_length:
                         continue
                     cases.append(_case("overlap", length, overlap=overlap, pair=index, shift=shift,
-                                       in_contract=length >= floor))
+                                       in_contract=length >= floor and (overlap == "same" or not no_partial_overlap)))
     count_guards = [record for record in guards["parsed"] if record["kind"] == "count_bounded"]
     values = [slot for slot in description["params"] if slot["type"] in VALUE_TYPES or slot.get("elem") in VALUE_TYPES]
     float_slots = [slot for slot in values if slot["type"] in FLOAT_TYPES or slot.get("elem") in FLOAT_TYPES]
@@ -290,6 +343,19 @@ def build_matrix(
                       for slot in description["params"] if slot["kind"] == "scalar")
         cases.append(_case("extreme", min(EXTREME_LENGTH, max_length) if slices else 0, extreme=rotation,
                            in_contract=bounded))
+    if slices:
+        cases.extend(_planted_cases(max_length, vector, floor))
+    vocabularies = load_vocabularies() if any(slot["kind"] == "string" or slot["elem"] in ("uint8", "byte") for slot in slices) else []
+    cases.extend(_case("text", length, variant=index, in_contract=length >= floor)
+                 for index in range(len(vocabularies)) for length in TEXT_LENGTHS if length <= max_length)
+    if selection and len(slices) > 1:
+        cases.extend(_case("uneven", length, uneven=slot["index"], shift=UNEVEN_EXTRA)
+                     for length in UNEVEN_LENGTHS for slot in slices)
+    if selection:
+        cases.extend(_case("boundary", length, variant=variant, in_contract=False)
+                     for length in (BOUNDARY_LENGTHS if slices else (0,)) for variant in range(BOUNDARY_VARIANTS))
+    for item in cases:
+        item["seed"] += seed << 16
     in_contract = [item for item in cases if item["in_contract"]]
     return {
         "schema_version": MATRIX_SCHEMA,
@@ -305,6 +371,8 @@ def build_matrix(
         "vector_bytes": vector_bytes or 0,
         "alias_pairs": pairs,
         "alias_pairs_source": pair_source,
+        "alias_contract": {"rule": "exact-or-disjoint", "evidence": no_partial_overlap} if no_partial_overlap else None,
+        "vocabularies": [item["alphabet"] for item in vocabularies],
         "guards": guards,
         "max_length": max_length,
         "lengths": lengths,
@@ -316,9 +384,21 @@ def build_matrix(
     }
 
 
+def numeric_types(items: Optional[List[str]]) -> Dict[str, str]:
+    """解析命令行给出的具名数值类型，写法是 `<类型名>=<底层类型>`。"""
+    found = {}
+    for item in items or []:
+        name, _, basic = item.partition("=")
+        if not name or basic not in VALUE_TYPES:
+            raise ValueError(f"--numeric-type must be <type name>=<basic Go type>: {item!r}")
+        found[name] = basic
+    return found
+
+
 def load_evidence(function_json: Optional[Path] = None, context: Optional[Path] = None) -> Dict[str, Any]:
     """读取 `function.json` 的 `optimization` 与上下文包的 `oracle_consistency`、签名和函数 ID；两者都可缺省。"""
-    evidence: Dict[str, Any] = {"optimization": None, "consistency": None, "signature": None, "function_id": None}
+    evidence: Dict[str, Any] = {"optimization": None, "consistency": None, "signature": None, "function_id": None,
+                                "numeric_types": {}}
     if function_json:
         evidence["optimization"] = json.loads(Path(function_json).read_text(encoding="utf-8")).get("optimization")
     if context:
@@ -326,6 +406,7 @@ def load_evidence(function_json: Optional[Path] = None, context: Optional[Path] 
         evidence["consistency"] = document.get("oracle_consistency")
         evidence["optimization"] = evidence["optimization"] or document.get("optimization")
         evidence["signature"] = (document.get("abi0") or {}).get("signature")
+        evidence["numeric_types"] = (document.get("abi0") or {}).get("numeric_types") or {}
         evidence["function_id"] = (document.get("entry") or {}).get("function_id")
     return evidence
 
@@ -343,7 +424,8 @@ def main() -> int:
     try:
         evidence = load_evidence(args.function_json, args.context)
         matrix = build_matrix(args.signature or evidence["signature"] or "", evidence["optimization"], evidence["consistency"],
-                              max_length=args.max_length, vector_bytes=args.vector_bytes)
+                              max_length=args.max_length, vector_bytes=args.vector_bytes,
+                              aliases=evidence["numeric_types"])
         text = json.dumps(matrix, ensure_ascii=False, indent=2)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "RejSample12BitScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true

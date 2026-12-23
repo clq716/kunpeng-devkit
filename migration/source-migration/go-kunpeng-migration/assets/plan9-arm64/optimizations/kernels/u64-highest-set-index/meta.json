@@ -12,6 +12,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "HighestSetIndex64Scalar",
       "c_func": "HighestSetIndex64Scalar",
       "march": "armv8-a",
       "requires": [],

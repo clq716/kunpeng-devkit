@@ -12,12 +12,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_sha256_block_scalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "hw_sha2": {
       "src": "hw_sha2.c",
+      "symbol": "kp_sha256_block_hw_sha2",
       "march": "armv8-a+crypto",
       "requires": [
         "sha2"

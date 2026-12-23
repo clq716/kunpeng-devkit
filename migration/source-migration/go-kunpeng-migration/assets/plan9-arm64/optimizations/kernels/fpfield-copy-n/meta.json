@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "FpfieldCopyNScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": false

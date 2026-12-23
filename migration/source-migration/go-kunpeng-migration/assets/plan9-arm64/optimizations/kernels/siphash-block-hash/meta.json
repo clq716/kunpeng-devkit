@@ -11,6 +11,7 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_siphash_64_scalar",
    "march": "armv8-a",
    "requires": []
   }

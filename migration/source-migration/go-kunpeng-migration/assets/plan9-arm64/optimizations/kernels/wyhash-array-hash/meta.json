@@ -11,6 +11,7 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_wyhash_array_hash_u32",
    "march": "armv8-a",
    "requires": []
   }

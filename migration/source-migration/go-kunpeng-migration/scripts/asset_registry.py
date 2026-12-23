@@ -963,6 +963,10 @@ def _recall_references(
             op.get("match_rules") or {}, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
             has_simd, loop_count, allow_signal_only=True, aliases=op.get("aliases"),
         )
+        # 只凭 ISA 标签、指令或 SIMD 信号的内核不列：参数接得上的由 plan9_adopt.py 逐个试跑，不靠这类信号猜。
+        # 骨架不能试跑，仍作阅读材料。
+        if op.get("family") == "kernel" and _generic_recall({"recall": reasons}):
+            continue
         # 领域标签只给已召回的参考加分，不单独召回：否则一个信号会把整个领域的参考都列出来。
         domains = sorted({
             domain for signal in amd64_signals for domain in domain_signals.get(signal, ())
@@ -2691,6 +2695,25 @@ def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], err
                         errors.append(f"ABI pattern file missing: {sub.relative_to(base)}/{f}")
 
 
+def _symbol_registered(tier: Dict[str, Any], source: Path) -> bool:
+    """档位的 `symbol` 是源文件里的 C 函数名，对拍认定据此调用内核；写了 `c_func` 时两者相同。"""
+    symbol = str(tier.get("symbol") or "")
+    return symbol.isidentifier() and f"{symbol}(" in source.read_text(encoding="utf-8") and tier.get("c_func", symbol) == symbol
+
+
+def _validate_adapters(base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]) -> None:
+    """校验参数视图表；格式规则由使用它的模块给出。"""
+    from plan9_views import VIEWS_FILE, view_problems
+
+    path = base / VIEWS_FILE
+    if not path.is_file():
+        errors.append(f"Missing {VIEWS_FILE}")
+        return
+    doc = check_json(path)
+    if doc is not None:
+        errors.extend(f"{VIEWS_FILE}: {problem}" for problem in view_problems(doc))
+
+
 def _validate_optimizations(
     base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]
 ) -> Tuple[Set[str], Set[str]]:
@@ -2742,6 +2765,8 @@ def _validate_optimizations(
                     src = tinfo.get("src") if isinstance(tinfo, dict) else None
                     if not src or not (sub / src).is_file():
                         errors.append(f"Missing kernel C source `{src}` for tier `{tname}` in {sub.relative_to(base)}")
+                    elif not _symbol_registered(tinfo, sub / src):
+                        errors.append(f"{meta.relative_to(base)} tier {tname}: symbol must name the C function that {src} defines")
                     if not (tinfo.get("march") if isinstance(tinfo, dict) else None):
                         errors.append(f"Missing kernel march for tier `{tname}` in {sub.relative_to(base)}")
             else:
@@ -2936,6 +2961,7 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
     _validate_atoms(base, _check_json_file, errors)
     kernel_ops_seen, skel_ops_seen = _validate_optimizations(base, _check_json_file, errors)
     _validate_operators(base, _check_json_file, kernel_ops_seen, skel_ops_seen, errors)
+    _validate_adapters(base, _check_json_file, errors)
     if strict:
         _scan_banned_tokens(base, errors)
         # 治理规则：实现了的算子必须带有可用约束，没有适用性也没有召回规则的只是壳文件。

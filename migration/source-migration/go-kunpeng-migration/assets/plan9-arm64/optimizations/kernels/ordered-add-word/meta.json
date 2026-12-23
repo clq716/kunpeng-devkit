@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_ordered_add_word",
       "c_func": "kp_ordered_add_word",
       "march": "armv8-a",
       "requires": [],

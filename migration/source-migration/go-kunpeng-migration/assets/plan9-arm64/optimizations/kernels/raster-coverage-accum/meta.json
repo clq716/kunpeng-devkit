@@ -12,12 +12,14 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "RasterCoverageAccumScalar",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "RasterCoverageAccumNEON",
       "march": "armv8-a+simd",
       "requires": []
     }

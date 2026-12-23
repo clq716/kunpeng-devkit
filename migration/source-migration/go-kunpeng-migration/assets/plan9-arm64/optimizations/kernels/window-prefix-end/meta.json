@@ -9,6 +9,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "WindowPrefixEndScalar",
       "c_func": "WindowPrefixEndScalar",
       "march": "armv8-a",
       "requires": [],

@@ -15,7 +15,7 @@
     "access": "contiguous",
     "bounds": "bounded",
     "result": "or-bytes",
-    "effects": "read-only",
+    "effects": "output-writes",
     "dependency": "independent-elements"
   },
   "go_sig": "func OrBytes(dst, a, b []byte)",

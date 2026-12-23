@@ -12,11 +12,13 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_ramp_i32_scalar",
    "march": "armv8-a",
    "requires": []
   },
   "neon": {
    "src": "neon.c",
+   "symbol": "kp_ramp_i32_neon",
    "march": "armv8-a+simd",
    "requires": []
   }

@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_or_u32_cell",
       "march": "armv8-a",
       "requires": [],
       "no_vectorize": true

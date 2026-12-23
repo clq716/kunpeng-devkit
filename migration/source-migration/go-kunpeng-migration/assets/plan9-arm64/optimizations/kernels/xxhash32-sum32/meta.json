@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "xxhash32_sum32_scalar",
       "march": "armv8-a",
       "requires": []
     }

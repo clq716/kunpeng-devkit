@@ -15,7 +15,7 @@
     "access": "contiguous",
     "bounds": "bounded",
     "result": "and-bytes",
-    "effects": "read-only",
+    "effects": "output-writes",
     "dependency": "independent-elements"
   },
   "go_sig": "func AndBytes(dst, a, b []byte)",

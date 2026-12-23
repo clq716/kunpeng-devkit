@@ -47,7 +47,7 @@
 | 顶层 `query_sources` | 只列待重验的[私有单特性查询](plan9-source-disposition.md)完整 `function_id`，不得重复或混入计算源 |
 | `target.go_sig` | 须兼容各源签名。包装适配另写 `wrapper: {file, function}` |
 | `target.asm_file` | 须在 `package` 本层 |
-| `regions[].source` | `kernel`、`skeleton`、`primitive`、`project-reference`、`self-written` |
+| `regions[].source` | `kernel`、`skeleton`、`primitive`、`project-reference`、`self-written`；`adopted-kernel` 由[试跑](plan9-adopt.md)写入 |
 | `regions[].evidence` | 须在切片内且含站点锚点。多站点用 `site_id` 区分 |
 | `c_func`、`c_file` | [直调短计划](plan9-direct-entry.md)自动补入口名。其他局部复用须填源路径 |
 | `result`、`consumer` | 原语和骨架必填结果去向。单站点直调省略 |

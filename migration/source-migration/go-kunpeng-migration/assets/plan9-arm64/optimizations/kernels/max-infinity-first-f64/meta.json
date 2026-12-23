@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_max_infinity_first_f64",
       "c_func": "kp_max_infinity_first_f64",
       "march": "armv8-a",
       "requires": [],

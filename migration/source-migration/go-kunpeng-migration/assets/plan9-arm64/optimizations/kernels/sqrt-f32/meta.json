@@ -11,6 +11,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "kp_sqrt_f32",
       "c_func": "kp_sqrt_f32",
       "march": "armv8-a",
       "requires": [],

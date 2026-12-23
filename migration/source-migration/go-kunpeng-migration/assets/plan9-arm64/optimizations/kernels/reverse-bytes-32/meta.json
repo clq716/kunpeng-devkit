@@ -12,6 +12,7 @@
   "tiers": {
     "scalar": {
       "src": "scalar.c",
+      "symbol": "ReverseBytes32Scalar",
       "c_func": "ReverseBytes32Scalar",
       "march": "armv8-a",
       "requires": [],
@@ -19,6 +20,7 @@
     },
     "neon": {
       "src": "neon.c",
+      "symbol": "ReverseBytes32NEON",
       "c_func": "ReverseBytes32NEON",
       "march": "armv8-a+simd",
       "requires": ["simd"],

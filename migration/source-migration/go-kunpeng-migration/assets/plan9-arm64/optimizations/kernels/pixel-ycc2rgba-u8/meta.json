@@ -17,12 +17,14 @@
  "tiers": {
   "scalar": {
    "src": "scalar.c",
+   "symbol": "kp_ycc2rgba_u8_scalar",
    "march": "armv8-a",
    "requires": [],
    "no_vectorize": true
   },
   "neon": {
    "src": "neon.c",
+   "symbol": "kp_ycc2rgba_u8_neon",
    "march": "armv8-a+simd",
    "requires": []
   }

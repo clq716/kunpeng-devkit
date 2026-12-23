@@ -794,10 +794,12 @@ type goHost struct {
 	// 空列表表示已检查本文件的指令和本包的符号改名，字段缺失表示没有证据。
 	FileDirectives *[]string `json:"file_directives,omitempty"`
 	// Frame 给出汇编声明的 ABI0 栈帧布局，用来区分 ABI 返回槽写入与业务状态写入。
-	Frame      *goFrame      `json:"frame,omitempty"`
-	ValueUses  []goValueUse  `json:"function_value_uses,omitempty"`
-	Unresolved []goIndirect  `json:"unresolved_calls,omitempty"`
-	References []goReference `json:"go_references,omitempty"`
+	Frame *goFrame `json:"frame,omitempty"`
+	// NumericTypes 给出汇编声明签名里具名数值类型的底层类型，键与签名文本的写法一致。
+	NumericTypes map[string]string `json:"numeric_types,omitempty"`
+	ValueUses    []goValueUse      `json:"function_value_uses,omitempty"`
+	Unresolved   []goIndirect      `json:"unresolved_calls,omitempty"`
+	References   []goReference     `json:"go_references,omitempty"`
 	// 同名 Go 实现的位置，跳转形态由指令图核对。不能作为链接或等价证明。
 	JumpBody *goJumpBody `json:"jump_body,omitempty"`
 	// DispatchVariables 列出分发到该汇编入口的包级函数变量。
@@ -1839,6 +1841,39 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 	return frame
 }
 
+// namedNumericTypes 展开切片、指针与定长数组的元素，收集底层为数值或布尔的具名类型。
+func namedNumericTypes(sig *types.Signature, pkg *types.Package) map[string]string {
+	qualifier := func(other *types.Package) string {
+		if other == pkg {
+			return ""
+		}
+		return other.Name()
+	}
+	found := map[string]string{}
+	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+		for i := 0; i < tuple.Len(); i++ {
+			typ := tuple.At(i).Type()
+			switch t := types.Unalias(typ).(type) {
+			case *types.Slice:
+				typ = t.Elem()
+			case *types.Pointer:
+				typ = t.Elem()
+			}
+			if array, ok := types.Unalias(typ).(*types.Array); ok {
+				typ = array.Elem()
+			}
+			basic, ok := typ.Underlying().(*types.Basic)
+			if !ok || basic.Info()&(types.IsInteger|types.IsFloat|types.IsBoolean) == 0 || basic.Info()&types.IsUntyped != 0 {
+				continue
+			}
+			if label := types.TypeString(typ, qualifier); label != basic.Name() {
+				found[label] = basic.Name()
+			}
+		}
+	}
+	return found
+}
+
 func integerWord(typ types.Type, sizes types.Sizes) bool {
 	basic, ok := typ.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsInteger != 0 && sizes.Sizeof(typ) == sizes.Sizeof(types.Typ[types.Uintptr])
@@ -2797,6 +2832,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 						item.Frame = frameLayout(sig, sizes, f.Type, set)
 						if len(item.Assembly) == 1 {
 							item.GCPointerSlots = pointerSlots(set, sig, sizes)
+							item.NumericTypes = namedNumericTypes(sig, fn.Pkg())
 						}
 					}
 				}

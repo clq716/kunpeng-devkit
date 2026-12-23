@@ -12,6 +12,7 @@
   "tiers": {
     "neon": {
       "src": "neon.c",
+      "symbol": "kp_xor3_update_u64x128",
       "c_func": "kp_xor3_update_u64x128",
       "march": "armv8-a+simd",
       "requires": [

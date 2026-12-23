@@ -12,6 +12,7 @@
   "tiers": {
     "hw_crc32": {
       "src": "hw_crc32.c",
+      "symbol": "crc32c_hw",
       "march": "armv8-a+crc",
       "requires": [
         "crc32"
@@ -19,6 +20,7 @@
     },
     "hw_crc32_3way": {
       "src": "hw_crc32_3way.c",
+      "symbol": "crc32c_3way_hw",
       "march": "armv8-a+crc+crypto",
       "requires": [
         "crc32",
