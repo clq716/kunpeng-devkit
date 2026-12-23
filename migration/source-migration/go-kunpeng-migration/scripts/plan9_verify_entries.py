@@ -13,6 +13,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -32,7 +33,15 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
-from script_common import atomic_write_json, hash_file_sha256, run_process_group  # noqa: E402
+from script_common import (  # noqa: E402
+    atomic_write_json,
+    build_project_go_env,
+    hash_file_sha256,
+    run_process_group,
+)
+
+_ACTIVE_WORK_DIR = None
+_ACTIVE_PREFLIGHT = None
 
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")
@@ -178,8 +187,49 @@ def prepare(root, spec):
     return entries
 
 
-def _build_env(extra_env=None, gocache=None):
-    """按需构造带共享 GOCACHE 与附加变量的环境变量字典；无覆写时返回 None 以沿用当前环境。"""
+@contextmanager
+def _env_scope(work_dir, preflight):
+    """在当前批次内记录工作目录与前检路径，供深层 _build_env 调用继承统一 Go 环境。"""
+    global _ACTIVE_WORK_DIR, _ACTIVE_PREFLIGHT
+    previous = (_ACTIVE_WORK_DIR, _ACTIVE_PREFLIGHT)
+    _ACTIVE_WORK_DIR, _ACTIVE_PREFLIGHT = work_dir, preflight
+    try:
+        yield
+    finally:
+        _ACTIVE_WORK_DIR, _ACTIVE_PREFLIGHT = previous
+
+
+def _infer_work_dir(output_path):
+    """从输出路径向上查找含 build/ 或 reports/ 的工作区目录。"""
+    if not output_path:
+        return None
+    resolved = Path(output_path).resolve()
+    for parent in resolved.parents:
+        if parent.name in ("build", "reports"):
+            return parent.parent
+        if (parent / "build").is_dir() or (parent / "reports").is_dir():
+            return parent
+    return None
+
+
+def _infer_gocache(output_path):
+    """从输出路径向上探测工作区的 `build/gocache` 目录以便跨候选复用编译缓存。"""
+    work_dir = _infer_work_dir(output_path)
+    return (Path(work_dir) / "build" / "gocache") if work_dir is not None else None
+
+
+def _build_env(extra_env=None, gocache=None, work_dir=None, preflight=None):
+    """构造 Go 环境变量；有工作区时继承统一代理/缓存配置，无覆写时返回 None。"""
+    effective_work = work_dir if work_dir is not None else _ACTIVE_WORK_DIR
+    if effective_work is not None:
+        effective_preflight = preflight if preflight is not None else _ACTIVE_PREFLIGHT
+        env, _ = build_project_go_env(
+            effective_work,
+            preflight=effective_preflight,
+            gocache=gocache,
+            extra_env=extra_env,
+        )
+        return env
     if not extra_env and not gocache:
         return None
     env = dict(os.environ)
@@ -189,18 +239,6 @@ def _build_env(extra_env=None, gocache=None):
     if extra_env:
         env.update(extra_env)
     return env
-
-
-def _infer_gocache(output_path):
-    """从输出路径向上探测工作区的 `build/gocache` 目录以便跨候选复用编译缓存。"""
-    if not output_path:
-        return None
-    resolved = Path(output_path).resolve()
-    for parent in resolved.parents:
-        if (parent / "build").is_dir() or parent.name == "build":
-            bdir = parent if parent.name == "build" else (parent / "build")
-            return bdir / "gocache"
-    return None
 
 
 def _pkg_source_digest(package_dir):
@@ -1611,12 +1649,14 @@ def _run_verify_batch(
         # 来历先核对：上一轮对不上就不开始测量。
         retune_lineage(args.retune_of, entries)
     gocache_dir = args.gocache or _infer_gocache(out_dir)
+    work_dir = getattr(args, "work_dir", None) or _infer_work_dir(out_dir)
+    preflight = getattr(args, "preflight", None)
     cache_doc = read(args.test_cache) if (args.test_cache and args.test_cache.exists()) else {}
     results = []
     output = out_dir / "results.json"
     compiled_cache = {}
     spec_hash = sha(spec_path)
-    with tempfile.TemporaryDirectory(prefix="abba-bins-", dir=out_dir) as bin_tmp:
+    with _env_scope(work_dir, preflight), tempfile.TemporaryDirectory(prefix="abba-bins-", dir=out_dir) as bin_tmp:
         for i, e in enumerate(entries):
             results.append(
                 verify(
@@ -1664,6 +1704,8 @@ def _build_parser():
     p.add_argument("--mode", choices=["screen", "final"], default="final", help="screen: 3 rounds/50ms/30s filter; final: 3 rounds/50ms/45s lightweight verification (default)")
     p.add_argument("--from-screen", type=Path, default=None, help="run --mode final: read screen results.json and promote only winning candidate(s) vs baseline")
     p.add_argument("--gocache", type=Path, default=None, help="Shared GOCACHE directory reused across all candidate trees")
+    p.add_argument("--work-dir", type=Path, default=None, help="Migration work dir for unified Go proxy/cache environment (inferred from --output when omitted)")
+    p.add_argument("--preflight", type=Path, default=None, help="Optional preflight.json for Go module proxy/cache environment")
     p.add_argument("--rounds", type=int, default=None)
     p.add_argument("--benchtime", default=None, help="Override go test -benchtime (e.g. 150ms, 300ms)")
     p.add_argument("--rounds-adaptive", action="store_true", help="Stop benchmarks early on decisive geomean win or decisive regression after probe rounds")

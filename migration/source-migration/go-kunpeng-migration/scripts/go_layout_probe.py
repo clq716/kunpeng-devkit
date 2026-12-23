@@ -24,6 +24,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
+from script_common import build_project_go_env, classify_go_infra_error  # noqa: E402
 
 _CLEANUP_SKIP_DIRS = EXCLUDED_DIRS | {"vendor"}
 
@@ -117,6 +118,8 @@ def probe_types(
     go_bin: str = "go",
     tags: Optional[str] = None,
     keep_probe: bool = False,
+    work_dir: Optional[Path] = None,
+    preflight: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """在目标包中写入临时探针并运行 `go test` 实测结构体布局，结束后自动清理探针文件。"""
     pkg_dir = (project_root / pkg_rel).resolve()
@@ -151,8 +154,12 @@ def probe_types(
         pkg_arg = "./" if pkg_rel in (".", "") else ("./" + pkg_rel.lstrip("./"))
         cmd.append(pkg_arg)
 
-        env = dict(os.environ)
-        env.pop("GOROOT", None)
+        if work_dir is not None:
+            env, _ = build_project_go_env(work_dir, preflight=preflight, strip_goroot=True)
+        else:
+            env = dict(os.environ)
+            env.pop("GOROOT", None)
+            env["GOTOOLCHAIN"] = "local"
         try:
             proc = subprocess.run(
                 cmd,
@@ -164,10 +171,17 @@ def probe_types(
                 timeout=300,
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"go test layout probe timed out after 300s: {exc}") from exc
+            captured = exc.output or exc.stdout or ""
+            if isinstance(captured, bytes):
+                captured = captured.decode("utf-8", errors="replace")
+            infra = classify_go_infra_error(captured, timed_out=True)
+            prefix = f"[{infra}] " if infra else ""
+            raise RuntimeError(f"{prefix}go test layout probe timed out after 300s: {exc}") from exc
         m = re.search(r"(?m)^LAYOUT_JSON:(.+)$", proc.stdout)
         if proc.returncode != 0 or not m:
-            raise RuntimeError(f"go test layout probe failed (exit {proc.returncode}):\n{proc.stdout[-1500:]}")
+            infra = classify_go_infra_error(proc.stdout or "", timed_out=False)
+            prefix = f"[{infra}] " if infra else ""
+            raise RuntimeError(f"{prefix}go test layout probe failed (exit {proc.returncode}):\n{proc.stdout[-1500:]}")
         structs_list = json.loads(m.group(1))
         return {
             "schema_version": 1,
@@ -225,6 +239,8 @@ def main() -> int:
     ins.add_argument("--format", choices=["json", "header", "plan9"], default="json")
     ins.add_argument("--out", type=Path)
     ins.add_argument("--keep-probe", action="store_true")
+    ins.add_argument("--work-dir", type=Path, help="Migration work dir for unified Go proxy/cache environment")
+    ins.add_argument("--preflight", type=Path, help="Optional preflight.json for Go module proxy/cache environment")
 
     cl = sub.add_parser("cleanup", help="Remove leftover layout probe test files")
     cl.add_argument("--project-root", required=True, type=Path)
@@ -244,6 +260,8 @@ def main() -> int:
             go_bin=args.go_bin,
             tags=args.tags,
             keep_probe=args.keep_probe,
+            work_dir=args.work_dir,
+            preflight=args.preflight,
         )
         output = json.dumps(doc, ensure_ascii=False, indent=2) + "\n" if args.format == "json" else format_defines(doc, args.format)
         if args.out:

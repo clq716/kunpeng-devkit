@@ -27,7 +27,12 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from script_common import now_iso, run_process_group  # noqa: E402
+from script_common import (  # noqa: E402
+    build_project_go_env,
+    classify_go_infra_error,
+    now_iso,
+    run_process_group,
+)
 
 SCHEMA_VERSION = 1
 DEFAULT_BASELINE_TAGS = "noasmtest"
@@ -143,9 +148,15 @@ def _run_once(
     tags: str,
     timeout_s: int,
     log_path: Optional[Path],
+    work_dir: Optional[Path] = None,
+    preflight: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """在指定构建标签下执行一次差分命令，超时时强杀整组并按宽限期回收管道。"""
-    env = dict(os.environ)
+    if work_dir is not None:
+        env, _ = build_project_go_env(work_dir, preflight=preflight)
+    else:
+        env = dict(os.environ)
+        env["GOTOOLCHAIN"] = "local"
     env["GOFLAGS"] = _build_goflags(env.get("GOFLAGS") or "", tags)
     env["GO"] = go_bin
     started = time.time()
@@ -164,7 +175,7 @@ def _run_once(
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(combined, encoding="utf-8")
-    return {
+    record: Dict[str, Any] = {
         "tags": tags,
         "exit_code": rc,
         "timed_out": timed_out,
@@ -172,6 +183,11 @@ def _run_once(
         "log": str(log_path) if log_path else "",
         "output": combined,
     }
+    if timed_out or rc != 0:
+        error_kind = classify_go_infra_error(combined, timed_out=timed_out)
+        if error_kind:
+            record["error_kind"] = error_kind
+    return record
 
 
 def _evaluate_metrics(
@@ -261,6 +277,7 @@ def _parse_args() -> argparse.Namespace:
     )
     ap.add_argument("--project-root", required=True, type=Path, help="Project tree the command runs in")
     ap.add_argument("--work-dir", type=Path, help="Task work dir; logs and the default receipt go under it")
+    ap.add_argument("--preflight", type=Path, help="Optional preflight.json for Go module proxy/cache environment")
     ap.add_argument("--go", help="Go binary (default: `go` from PATH)")
     ap.add_argument("--cmd", required=True, help="Shell command run in --project-root, e.g. 'go test ./pkg -run X -count=1'")
     ap.add_argument("--candidate-tags", default="", help="Extra build tags for the candidate run (default: none)")
@@ -304,7 +321,10 @@ def main() -> int:
     runs: Dict[str, Dict[str, Any]] = {}
     for label, tags in (("candidate", args.candidate_tags), ("baseline", args.baseline_tags)):
         log_path = (log_dir / f"dual_build_diff_{label}.log") if log_dir is not None else None
-        runs[label] = _run_once(args.cmd, project_root, go_bin, tags, args.timeout, log_path)
+        runs[label] = _run_once(
+            args.cmd, project_root, go_bin, tags, args.timeout, log_path,
+            work_dir=args.work_dir, preflight=args.preflight,
+        )
 
     failures: List[str] = []
     for label in ("candidate", "baseline"):
@@ -313,6 +333,17 @@ def main() -> int:
             failures.append(f"{label} run timed out after {args.timeout}s")
         elif run["exit_code"] != 0:
             failures.append(f"{label} run failed with exit code {run['exit_code']} (tags={run['tags'] or 'none'})")
+        error_kind = run.get("error_kind")
+        if error_kind == "network_timeout":
+            failures.append(
+                f"{label} run error_kind=network_timeout: Go module download/network timeout; "
+                "check `go_verify_gate.py go-env` proxy and GOMODCACHE settings before retrying"
+            )
+        elif error_kind == "dependency_auth":
+            failures.append(
+                f"{label} run error_kind=dependency_auth: private repository authentication failed; "
+                "ask for a local checkout path and use a replace directive"
+            )
 
     comparisons = _evaluate_metrics(
         metrics, runs, args.metric_agg, args.higher_is_better, args.max_regression_pct, failures
@@ -323,6 +354,11 @@ def main() -> int:
         if not identical:
             failures.append("normalized output differs between candidate and baseline (--require-identical)")
 
+    run_kinds = [runs[label].get("error_kind") for label in ("candidate", "baseline")]
+    top_error_kind = (
+        "dependency_auth" if "dependency_auth" in run_kinds
+        else ("network_timeout" if "network_timeout" in run_kinds else None)
+    )
     receipt = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": _now_iso(),
@@ -334,7 +370,10 @@ def main() -> int:
         "max_regression_pct": args.max_regression_pct,
         "require_identical": bool(args.require_identical),
         "runs": {
-            label: {k: run[k] for k in ("tags", "exit_code", "timed_out", "elapsed_s", "log")}
+            label: {
+                **{k: run[k] for k in ("tags", "exit_code", "timed_out", "elapsed_s", "log")},
+                **({"error_kind": run["error_kind"]} if run.get("error_kind") else {}),
+            }
             for label, run in runs.items()
         },
         "comparisons": comparisons,
@@ -342,6 +381,8 @@ def main() -> int:
         "passed": not failures,
         "failures": failures,
     }
+    if top_error_kind:
+        receipt["error_kind"] = top_error_kind
 
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)

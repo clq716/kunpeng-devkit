@@ -41,7 +41,14 @@ if str(_SCRIPT_DIR) not in sys.path:
 import go_diff_matrix  # noqa: E402
 from asset_registry import CROSS_BUILD  # noqa: E402
 from go_verify_gate import PLACEHOLDER_RE, SKILL_DIR, build_go_env, run_step  # noqa: E402
-from script_common import RUNTIME_ORACLES, atomic_write_json, hash_file_sha256, now_iso, slugify  # noqa: E402
+from script_common import (  # noqa: E402
+    RUNTIME_ORACLES,
+    atomic_write_json,
+    classify_go_infra_error,
+    hash_file_sha256,
+    now_iso,
+    slugify,
+)
 
 ORACLE_SCHEMA = 1
 ORACLE_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "oracle_test.go.tmpl"
@@ -254,6 +261,15 @@ def outcome(step: Dict[str, Any], result_path: Path) -> Dict[str, Any]:
     超时、信号、编译失败各归其类，其余非零退出只要不是工具链报错就按 `crashed` 处理，因为进程死在候选里。
     """
     result = _read_json(result_path)
+    text = step.get("output_tail") or ""
+    infra = classify_go_infra_error(text, timed_out=bool(step.get("timed_out")))
+    if infra:
+        return {
+            "status": "environment",
+            "error_kind": infra,
+            "result": result,
+            "reason": f"Go module {infra}: " + text[-600:],
+        }
     if step.get("timed_out"):
         return {"status": "timed-out", "result": result}
     if result and result.get("complete"):
@@ -419,7 +435,8 @@ class _Context:
     """一轮验证共用的路径与环境。"""
 
     def __init__(self, spec: Dict[str, Any], matrix: Dict[str, Any], entry: str, test: str, out_dir: Path, stem: str,
-                 qemu: Optional[Dict[str, Any]], invariant: Optional[str]):
+                 qemu: Optional[Dict[str, Any]], invariant: Optional[str],
+                 preflight_path: Optional[Path] = None):
         self.work_dir = Path(spec["work_dir"]).resolve()
         self.tree = Path(spec["tree"]).resolve(strict=True)
         self.package = str(spec["package"] or ".")
@@ -429,7 +446,10 @@ class _Context:
         self.go = str(spec.get("go") or "go")
         self.timeout = int(spec.get("timeout") or DEFAULT_TIMEOUT)
         self.tag_args = ["-tags", ",".join(spec["tags"])] if spec.get("tags") else []
-        self.native_env = dict(os.environ)
+        self.preflight_path = preflight_path
+        self.native_env, self.go_module_env = build_go_env(
+            self.work_dir, preflight=preflight_path, return_meta=True
+        )
         self.qemu, self.matrix, self.invariant = qemu, matrix, invariant
 
 
@@ -480,12 +500,16 @@ def _run_qemu_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dic
     qemu = ctx.qemu or {}
     golden, binary = ctx.out_dir / f"{ctx.stem}.golden.json", ctx.out_dir / f"{ctx.stem}.amd64.test"
     golden.unlink(missing_ok=True)
-    env = build_go_env(ctx.work_dir, "linux", "amd64")
+    env = build_go_env(ctx.work_dir, "linux", "amd64", preflight=ctx.preflight_path)
     env["CGO_ENABLED"] = "0"
     step = _run_go(ctx, ["test", "-c", "-o", str(binary), *ctx.tag_args, ctx.pkg_arg], env, ctx.timeout, "oracle-cross-compile")
     if not step["passed"]:
-        return {"status": "environment", "result": None,
-                "reason": "cross-compiling the amd64 test binary failed: " + (step.get("output_tail") or "")[-300:]}, step, {}
+        verdict = {"status": "environment", "result": None,
+                   "reason": "cross-compiling the amd64 test binary failed: " + (step.get("output_tail") or "")[-300:]}
+        infra = classify_go_infra_error(step.get("output_tail") or "", timed_out=bool(step.get("timed_out")))
+        if infra:
+            verdict["error_kind"] = infra
+        return verdict, step, {}
     command = [qemu["path"], *(["-cpu", "max"] if qemu.get("cpu_max", True) else []), str(binary),
                f"-test.run=^{ctx.test}$", "-test.count=1", f"-test.timeout={ctx.timeout}s"]
     export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
@@ -597,8 +621,8 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     if invariant and matrix["comparison"] != "round-trip":
         raise ValueError("--invariant applies only when the comparison is round-trip")
     reference, has_reference = _reference_spec(spec, evidence["consistency"])
-    qemu = qemu_probe(Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json",
-                      spec.get("qemu"))
+    preflight_path = Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json"
+    qemu = qemu_probe(preflight_path, spec.get("qemu"))
     plan = schedule(evidence["consistency"], qemu, reference=has_reference, forced=spec.get("oracle_mode"))
     max_attempts = DEFAULT_MAX_ATTEMPTS if spec.get("max_attempts") is None else int(spec["max_attempts"])
     if max_attempts < 1:
@@ -628,7 +652,8 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
         "candidate": candidate, "qemu": qemu, "matrix": str(matrix_path.relative_to(work_dir)), "matrix_counts": matrix["counts"],
         "tiers": [], "downgrades": [], "generated_at": now_iso(),
     }
-    ctx = _Context(spec, matrix, entry, test, out_dir, stem, qemu, invariant)
+    ctx = _Context(spec, matrix, entry, test, out_dir, stem, qemu, invariant, preflight_path=preflight_path)
+    receipt["go_module_env"] = ctx.go_module_env
     driver.write_text(render_driver(matrix, package=go_package_name(ctx.package_dir), entry=entry, test_name=test,
                                     reference=reference, invariant=invariant), encoding="utf-8")
     verdict: Dict[str, Any] = {"status": "environment", "result": None, "reason": "no oracle tier was run"}
@@ -644,7 +669,10 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
                 "mode": tier["mode"], "status": verdict["status"], "reason": verdict.get("reason", ""), "step": step,
                 **{key: (str(value) if isinstance(value, Path) else value) for key, value in extra.items()},
             })
-            if verdict["status"] in ("passed", "mismatch", "crashed", "build-failed", "timed-out"):
+            if (
+                verdict["status"] in ("passed", "mismatch", "crashed", "build-failed", "timed-out")
+                or verdict.get("error_kind") in ("network_timeout", "dependency_auth")
+            ):
                 break
             # 其余结论说明这一档在当前环境里得不到对照，降到下一档。
             receipt["downgrades"].append({"from": tier["mode"], "reason": verdict.get("reason") or verdict["status"]})
@@ -669,6 +697,10 @@ def _finish(
 ) -> Dict[str, Any]:
     """写回执与尝试历史：通过即清空历史，失败记一次最小反例并判断是否停机。"""
     mode = receipt.get("oracle_mode")
+    infra = verdict.get("error_kind")
+    if infra in ("network_timeout", "dependency_auth"):
+        receipt["error_kind"] = infra
+        receipt["go_module_env"] = receipt.get("go_module_env") or {}
     verified = bool(receipt.get("passed")) and mode in RUNTIME_ORACLES
     receipt.update(verification_status="verified" if verified else "needs-human-signoff",
                    review_required=not verified, scalar_verified=verified)
@@ -683,6 +715,19 @@ def _finish(
             atomic_write_json(history_file, history)
         return dict(summary, stop=False, counterexample=None, next_action=None, history=str(history_file),
                     **({} if verified else {"note": "no runtime oracle ran: the gate blocks this entry until a human signs it off"}))
+    if infra in ("network_timeout", "dependency_auth"):
+        if infra == "network_timeout":
+            next_action = (
+                "Go module network timeout: check `go_verify_gate.py go-env` for the resolved GOPROXY/GOMODCACHE "
+                "and retry; do not consume a candidate attempt"
+            )
+        else:
+            next_action = (
+                "Private repository authentication failed: ask for a local checkout path and point the dependency "
+                "to it with a replace directive before retrying"
+            )
+        return dict(summary, status="environment", error_kind=infra, stop=False, counterexample=None,
+                    history=str(history_file), next_action=next_action)
     history["max_attempts"] = max_attempts
     counterexample = counterexample_from_verdict(
         verdict, entry=receipt["entry"], oracle_mode=mode, candidate=receipt.get("candidate") or [], history=history,
@@ -736,7 +781,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     spec["function_ids"] = spec.pop("function_id")
     result = verify(spec)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    return {"passed": 0, "needs-signoff": 0, "failed": 2, "stopped": 3}[result["status"]]
+    return {"passed": 0, "needs-signoff": 0, "environment": 1, "failed": 2, "stopped": 3}[result["status"]]
 
 
 def cmd_counterexample(args: argparse.Namespace) -> int:
