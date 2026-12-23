@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from typing import Any, Dict, Optional
 
 sys.dont_write_bytecode = True
 from script_common import ensure_plan9_analyzer
