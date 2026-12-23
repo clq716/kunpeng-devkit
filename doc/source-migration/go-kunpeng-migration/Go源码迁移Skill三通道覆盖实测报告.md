@@ -2,6 +2,7 @@
 
 ## 1. 元信息与口径
 
+- 基线关系（2026-12-23 补注）：本报告是阶段二的首次度量，保留为历史记录。它按函数行与 `fast_path`、`located`、`upstream_c_source` 判定，通道 B 的实现口径为 0，另算的兼容孪生 423 处只是设计上限，没有经过准入。三通道占比以[三通道基线度量报告](Go源码迁移Skill三通道基线度量报告.md)为唯一权威基线：按 `c_seed_route` 重算并去重，跨构建孪生经一致性准入后自收口修补 WP3 起计入通道 B。按该口径，可实施目标 1111 个里通道 B 为 291 个（26.2%），其中跨构建孪生 224 个、同族参考 67 个。第 4 节的三个机制问题里，基线标签与运行时分派两项由跨构建孪生准入绕开；上游 C 为 0 的原因是冻结语料的快照不含 `.c` 文件，检测链路本身没有缺陷。
 - 实测日期：2026-12-22。引擎指纹 `engine_sha256=38eb4ce752f4`，对应分支 `go-mig-v8` 提交 `416ef91f`（阶段一 P0）与 `ca67b9da`（文档）。
 - 数据来源：当前引擎对 v1 固定语料 183 项目的完整复跑，结果目录 `plan9-analysis-results/run-fov2li73`（dev 111 项）与 `run-63sri8_8`（validation 72 项）。逐函数证据读取自 `matching/p*/migration-briefs.json`。
 - 复跑命令：`python3 -B migration/source-migration-test/go-kunpeng-migration-selftest/run_analysis_corpus.py --split dev|validation --work-dir "$HOME/Workspace/plan9-analysis-results"`。

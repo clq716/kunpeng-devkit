@@ -68,7 +68,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 
 全部通过时状态为 `verified`；`state_manager.py gate` 要求每个切换项都是 `verified`。
 
-## 4. 失败回滚
+## 4. 版本升级
+
+阶段 2 记录了目标架构候选版本的依赖用 `--kind version --target <版本> --files go.mod go.sum`：在工作副本内改 `require` 并执行 `go mod tidy`，再 `--action record` 与 `--action verify`；`--action verify` 校验 `go.mod` 的 `require` 与 `go.sum` 条目是否都指向该版本。
+
+默认逐项向用户确认后执行。仅当新版本与锁定版本同主版本、且只在目标架构路径新增实现（源架构路径的构建标签与导出符号未变）时可自动升级，并在阶段 4 基线构建中验证、在交付说明中告知；基线构建失败或任一条件不满足时用 `--action rollback` 回滚并回到确认流程。
+
+## 5. 失败回滚
 
 校验失败时脚本把原因追加到 `reports/switch_failures.txt`，并把该项标记为 `failed`。此时：
 
@@ -80,7 +86,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 
 回滚只恢复本次备份覆盖的文件，保留此前已成功的切换项。回滚后回到阶段 2 重新分析该依赖，或在阶段 3 重新向用户确认处置方式。
 
-## 5. 禁止动作
+## 6. 禁止动作
 
 - 未取得用户逐项确认不得执行任何切换命令。
 - 不得在 `SOURCE_ROOT` 内执行切换。

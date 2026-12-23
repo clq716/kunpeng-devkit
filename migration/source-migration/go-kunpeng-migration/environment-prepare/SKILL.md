@@ -30,8 +30,21 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --work-dir "$WORK_DIR" \
   --output "$WORK_DIR/reports/preflight.json" \
   --stage-reports 1 --summary
-# 结束阶段前按主 SKILL.md 阶段 1 复核项目 Go、标签、架构等级及 CGO，重扫并记录 phase 1 end。
+# 复检后按项目实际的 Go 版本与 CGO 复扫，再记录 phase 1 end
+PROJECT_GO="$(python3 -B -c 'import json,sys; g=json.load(open(sys.argv[1]))["host"]["tools"]["go_installations"]; print(g[0]["path"] if g else "")' "$WORK_DIR/reports/preflight.json")"
+if [ -n "$PROJECT_GO" ]; then
+  VERSION="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env GOVERSION)" || exit 1
+  CGO="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env CGO_ENABLED)" || exit 1
+  ASM_CONTEXT=(--go-version "$VERSION" --amd64-level 1)
+  case "$CGO" in 1) ASM_CONTEXT+=(--cgo) ;; 0) ;; *) exit 1 ;; esac
+  python3 -B "$SKILL_DIR/scripts/preflight_scan.py" --project-root "$PROJECT_ROOT" \
+    --work-dir "$WORK_DIR" --output "$WORK_DIR/reports/preflight.json" \
+    --stage-reports 1 --summary "${ASM_CONTEXT[@]}" || exit 1
+fi
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
+
+复检后取首个可用 Go 作为 `PROJECT_GO`。在项目目录读实际版本和 CGO，按实际配置调整 `ASM_CONTEXT` 的 `--tags`、`--amd64-level` 与 `--cgo`；无法确定时保留待确认项。后续各阶段的 `--go` 一律使用项目 Go。预检返回 `no_go_sources` 阻断时，按主 `SKILL.md` 的[异常处理](../references/exception-handling.md)中止确认。预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单。
 
 探测采集分四类：
 
@@ -77,5 +90,5 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 - 安装失败不无限重试：单个下载按 `--retries` 重试，失败原因写进 `tool_install_report.json`，对应待确认项的选项收敛为重试、提供路径或中止。
 - 磁盘不足只写待确认项，严禁删除项目或系统文件腾空间。
 - 阶段 3 的 `generator_route` / `cgo_strategy` 决策改变路线后，必须重跑 `tool_installer.py` 与预检，补齐新路线需要的工具。
-- 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。不要用 `--stage-reports all`，原因见主 `SKILL.md` 阶段 3 第 3 步。
+- 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。不要用 `--stage-reports all`，原因见主 `SKILL.md` 阶段 3 第 2 步。
 - 自动安装仍装不上的项，按 [tool-registry.md](references/tool-registry.md)、[download-verification.md](references/download-verification.md)、[build-tools-reference.md](references/build-tools-reference.md)、[ai-migration-download.md](references/ai-migration-download.md) 手动处理；弱网或离线环境先读 [offline-dependencies.md](references/offline-dependencies.md)；Sonic Native 专有链见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。
