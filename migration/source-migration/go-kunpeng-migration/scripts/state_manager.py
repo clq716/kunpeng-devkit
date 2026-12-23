@@ -2531,9 +2531,11 @@ def _check_target_abba(
                 f"Target {tid} ABBA stayed within noise band vs baseline ({ratio}) — accepted under Plan C single-tier policy"
             )
             return
+        # 基线胜出时选中的是基线行，它没有比值：诊断写出每个候选的比值，不用 None 掩盖差距。
+        ratios = ", ".join(f"{item.get('id')}={item.get('geomean_ratio')}" for item in evidence.get("candidates") or [])
         failures.append(
-            f"Target {tid} ABBA did not beat baseline or failed tolerance (ratio={ratio}); "
-            "tune candidate or pass --rounds"
+            f"Target {tid} ABBA did not beat baseline or failed tolerance (selected {selected or 'none'}; "
+            f"candidate ratio {ratios or 'none recorded'}); tune candidate or pass --rounds"
         )
         return
     reason = evidence.get("selection_reason")
