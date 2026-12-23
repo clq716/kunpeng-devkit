@@ -26,29 +26,86 @@ from plan9_frame import SCOPE_MODES
 def add_discovery_argument(parser):
     parser.add_argument("--include-auxiliary", action="store_true",
                         help="Include vendor, testdata and underscore directories during automatic assembly discovery")
+    parser.add_argument("--exclude-file", action="append", default=[],
+                        help="Project-relative POSIX path skipped during assembly discovery (repeatable; never opened)")
+    parser.add_argument("--exclude-preflight", type=Path, default=None,
+                        help="preflight.json whose Sonic Native .s paths are skipped during assembly discovery")
 
 
-def _walk_asm_candidates(project, include_auxiliary=False):
-    """单次遍历 .s 候选，使用与旧清单相同的目录边界。"""
+def _normalize_rel_path(value):
+    """把排除路径规整成相对项目根的 POSIX 形式，便于与发现结果比对。"""
+    text = str(value).strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.rstrip("/")
+
+
+def _preflight_sonic_native_paths(preflight):
+    """只读 preflight.json，返回 Sonic Native 汇编的相对路径（去重）；JSON 非法时抛 ValueError。"""
+    doc = json.loads(Path(preflight).read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError(f"preflight document must be a JSON object: {preflight}")
+    project = doc.get("project") or {}
+    if not isinstance(project, dict):
+        raise ValueError(f"preflight project must be a JSON object: {preflight}")
+    plan9 = project.get("plan9_asm") or {}
+    ownership = project.get("file_ownership") or {}
+    entries = list(plan9.get("sonic_native_asm_files") or []) if isinstance(plan9, dict) else []
+    if isinstance(ownership, dict):
+        entries += list(ownership.get("sonic_native_asm") or [])
+    paths = []
+    for entry in entries:
+        rel = entry.get("path") if isinstance(entry, dict) else entry
+        rel = _normalize_rel_path(rel) if isinstance(rel, str) else ""
+        if rel and rel not in paths:
+            paths.append(rel)
+    return paths
+
+
+def _resolve_exclude_files(args):
+    """合并 --exclude-file 与 --exclude-preflight 的排除路径；都未指定时返回空集合。"""
+    excluded = set()
+    for value in getattr(args, "exclude_file", None) or []:
+        rel = _normalize_rel_path(value)
+        if rel:
+            excluded.add(rel)
+    preflight = getattr(args, "exclude_preflight", None)
+    if preflight is not None:
+        excluded.update(_preflight_sonic_native_paths(preflight))
+    return excluded
+
+
+def _walk_asm_candidates(project, include_auxiliary=False, exclude_files=None):
+    """单次遍历 .s 候选，使用与旧清单相同的目录边界；命中 exclude_files 的相对路径直接跳过。"""
+    excluded = {_normalize_rel_path(item) for item in (exclude_files or ()) if str(item).strip()}
     for directory, dirs, files in os.walk(project):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and (
             include_auxiliary or not d.startswith("_") and d not in ("vendor", "testdata")
         ))
         for name in sorted(files):
             if name.endswith(".s") and not name.startswith((".", "_")):
-                yield Path(directory) / name
+                path = Path(directory) / name
+                if excluded:
+                    try:
+                        rel = path.relative_to(project).as_posix()
+                    except ValueError:
+                        rel = ""
+                    if _normalize_rel_path(rel) in excluded:
+                        # 排除路径在发现阶段即跳过：不 lstat、不读取文件内容。
+                        continue
+                yield path
 
 
-def _discover(project):
+def _discover(project, exclude_files=None):
     """为冻结清单保留原有文件名候选规则，实时分析使用构建判定。"""
-    for path in _walk_asm_candidates(project):
+    for path in _walk_asm_candidates(project, exclude_files=exclude_files):
         if analyzer_common.arch_filename_component(path.name, "amd64"):
             yield path.relative_to(project)
 
 
-def _iter_asm_candidates(project, include_auxiliary=False):
+def _iter_asm_candidates(project, include_auxiliary=False, exclude_files=None):
     """按构建发现边界迭代普通汇编文件，忽略软链接和特殊文件。"""
-    for path in _walk_asm_candidates(project, include_auxiliary):
+    for path in _walk_asm_candidates(project, include_auxiliary, exclude_files):
         try:
             if stat.S_ISREG(path.lstat().st_mode):
                 yield path.relative_to(project)
@@ -56,9 +113,9 @@ def _iter_asm_candidates(project, include_auxiliary=False):
             continue
 
 
-def _list_asm_candidates(project, include_auxiliary=False):
+def _list_asm_candidates(project, include_auxiliary=False, exclude_files=None):
     """收集待判定的普通汇编文件，忽略软链接和特殊文件。"""
-    return list(_iter_asm_candidates(project, include_auxiliary))
+    return list(_iter_asm_candidates(project, include_auxiliary, exclude_files))
 
 
 def _finish_discover(project, args, candidates):
@@ -91,7 +148,10 @@ def _finish_discover(project, args, candidates):
 
 def _constraint_discover(project, args):
     """实时发现由同一批构建判定筛选所有文件。"""
-    admitted, unresolved, _ = _finish_discover(project, args, _list_asm_candidates(project, getattr(args, "include_auxiliary", False)))
+    admitted, unresolved, _ = _finish_discover(
+        project, args,
+        _list_asm_candidates(project, getattr(args, "include_auxiliary", False), _resolve_exclude_files(args)),
+    )
     return admitted, unresolved
 
 
@@ -116,7 +176,9 @@ def _extract(args):
     explicit = bool(args.amd64)
     discover = args.package_dir is None and not explicit
     if discover:
-        candidates = _list_asm_candidates(project, getattr(args, "include_auxiliary", False))
+        candidates = _list_asm_candidates(
+            project, getattr(args, "include_auxiliary", False), _resolve_exclude_files(args)
+        )
         if not candidates:
             raise brief.QueryError("no-asm", "no amd64 assembly found; select a .s file with --amd64",
                                    next="check the project path or select a file with --amd64")
@@ -172,6 +234,8 @@ def _analysis_paths(args):
         raise ValueError("provide --project-root or --cpg")
     if args.cpg and (args.amd64 or args.arm64 or args.layout_dir or args.package_dir is not None or args.extractor):
         raise ValueError("--cpg cannot be combined with source selection or --extractor")
+    if args.cpg and (getattr(args, "exclude_file", None) or getattr(args, "exclude_preflight", None)):
+        raise ValueError("--cpg cannot be combined with --exclude-file or --exclude-preflight")
     if args.package_dir is not None and (args.amd64 or args.arm64):
         raise ValueError("--package-dir cannot be combined with --amd64 or --arm64")
     if args.package_dir is None and not args.amd64 and (args.arm64 or args.layout_dir):

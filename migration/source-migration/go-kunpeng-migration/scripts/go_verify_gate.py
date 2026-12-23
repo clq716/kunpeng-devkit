@@ -1868,6 +1868,40 @@ def _no_fallback_asm_target_packages(preflight: Dict[str, Any], project_root: Pa
     return aliases
 
 
+def _scope_package_dirs(project_root: Path, scopes: Tuple[str, ...]) -> List[Path]:
+    """列出路径含指定作用域目录段、且含非测试 Go 文件的包目录。"""
+    found: List[Path] = []
+    for dirpath, dirnames, filenames in os.walk(project_root):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS and d not in DIGEST_SKIP_DIRS]
+        rel = Path(dirpath).relative_to(project_root).as_posix()
+        if rel == "." or not any(part in scopes for part in rel.split("/")):
+            continue
+        if any(name.endswith(".go") and not name.endswith("_test.go") for name in filenames):
+            found.append(Path(dirpath))
+    return found
+
+
+def _sonic_native_target_packages(preflight: Dict[str, Any], project_root: Path) -> set:
+    """收集 Sonic Native 目标包别名：asm2arm 产物目录与 native/、loader/ 作用域内无纯 Go arm64 回退的包。"""
+    proj = preflight.get("project") or {}
+    if not (proj.get("generators") or {}).get("sonic_native"):
+        return set()
+    module_path = _go_module_path(project_root)
+    dirs = set()
+    for rel in (proj.get("file_ownership") or {}).get("sonic_native_asm") or []:
+        rel = str(rel or "")
+        asm_path = project_root / rel
+        if rel and asm_path.is_file() and not _has_pure_go_arm64_fallback(asm_path.parent):
+            dirs.add(Path(rel).parent.as_posix())
+    for pkg_dir in _scope_package_dirs(project_root, ("native", "loader")):
+        if not _has_pure_go_arm64_fallback(pkg_dir):
+            dirs.add(pkg_dir.relative_to(project_root).as_posix())
+    aliases: set = set()
+    for rel_dir in dirs:
+        aliases |= _dir_aliases(rel_dir, module_path)
+    return aliases
+
+
 def _rel_from_module_suffix(path_text: str, module_path: str) -> Optional[str]:
     """尝试从绝对路径中截出 module 路径之后的后缀作为相对目录。"""
     if not module_path:
@@ -1954,11 +1988,19 @@ def _parse_go_build_errors_by_pkg(
     return groups
 
 
-def _is_missing_asm_diag(line: str) -> bool:
-    """判断单条诊断是否属于缺失汇编实现特征，排除混杂的语法/类型/未定义错误。"""
+def _is_missing_asm_diag(line: str, allow_native_undefined: bool = False) -> bool:
+    """判断单条诊断是否属于缺失汇编实现特征，排除混杂的语法/类型/未定义错误。
+
+    `allow_native_undefined=True` 仅用于 Sonic Native 目标包：放行未混入
+    `syntax error` / `cannot find package` / `redeclared` / `cgo:` 的 `undefined:` 诊断。
+    """
     low = (line or "").lower()
-    if any(marker in low for marker in ("undefined:", "redeclared", "cgo:")):
+    if any(marker in low for marker in ("redeclared", "cgo:")):
         return False
+    if "undefined:" in low:
+        return bool(allow_native_undefined) and not any(
+            marker in low for marker in ("syntax error", "cannot find package")
+        )
     return ("missing function body" in low) or ("build constraints exclude all go files" in low)
 
 
@@ -2219,9 +2261,12 @@ def _baseline_ready(
     env_arm64: Dict[str, str],
     env_amd64: Dict[str, str],
     meta: Dict[str, Any],
+    sonic_targets: Optional[set] = None,
 ) -> int:
     """执行阶段 4 适配后基线构建；遇网络超时或鉴权故障立即早停，避免多步重复超时。"""
+    sonic_targets = sonic_targets or set()
     expected_found: set = set()
+    expected_reasons: Dict[str, str] = {}
     unexpected_found: set = set()
     steps: List[Dict[str, Any]] = []
 
@@ -2235,14 +2280,22 @@ def _baseline_ready(
             diagnostics = [line for line in lines if line.strip()]
             if not diagnostics:
                 continue
+            native = exempt and _pkg_in_targets(package, sonic_targets, module_path)
             is_expected = (
                 exempt
-                and _pkg_in_targets(package, targets, module_path)
-                and all(_is_missing_asm_diag(line) for line in diagnostics)
+                and (native or _pkg_in_targets(package, targets, module_path))
+                and all(_is_missing_asm_diag(line, allow_native_undefined=native) for line in diagnostics)
             )
             if is_expected:
                 expected.append(package)
                 expected_found.add(package)
+                reason = (
+                    "expected_missing_native_codegen"
+                    if native and any("undefined:" in line.lower() for line in diagnostics)
+                    else "expected_missing_asm"
+                )
+                if reason == "expected_missing_native_codegen" or package not in expected_reasons:
+                    expected_reasons[package] = reason
             else:
                 unexpected.append(package)
                 unexpected_found.add(package)
@@ -2268,7 +2321,7 @@ def _baseline_ready(
         if exp and not unexp:
             nt_step = _run_non_target_build(
                 non_target_name, args.go, project_root, env_arm64,
-                args.timeout_sec, targets, module_path, tags=tag,
+                args.timeout_sec, targets | sonic_targets, module_path, tags=tag,
             )
             if nt_step.get("passed"):
                 nt_step.pop("full_output", None)
@@ -2334,6 +2387,10 @@ def _baseline_ready(
         "error_kind": error_kind,
         "go_module_env": meta,
         "expected_missing_asm_packages": sorted(expected_found),
+        "expected_missing_asm_details": [
+            {"package": pkg, "reason": expected_reasons.get(pkg, "expected_missing_asm")}
+            for pkg in sorted(expected_found)
+        ],
         "unexpected_error_packages": sorted(unexpected_found),
         "steps": steps,
         "receipt_path": str(out_path),
@@ -2374,8 +2431,10 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     if args.phase == "probe":
         return _baseline_probe(args, project_root, out_path, module_path, can_amd64, env_arm64, env_amd64, meta)
     targets = _no_fallback_asm_target_packages(preflight, project_root)
+    sonic_targets = _sonic_native_target_packages(preflight, project_root)
     return _baseline_ready(
-        args, project_root, out_path, module_path, neg_tags, can_amd64, targets, env_arm64, env_amd64, meta
+        args, project_root, out_path, module_path, neg_tags, can_amd64, targets, env_arm64, env_amd64, meta,
+        sonic_targets=sonic_targets,
     )
 
 

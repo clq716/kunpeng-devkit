@@ -49,7 +49,7 @@
 | 确定性静态分析器（`plan9-analyzer`、`plan9_match.py`、`plan9_routes.py`） | 生效源发现、ABI0 帧与溢出检查、GC 指针写与物理 `SP` 检查、同文件 `DATA`/`GLOBL`（当前 `<=64B`）静态表解码、CFG 可达偏序循环角色/步长/别名/Go 前置条件摘要、`refine_strategy` 策略细化、高频核 L3 到 L4 证明及 `lifted.txt` | 不承担任意长尾循环的全自动符号执行等价证明，不做 x86 浮点/SIMD 数值仿真 | 擅长精确语法树/CFG 核对与不变量证伪，不擅长跨千行弱规则直出 |
 | 大语言模型 | 结合经核验的纯 Go 基线（或局部行为切片）与静态简报设计 SIMD 算法，按 `atoms/primitives/*.h` 与参考样例编写 freestanding C/ACLE，依据按失败类型分流的最小反例修正代码 | 不直接从零编写复杂 arm64 Plan 9 汇编，不自行计算 `WORD` 机器码，不靠脑内推演替代码验证正确性 | 擅长理解数十到百余行 Go/C 算法并合成习惯性 C/ACLE，不擅长手动维护长汇编寄存器状态 |
 | 编译器与降低器（`Clang -O3` 与 `c2plan9.py`） | 32 个向量寄存器分配、指令调度、SVE VLA 谓词与尾循环消除、Go ABI0 序言尾声包裹、缺失助记符的 `WORD` 编码 | 不负责算法语义正确性与跨切片别名证明 | 编译器在通用调度和寄存器分配上稳定成熟，`c2plan9.py` 对 ABI0 封套完全确定 |
-| 动态差分与测速脚本（`go_verify_gate.py`、`go_dual_build_diff.py`、`plan9_verify_entries.py` 与可选 `qemu-x86_64`） | 执行一致性分级核验（位精确/ULP/往返）、构造边界/非对齐/重叠/随机测试矩阵、按失败归因分流返回最小反例、在鲲鹏同入口多长度实测 `SVE`/`NEON`/`scalar`/纯 Go 并按交付策略择优 | 不替代 ABI0 槽位与 GC 指针写静态检查，不越过 `needs-human-signoff` 门禁放行未验证入口 | 动态测试以低成本验证功能等价与真机耗时，静态测试与状态门禁守住边界红线 |
+| 动态差分与测速脚本（`go_verify_gate.py`、`go_oracle.py`、`go_dual_build_diff.py`、`plan9_verify_entries.py`） | 执行一致性分级核验（位精确/ULP/往返）、构造边界/非对齐/重叠/随机测试矩阵、以同进程纯 Go 参考或原生 ARM64/纯 Go 基线构建对拍并返回按失败归因分流的最小反例、在鲲鹏同入口多长度实测 `SVE`/`NEON`/`scalar`/纯 Go 并按交付策略择优 | 不替代 ABI0 槽位与 GC 指针写静态检查，不越过 `needs-human-signoff` 门禁放行未验证入口 | 动态测试以低成本验证功能等价与真机耗时，静态测试与状态门禁守住边界红线 |
 
 ## 3. 目标流程与阶段 4 三通道架构
 
@@ -57,7 +57,7 @@
 
 ```mermaid
 flowchart TD
-    S1["阶段 1 与阶段 2: 环境探测、可选 QEMU 探测与静态依赖盘点"] --> S3["阶段 3: 确认阻塞项、交付模式与路径锁定"]
+    S1["阶段 1 与阶段 2: 环境探测与静态依赖盘点"] --> S3["阶段 3: 确认阻塞项、交付模式与路径锁定"]
     S3 --> P4_0["阶段 4.0: plan9-analyzer 静态提取 (含优化摘要、DATA 解码与 refine_strategy)"]
     P4_0 --> Route{"三通道路由与受控降级"}
 
@@ -98,7 +98,7 @@ flowchart TD
 ### 通道 C：无纯 Go / 无上游 C 的纯汇编两阶段合成
 当函数既无完整标准核模板，也无可用纯 Go 一致性基线（包含 `semantic-mismatch` 降级场景）与上游 C 时，禁止让模型一步完成「长汇编逆向 + 向量重构」，拆成两阶段执行：
 1. 语义还原阶段（`scalar.c`）：向模型提供 `plan9_analyzer.py query --region` 按自然循环和阶段切分后的紧凑行为视图 `lifted.txt`、解码后的 `DATA`/`GLOBL` 常量表与仓内调用点约束；指令模型先写朴素易查的纯标量 `scalar.c`，不加入向量展开技巧。
-2. 纯鲲鹏标量验证与升级阶段：有 `qemu-x86_64` 时在鲲鹏交叉编译原版 `amd64.s` 导出黄金向量对拍 `scalar.c`，通过后再升级为 SVE/NEON C/ACLE；禁用模拟器的离线环境改跑包内 `go test` 与算法往返/性质不变量核对。若无纯 Go/QEMU 对照且测试覆盖不足，必须写入 `review_required: true` 与 `verification_status: "needs-human-signoff"`。
+2. 纯鲲鹏标量验证与升级阶段：优先在鲲鹏本机通过 `go_oracle.py verify --baseline-tree "$SOURCE_ROOT"`（或 `--baseline-tags`）走 `baseline-golden`，以未改动的原始 ARM64/纯 Go 基线在同入口或最近公共父入口导出黄金向量对拍 `scalar.c`，通过后再升级为 SVE/NEON C/ACLE；不存在原生基线对照时改跑包内 `go test` 与算法往返/性质不变量核对。若无运行期预言机且测试覆盖不足，必须写入 `review_required: true` 与 `verification_status: "needs-human-signoff"`。
 3. 状态机强制阻断规则：[plan9_plan.py](../../../migration/source-migration/go-kunpeng-migration/scripts/plan9_plan.py) 物化时把每个入口是否属于通道 C 固定进物化记录的 `channel_c_entries`。通道 C 入口登记为完成必须带标量验证记录，命令行给出或取物化记录，缺记录时 [state_manager.py](../../../migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) 的 `entry` 直接拒绝，`pending` 不能登记为完成。`gate` 核对所有交付了汇编的通道 C 入口：缺记录、记录不合法，或停在 `pending`、`needs-human-signoff`，一律返回 `passed: false`，必须待补齐运行期预言机验证或录入显式人工签收后方可通过。
 
 ### 静态自动证明范围外入口的 Skill 侧受控降级
@@ -124,7 +124,7 @@ flowchart TD
 整个验证流程固定在鲲鹏 Linux/arm64 机器上自动推进，以「静态与状态门禁、归因分流差分、多长度实机择优」互相补位：
 
 1. 静态合规与状态门禁（不可被动态测试替代）：由 `plan9-analyzer`、`c2plan9.py` 与 [go_verify_gate.py](../../../migration/source-migration/go-kunpeng-migration/scripts/go_verify_gate.py) 检查 ABI0 参数/结果槽、GC 指针写、双架构编译、`go vet`/`asmdecl` 与 `.abi0` 一致性；[state_manager.py](../../../migration/source-migration/go-kunpeng-migration/scripts/state_manager.py) `gate` 拦截未签收的 `needs-human-signoff`，并核对每个通道 C 入口都带有标量验证记录。匹配大函数时，[plan9_patterns.py](../../../scripts/plan9-analysis/plan9_patterns.py) 保留全局预算，主预算耗尽后才用四分之一配额为其余循环跑尾段，预算够用时事实与花费不变。
-2. 归因分流差分与反例迭代：`go_diff_matrix.py` 按 `oracle_consistency` 的分级与调用方守卫生成覆盖边界长度、非对齐偏移、`alias_risks` 前后/同址重叠与极值输入的测试矩阵；`go_oracle.py verify` 按入口签名渲染临时差分驱动，依次尝试 `pure-go`（同进程对拍通过准入的参考）、`qemu-golden`（`qemu-x86_64 -cpu max` 下用原版 `amd64` 导出黄金输入输出，`SIGILL` 时自动降级）与 `pkg-tests-only`（只跑包单测与往返不变量，写入 `needs-human-signoff`）。失败时收缩出含 `failure_class`、输入与首差偏移的最小反例 JSON，同一入口最多 3 次失败尝试，用完停机转人工，按类分流修复：
+2. 归因分流差分与反例迭代：`go_diff_matrix.py` 按 `oracle_consistency` 的分级与调用方守卫生成覆盖边界长度、非对齐偏移、`alias_risks` 前后/同址重叠与极值输入的测试矩阵；`go_oracle.py verify` 按入口签名渲染临时差分驱动，全程在鲲鹏目标机原生依次尝试 `pure-go`（同进程对拍通过准入的参考）、`baseline-golden`（经 `go test -overlay` 在只读 `--baseline-tree` 或 `--baseline-tags` 上原生运行 ARM64/纯 Go 基线导出黄金输入输出，再对候选回放比对；导出失败自动降级）与 `pkg-tests-only`（只跑包单测与往返不变量，写入 `needs-human-signoff`）。失败时收缩出含 `failure_class`、输入与首差偏移的最小反例 JSON，同一入口最多 3 次失败尝试，用完停机转人工，按类分流修复：
    - `local_boundary_or_alias`（边界长度、非对齐偏移或重叠错误）：仅基于反例定位 C/ACLE 边界守卫与指针别名处理做局部修补（典型 1 到 2 轮收敛）。
    - `compile_or_lowering`（Clang 编译报错、`c2plan9.py` 降低受限或指令缺失）：不改动核心算法逻辑，切换等效 ACLE 原语写法或降档向量目标（如由 `SVE` 降级至 `NEON`）。
    - `whole_semantic_mismatch`（首轮即出现基础小样本全面错位）：立即停止向量层修补，退回通道 C 核对标量 `scalar.c` 或重新检视通道 B `oracle_consistency` 分级结果。
@@ -137,14 +137,13 @@ flowchart TD
 
 | 风险点 | 具体表现 | 架构应对方式 |
 | :--- | :--- | :--- |
-| 纯 Go 基线与 `amd64.s` 行为不逐位一致 | FMA 浮点舍入、非同字节等价码流、调用守卫分工不同或纯 Go 过期实现 | 通道 B 入口执行静态对齐核对、可选 `qemu-x86_64` 探针校验与四档一致性分级；判为 `semantic-mismatch` 自动降级通道 C |
+| 纯 Go 基线与 `amd64.s` 行为不逐位一致 | FMA 浮点舍入、非同字节等价码流、调用守卫分工不同或纯 Go 过期实现 | 通道 B 入口执行静态对齐核对与四档一致性分级；判为 `semantic-mismatch` 自动降级通道 C，必要时上抬至公共父入口以原始 ARM64/纯 Go 基线做 `baseline-golden` 或往返不变量对拍 |
 | 通道 B 覆盖率受仓库结构完整性与口径影响 | 脱离原仓的独立 `.s` 切片会丢失同包纯 Go 回退；冻结语料的快照只保存汇编、同目录 Go 文件、头文件与根 `go.mod`，不含 `.c`，`upstream-c` 在它上面恒为 0 | 在完整 Go 仓库语料上按 `c_seed_route` 重算通道占比并单独核对口径；上游 C 的识别用带 `.c` 的工程另测 |
 | 差分测试非形式化证明 | 特定进位链、罕见分支或特殊 `NaN` 位型可能未被随机测试命中 | 将项目完整原仓 `go test`、静态 ABI0/GC 红线与针对性边界模板（全 `0xFF` 进位、2 幂次前后、非对称重叠）强绑定到差分前置集合 |
-| 旧版 QEMU 遇到部分 AVX-512 指令崩溃 | 低版本 `qemu-x86_64` 在部分 AVX-512、GFNI 或 VAES 指令上可能抛出 `SIGILL` | 阶段 1 只读探测 QEMU 版本与能力；运行期捕获退出码后自动降级至纯 Go 差分或包单测预言机 |
-| 跨构建孪生与入口同名 | 同进程对拍等于拿候选比自己；交付的 arm64 汇编生效后与孪生在同一构建里重复定义 | 准入核对孪生没有转给汇编，`go_oracle.py verify` 对它跳过同进程档，差分改用构建标签差分，交付时收窄孪生的构建约束 |
+| 跨构建孪生与入口同名 | 同进程对拍等于拿候选比自己；交付的 arm64 汇编生效后与孪生在同一构建里重复定义 | 准入核对孪生没有转给汇编，`go_oracle.py verify` 对它跳过同进程档，改用 `--baseline-tree` / `--baseline-tags` 走 `baseline-golden` 或用 `go_dual_build_diff.py` 做构建标签差分，交付时收窄孪生的构建约束 |
 | 语料结果依赖检出方式 | `engine_sha256` 按分析器源码字节计算，CRLF 检出与 LF 归档对同一内容给出不同指纹，留存的分析结果跨检出方式不能直接重放 | 重放前先在当前检出上重新分析，或统一用同一种行尾检出 |
 | 极短叶函数的 Clang 序言开销 |
-| 严格无模拟器离线环境下的孤岛纯汇编 | 无纯 Go 基线、单测极弱且环境禁用模拟器时，无法自动确认计算等价 | 强制标记 `review_required: true` 与 `needs-human-signoff` 阻断 `state_manager.py gate`，禁止伪造验证通过 |
+| 缺少 ARM64/纯 Go 基线的孤岛纯汇编 | 无纯 Go 基线、无上层父入口对照且单测覆盖不足时，无法自动确认计算等价 | 强制标记 `review_required: true` 与 `needs-human-signoff` 阻断 `state_manager.py gate`，禁止伪造验证通过 |
 
 设计边界与非目标声明如下：不把 `plan9-analyzer` 改造成通用 x86 数值仿真器或全自动反编译器；不在缺少真实语料与实测收益证据时为偶现函数新增刚性整核模板；严禁大模型绕过 `c2plan9.py` 手写长段 arm64 汇编，亦严禁在生成后手工修改 `.s` 以破坏 SHA-256 重建溯源链。
 

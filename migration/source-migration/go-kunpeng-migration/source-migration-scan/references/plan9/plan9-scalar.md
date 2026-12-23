@@ -5,7 +5,7 @@
 ## 1. 两阶段顺序
 
 1. 用 `scripts/plan9-analysis/plan9_analyzer.py query --region` 按自然循环读 `lifted.txt` 与解码后的常量表，写出不含向量技巧的纯标量 `scalar.c`，放在 `build/csrc/<包>/`。
-2. 用 `go_oracle.py verify` 跑运行期预言机验证 `scalar.c`，见[差分预言机](plan9-diff-oracle.md)。有 `qemu-x86_64` 时以交叉编译的原版 `amd64.s` 导出黄金向量对拍；同包有通过准入的 Go 参考时与纯 Go 基线对拍。`qemu-x86_64` 是否可用见阶段 1 环境报告，未安装不阻塞主流程。
+2. 用 `go_oracle.py verify` 跑运行期预言机验证 `scalar.c`，见[差分预言机](plan9-diff-oracle.md)。同包有通过准入的 Go 参考时走 `pure-go` 同进程对拍；跨构建孪生、仅有上层公共父入口纯 Go 回退或已有 ARM64 基线时，传入 `--baseline-tree "$SOURCE_ROOT"`（或 `--baseline-tags`）走 `baseline-golden` 原生导出黄金向量对拍。
 3. 验证通过后才据 `scalar.c` 写向量 C/ACLE。没有运行期预言机时如实记为等待人工签收，`gate` 拦截该入口。
 
 ## 2. 记录字段
@@ -15,7 +15,7 @@
 | 字段 | 取值 |
 | :--- | :--- |
 | `scalar_oracle_src` | `$WORK_DIR` 下标量 C 的路径 |
-| `oracle_mode` | `none`、`pkg-tests-only`、`qemu-golden`、`pure-go`，后两个是运行期预言机 |
+| `oracle_mode` | `none`、`pkg-tests-only`、`baseline-golden`、`pure-go`，后两个是运行期预言机 |
 | `verification_status` | `pending`、`verified`、`needs-human-signoff`、`signed-off` |
 | `oracle_receipt` | `verified` 时的对拍回执路径 |
 | `scalar_verified`、`review_required` | 由状态推出，不得手填相反的值 |
@@ -34,7 +34,7 @@ JSON 对象，由差分探针写出：`oracle_mode` 与记录一致，`passed` �
 S="$SKILL_DIR/scripts"
 # 已验证：回执须通过且覆盖该入口
 python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" --symbol "$SYMBOL" \
-  --scalar-oracle-src "build/csrc/<包>/<入口>_scalar.c" --oracle-mode qemu-golden \
+  --scalar-oracle-src "build/csrc/<包>/<入口>_scalar.c" --oracle-mode baseline-golden \
   --verification-status verified --oracle-receipt "build/verify/oracle/<包>__<入口>.oracle.json"
 # 没有运行期预言机：如实登记，gate 拦截
 python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" --symbol "$SYMBOL" \
@@ -46,14 +46,14 @@ python3 -B "$S/state_manager.py" signoff --work-dir "$WORK_DIR" --pkg "$PKG_REL"
 
 通道 C 入口登记为完成（目标状态 `migrated` 同样）必须带标量验证记录：命令行给出，或按物化记录补录；两者都没有、或记录是 `pending` 时拒绝登记。入口属于通道 C 的事实取物化记录的 `channel_c_entries`，没有记录链时按 `matching/*/migration-briefs.json` 兜底。`gate` 核对所有交付了汇编的通道 C 入口：缺记录、记录不合法，或 `verification_status` 为 `pending`、`needs-human-signoff`，一律阻断；`verified` 复核回执仍通过，`signed-off` 复核状态文件里的签收。签收只能录入一次。
 
-- 正例（Good）：`oracle_mode=qemu-golden`、`verification_status=verified`，回执通过且 `function_id` 是该入口的来源。
+- 正例（Good）：`oracle_mode=baseline-golden`、`verification_status=verified`，回执通过且 `function_id` 是该入口的来源。
 - 反例（Bad）：只有包单测却记为已验证；通道 C 入口不带记录登记为完成，或从状态文件里删掉它的记录；在计划里手写 `signoff`；模型自行执行 `signoff`。
 
 ## 5. 拒绝项与处理
 
 | 报错 | 处理 |
 | :--- | :--- |
-| `requires a runtime oracle` | `verified` 只能配 `qemu-golden` 或 `pure-go`。包单测改记 `needs-human-signoff` |
+| `requires a runtime oracle` | `verified` 只能配 `baseline-golden` 或 `pure-go`。包单测改记 `needs-human-signoff` |
 | `needs oracle_receipt`、`oracle receipt ...` | 补对拍回执，回执须通过、预言机一致并覆盖该入口 |
 | `must be an existing file under the work dir` | 路径须是 `$WORK_DIR` 内的现有文件 |
 | `human sign-off record is missing` | 先由人执行 `signoff`，不得在计划里手写 |

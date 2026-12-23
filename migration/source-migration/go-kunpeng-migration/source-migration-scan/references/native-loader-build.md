@@ -25,7 +25,23 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
   --out-go "$PROJECT_ROOT/$PKG_REL/kernel_sve_subr_arm64.go" --go "$PROJECT_GO"
 ```
 
-登记：`state_manager.py entry --route asm2arm --asm-file ... --abi0-verified --dual-tags-ok --asm2arm-generated`；本机与目标机 VL 为 16 字节时与充分展开的 NEON 同场实测择优。
+登记（本机与目标机 VL 为 16 字节时，先与充分展开的 NEON 同场实测择优）：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" sonic-entry \
+  --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
+  --pkg "$PKG_NAME" --symbol Kernel --mode SL --status done \
+  --output-file "$PKG_REL/kernel_sve_arm64.s" \
+  --output-file "$PKG_REL/kernel_sve_subr_arm64.go" \
+  --c-source "$WORK_DIR/build/csrc/kernel_sve.c" \
+  --tier sve --vl-bytes "$SVE_VL_BYTES" \
+  --dual-tags-ok --zero-branch-checked --note "<差分与实测摘要>"
+```
+
+- SL：`--mode SL --dual-tags-ok --zero-branch-checked`，`--output-file` 至少 1 个 `.s`，须带 `asm2arm_tool` 生成头与 Go 1.16+ 双构建标签；`gate` 另核对 `zero_branch_checked` 记录。
+- JIT：`--mode JIT --loader-switched`，`--output-file` 至少 1 个 `.go`，头部须含 `asm2arm_tool` 或 `Code generated`，不要求 `.s` 或 `TEXT` 符号。
+- `--status done` 逐项校验：产物在 `PROJECT_ROOT` 内存在；`--tier sve` 的 `--vl-bytes` 须在 16 至 256 之间且为 16 的倍数（`gate` 另核对与预检 `host.capabilities.sve_vl_bytes` 一致）；存在需适配 native C 且阶段 3 选 `dep_native_c_delegation=delegate` 时，`delegations` 里必须有 `sonic_native_c_adapt` 的 applied 或 verified 记录。
+- `--status pending|in_progress|done|skipped` 按 `包:符号` 幂等更新 `sonic_native_targets`；`pending` 与 `in_progress` 会被 `gate` 拦截。
 
 ## 4. 验证与交付说明
 

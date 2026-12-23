@@ -61,13 +61,31 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ### 阶段 4：源码适配与按包优化（[source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）
 
-1. 入口摸底：阶段 3 依赖切换后先运行 `go_verify_gate.py baseline --phase probe`，确认 amd64 默认构建不退化；失败时核查或回滚阶段 3 依赖切换，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理；`arm64` 主机 CGO 项目缺交叉编译器时 amd64 步骤记 `skipped_cgo_cross`，不阻断。
-2. 扫描与非汇编适配：预检 `routing.ai_migration_required` 为 true 时必须执行 AI Migration Tool 扫描，阶段 3 已记录 `env_ai_migration=skip_ai_migration` 时按子 Skill 手工核查；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥。
-3. 适配后基线：运行 `go_verify_gate.py baseline --phase ready`；无纯 Go 回退的已登记 `amd64-only` 目标包仅报 `missing function body`/`build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行，并验证排除目标包后的非目标包真实编译通过；混入 `undefined:` 等非缺失汇编错误或非目标包报错即阻断。`lightweight` 路径在此闭合阶段 4。
-4. 生成器与 Plan 9 迁移：按阶段 3 锁定路线先处理生成器，再推进 `perf-kernel` 逐包迁移；`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件；Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
-5. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
-6. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
-7. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付。
+按 4.0 → 4.1 → 4.2 → 4.3a / 4.3b 推进。Plan 9（`required_targets` + `entry`）、Sonic Native（`sonic_native_targets` + `sonic-entry`）与 C++ 委托（`delegations` + `delegation`）各记独立台账，阶段 5 `gate` 按工作流分片校验（公共项、Plan 9、Sonic Native、C++ 委托），任一工作流不合格整仓不放行，互不替代。
+
+#### 4.0 入口摸底（probe）
+
+阶段 3 依赖切换后先运行 `go_verify_gate.py baseline --phase probe`，确认 amd64 默认构建不退化；失败时核查或回滚阶段 3 依赖切换，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理；`arm64` 主机 CGO 项目缺交叉编译器时 amd64 步骤记 `skipped_cgo_cross`，不阻断。
+
+#### 4.1 扫描、独立 C++ 委托与 CGO/标签适配
+
+预检 `routing.ai_migration_required` 为 true 时必须执行 AI Migration Tool 扫描，阶段 3 已记录 `env_ai_migration=skip_ai_migration` 时按子 Skill 手工核查；独立 C/C++ 与需适配的 native C 委托 `cpp-kunpeng-migration`，合入后用 `state_manager.py delegation --purpose standalone_cpp|sonic_native_c_adapt --applied-file <相对路径> --status applied` 登记；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥。
+
+#### 4.2 适配后基线（ready）
+
+运行 `go_verify_gate.py baseline --phase ready`；无纯 Go 回退的已登记 `amd64-only` 目标包仅报 `missing function body`/`build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行，Sonic Native 目标包另放行未混入 `syntax error`、`cannot find package`、`redeclared` 与 `cgo:` 的 `undefined:`（回执 `expected_missing_asm_details` 的 `reason` 为 `expected_missing_native_codegen`），并验证排除目标包后的非目标包真实编译通过；其他非缺失汇编错误或非目标包报错即阻断。`lightweight` 路径在此闭合阶段 4。
+
+#### 4.3a 生成器路线：Sonic Native（C++ 委托 → 生成）与 avo
+
+按阶段 3 锁定路线先处理生成器产物：Sonic Native 先登记 `delegation` 再用 `asm2arm_tool` 从 C 源码生成，产物用 `state_manager.py sonic-entry --mode SL|JIT ...` 登记，其 C 源码严禁参考 amd64 汇编；`avo` 重新生成 `*_arm64.s`。
+
+#### 4.3b Plan 9 逐包迁移
+
+`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件。
+
+1. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
+2. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+3. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付。
 
 ### 产物落点
 

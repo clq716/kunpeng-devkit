@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """三档预言机调度与有界修复主循环：选对照、跑差分、出回执，失败时收缩出最小反例并按失败类别分流。
 
-三档预言机依次降级：
-1. `pure-go`：有通过准入的纯 Go 参考时，在目标机同一进程里对拍候选入口与参考；
-2. `qemu-golden`：没有纯 Go 参考而预检显示装有 `qemu-x86_64` 时，交叉编译静态测试桩，在模拟器里用原版 `amd64`
-   实现导出黄金输入输出，再在目标机原生回放比对；捕获 `SIGILL` 等模拟错误即降到第 3 档；
+三档预言机依次降级（全程目标机原生执行，不依赖任何 x86 模拟器）：
+1. `pure-go`：有通过准入、与入口不同名的纯 Go 参考时，在目标机同一进程里对拍候选入口与参考；
+2. `baseline-golden`：提供 `--baseline-tree`（如未修改的 `$SOURCE_ROOT` 原生 ARM64/纯 Go 树，借助 `go test -overlay`
+   零写入导出）或与候选不同的 `--baseline-tags`（如 `purego`/`noasmtest`）时，在目标机原生导出基线黄金输入输出，
+   再对候选树回放比对；导出失败即降到第 3 档；
 3. `pkg-tests-only`：只跑仓内既有 `go test` 与不变式核对，结论记为等待人工签收，由状态门禁拦截。
 
 每次 `verify` 按差分矩阵生成临时差分驱动 `<入口>_oracle_test.go`，跑完即删除；同一包同时只保留一个驱动。
@@ -14,6 +15,7 @@
 用法：
   python3 -B go_oracle.py verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package <包> \\
       --signature "<Go 签名>" [--reference <参考函数> [--reference-method] [--reference-import <路径>]] \\
+      [--baseline-tree "$SOURCE_ROOT"] [--baseline-tags <标签>] \\
       [--context <上下文包>] [--function-json <function.json>] [--invariant "<Go 布尔表达式>"] \\
       [--asm-file <候选汇编> ...] [--preflight reports/preflight.json] [--oracle-mode <档>] \\
       [--max-attempts 3]
@@ -52,7 +54,7 @@ from script_common import (  # noqa: E402
 
 ORACLE_SCHEMA = 1
 ORACLE_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "oracle_test.go.tmpl"
-TIERS = ("pure-go", "qemu-golden", "pkg-tests-only")
+TIERS = ("pure-go", "baseline-golden", "pkg-tests-only")
 PKG_TESTS_ONLY = "pkg-tests-only"
 FAILURE_CLASSES = ("local_boundary_or_alias", "compile_or_lowering", "whole_semantic_mismatch")
 DEFAULT_MAX_ATTEMPTS = 3
@@ -60,7 +62,6 @@ DEFAULT_TIMEOUT = 600
 # 常规规模用例：`bulk` 长度，或任何不小于这个长度的用例。常规规模通过而别的用例失败才是局部边界问题。
 # 差异字节占比不超过这个值的失败算稀疏：只有末尾、守卫区或个别元素不对，是局部边界问题。
 SPARSE_SHARE = 0.05
-QEMU_ENV = {"GOMAXPROCS": "1", "GODEBUG": "asyncpreemptoff=1"}
 _SIGNAL_TEXT = re.compile(
     r"\bSIGILL\b|\bSIGSEGV\b|\bSIGBUS\b|\bSIGTRAP\b|illegal instruction|segmentation violation|"
     r"invalid opcode|uncaught target signal"
@@ -87,8 +88,8 @@ ACTIONS = {
 }
 STOP_ACTION = "Attempts exhausted: stop and hand the entry over to a human; raising --max-attempts is the human's decision."
 CROSS_BUILD_REASON = (
-    "the cross-build twin shares the entry's Go name; run the cross-build tag differential (go_dual_build_diff.py) "
-    "instead of an in-process comparison"
+    "the cross-build twin shares the entry's Go name; run baseline-golden (--baseline-tree / --baseline-tags) "
+    "or the cross-build tag differential (go_dual_build_diff.py) instead of an in-process comparison"
 )
 
 
@@ -197,12 +198,44 @@ def _cross_build(consistency: Optional[Dict[str, Any]]) -> bool:
     return bool(consistency) and consistency.get("kind") == CROSS_BUILD
 
 
-def _installed(qemu: Optional[Dict[str, Any]]) -> bool:
-    return bool(qemu) and qemu.get("status") in ("available", "limited") and bool(qemu.get("path"))
+def _normalize_tags(raw: Optional[Sequence[str]]) -> List[str]:
+    out: List[str] = []
+    for item in raw or ():
+        for part in str(item).split(","):
+            tok = part.strip()
+            if tok and tok not in out:
+                out.append(tok)
+    return out
+
+
+def baseline_spec(
+    tree: Path, tags: Sequence[str] = (), *, baseline_tree: Optional[Path] = None,
+    baseline_tags: Sequence[str] = (),
+) -> Optional[Dict[str, Any]]:
+    """解析原生 ARM64 / 纯 Go 基线对照；与候选同树同标签时视为无有效基线并返回 None。"""
+    cand_tree = Path(tree).resolve()
+    cand_tags = _normalize_tags(tags)
+    base_tags = _normalize_tags(baseline_tags)
+    if baseline_tree is None and not base_tags:
+        return None
+    if baseline_tree is not None:
+        resolved = Path(baseline_tree).expanduser().resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"--baseline-tree is not a directory: {resolved}")
+        if resolved == cand_tree and set(base_tags) == set(cand_tags):
+            return None
+        return {"tree": str(resolved), "tags": base_tags, "source": "baseline-tree"}
+    if set(base_tags) == set(cand_tags):
+        return None
+    return {"tree": str(cand_tree), "tags": base_tags, "source": "baseline-tags"}
+
+
+def _baseline_ready(baseline: Optional[Dict[str, Any]]) -> bool:
+    return bool(baseline) and bool(baseline.get("tree"))
 
 
 def schedule(
-    consistency: Optional[Dict[str, Any]], qemu: Optional[Dict[str, Any]], *, reference: bool = False,
+    consistency: Optional[Dict[str, Any]], baseline: Optional[Dict[str, Any]] = None, *, reference: bool = False,
     forced: Optional[str] = None,
 ) -> List[Dict[str, str]]:
     """返回按尝试顺序排列的档位；跳过的档位以 `skipped` 记录原因。指定档位时只跑该档，前提不满足直接报错。"""
@@ -213,8 +246,10 @@ def schedule(
             raise ValueError(f"pure-go does not apply to a {CROSS_BUILD} reference: {CROSS_BUILD_REASON}")
         if forced == "pure-go" and not reference:
             raise ValueError("pure-go needs the pure-Go reference: --reference, or a context package with an admitted one")
-        if forced == "qemu-golden" and not _installed(qemu):
-            raise ValueError("qemu-golden needs qemu-x86_64 in the preflight host tools or --qemu")
+        if forced == "baseline-golden" and not _baseline_ready(baseline):
+            raise ValueError(
+                "baseline-golden needs a distinct ARM64/pure-Go baseline via --baseline-tree or --baseline-tags"
+            )
         return [{"mode": forced}]
     plan: List[Dict[str, str]] = []
     if _cross_build(consistency):
@@ -224,24 +259,15 @@ def schedule(
     else:
         plan.append({"skipped": "pure-go", "reason": "no pure-Go reference was given" if not reference
                      else "the reference did not pass oracle_consistency admission"})
-    if _installed(qemu):
-        plan.append({"mode": "qemu-golden"})
+    if _baseline_ready(baseline):
+        plan.append({"mode": "baseline-golden"})
     else:
-        plan.append({"skipped": "qemu-golden", "reason": "qemu-x86_64 is not installed (preflight host.tools.qemu_x86_64)"})
+        plan.append({
+            "skipped": "baseline-golden",
+            "reason": "no distinct ARM64/pure-Go baseline was given (--baseline-tree or --baseline-tags)",
+        })
     plan.append({"mode": PKG_TESTS_ONLY})
     return plan
-
-
-def qemu_probe(preflight: Optional[Path], override: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """预检里的模拟器探测记录；`--qemu` 给出路径时视为已安装且支持 `-cpu max`。"""
-    if override:
-        return {"status": "available", "path": override, "version": "", "cpu_max": True, "reason": "--qemu"}
-    if not preflight or not preflight.is_file():
-        return None
-    try:
-        return ((json.loads(preflight.read_text(encoding="utf-8")).get("host") or {}).get("tools") or {}).get("qemu_x86_64")
-    except (OSError, ValueError, AttributeError):
-        return None
 
 
 # ---------------------------------------------------------------- 结论与归因
@@ -435,7 +461,7 @@ class _Context:
     """一轮验证共用的路径与环境。"""
 
     def __init__(self, spec: Dict[str, Any], matrix: Dict[str, Any], entry: str, test: str, out_dir: Path, stem: str,
-                 qemu: Optional[Dict[str, Any]], invariant: Optional[str],
+                 baseline: Optional[Dict[str, Any]], invariant: Optional[str],
                  preflight_path: Optional[Path] = None):
         self.work_dir = Path(spec["work_dir"]).resolve()
         self.tree = Path(spec["tree"]).resolve(strict=True)
@@ -445,16 +471,19 @@ class _Context:
         self.entry, self.test, self.out_dir, self.stem = entry, test, out_dir, stem
         self.go = str(spec.get("go") or "go")
         self.timeout = int(spec.get("timeout") or DEFAULT_TIMEOUT)
-        self.tag_args = ["-tags", ",".join(spec["tags"])] if spec.get("tags") else []
+        cand_tags = _normalize_tags(spec.get("tags"))
+        self.tag_args = ["-tags", ",".join(cand_tags)] if cand_tags else []
         self.preflight_path = preflight_path
         self.native_env, self.go_module_env = build_go_env(
             self.work_dir, preflight=preflight_path, return_meta=True
         )
-        self.qemu, self.matrix, self.invariant = qemu, matrix, invariant
+        self.baseline, self.matrix, self.invariant = baseline, matrix, invariant
 
 
-def _run_go(ctx: _Context, arguments: List[str], env: Dict[str, str], timeout: int, name: str) -> Dict[str, Any]:
-    return run_step(name, [ctx.go, *arguments], ctx.tree, env, timeout, tail_chars=6000)
+def _run_go(
+    ctx: _Context, arguments: List[str], env: Dict[str, str], timeout: int, name: str, *, cwd: Optional[Path] = None,
+) -> Dict[str, Any]:
+    return run_step(name, [ctx.go, *arguments], cwd or ctx.tree, env, timeout, tail_chars=6000)
 
 
 def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -471,10 +500,10 @@ def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> T
 
 
 _EXPORT_REASONS = {
-    "crashed": "the original amd64 entry crashed under emulation (SIGILL or another signal)",
+    "crashed": "the baseline entry crashed while exporting the golden file",
     "timed-out": "the golden export timed out",
-    "build-failed": "the amd64 test binary failed to build",
-    "mismatch": "the reference failed while exporting the golden file",
+    "build-failed": "the baseline test binary failed to build",
+    "mismatch": "the baseline reference failed while exporting the golden file",
 }
 
 
@@ -489,38 +518,56 @@ def _export_problem(step: Dict[str, Any], export_result: Path, golden_path: Path
     if not golden or not golden.get("complete"):
         return "the golden file is missing or incomplete"
     if not golden.get("passed"):
-        return "the reference failed while exporting the golden file"
+        return "the baseline reference failed while exporting the golden file"
     if len(golden.get("cases") or []) != expected_cases:
         return f"the golden file holds {len(golden.get('cases') or [])} cases, the matrix has {expected_cases}"
     return None
 
 
-def _run_qemu_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """交叉编译 amd64 测试桩，在模拟器里导出黄金数据，再原生回放比对。"""
-    qemu = ctx.qemu or {}
-    golden, binary = ctx.out_dir / f"{ctx.stem}.golden.json", ctx.out_dir / f"{ctx.stem}.amd64.test"
+def _run_baseline_golden(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """在目标机原生运行 ARM64 / 纯 Go 基线（经 `go test -overlay` 零写入导出黄金数据），再对候选树原生回放比对。"""
+    baseline = ctx.baseline or {}
+    base_tree = Path(baseline["tree"]).resolve()
+    base_pkg_dir = base_tree / ctx.package
+    if not base_pkg_dir.is_dir():
+        return {
+            "status": "environment", "result": None,
+            "reason": f"baseline package directory not found: {base_pkg_dir}",
+        }, {}, {}
+    golden = ctx.out_dir / f"{ctx.stem}.golden.json"
+    export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
+    base_driver = ctx.out_dir / f"{ctx.stem}.baseline_oracle_test.go"
+    overlay_path = ctx.out_dir / f"{ctx.stem}.baseline_overlay.json"
     golden.unlink(missing_ok=True)
-    env = build_go_env(ctx.work_dir, "linux", "amd64", preflight=ctx.preflight_path)
-    env["CGO_ENABLED"] = "0"
-    step = _run_go(ctx, ["test", "-c", "-o", str(binary), *ctx.tag_args, ctx.pkg_arg], env, ctx.timeout, "oracle-cross-compile")
-    if not step["passed"]:
-        verdict = {"status": "environment", "result": None,
-                   "reason": "cross-compiling the amd64 test binary failed: " + (step.get("output_tail") or "")[-300:]}
+    export_result.unlink(missing_ok=True)
+    base_driver.write_text(
+        render_driver(ctx.matrix, package=go_package_name(base_pkg_dir), entry=ctx.entry, test_name=ctx.test,
+                      reference=None, invariant=ctx.invariant),
+        encoding="utf-8",
+    )
+    virtual_target = str(base_pkg_dir / f"{ctx.entry}_oracle_test.go")
+    atomic_write_json(overlay_path, {"Replace": {virtual_target: str(base_driver)}})
+    base_tags = baseline.get("tags") or []
+    base_tag_args = ["-tags", ",".join(base_tags)] if base_tags else []
+    env = {
+        **ctx.native_env, "KP_ORACLE_MODE": "export", "KP_ORACLE_RESULT": str(export_result),
+        "KP_ORACLE_GOLDEN": str(golden),
+    }
+    step = _run_go(
+        ctx,
+        ["test", "-overlay", str(overlay_path), "-count=1", f"-timeout={ctx.timeout}s",
+         "-run", f"^{ctx.test}$", *base_tag_args, ctx.pkg_arg],
+        env, ctx.timeout + 30, "oracle-baseline-export", cwd=base_tree,
+    )
+    problem = _export_problem(step, export_result, golden, len(ctx.matrix["cases"]))
+    if problem:
+        verdict: Dict[str, Any] = {"status": "environment", "result": _read_json(export_result), "reason": problem}
         infra = classify_go_infra_error(step.get("output_tail") or "", timed_out=bool(step.get("timed_out")))
         if infra:
             verdict["error_kind"] = infra
         return verdict, step, {}
-    command = [qemu["path"], *(["-cpu", "max"] if qemu.get("cpu_max", True) else []), str(binary),
-               f"-test.run=^{ctx.test}$", "-test.count=1", f"-test.timeout={ctx.timeout}s"]
-    export_result = ctx.out_dir / f"{ctx.stem}.export.result.json"
-    env = {**ctx.native_env, **QEMU_ENV, "KP_ORACLE_MODE": "export", "KP_ORACLE_RESULT": str(export_result),
-           "KP_ORACLE_GOLDEN": str(golden)}
-    step = run_step("oracle-golden-export", command, ctx.tree, env, ctx.timeout, tail_chars=20000)
-    problem = _export_problem(step, export_result, golden, len(ctx.matrix["cases"]))
-    if problem:
-        return {"status": "environment", "result": _read_json(export_result), "reason": problem}, step, {}
     verdict, replay_step, extra = _driver_run(ctx, "replay", golden=golden)
-    extra.update(cross_compile=step, golden=golden)
+    extra.update(baseline_export=step, golden=golden)
     return verdict, replay_step, extra
 
 
@@ -572,8 +619,8 @@ def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[
 def _run_tier(ctx: _Context, mode: str) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     if mode == "pure-go":
         return _driver_run(ctx, "in-process")
-    if mode == "qemu-golden":
-        return _run_qemu_golden(ctx)
+    if mode == "baseline-golden":
+        return _run_baseline_golden(ctx)
     if mode == PKG_TESTS_ONLY:
         return _run_pkg_tests(ctx)
     raise ValueError(f"unknown oracle mode {mode!r}")
@@ -632,8 +679,11 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("--invariant applies only when the comparison is round-trip")
     reference, has_reference = _reference_spec(spec, evidence["consistency"])
     preflight_path = Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json"
-    qemu = qemu_probe(preflight_path, spec.get("qemu"))
-    plan = schedule(evidence["consistency"], qemu, reference=has_reference, forced=spec.get("oracle_mode"))
+    baseline = baseline_spec(
+        Path(spec["tree"]), spec.get("tags") or (),
+        baseline_tree=spec.get("baseline_tree"), baseline_tags=spec.get("baseline_tags") or (),
+    )
+    plan = schedule(evidence["consistency"], baseline, reference=has_reference, forced=spec.get("oracle_mode"))
     max_attempts = DEFAULT_MAX_ATTEMPTS if spec.get("max_attempts") is None else int(spec["max_attempts"])
     if max_attempts < 1:
         raise ValueError("--max-attempts must be at least 1")
@@ -659,10 +709,10 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
         "schema_version": ORACLE_SCHEMA, "entry": entry, "symbol": entry, "package": package,
         "function_ids": sorted({*(spec.get("function_ids") or []), *([evidence["function_id"]] if evidence["function_id"] else [])}),
         "comparison": matrix["comparison"], "reference": reference, "admission": _admission(evidence["consistency"], reference),
-        "candidate": candidate, "qemu": qemu, "matrix": str(matrix_path.relative_to(work_dir)), "matrix_counts": matrix["counts"],
+        "candidate": candidate, "baseline": baseline, "matrix": str(matrix_path.relative_to(work_dir)), "matrix_counts": matrix["counts"],
         "tiers": [], "downgrades": [], "generated_at": now_iso(),
     }
-    ctx = _Context(spec, matrix, entry, test, out_dir, stem, qemu, invariant, preflight_path=preflight_path)
+    ctx = _Context(spec, matrix, entry, test, out_dir, stem, baseline, invariant, preflight_path=preflight_path)
     receipt["go_module_env"] = ctx.go_module_env
     driver.write_text(render_driver(matrix, package=go_package_name(ctx.package_dir), entry=entry, test_name=test,
                                     reference=reference, invariant=invariant), encoding="utf-8")
@@ -769,7 +819,10 @@ def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
                         help="analyzer function ID this entry verifies (repeatable; channel C entries have no context package)")
     parser.add_argument("--go", default="go")
     parser.add_argument("--preflight", type=Path, help="preflight.json (default: <work-dir>/reports/preflight.json)")
-    parser.add_argument("--qemu", help="qemu-x86_64 path; overrides the preflight probe")
+    parser.add_argument("--baseline-tree", type=Path,
+                        help="read-only ARM64/pure-Go baseline tree (e.g. SOURCE_ROOT) for baseline-golden export via go test -overlay")
+    parser.add_argument("--baseline-tags", action="append", default=[],
+                        help="Go build tags selecting the pure-Go/ARM64 baseline for baseline-golden (repeatable, e.g. purego, noasmtest)")
     parser.add_argument("--oracle-mode", choices=list(TIERS), help="run one tier only (default: try the tiers in order)")
     parser.add_argument("--tags", action="append", default=[], help="Go build tags of the project (repeatable)")
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="failed attempts before stopping (default: 3)")
@@ -784,8 +837,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
     """一轮验证：输出结论 JSON；退出码 0 通过、2 失败、3 停机。"""
     spec = {key: getattr(args, key) for key in (
         "work_dir", "tree", "package", "signature", "entry", "reference", "reference_method", "reference_import",
-        "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight", "qemu",
-        "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes", "timeout", "out_dir", "keep_driver",
+        "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight",
+        "baseline_tree", "baseline_tags", "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes",
+        "timeout", "out_dir", "keep_driver",
     )}
     spec["asm_files"] = spec.pop("asm_file")
     spec["function_ids"] = spec.pop("function_id")

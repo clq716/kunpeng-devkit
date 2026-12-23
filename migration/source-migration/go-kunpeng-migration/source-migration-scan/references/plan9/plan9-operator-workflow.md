@@ -73,14 +73,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
      --diff-manifest "$WORK_DIR/build/verify/${TEST_NAME}_diff_manifest.json"
    ```
    差分先用[差分预言机](plan9-diff-oracle.md)的矩阵，签名生成不了时才手写驱动与计数（`KP_DIFF_MANIFEST`），见[失败处理](plan9-failure-handling.md)；`render-bench`、`render-guard` 按需。
-2. 语义与质量差分。候选和 `-tags noasmtest` 基线必须都退出 0，指标不得超差。仅需逐字节一致时加 `--require-identical`。
+2. 语义与质量差分。候选与基线（`--baseline-tree "$SOURCE_ROOT"` 或 `--baseline-tags noasmtest`）须退出 0、指标不超差；逐字节一致加 `--require-identical`。
    ```bash
-   python3 -B "$S/go_dual_build_diff.py" \
-     --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --go "$PROJECT_GO" \
-     --cmd "go test ./$PKG_REL -run '<覆盖该入口的测试>' -count=1 -v" \
-     --metric "size=<输出中压缩后字节数的正则>" --max-regression-pct 0.5
+   python3 -B "$S/go_dual_build_diff.py" --project-root "$PROJECT_ROOT" --baseline-tree "$SOURCE_ROOT" \
+     --work-dir "$WORK_DIR" --go "$PROJECT_GO" --cmd "go test ./$PKG_REL -run '<测试>' -count=1 -v" \
+     --metric "size=<正则>" --max-regression-pct 0.5
    ```
-   回执默认写 `$WORK_DIR/reports/dual_build_diff.json`，退出码 2 表示未通过。
+   回执写 `$WORK_DIR/reports/dual_build_diff.json`，退出码 2 为未通过。
 3. 按[登记命令](plan9-plan-records.md)逐入口登记并提交工作副本。必须提供生成器溯源、`--operator-id`（无匹配填 `none`）、`--abi0-verified`、`--dual-tags-ok`。`fixes` 为空时须加 `--fix-note`。
    按源符号登记还须传 `--source-symbol`、同一份 `--build-record` 和 `--gate-receipt "$PKG_RECEIPT"`。阶段 5 复核。
    `c2plan9.py` 的[双返回](plan9-pair-results.md)须验证 C 布局，禁止用两个字段代替 slice。`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型，须排除命名标量。

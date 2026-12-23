@@ -2,7 +2,7 @@
 """Go 项目迁移预检扫描器：一次只读扫描产出结构化 preflight JSON。
 
 扫描内容覆盖目标主机（CPU 特性/HWCAP/SVE 向量长度、Go/Clang/objdump/AI Migration Tool/benchstat
-等工具、可选的 qemu-x86_64 用户态模拟器、磁盘水位）、项目构建系统与 go.mod 约束、CGO、vendor 预编译产物、avo 与 Sonic Native
+等工具、磁盘水位）、项目构建系统与 go.mod 约束、CGO、vendor 预编译产物、avo 与 Sonic Native
 生成器识别（不编译、不运行任何探针）、Plan 9 汇编轻量元数据与粗粒度 ISA 标注、arm64 覆盖情况、
 构建标签与负向回退标签（!arm64、!amd64、noasmtest/purego），并给出
 lightweight | generator | perf-kernel 的推荐迁移路线。
@@ -44,8 +44,6 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from script_common import ensure_plan9_analyzer  # noqa: E402
 
-ensure_plan9_analyzer()
-
 from asm2arm_build import detect_host_vl as _asm2arm_detect_vl  # noqa: E402
 from asm2arm_build import resolve_toolchain as _asm2arm_resolve_tc  # noqa: E402
 from go_toolchain import probe_go_version, select_compat_go  # noqa: E402
@@ -55,8 +53,6 @@ from host_tool_discovery import (  # noqa: E402
     discover_objdump as _discover_objdump,
 )
 from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
-from plan9_api import CPU_QUERIES  # noqa: E402
-from plan9_api import PreparationError, classify_constraints  # noqa: E402
 from script_common import (  # noqa: E402
     amd64_target_state,
     arch_filename_component,
@@ -66,6 +62,7 @@ from script_common import (  # noqa: E402
     load_go_module_env_config,
     load_json_dict,
     load_route_tools,
+    load_tool_sources,
     now_iso,
     parse_go_semver,
     parse_go_ver_pair,
@@ -90,10 +87,49 @@ ISA_PATTERNS = {
     "ATOMIC_LOCK": re.compile(r"\b(?:LOCK|XCHG[BWLQ]|CMPXCHG|MFENCE|SFENCE|LFENCE)\b"),
 }
 
-# 仅召回候选。活动性、展开后的所有入口和 Go 对端须独立核对。
-QUERY_HINT = re.compile(r"\b(?:" + "|".join(map(re.escape, CPU_QUERIES)) + r")\b")
 FALLBACK_SUFFIXES = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
 NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "nounsafe", "appengine")
+
+_PLAN9_API: Optional[Any] = None
+_QUERY_HINT_RE: Optional[Any] = None
+
+
+def _load_plan9_api() -> Any:
+    """按需加载内置 plan9-analysis 公开接口：首次调用才校验分析器并导入模块，之后复用缓存。
+
+    纯 Go 与纯 Sonic Native 项目走不到任何调用点，因此不会触发 ensure_plan9_analyzer()。
+    """
+    global _PLAN9_API
+    if _PLAN9_API is None:
+        ensure_plan9_analyzer()
+        import plan9_api
+
+        _PLAN9_API = plan9_api
+    return _PLAN9_API
+
+
+def _plan9_attr(name: str) -> Any:
+    """取 plan9_api 的属性；模块级同名属性（调用方可 monkeypatch）优先。"""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    return getattr(_load_plan9_api(), name)
+
+
+def _query_hint() -> Any:
+    """CPU 特性查询指令提示正则；首次访问才从 plan9_api 读取 CPU_QUERIES。仅召回候选。"""
+    global _QUERY_HINT_RE
+    if _QUERY_HINT_RE is None:
+        queries = _plan9_attr("CPU_QUERIES")
+        _QUERY_HINT_RE = re.compile(r"\b(?:" + "|".join(map(re.escape, queries)) + r")\b")
+    return _QUERY_HINT_RE
+
+
+def __getattr__(name: str) -> Any:
+    """模块级兼容入口：plan9_api 的公开符号按需加载，导入本模块不再拉起分析器。"""
+    if name in ("CPU_QUERIES", "PreparationError", "classify_constraints", "verify_file_probes"):
+        return getattr(_load_plan9_api(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _GO_COMMENT_OR_STR_RE = re.compile(
     r'`[^`]*`|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/',
@@ -116,7 +152,7 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
     """列出路径不存在或当前账号无法访问的登记项，每个键只报一次。"""
     path_keys = (
         "go", "go_cpg", "go_extra", "clang", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
-        "ai_migration", "benchstat", "objdump", "readelf", "qemu_x86_64",
+        "ai_migration", "benchstat", "objdump", "readelf",
     )
     missing: List[str] = []
     for k in path_keys:
@@ -162,8 +198,7 @@ def _check_probe_candidates(rows, project_root, work_dir, context):
                   and amd64_target_state(row) != "unverified" and row["arm64_active"] is False}
     if not candidates:
         return
-    from plan9_api import verify_file_probes
-
+    verify_file_probes = _plan9_attr("verify_file_probes")
     results = verify_file_probes(project_root, work_dir, candidates, context)
     for row in rows:
         if row["path"] not in results:
@@ -191,39 +226,6 @@ def run_cmd(argv: List[str], timeout: int = 10, env: Optional[Dict[str, str]] = 
         return proc.returncode, (proc.stdout or "").strip()
     except (OSError, subprocess.SubprocessError):
         return -1, ""
-
-
-QEMU_X86_64 = "qemu_x86_64"
-QEMU_X86_64_CANDIDATES = ("qemu-x86_64", "/usr/bin/qemu-x86_64", "/opt/kunpeng-migration/tools/qemu-x86_64/bin/qemu-x86_64")
-
-
-def qemu_x86_64_absent(reason: str = "not found in the registry, on PATH or at the known install path") -> Dict[str, Any]:
-    """未安装模拟器时的探测记录；主流程不依赖它，状态只供后续阶段选择预言机。"""
-    return {"status": "absent", "path": None, "version": "", "cpu_max": False, "reason": reason}
-
-
-def probe_qemu_x86_64(path: Optional[str], runner: Callable[[List[str], int], Tuple[int, str]] = run_cmd) -> Dict[str, Any]:
-    """只读探测 x86 用户态模拟器：记录路径、版本号与 `-cpu max` 是否列为可用型号。
-
-    状态三档：`available`（版本可读且列出 `max`）、`limited`（已安装但版本不可读或未列出 `max`）、`absent`。
-    只执行 `--version` 与 `-cpu help` 两个查询命令，不运行任何客体程序。`-cpu help` 打印型号列表后
-    以非零码退出，所以只看输出里有没有独立的 `max` 型号名，不看退出码。
-    """
-    if not path:
-        return qemu_x86_64_absent()
-    rc, out = runner([path, "--version"], 10)
-    if rc != 0 or not out:
-        return {"status": "limited", "path": path, "version": "", "cpu_max": False, "reason": "--version failed or timed out"}
-    version = out.splitlines()[0].strip()
-    _, out = runner([path, "-cpu", "help"], 10)
-    cpu_max = any("max" in line.split() for line in out.splitlines())
-    return {
-        "status": "available" if cpu_max else "limited",
-        "path": path,
-        "version": version,
-        "cpu_max": cpu_max,
-        "reason": "" if cpu_max else "-cpu help does not list the max model",
-    }
 
 
 def _file_size(path: Path) -> int:
@@ -401,7 +403,6 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
         ["benchstat"],
         [str(TOOLS_ROOT_DEFAULT / "benchstat" / "benchstat"), "/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
     )
-    qemu_x86_64 = probe_qemu_x86_64(find_tool([QEMU_X86_64], list(QEMU_X86_64_CANDIDATES)))
     file_path = shutil.which("file")
     bazel_path = shutil.which("bazel")
     blade_path = shutil.which("blade")
@@ -437,6 +438,8 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
         "asm2arm_link_ld": asm2arm_tc.get("link_ld"),
         "asm2arm_ready": bool(asm2arm_tc.get("ready")),
         "asm2arm_missing": list(asm2arm_tc.get("missing") or []),
+        "sonic_loader_dir": str(asm2arm_tc.get("sonic_loader_dir") or ""),
+        "sonic_loader_ready": bool(asm2arm_tc.get("sonic_loader_ready")),
         "cmake": asm2arm_tc.get("cmake"),
         "git": git_path,
         "gcc": gcc_path,
@@ -454,7 +457,6 @@ def _probe_aux_tools(manifest: Dict[str, Any], work_dir: Optional[Path], manifes
         "readelf": readelf_path,
         "ai_migration": ai_migration_path,
         "benchstat": benchstat_path,
-        "qemu_x86_64": qemu_x86_64,
     }
 
 
@@ -701,6 +703,8 @@ def probe_host(
             "asm2arm_link_ld": aux["asm2arm_link_ld"],
             "asm2arm_ready": aux["asm2arm_ready"],
             "asm2arm_missing": aux["asm2arm_missing"],
+            "sonic_loader_dir": aux["sonic_loader_dir"],
+            "sonic_loader_ready": aux["sonic_loader_ready"],
             "cmake": aux["cmake"],
             "git": aux["git"],
             "gcc": aux["gcc"],
@@ -718,7 +722,6 @@ def probe_host(
             "readelf": aux["readelf"],
             "ai_migration": aux["ai_migration"],
             "benchstat": aux["benchstat"],
-            "qemu_x86_64": aux["qemu_x86_64"],
             "python": platform.python_version(),
         },
         "disk_free_gb": round(st.free / (1024 ** 3), 2),
@@ -822,24 +825,33 @@ def _lookup_avo_mod(avo_mod_info_by_dir: Dict[str, Dict[str, Any]], file_rel_dir
     return {"has_avo_replace": False, "avo_modules": []}
 
 
+def _read_head_bytes(path: Path, limit: int) -> str:
+    """只读文件前 limit 字节（不读全文）；读不到时返回空串。"""
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as handle:
+            return handle.read(limit)
+    except OSError:
+        return ""
+
+
 def _detect_sonic_native_config(p: Path, rel: str, suf: str) -> bool:
-    """按路径与内容特征判定是否属于 Sonic Native 生成链；只认元数据与绑定 API，不读生成逻辑。"""
-    if not in_sonic_native_scope(rel):
-        return False
+    """按路径与内容特征判定是否属于 Sonic Native 生成链；只认元数据与绑定 API，不读生成逻辑。
+
+    构建脚本（Makefile/makefile/.mk/.sh）不再受 Sonic Native 路径作用域限制：根目录
+    Makefile 才是生成链的真实入口。Go 非测试文件保留路径门控，避免误判普通 loader 包。
+    """
+    if p.name in ("Makefile", "makefile") or suf in (".mk", ".sh"):
+        cfg_txt = _read_head_bytes(p, 16384)
+        # 纯注释行里的工具名只是文档说明，不构成配置证据。
+        body = "\n".join(line for line in cfg_txt.splitlines() if not line.lstrip().startswith("#"))
+        return bool(re.search(r"\b(?:asm2arm_tool|asm2arm|asm2asm)\b|--goproto", body))
     if suf == ".go" and not p.name.endswith("_test.go"):
-        try:
-            head_txt = p.read_text(encoding="utf-8", errors="ignore")[:4096]
-        except OSError:
+        if not in_sonic_native_scope(rel):
             return False
-        # ponytail: 内容门只认 3 个 loader API 名与前 4 KB，上游改名或调用点后移会静默掉路线；
+        head_txt = _read_head_bytes(p, 16384)
+        # ponytail: 内容门只认 3 个 loader API 名与前 16 KB，上游改名或调用点后移会静默掉路线；
         # 升级路径：改这一行正则或按整文件扫描（放宽到纯路径会误判普通 /loader/ 目录）。
         return bool(re.search(r"\b(?:WrapGoC|loader\.Load|loader\.CFunc)\b|asm2arm|asm2asm", head_txt))
-    if p.name in ("Makefile", "makefile") or suf in (".mk", ".sh"):
-        try:
-            cfg_txt = p.read_text(encoding="utf-8", errors="ignore")[:8192]
-        except OSError:
-            return False
-        return bool(re.search(r"asm2arm|asm2asm|--goproto", cfg_txt))
     return False
 
 
@@ -963,8 +975,36 @@ def _asm_arch_hint(name: str, constraint_verdict: Optional[str]) -> str:
     return "unknown"
 
 
+_SONIC_NATIVE_GEN_MARKERS = (
+    "code generated by asm2asm", "code generated by asm2arm", "asm2arm_tool",
+)
+
+
+def _is_sonic_native_generated_head(head_lines: List[str]) -> bool:
+    """汇编头部是否带 Sonic Native 生成标记（asm2asm/asm2arm/asm2arm_tool，忽略大小写）。"""
+    blob = "\n".join(head_lines).lower()
+    return any(marker in blob for marker in _SONIC_NATIVE_GEN_MARKERS)
+
+
+def _read_asm_head_lines(path: Path, limit: int = 16) -> List[str]:
+    """只读汇编文件头部 limit 行（单行截断 8 KB），用于生成器标记识别，不读全文。"""
+    head: List[str] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as handle:
+            for _ in range(limit):
+                line = handle.readline(8192)
+                if not line:
+                    break
+                head.append(line.rstrip("\n"))
+    except OSError:
+        return []
+    return head
+
+
 def _asm_generated_by(lines: List[str], pkg_has_avo: bool) -> Tuple[str, bool]:
     """识别汇编文件的生成器来源；返回 (来源, 是否生成产物)，头部生成标记与包内 avo 证据共同判定。"""
+    if _is_sonic_native_generated_head(lines[:16]):
+        return "sonic-native", True
     head_lower = "\n".join(lines[:10]).lower()
     is_generated = any(
         "code generated" in line.lower() or "do not edit" in line.lower()
@@ -1114,7 +1154,7 @@ def scan_asm_file(
         "pkg_benchmarks": sorted(set(pkg_benchmarks or [])),
         "kernel_kind": kernel_kind,
         "non_amd64_go_impl": [],
-        "_query_hint": kernel_kind != "other" and bool(QUERY_HINT.search(txt)),
+        "_query_hint": kernel_kind != "other" and bool(_query_hint().search(txt)),
         "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
         "generated_by": generated_by,
@@ -1186,13 +1226,13 @@ def _scan_go_file(
             re.search(r'"[^"]*\barm64\b[^"]*"|\barm64\b', code_only)
             and not re.search(r'\bConstraintExpr\("!arm64"\)', code_only)
         )
-        has_arm64_capability = bool(
-            has_real_arm64_codegen or is_custom_avo_fork or go_generate_mentions_arm64
-        )
+        # 自定义 avo fork 本身不证明具备 ARM64 代码生成能力：只认真实证据。
+        has_arm64_capability = bool(has_real_arm64_codegen or go_generate_mentions_arm64)
         signals["avo"] = {
             "path": rel, "avo_module": avo_module, "is_custom_avo_fork": is_custom_avo_fork,
             "mentions_arm64": mentions_arm64, "go_generate_mentions_arm64": go_generate_mentions_arm64,
             "has_real_arm64_codegen": has_real_arm64_codegen, "has_arm64_capability": has_arm64_capability,
+            "fork_arm64_unverified": bool(is_custom_avo_fork and not has_arm64_capability),
         }
         signals["avo_dirs"] = [rel_dir]
         if Path(rel_dir).name.lstrip("_.") in ("generate", "gen"):
@@ -1405,6 +1445,10 @@ def _scan_asm_targets(
             # Sonic Native 作用域只登记路径与大小：不读内容，也不进通用 Plan 9 汇编流程
             sonic_native_asm_files.append({"path": rel, "bytes": _file_size(p)})
             continue
+        if sonic_native and _is_sonic_native_generated_head(_read_asm_head_lines(p)):
+            # 生成头命中的 Sonic Native 汇编同样只登记路径与大小：只读头部 16 行，不读正文
+            sonic_native_asm_files.append({"path": rel, "bytes": _file_size(p)})
+            continue
         asm_files.append(
             scan_asm_file(
                 p,
@@ -1586,6 +1630,7 @@ def _collect_confirmation_blockers(
     has_root_gowork: bool,
     business_gomods: List[str],
     arch_unconfirmed: Optional[List[str]] = None,
+    missing_arm64_accel_files: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """收集需要用户确认的 blocker；只追加不删改，追加顺序即报告展示顺序。"""
     if arch_unconfirmed:
@@ -1605,7 +1650,7 @@ def _collect_confirmation_blockers(
             required_go = required_go_version(build_sys)
             if required_go and not any(_go_satisfies(required_go, str(g.get("version", ""))) for g in go_bins):
                 confirmation_blockers.append("missing_go_version")
-        if actionable_amd64_asms and not tools.get("go_cpg"):
+        if (actionable_amd64_asms or bool(missing_arm64_accel_files)) and not tools.get("go_cpg"):
             confirmation_blockers.append("missing_go_cpg")
         if actionable_amd64_asms and not tools.get("clang_ready"):
             confirmation_blockers.append("missing_clang_toolchain")
@@ -1709,6 +1754,74 @@ def _derive_routing(
     }
 
 
+def _inspect_sonic_loader_dep(build_sys: Dict[str, Any], host: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """识别官方 sonic/loader 依赖及其切换评审需求；只读 go.mod 声明与本机登记，不读源码。
+
+    上游模块名、配套仓库与子目录一律取自 tool-sources.json 的 unofficial_go_deps.sonic_loader，
+    本脚本不硬编码任何第三方仓库名。已有 replace 视为已切换，不再要求评审。
+    """
+    source = (load_tool_sources().get("unofficial_go_deps") or {}).get("sonic_loader") or {}
+    upstream = str(source.get("upstream_module") or "")
+    tools = (host or {}).get("tools") or {}
+    info: Dict[str, Any] = {
+        "detected": False,
+        "upstream_module": upstream,
+        "gomod_path": "",
+        "locked_version": "",
+        "has_replace": False,
+        "replace_target": "",
+        "needs_switch_review": False,
+        "default_repo": str(source.get("repo") or ""),
+        "default_subpath": str(source.get("subpath") or ""),
+        "local_loader_dir": str(tools.get("sonic_loader_dir") or ""),
+        "local_loader_ready": bool(tools.get("sonic_loader_ready")),
+    }
+    if not upstream:
+        return info
+    for mod in build_sys.get("go_mods") or []:
+        mod_path = str(mod.get("path") or "go.mod")
+        for req in mod.get("requires") or []:
+            if not isinstance(req, (list, tuple)) or not req or str(req[0]) != upstream:
+                continue
+            if not info["detected"]:
+                info["detected"] = True
+                info["gomod_path"] = mod_path
+                info["locked_version"] = str(req[1] if len(req) > 1 else "")
+        for line in mod.get("replaces") or []:
+            left, sep, right = str(line).partition("=>")
+            if sep and left.split()[:1] == [upstream]:
+                info["has_replace"] = True
+                info["replace_target"] = right.strip()
+                if not info["gomod_path"]:
+                    info["gomod_path"] = mod_path
+    info["needs_switch_review"] = bool(info["detected"] and not info["has_replace"])
+    return info
+
+
+def _probe_third_party_dependencies(
+    project_root: Path,
+    work_dir: Optional[Path],
+    go_bin: Optional[str],
+    has_requires: bool,
+) -> Dict[str, Any]:
+    """只读探测第三方 Go 依赖的 arm64 可用性；无外部 require 或探测异常时降级为空并记错误摘要。"""
+    empty: Dict[str, Any] = {
+        "schema_version": 1, "checked_modules": 0, "counts": {}, "modules": [], "error": "",
+    }
+    if not has_requires:
+        return empty
+    try:
+        import go_dep_probe
+
+        result = go_dep_probe.probe_project_dependencies(project_root, work_dir=work_dir, go_bin=go_bin)
+    except Exception as exc:  # 探针只读且非致命：任何失败都降级为空结果，摘要留给报告与排查
+        return {**empty, "error": f"{type(exc).__name__}: {exc}"[:400]}
+    if not isinstance(result, dict):
+        return {**empty, "error": "go_dep_probe 返回非字典结果"}
+    result.setdefault("error", "")
+    return result
+
+
 def scan_project(
     project_root: Path,
     host: Optional[Dict[str, Any]] = None,
@@ -1743,15 +1856,21 @@ def scan_project(
     cgo_candidates = [str(c.get("path") or "") for c in fs["cgo_files"] if c.get("path")]
     # 把候选并入同批真实分类。最终清单只根据当前构建选择排除已适用的 ARM64 文件。
     accel_candidates = {item["path"] for item in fs["missing_arm64_accel_files"]}
-    combined = sorted({str(rel) for _, rel, _ in fs["pending_asms"]}
-                      | set(cgo_candidates) | accel_candidates)
+    # Sonic Native 作用域 .s 不进约束判定：判定器绝不打开、读取或哈希这些文件。
+    non_sonic_asms = [
+        str(rel) for _, rel, _ in fs["pending_asms"]
+        if not (fs["sonic_native"] and in_sonic_native_scope(rel))
+    ]
+    combined = sorted(set(non_sonic_asms) | set(cgo_candidates) | accel_candidates)
     outcome: Dict[str, Any] = {}
     if combined and go_bin and work_dir is not None:
+        classify = _plan9_attr("classify_constraints")
+        preparation_error = _plan9_attr("PreparationError")
         try:
-            outcome = classify_constraints(project_root, work_dir, go_bin, combined,
-                                           tags=tags, go_version=go_version,
-                                           amd64_level=amd64_level, cgo=cgo)
-        except (PreparationError, OSError, ValueError, subprocess.SubprocessError):
+            outcome = classify(project_root, work_dir, go_bin, combined,
+                               tags=tags, go_version=go_version,
+                               amd64_level=amd64_level, cgo=cgo)
+        except (preparation_error, OSError, ValueError, subprocess.SubprocessError):
             outcome = {}
     verdicts: Dict[str, str] = outcome.get("verdicts") or {}
     active_map: Dict[str, Dict[str, bool]] = outcome.get("active") or {}
@@ -1765,15 +1884,17 @@ def scan_project(
         accel_review.append({**rec, "amd64_active": probe.get("amd64"), "arm64_active": probe.get("arm64")})
     cgo_probe: Dict[str, Any] = {"classified": False}
     if cgo_candidates and go_bin and work_dir is not None:
+        classify = _plan9_attr("classify_constraints")
+        preparation_error = _plan9_attr("PreparationError")
         try:
-            cgo_outcome = classify_constraints(project_root, work_dir, go_bin, sorted(cgo_candidates),
-                                               tags=tags, go_version=go_version,
-                                               amd64_level=amd64_level, cgo=True)
+            cgo_outcome = classify(project_root, work_dir, go_bin, sorted(cgo_candidates),
+                                   tags=tags, go_version=go_version,
+                                   amd64_level=amd64_level, cgo=True)
             cgo_probe = {"classified": bool(cgo_outcome.get("active")),
                          "context": cgo_outcome.get("context") or {},
                          "active": cgo_outcome.get("active") or {},
                          "failed_files": cgo_outcome.get("reasons") or {}}
-        except (PreparationError, OSError, ValueError, subprocess.SubprocessError):
+        except (preparation_error, OSError, ValueError, subprocess.SubprocessError):
             cgo_probe = {"classified": False}
     judgment_context: Dict[str, Any] = {
         "go_bin": go_bin or "", "go_version": go_version or "", "tags": tags,
@@ -1829,6 +1950,7 @@ def scan_project(
         has_root_gomod=has_root_gomod, has_root_gowork=has_root_gowork,
         business_gomods=business_gomods,
         arch_unconfirmed=arch_unconfirmed,
+        missing_arm64_accel_files=accel_review,
     )
     routing = _derive_routing(
         actionable_amd64_asms=agg["actionable_amd64_asms"],
@@ -1869,7 +1991,28 @@ def scan_project(
             "sonic_native_c_files": sorted(cinfo["sonic_native_c_files"]),
             "sonic_native_c_adapt_files": cinfo["sonic_native_c_adapt_files"],
         },
-        "generators": {"avo": fs["avo_generators"], "sonic_native": fs["sonic_native"]},
+        "generators": {
+            "avo": fs["avo_generators"],
+            "sonic_native": fs["sonic_native"],
+            "sonic_loader": _inspect_sonic_loader_dep(build_sys, host),
+        },
+        # 归属互斥：plan9_asm / avo_generated_asm 取自通用汇编清单，sonic_native_asm 取自
+        # 只登记路径与大小的 Sonic Native 清单，两侧来源不相交。
+        "file_ownership": {
+            "plan9_asm": [a["path"] for a in agg["actionable_amd64_asms"] if a.get("generated_by") != "avo"],
+            "avo_generated_asm": [a["path"] for a in agg["actionable_amd64_asms"] if a.get("generated_by") == "avo"],
+            "sonic_native_asm": sorted(entry["path"] for entry in sonic_native_asm_files),
+            "sonic_native_c": sorted(cinfo["sonic_native_c_files"]),
+            "sonic_native_c_adapt": list(cinfo["sonic_native_c_adapt_files"]),
+            "cgo_embedded": [str(entry.get("path") or "") for entry in cgo_files],
+            "standalone_cpp": list(cinfo["standalone_cpp_files"]),
+            "go_accel_tag": [rec["path"] for rec in accel_review],
+        },
+        "dependencies": {
+            "third_party_probe": _probe_third_party_dependencies(
+                project_root, work_dir, go_bin, _has_external_require(build_sys)
+            ),
+        },
         "vendor_binaries": fs["vendor_bins"],
         "plan9_asm": plan9_asm,
         "tests": scan_tests(project_root, testdata_dirs),
@@ -1893,7 +2036,6 @@ def render_summary(doc: Dict[str, Any]) -> str:
     caps = host["capabilities"]
     route = proj["routing"]
     vl_disp = f"{caps['sve_vl_bytes']}B/{caps.get('sve_vl_bits') or '?'}b({caps.get('sve_vl_source') or '?'})" if caps.get("sve_vl_bytes") else "未知"
-    qemu = (host["tools"].get("qemu_x86_64") or {}).get("status") or "unknown"
     lines = [
         "=== Preflight Summary ===",
         f"Host      : {host['arch']} | {host['cpu_model']} ({host['cpu_count']} CPUs) | Disk free: {host['disk_free_gb']} GB",
@@ -1902,8 +2044,7 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
         f"Clang={(host['tools'].get('clang') or {}).get('path') or 'MISSING'} | "
         f"objdump={host['tools'].get('objdump') or 'none'} | "
-        f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'} | "
-        f"qemu-x86_64={qemu}",
+        f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
         f"Go Env    : mode={((host.get('go_module_env') or {}).get('mode') or 'unknown')} | "
         f"GOPROXY={(((host.get('go_module_env') or {}).get('effective') or {}).get('goproxy') or '-')} | "
         f"GOMODCACHE={(((host.get('go_module_env') or {}).get('effective') or {}).get('gomodcache') or '-')}",
@@ -2139,7 +2280,8 @@ def _stage1_go_items(
                 {"id": "provide_path", "label": "我提供本机已安装 Go >= 1.23 的绝对路径"},
                 {"id": "abort", "label": "中止"},
             ],
-            "存在可迁移 amd64 汇编，阶段 4 运行 scripts/plan9-analysis/plan9_analyzer.py prepare 构建 CPG 提取器需要 Go >= 1.23",
+            "存在可迁移 amd64 汇编或待复核的构建标签加速候选，"
+            "阶段 4 运行 scripts/plan9-analysis/plan9_analyzer.py prepare 构建 CPG 提取器需要 Go >= 1.23",
         ))
     return items
 
@@ -2182,7 +2324,7 @@ def _stage1_chain_items(
             [
                 {"id": "run_setup", "label": "执行 asm2arm_build.py setup：克隆 asm2arm_tool 并跑 build_tool.sh 装依赖与 LLVM（推荐）"},
                 {"id": "provide_paths", "label": "我提供本机已安装的定制 clang、asm2arm_tool 与 link.ld 绝对路径"},
-                {"id": "skip_sonic_native", "label": "改为使用 Skill 内置标准算子 + c2plan9.py 迁移"},
+                {"id": "skip_sonic_native", "label": "本次跳过 Sonic Native 作用域，仅处理其余 Go/CGO/手写汇编"},
                 {"id": "abort", "label": "中止"},
             ],
             "；".join(ctx_parts),
@@ -2591,20 +2733,50 @@ def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -
     }
 
 
-def _stage2_scope_items(blockers: List[str]) -> List[Dict[str, Any]]:
-    """生成生成器路线、CGO 策略与多模块范围三类范围决策待确认项。"""
+def _stage2_scope_items(blockers: List[str], proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """生成生成器路线、CGO 策略与多模块范围三类范围决策待确认项。
+
+    生成器路线按实际检测到的生成器类型组装：纯 Sonic Native 不提供会丢目标的 skill-builtin，
+    官方 avo 默认走 skill-builtin，两者并存时逐项写明作用域边界。
+    """
     items: List[Dict[str, Any]] = []
     if "generator_route_choice" in blockers:
-        items.append(_pending_item(
-            "dep_generator_route", "依赖分析",
-            "项目含 avo 或 Sonic Native 生成器，且存在可迁移 amd64 汇编。生成器产物走哪条路线？",
-            [
-                {"id": "avo", "label": "用 avo 重新生成 arm64 产物"},
-                {"id": "sonic-native", "label": "保留 Sonic Native 原配置（仅用于 Sonic Native 项目）"},
-                {"id": "skill-builtin", "label": "统一由 Skill 匹配算子并与 c2plan9.py 编译为 Plan 9 ARM64（推荐，含标量/NEON/SVE 优化）"},
-            ],
-            "路线决定生成器产物走原工具还是 Skill 算子优化流程；选定后阶段 4 不得私自切换路径",
-        ))
+        gens = proj.get("generators") or {}
+        sonic = bool(gens.get("sonic_native"))
+        avo = bool(gens.get("avo"))
+        if sonic and not avo:
+            question = "项目含 Sonic Native 生成链。生成器产物走哪条路线？"
+            options = [
+                {"id": "sonic-native", "label": "保留 Sonic Native 原配置，由 asm2arm_tool 生成 ARM64 产物（推荐）"},
+                {"id": "skip_sonic_native", "label": "本次跳过 Sonic Native 作用域，仅处理其余 Go/CGO/手写汇编"},
+            ]
+            context = (
+                "纯 Sonic Native 项目不提供 Skill 内置算子路线：该选项会丢掉 Sonic Native 目标；"
+                "Plan 9 算子流程绝不读取 Sonic Native 汇编"
+            )
+        elif avo and not sonic:
+            question = "项目含 avo 生成器，且存在可迁移 amd64 汇编。生成器产物走哪条路线？"
+            options = [
+                {"id": "skill-builtin", "label": "统一由 Skill 匹配算子并与 c2plan9.py 编译为 Plan 9 ARM64（推荐，官方 avo 默认路线，含标量/NEON/SVE 优化）"},
+                {"id": "avo", "label": "沿用项目自带且具备真实 ARM64 代码生成证据的 avo 重新生成"},
+            ]
+            context = (
+                "官方 avo 默认走 skill-builtin；仅当项目自带 fork 有真实 ARM64 代码生成证据或用户显式指定时走 avo；"
+                "选定后阶段 4 不得私自切换路径"
+            )
+        else:
+            question = "项目同时含 avo 与 Sonic Native 生成器。生成器产物走哪条路线？"
+            options = [
+                {"id": "skill-builtin", "label": "仅对 avo 产物用 Skill 算子 + c2plan9.py 编译为 Plan 9 ARM64（推荐）"},
+                {"id": "avo", "label": "仅对 avo 产物沿用项目自带 avo 重新生成"},
+                {"id": "sonic-native", "label": "Sonic Native 作用域保留原配置，由 asm2arm_tool 生成"},
+                {"id": "skip_sonic_native", "label": "本次跳过 Sonic Native 作用域，仅处理其余 Go/CGO/手写汇编"},
+            ]
+            context = (
+                "skill-builtin 与 avo 只作用于 avo 产物，绝不读取 Sonic Native 汇编；"
+                "Sonic Native 范围由 sonic-native 或 skip_sonic_native 决定"
+            )
+        items.append(_pending_item("dep_generator_route", "依赖分析", question, options, context))
 
     if "cgo_strategy_needed" in blockers:
         items.append(_pending_item(
@@ -2709,14 +2881,93 @@ def _stage2_test_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
     return items
 
 
-def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[str, Any]]:
-    """把阶段 2 的依赖类证据转成待确认项（范围决策、vendor、replace、委托与测试）。"""
+def _sonic_loader_switch_needed(proj: Dict[str, Any]) -> bool:
+    """项目走 Sonic Native 且官方 sonic/loader 仍被锁定时需要 loader 切换评审。"""
+    gens = proj.get("generators") or {}
+    loader = gens.get("sonic_loader") or {}
+    return bool(gens.get("sonic_native") and loader.get("needs_switch_review"))
+
+
+def _stage2_sonic_loader_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """官方 sonic/loader 仍被锁定且项目走 Sonic Native 时，生成 loader 切换待确认项。"""
+    if not _sonic_loader_switch_needed(proj):
+        return []
+    loader = (proj.get("generators") or {}).get("sonic_loader") or {}
+    local_dir = str(loader.get("local_loader_dir") or "")
+    local_ready = bool(loader.get("local_loader_ready"))
+    if local_dir:
+        local_label = (
+            f"改用本机 ARM64 loader 目录的本地 replace（{local_dir}"
+            f"；{'已核对含 go.mod 与 arm64 文件' if local_ready else '尚未核对到 arm64 文件'}；补丁含本机路径）"
+        )
+    else:
+        local_label = "改用本机 ARM64 loader 目录的本地 replace（补丁含本机路径；本机尚未登记 sonic_loader_dir）"
+    upstream = str(loader.get("upstream_module") or "sonic/loader")
+    repo = str(loader.get("default_repo") or "未配置配套仓库")
+    subpath = str(loader.get("default_subpath") or "")
+    return [_pending_item(
+        "dep_sonic_loader_switch", "依赖分析",
+        f"{loader.get('gomod_path') or 'go.mod'} 锁定 {upstream} {loader.get('locked_version') or ''}"
+        "，该模块在 arm64 下不可用。是否切换到 ARM64 可用的配套 loader？",
+        [
+            {"id": "remote_replace_or_require", "label": f"改为指向配套仓库 {repo} 的 {subpath}（推荐，远端固定版本优先）"},
+            {"id": "local_replace_loader", "label": local_label},
+            {"id": "keep_locked_verified", "label": "保持当前锁定版本（已自行核实 arm64 可用）"},
+            {"id": "fallback_sl_exception", "label": "不切换 loader，仅按 SL 模式生成"},
+        ],
+        "配套仓库与子目录取自 tool-sources.json；本地路径 replace 会带本机路径告警，交付时不可跨机复用",
+    )]
+
+
+def _stage2_amd64_only_items(proj: Dict[str, Any], confirmed: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """只为 arm64 编译阻断且未被 loader 切换项或免检清单接管的模块生成待确认项。"""
+    probe = (proj.get("dependencies") or {}).get("third_party_probe") or {}
+    blocked = [m for m in (probe.get("modules") or []) if m.get("status") == "arm64-blocked"]
+    if not blocked:
+        return []
+    loader = (proj.get("generators") or {}).get("sonic_loader") or {}
+    loader_module = str(loader.get("upstream_module") or "")
+    loader_handled = _sonic_loader_switch_needed(proj)
+    confirmed_names = {str(entry.get("dep") or "") for entry in confirmed or []}
+    pending = [
+        m for m in blocked
+        if not (loader_handled and str(m.get("module") or "") == loader_module)
+        and str(m.get("module") or "") not in confirmed_names
+    ]
+    if not pending:
+        return []
+    names = sorted({str(m.get("module") or "") for m in pending})
+    shown = "、".join(names[:8]) + (" 等" if len(names) > 8 else "")
+    return [_pending_item(
+        "dep_amd64_only_modules", "依赖分析",
+        f"{len(pending)} 个外部 Go 依赖在 arm64 下无法编译（{shown}）。如何处理？",
+        [
+            {"id": "upgrade_arm64_version", "label": "升级到已支持 arm64 的上游版本（推荐）"},
+            {"id": "replace_arm64_fork", "label": "改用提供 arm64 实现的 fork 或替代模块"},
+            {"id": "defer_to_stage4", "label": "本次不迁移这些模块，阶段 4 仅处理其余范围"},
+            {"id": "abort", "label": "中止"},
+        ],
+        "结论来自只读探测：go.mod 声明、已存在的本地源码目录与构建约束，未下载、未编译；"
+        "arm64 退化为纯 Go 的依赖只给性能提示，不产生本项",
+    )]
+
+
+def build_stage2_pending(
+    doc: Dict[str, Any],
+    project_root: Path,
+    confirmed: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, Any]]:
+    """把阶段 2 的依赖类证据转成待确认项（范围决策、vendor、replace、loader、amd64 专属、委托与测试）。"""
     proj = doc.get("project", {})
     blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
+    if confirmed is None:
+        confirmed = load_layered_confirmed_list(None)
     items: List[Dict[str, Any]] = []
-    items.extend(_stage2_scope_items(blockers))
+    items.extend(_stage2_scope_items(blockers, proj))
     items.extend(_vendor_x86_items(proj))
     items.extend(_missing_replace_items(project_root, proj))
+    items.extend(_stage2_sonic_loader_items(proj))
+    items.extend(_stage2_amd64_only_items(proj, confirmed))
     items.extend(_stage2_delegation_items(blockers, proj))
     items.extend(_stage2_test_items(proj))
     return items
@@ -2760,6 +3011,7 @@ GENERATED_PENDING_IDS = frozenset({
     "env_cpp_skill", "env_go_proxy_offline", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
     "dep_standalone_cpp", "dep_native_c_delegation", "dep_testdata_missing", "dep_test_network",
+    "dep_sonic_loader_switch", "dep_amd64_only_modules",
     "asm_arch_unconfirmed",
 })
 GENERATED_PENDING_PREFIXES = ("dep_vendor_binary_", "dep_replace_missing_")
@@ -2795,7 +3047,11 @@ def preserve_appended_pending(path: Path, text: str) -> str:
 
 
 def parse_confirmed_list(path: Path) -> List[Dict[str, str]]:
-    """解析 kunpeng_confirmed.md 的 `## <依赖>` 表格为 ARM 适配记录。"""
+    """解析 kunpeng_confirmed.md 的 `## <依赖>` 表格为 ARM 适配记录。
+
+    兼容原 4 列表格；可选第 5 列 `switch_kind`（version/replace/path）与第 6 列
+    `trigger_mode`（blocked-only/perf-upgrade/all），缺省留空由渲染端回退。
+    """
     if not path.is_file():
         return []
     entries: List[Dict[str, str]] = []
@@ -2819,41 +3075,115 @@ def parse_confirmed_list(path: Path) -> List[Dict[str, str]]:
             "arm_url": cells[1],
             "source_project": cells[2],
             "note": cells[3],
+            "switch_kind": cells[4] if len(cells) > 4 else "",
+            "trigger_mode": cells[5] if len(cells) > 5 else "",
         })
     return entries
 
 
-def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[Dict[str, str]]) -> str:
-    """渲染阶段 2 待切换依赖清单：只列命中免检清单且确实出现在项目源码中的依赖。"""
-    proj = doc.get("project", {})
-    blob_parts: List[str] = []
-    go_mods = proj.get("build_system", {}).get("go_mods") or []
-    gomod_paths = [project_root / str(m.get("path")) for m in go_mods if m.get("path")]
-    if not gomod_paths:
-        gomod_paths = [project_root / "go.mod"]
-    for gomod in gomod_paths:
+MACHINE_CONFIRMED_DEFAULT = Path("/opt/kunpeng-migration/kunpeng_confirmed.md")
+BUILTIN_CONFIRMED_DEFAULT = _SCRIPT_DIR.parent / "dependency-analysis" / "assets" / "kunpeng_confirmed_builtin.md"
+
+
+def load_layered_confirmed_list(
+    task_confirmed: Optional[Path] = None,
+    manifest_path: Path = MANIFEST_DEFAULT,
+) -> List[Dict[str, str]]:
+    """按 任务级 > 机器级 > Skill 内置基线 合并免检清单，按依赖名去重并标注 source_layer。
+
+    机器级取登记表 `confirmed_deps`，未登记时回退默认共享路径；Skill 内置基线文件缺失时
+    该层为空，不创建文件。
+    """
+    registered = load_json_dict(manifest_path).get("confirmed_deps")
+    machine = (
+        Path(str(registered).strip())
+        if isinstance(registered, str) and str(registered).strip()
+        else MACHINE_CONFIRMED_DEFAULT
+    )
+    layers: List[Tuple[str, Optional[Path]]] = [
+        ("task", Path(task_confirmed) if task_confirmed else None),
+        ("machine", machine),
+        ("builtin", BUILTIN_CONFIRMED_DEFAULT),
+    ]
+    merged: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for layer, path in layers:
+        if path is None:
+            continue
+        for entry in parse_confirmed_list(path):
+            dep = str(entry.get("dep") or "")
+            if not dep or dep in seen:
+                continue
+            seen.add(dep)
+            merged.append({**entry, "source_layer": layer})
+    return merged
+
+
+def _switch_req_map(proj: Dict[str, Any], project_root: Path) -> Dict[str, str]:
+    """收集全部 go.mod 的精确 require 映射；预检文档缺 go_mods 时回退读根 go.mod。"""
+    req_map: Dict[str, str] = {}
+    for mod in proj.get("build_system", {}).get("go_mods") or []:
+        for req in mod.get("requires") or []:
+            if isinstance(req, (list, tuple)) and req:
+                req_map.setdefault(str(req[0]), str(req[1]) if len(req) > 1 else "")
+    if not req_map:
+        gomod = project_root / "go.mod"
         if gomod.is_file():
-            blob_parts.append(gomod.read_text(encoding="utf-8", errors="ignore"))
-    blob_parts.extend(str(v.get("path", "")) for v in proj.get("vendor_binaries", []) or [])
+            try:
+                for req_name, req_ver in _parse_gomod_text(gomod.read_text(encoding="utf-8", errors="ignore"))["requires"]:
+                    req_map.setdefault(str(req_name), str(req_ver))
+            except OSError:
+                pass
+    return req_map
+
+
+def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[Dict[str, str]]) -> str:
+    """渲染阶段 2 待切换依赖清单：只列命中免检清单且确实出现在项目中的依赖。
+
+    Go 模块路径（含 `/`）只按 go.mod 精确模块名匹配；非模块名（预编译库名等）在 vendor
+    二进制路径与 CGO 源中按词边界匹配；trigger_mode 为 blocked-only 且探测已判 arm64-supported
+    时跳过；来源层随来源项目一起标注。
+    """
+    proj = doc.get("project", {})
+    req_map = _switch_req_map(proj, project_root)
+    probe_status = {
+        str(m.get("module") or ""): str(m.get("status") or "")
+        for m in ((proj.get("dependencies") or {}).get("third_party_probe") or {}).get("modules") or []
+    }
+
+    text_parts: List[str] = [str(v.get("path", "")) for v in proj.get("vendor_binaries", []) or []]
     for item in (proj.get("cgo", {}).get("files") or [])[:50]:
         rel = item.get("path", "") if isinstance(item, dict) else str(item)
         if not rel:
             continue
         f = project_root / rel
         if f.is_file():
-            blob_parts.append(f.read_text(encoding="utf-8", errors="ignore"))
-    blob = "\n".join(blob_parts)
+            try:
+                text_parts.append(f.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+    blob = "\n".join(text_parts)
 
     rows: List[List[str]] = []
     for entry in confirmed:
-        if entry["dep"] not in blob:
+        dep = str(entry.get("dep") or "")
+        if not dep:
             continue
-        current = "-"
-        m = re.search(rf"(?m)^\s*{re.escape(entry['dep'])}\s+(\S+)", blob)
-        if m:
-            current = m.group(1)
-        kind = "replace" if entry["arm_ref"] not in ("", "-", "—") else "path"
-        rows.append([entry["dep"], entry["arm_ref"], entry["arm_url"], current, kind, entry["source_project"]])
+        if "/" in dep:
+            if dep not in req_map:
+                continue
+            current = req_map[dep] or "-"
+        else:
+            if not re.search(rf"\b{re.escape(dep)}\b", blob):
+                continue
+            current = "-"
+        if str(entry.get("trigger_mode") or "") == "blocked-only" and probe_status.get(dep) == "arm64-supported":
+            continue
+        kind = str(entry.get("switch_kind") or "")
+        if kind not in ("version", "replace", "path"):
+            kind = "replace" if str(entry.get("arm_ref") or "") not in ("", "-", "—") else "path"
+        source = f"{entry.get('source_project') or '-'} ({entry.get('source_layer') or 'task'})"
+        rows.append([dep, entry.get("arm_ref", ""), entry.get("arm_url", ""), current, kind, source])
 
     lines = [
         "# 阶段 2 待切换依赖清单",
@@ -2867,18 +3197,6 @@ def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[
         lines.append("无命中免检清单的依赖")
     lines.append("")
     return "\n".join(lines)
-
-
-def qemu_x86_64_state(probe: Optional[Dict[str, Any]]) -> str:
-    """把模拟器探测记录渲染成一行状态；旧版预检没有这项记录时按未探测处理。"""
-    if not isinstance(probe, dict) or not probe.get("status"):
-        return "未探测"
-    if probe["status"] == "absent":
-        return "未安装（不影响主流程；无纯 Go 基线的入口将需要人工签收）"
-    shown = f"{probe['status']} {probe.get('path') or ''} {probe.get('version') or ''}".strip()
-    if probe.get("reason"):
-        shown += f"（{probe['reason']}）"
-    return shown
 
 
 def _env_compile_dep_lines(
@@ -2930,7 +3248,6 @@ def _env_compile_dep_lines(
             ["blade", f"{tools.get('blade') or '缺失'}{_need_build('blade')}"],
             ["AI Migration Tool (ai-migration)", _state(tools.get("ai_migration") or "缺失", "ai_migration")],
             ["benchstat", f"{tools.get('benchstat') or '缺失'}（可选，--with-optional）"],
-            ["x86 用户态模拟器 (qemu-x86_64，可选差分预言机)", qemu_x86_64_state(tools.get("qemu_x86_64"))],
             ["Sonic Native 工具链 (asm2arm_tool)", _state(tools.get("asm2arm_tool") or "未配置", "asm2arm_toolchain")],
             ["同级 cpp-kunpeng-migration Skill", _state(tools.get("cpp_migration_skill") or "缺失", "cpp_skill")],
             ["Python", tools.get("python", "")],
@@ -3057,12 +3374,49 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
     return "\n".join(lines)
 
 
+_PROBE_VERDICTS = {
+    "arm64-blocked": "架构不匹配",
+    "arm64-pure-go-fallback": "静态未见架构障碍（arm64 为纯 Go 回退）",
+    "arm64-supported": "静态未见架构障碍",
+}
+
+
+def _probe_modules(proj: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """按模块名索引第三方依赖只读探测结果。"""
+    probe = (proj.get("dependencies") or {}).get("third_party_probe") or {}
+    return {
+        str(m.get("module") or ""): m
+        for m in (probe.get("modules") or []) if isinstance(m, dict)
+    }
+
+
+def _probe_verdict(entry: Dict[str, Any]) -> Tuple[str, str]:
+    """把探测条目折算成 (静态结论, 证据)；未知档位返回空串，由调用方保留原结论与证据。"""
+    verdict = _PROBE_VERDICTS.get(str(entry.get("status") or ""))
+    if not verdict:
+        return "", ""
+    parts = [f"只读探测（来源 {entry.get('source_origin') or 'none'}）"]
+    blocked = sorted(str(p) for p in (entry.get("blocked_packages") or []))
+    fallback = sorted(str(p) for p in (entry.get("fallback_packages") or []))
+    asm_files = entry.get("amd64_asm_files") or []
+    if blocked:
+        parts.append("阻断子包 " + ", ".join(blocked[:4]))
+    if fallback:
+        parts.append("纯 Go 回退子包 " + ", ".join(fallback[:4]))
+    if asm_files:
+        parts.append(f"amd64 专属汇编 {len(asm_files)} 个")
+    return verdict, "；".join(parts)
+
+
 def _dep_gomod_rows(
     project_root: Path,
     proj: Dict[str, Any],
     analysis: Optional[Dict[str, Any]],
 ) -> List[List[str]]:
-    """第一节 go.mod 依赖行：优先外部分析结论，其次扫描到的 requires，最后兜底读根 go.mod。"""
+    """第一节 go.mod 依赖行：优先外部分析结论，其次扫描到的 requires，最后兜底读根 go.mod。
+
+    无外部分析结论时，按只读探测的四档结果自动填入结论与证据；未知档位保持未知待验证。
+    """
     mod_rows: List[List[str]] = []
     for mod in (analysis or {}).get("modules", []) or []:
         mod_rows.append([
@@ -3073,19 +3427,25 @@ def _dep_gomod_rows(
             mod.get("priority", "-"),
         ])
     if not mod_rows:
+        probe_modules = _probe_modules(proj)
+
+        def _row(req_name: str, req_ver: str, ev: str) -> List[str]:
+            verdict, evidence = _probe_verdict(probe_modules.get(str(req_name)) or {})
+            return [req_name, req_ver, verdict or "未知待验证", evidence or ev, "-"]
+
         go_mods = proj.get("build_system", {}).get("go_mods") or []
         if go_mods:
             for mod in go_mods:
                 mpath = str(mod.get("path") or "go.mod")
                 ev = f"仅读取 {mpath} 声明" if mpath != "go.mod" else "仅读取 go.mod 声明"
                 for req_name, req_ver in (mod.get("requires") or []):
-                    mod_rows.append([req_name, req_ver, "未知待验证", ev, "-"])
+                    mod_rows.append(_row(req_name, req_ver, ev))
         else:
             gomod = project_root / "go.mod"
             if gomod.is_file():
                 txt = gomod.read_text(encoding="utf-8", errors="ignore")
                 for req_name, req_ver in _parse_gomod_text(txt)["requires"]:
-                    mod_rows.append([req_name, req_ver, "未知待验证", "仅读取 go.mod 声明", "-"])
+                    mod_rows.append(_row(req_name, req_ver, "仅读取 go.mod 声明"))
     return mod_rows
 
 
@@ -3188,6 +3548,19 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
     lines += _md_table(["模块", "版本", "静态结论", "证据", "优先级"], mod_rows or [["-", "-", "无外部模块依赖", "-", "-"]])
     for note in (analysis or {}).get("notes", []) or []:
         lines.append(f"- {note}")
+    fallback_mods = sorted({
+        str(m.get("module") or "") for m in _probe_modules(proj).values()
+        if m.get("status") == "arm64-pure-go-fallback"
+    })
+    if fallback_mods:
+        shown = "、".join(fallback_mods[:8]) + (" 等" if len(fallback_mods) > 8 else "")
+        lines += [
+            "",
+            "### 纯 Go 回退性能优化提示",
+            "",
+            f"{len(fallback_mods)} 个依赖在 amd64 有汇编加速、arm64 退化为纯 Go（{shown}）。",
+            "这类依赖不阻塞迁移，也不生成阶段 3 待确认项；如需性能对齐，可在阶段 4 评估补 ARM64 实现或换用带 arm64 汇编的版本。",
+        ]
 
     lines += ["", "## 二、CGO 依赖与 x86 专属代码", ""]
     cgo = proj.get("cgo", {}) or {}
@@ -3259,7 +3632,7 @@ def write_stage_reports(
     reports = work_dir / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     analysis: Optional[Dict[str, Any]] = load_json_dict(analysis_path) or None
-    confirmed = parse_confirmed_list(confirmed_path) if confirmed_path else []
+    confirmed = load_layered_confirmed_list(confirmed_path)
 
     artifacts: Dict[Path, str] = {}
     install_report = load_install_report(work_dir)
@@ -3270,7 +3643,7 @@ def write_stage_reports(
         )
     if stage in ("2", "all"):
         artifacts[reports / "stage_2_pending_items.md"] = render_pending_items(
-            build_stage2_pending(doc, project_root), "阶段 2"
+            build_stage2_pending(doc, project_root, confirmed), "阶段 2"
         )
         artifacts[reports / "stage_2_switch_list.md"] = render_switch_list(doc, project_root, confirmed)
         artifacts[reports / f"dependency_analysis_{project_root.name}.md"] = render_dep_report(doc, project_root, analysis)

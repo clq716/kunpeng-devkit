@@ -46,7 +46,8 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "benchstat": ("exe", "benchstat binary"),
     "objdump": ("exe", "objdump or llvm-objdump binary"),
     "readelf": ("exe", "readelf binary"),
-    "qemu_x86_64": ("exe", "qemu-x86_64 user-mode emulator; optional x86 oracle for differential probes"),
+    "sonic_loader_dir": ("dir", "local ARM64-capable sonic/loader directory cloned with asm2arm_tool (Sonic Native JIT only)"),
+    "confirmed_deps": ("file", "shared machine-level kunpeng_confirmed.md for cross-task ARM64 dependency reuse"),
 }
 
 

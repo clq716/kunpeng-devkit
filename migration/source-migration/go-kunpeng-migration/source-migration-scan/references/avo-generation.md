@@ -14,6 +14,8 @@
 `preflight_scan.py` 按 Go import 扫描项目里的 `avo` 生成器（含自定义 fork 的 `replace` 与 `arm64` 生成代码），把对应 `.s` 标为 `generated_by: "avo"`。
 存在可迁移 `.s` 且含 `avo` 生成源时，`preflight.json` 的 `confirmation_blockers` 会记入 `generator_route_choice`，并在 `stage_2_pending_items.md` 生成 `dep_generator_route`。
 
+ARM64 能力只认真实证据：生成器已产出 ARM64 代码，或 `go:generate` 明确产出 arm64，才记 `has_arm64_capability: true`；自定义 fork 没有这类证据时记 `fork_arm64_unverified: true` 并按 `perf-kernel` 推荐。官方 `avo` 默认走 `skill-builtin`（Plan 9 路线），只有项目自带且有真实 ARM64 代码生成证据的 fork（或用户显式指定）才走 `avo`。`dep_generator_route` 的选项按实际检测到的生成器组装：只有 `avo` 时给 `skill-builtin`（推荐）与 `avo`；只有 Sonic Native 时给 `sonic-native`（推荐）与 `skip_sonic_native`，不含会丢目标的 `skill-builtin`；两者并存时 `skill-builtin` 只作用于 `avo` 产物，绝不读取 Sonic Native `.s`。
+
 阶段 3 必须通过阻塞提问工具请用户二选一（严禁提供纯 Go 回退选项），再用 `confirm` 把 `generator_route` 写入状态：
 - 选项目 `avo` 工具链：`state_manager.py confirm --work-dir "$WORK_DIR" --preflight "$PF" --track generator --decision generator_route=avo`
 - 选 Skill 内置能力：`state_manager.py confirm --work-dir "$WORK_DIR" --preflight "$PF" --track perf-kernel --decision generator_route=skill-builtin`

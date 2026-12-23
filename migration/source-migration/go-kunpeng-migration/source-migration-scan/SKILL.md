@@ -64,6 +64,18 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 
 扫描范围：Go 侧只按报告适配**内嵌 CGO 与 GNU `.S`** 的 Rule 项；独立 C/C++ 的扫描与适配委托 `cpp-kunpeng-migration`，按 [cpp-delegation.md](references/cpp-delegation.md) 执行，报告里与独立 C/C++ 相关的条目不在 Go 侧改动。
 
+委托产物合入 `PROJECT_ROOT` 后登记交接记录，`applied` 与 `verified` 至少给 1 个 `--applied-file`：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" delegation \
+  --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
+  --purpose standalone_cpp|sonic_native_c_adapt \
+  --task-dir "$WORK_DIR/cpp-tasks/<task_id>" --status applied \
+  --applied-file <相对 PROJECT_ROOT 的落盘文件> --note "<补丁来源>"
+```
+
+该记录按 `(purpose, task_dir)` 幂等更新，同时是阶段 5 工作区洁净检查的 `.c` 白名单与 `gate` 的回流依据：阶段 3 选 `dep_standalone_cpp=delegate` 或 `dep_native_c_delegation=delegate` 时，缺记录或文件未落盘即拦截。
+
 `source-migration scan` 产出 `$SCAN_REPORT_DIR/summary.txt` 与 `$WORK_DIR/reports/devkit_summary.json`；`read-summary` 支持 `rule_categories`、`categories`、`rule_detail_sample`、`all`、`has_rule`、`has <CATEGORY>`。后续步骤统一用 `read-summary` 读摘要，**不得**直接 `cat` 报告 CSV 或内联 `jq`/`awk`。
 
 退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数或文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误。
@@ -97,8 +109,10 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 第 2 节适配完成后运行 `go_verify_gate.py baseline --phase ready`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"`，按需 `--neg-tag`）。
 
 - 无纯 Go 回退的已登记 `amd64-only` 目标包（手写 `.s`、`avo` 或 `sonic-native` 作用域 `.s`，无同臂实现、非 `hw-probe` 且无纯 Go 回退）在 arm64 构建仅报 `missing function body` 或 `build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行；排除目标包后的其余业务包须真实编译通过。
-- 正例：目标包仅缺汇编实现且非目标包全部通过，回执 `ready_for_asm=true`、退出码 0。
-- 反例：目标包混入 `undefined:`、类型/语法错，或非目标包报错；整包记入 `unexpected_error_packages`，退出码 1，严禁放行。
+- Sonic Native 目标包（`project.generators.sonic_native` 为真，`project.file_ownership.sonic_native_asm` 所在目录与 `/native/`、`/loader/` 作用域下无纯 Go arm64 回退的包）另放行缺生成符号的 `undefined:` 诊断，前提是未混入 `syntax error`、`cannot find package`、`redeclared` 或 `cgo:`；其余诊断规则不变。
+- 回执 `expected_missing_asm_details` 逐包给出 `reason`：`expected_missing_native_codegen`（Sonic Native 目标包缺生成产物）或 `expected_missing_asm`（Plan 9 目标包缺汇编实现）；`expected_missing_asm_packages` 仍只是包名列表。
+- 正例：目标包仅缺汇编实现或生成产物且非目标包全部通过，回执 `ready_for_asm=true`、退出码 0。
+- 反例：非 Sonic Native 目标包混入 `undefined:`、类型/语法错，或非目标包报错；整包记入 `unexpected_error_packages`，退出码 1，严禁放行。
 - `network_timeout`/`dependency_auth` 退出码 2，先用 `go_verify_gate.py go-env` 核对代理与缓存。`lightweight` 路径在此闭合阶段 4 并进入阶段 5。
 
 ## 4. 生成器与 Plan 9 逐包迁移
@@ -106,7 +120,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 ### 4.1 按阶段 3 锁定的路径处理生成器
 
 按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md)（入口与强制约束；阶段 1–3 与工具链准备见 [native-loader-prepare.md](references/native-loader-prepare.md)，编译调用与验证交付见 [native-loader-build.md](references/native-loader-build.md)）处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进 4.2 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走 4.2 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以 [native-loader-prepare.md](references/native-loader-prepare.md) 第 1.1 节的可行性核对结论为准。
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md)（入口与强制约束；阶段 1–3 与工具链准备见 [native-loader-prepare.md](references/native-loader-prepare.md)，编译调用与验证交付见 [native-loader-build.md](references/native-loader-build.md)）处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进 4.2 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走 4.2 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以 [native-loader-prepare.md](references/native-loader-prepare.md) 第 1.1 节的可行性核对结论为准。顺序固定：先按 `dep_native_c_delegation` 完成 C++ 委托并用 `state_manager.py delegation --purpose sonic_native_c_adapt --status applied` 登记，再生成，产物用 `state_manager.py sonic-entry --pkg <包> --symbol <符号> --mode SL|JIT --status done --output-file <相对路径>` 登记进独立台账 `sonic_native_targets`；缺委托记录时 `sonic-entry` 直接拒绝，`gate` 按该台账独立校验。
 * `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进 4.2 节三库算子与 `c2plan9.py` 流程。
 * `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走 4.2 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 
@@ -116,7 +130,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 - `perf-kernel` 路径：
   - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁为省事剪枝目标回退纯 Go；按性能理由交付纯 Go 只走主 Skill 原则 3 的三把锁）。
   - 按[操作说明](references/plan9/plan9-operator-workflow.md)由单 Agent 在工作副本内按包串行推进。先用 `scripts/plan9-analysis/plan9_analyzer.py prepare --build-go "$BUILD_GO"` 准备 1 次提取器。
-  - 仅在跨包筛查源端缺口时，用 `python3 -B "$SKILL_DIR/scripts/plan9-analysis/plan9_analyzer.py" analyze --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --extractor "$EXTRACTOR" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --summary-only`。筛查结果不可代替按包分析、资产匹配、计划或验收，正常迁移无需重复筛查。
+  - 仅在跨包筛查源端缺口时，用 `python3 -B "$SKILL_DIR/scripts/plan9-analysis/plan9_analyzer.py" analyze --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --extractor "$EXTRACTOR" --project-go "$PROJECT_GO" "${ASM_CONTEXT[@]}" --exclude-preflight "$WORK_DIR/reports/preflight.json" --summary-only`。`--exclude-preflight` 按 `preflight.json` 的 `project.plan9_asm.sonic_native_asm_files` 与 `project.file_ownership.sonic_native_asm` 在发现阶段跳过 Sonic Native `.s`（不读取），还要排除其他路径时用可重复的 `--exclude-file <项目根相对路径>`；两者不能与 `--cpg` 同用，`classify` 不能与 `--file` 同用。按包 `analyze` 命中含 Sonic Native `.s` 的包时同样加 `--exclude-preflight`。筛查结果不可代替按包分析、资产匹配、计划或验收，正常迁移无需重复筛查。
   - 循环 `next-batch --max-parallel 1` 认领包。每包先运行 `analyze --save-cpg`，再运行 `plan9_match.py`。核对源端 `gaps.json` 与匹配结果 `matches.json`、`bindings.json`、`residuals.json`，按 `migration-briefs.md` 中的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产。
     响应浮点逐元素候选时先区分[双输入](references/plan9/plan9-fp-pair.md)和[标量广播](references/plan9/plan9-fp-map.md)。
     可直调的整核或骨架可用 [`plan9_plan.py suggest`](references/plan9/plan9-suggest.md) 起草，逐项核实后补齐未解决的来源。每个入口先写入 `plan.json`，常规生成直接运行 `plan9_plan.py materialize --project-root "$PROJECT_ROOT"`（单次执行内先做与 `validate` 相同的完整校验，校验失败或存在 pending 项即中止且不写清单），成功后才用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的直出层内核可直接编译，`References` 行的参考层只作阅读材料（[分层](references/plan9/plan9-asset-tiers.md)；串行约束见主 SKILL.md 基本原则 7）。

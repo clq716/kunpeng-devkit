@@ -27,7 +27,18 @@
 2. 复用父流程结论，只运行 C/C++ 扫描适配子流程；显式映射 `SIMD_STRATEGY` → `AVX_STRATEGY`（`neon` / `ksl` / `disable`），Native 源码禁止使用 `disable`。需新增决策时交回 Go 主流程提问。
 3. 使用独立日志和状态文件，不得覆盖 Go 主流程的 `migration_state.json` 或报告；全项目构建与验收仍由 Go 主流程在阶段 5 执行。
 4. 回传相对委托快照的源码补丁（严禁直接用仓库 HEAD diff 充当补丁）、修改文件清单和未解决项；排除构建产物与二进制。
-5. Go 主流程核对路径白名单与基线后检查补丁可应用性并合入 `PROJECT_ROOT`，通过 `state_manager.py entry` 备注记录子任务目录与补丁来源。
+5. Go 主流程核对路径白名单与基线后检查补丁可应用性并合入 `PROJECT_ROOT`，随即登记交接记录：
+
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" delegation \
+     --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
+     --purpose standalone_cpp|sonic_native_c_adapt \
+     --task-dir "$WORK_DIR/cpp-tasks/<task_id>" --status applied \
+     --applied-file <相对 PROJECT_ROOT 的落盘文件> [--patch <补丁文件>] \
+     --note "<子任务目录与补丁来源>"
+   ```
+
+   `--status applied|verified` 至少给 1 个 `--applied-file`，路径须留在 `PROJECT_ROOT` 内、非软链接且已落盘为常规文件；`--patch` 存在时记录其 `patch_sha256`；按 `(purpose, task_dir)` 幂等更新。这条记录同时是阶段 5 工作区洁净检查的 `.c` 白名单与回流依据：`dep_standalone_cpp=delegate` 或 `dep_native_c_delegation=delegate` 时缺记录或文件未落盘，`state_manager.py gate` 直接拦截。
 6. 阶段 5 出现独立 C/C++ 构建或运行错误时，按以上记录重新委托修复。
 
 ## 4. Native 生成链 C 源的输入契约

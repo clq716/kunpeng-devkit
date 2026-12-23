@@ -948,10 +948,10 @@ def parse_clang_vec_remarks(diag_text: str, with_reason: bool = False) -> List[D
     return [by_loc[k] for k in ordered_keys]
 
 
-# 通道 C 标量还原的预言机与验证状态。运行期预言机指与原版 amd64 行为或已准入的纯 Go 基线实际对拍的对照；
+# 通道 C 标量还原的预言机与验证状态。运行期预言机指与同进程纯 Go 参考或原生 ARM64/纯 Go 基线构建实际对拍的对照；
 # 包内单测与没有对照都不足以证明等价。
-ORACLE_MODES = ("none", "pkg-tests-only", "qemu-golden", "pure-go")
-RUNTIME_ORACLES = ("qemu-golden", "pure-go")
+ORACLE_MODES = ("none", "pkg-tests-only", "baseline-golden", "pure-go")
+RUNTIME_ORACLES = ("baseline-golden", "pure-go")
 VERIFICATION_STATUSES = ("pending", "verified", "needs-human-signoff", "signed-off")
 SIGNOFF_FIELDS = ("by", "at", "note")
 SCALAR_ORACLE_FIELDS = frozenset({
@@ -1023,7 +1023,7 @@ def oracle_record_problem(record: Any, signoff: Optional[Dict[str, Any]] = None)
     - `needs-human-signoff`：阻断，直到补测通过或录入人工签收。
     - `verified`：须附对拍回执，回执内容另由 `oracle_receipt_problem` 核对。
     - `signed-off`：调用方传入的人工签收记录须完整。
-    正例：`oracle_mode=qemu-golden`、`verification_status=verified` 且带回执。
+    正例：`oracle_mode=baseline-golden`、`verification_status=verified` 且带回执。
     反例：`oracle_mode=pkg-tests-only`、`verification_status=verified`；`signed-off` 而没有签收记录。
     """
     problem = oracle_record_shape(record)

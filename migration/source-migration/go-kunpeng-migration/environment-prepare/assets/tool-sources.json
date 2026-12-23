@@ -24,6 +24,18 @@
       "https://proxy.golang.org|direct"
     ]
   },
+  "unofficial_go_deps": {
+    "sonic_loader": {
+      "upstream_module": "github.com/bytedance/sonic/loader",
+      "repo": "https://gitcode.com/clq716/sonic.git",
+      "branch": "main",
+      "pinned_ref": "",
+      "subpath": "loader",
+      "remote_replace_module": "",
+      "remote_replace_version": "",
+      "notes": "与 asm2arm_tool 同源。部署或发版时可在 pinned_ref / remote_replace_version 锁定已核实 tag 或 commit；为空时须如实标注 unpinned。"
+    }
+  },
   "link_priority": [
     "internal",
     "mirror",

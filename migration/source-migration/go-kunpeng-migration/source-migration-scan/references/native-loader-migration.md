@@ -2,7 +2,7 @@
 
 > 适用范围：仅当项目含 Sonic Native JIT/SL Loader 且阶段 3 选定 `generator_route == sonic-native` 时使用；常规 Plan 9 汇编走 [plan9-operator-workflow.md](plan9/plan9-operator-workflow.md)。
 
-正文按主题拆分（规则、命令、路径与 URL 逐字搬运）：阶段 1–3 VL 探测、1.1 JIT 可行性核对与 2 工具链准备见 [native-loader-prepare.md](native-loader-prepare.md) L5-L49；3 编译与调用 `asm2arm_tool` 与 4 验证交付见 [native-loader-build.md](native-loader-build.md) L5-L38。
+正文按主题拆分（规则、命令、路径与 URL 逐字搬运）：阶段 1–3 VL 探测、1.1 JIT 可行性核对与 2 工具链准备见 [native-loader-prepare.md](native-loader-prepare.md) L5-L51；3 编译与调用 `asm2arm_tool` 与 4 验证交付见 [native-loader-build.md](native-loader-build.md) L5-L54。
 
 强制约束：
 - 不得手改生成的机器码字节数组、`WORD` 编码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
@@ -12,6 +12,13 @@
 - Sonic Native 作用域（`/native/`、`/loader/` 目录与 `native_amd64` 产物，即预检 `cgo.sonic_native_c_files` 与 `plan9_asm.sonic_native_asm_files`）的实现与生成物排除出 CPG、brief、三库算子与优先级排序流程；严禁读取、移植其 amd64 汇编或机器码。
 - `build --input` 的 C 源码优先取项目自带 native C 源码；缺失时按项目纯 Go 实现语义与 `atoms/primitives/` 合成，严禁参考 amd64 汇编、机器码或反汇编。
 - native C 含 x86 专属 intrinsics、头或内联汇编时（预检 `cgo.sonic_native_c_adapt_files`），按阶段 3 决策 `dep_native_c_delegation` 先委托 `cpp-kunpeng-migration` 做源码级适配，适配产物必须落回项目；不得由本 Skill 自行改写 native C。
+- 委托合入后先登记 `state_manager.py delegation --purpose sonic_native_c_adapt --task-dir <子任务目录> --applied-file <相对路径> --status applied`，再开始生成；缺这条记录时 `sonic-entry --status done` 直接拒绝。
+- 每个入口产物用 `state_manager.py sonic-entry --pkg <包> --symbol <符号> --mode SL|JIT --status <pending|in_progress|done|skipped> --output-file <相对路径>` 登记，参数与校验见 [native-loader-build.md](native-loader-build.md) 第 3 节。
+
+## 独立台账与门禁
+
+- Sonic Native 目标只进 `sonic_native_targets` 台账，不写 Plan 9 的 `required_targets`，也不参与三库算子、优先级排序与算子缺口判定（其产物在 `plan9_verify_entries.py` 报告里单列「Sonic Native / asm2arm 产物」桶）。
+- 阶段 5 `state_manager.py gate` 按工作流分片校验：Plan 9、Sonic Native 与 C++ 委托各查各的台账，任一不合格整仓不放行。选了 `sonic-native` 却没有任何 `sonic_native_targets` 且未登记 `skip_sonic_native` 决策时判失败。
 
 ## 核实生成源
 

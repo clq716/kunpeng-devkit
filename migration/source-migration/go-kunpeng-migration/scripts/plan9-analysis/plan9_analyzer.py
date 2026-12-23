@@ -120,10 +120,16 @@ def _cmd_classify(args: argparse.Namespace) -> int:
             raise cfg_prepare.PreparationError(f"project root is not a directory: {project}")
         if args.include_auxiliary and args.file:
             raise ValueError("--include-auxiliary cannot be combined with --file")
+        if args.file and (args.exclude_file or args.exclude_preflight):
+            raise ValueError("--exclude-file/--exclude-preflight cannot be combined with --file")
         files = (
             [str(f) for f in args.file]
             if args.file
-            else [p.as_posix() for p in cfg_analyze._list_asm_candidates(project, args.include_auxiliary)]
+            else [
+                p.as_posix() for p in cfg_analyze._list_asm_candidates(
+                    project, args.include_auxiliary, cfg_analyze._resolve_exclude_files(args)
+                )
+            ]
         )
         if not files:
             _emit_json({
@@ -171,8 +177,8 @@ class _BatchTarget(NamedTuple):
     path: Path
 
 
-def _has_asm_sources(repo_dir: Path, include_auxiliary: bool = False) -> bool:
-    return next(cfg_analyze._iter_asm_candidates(repo_dir, include_auxiliary), None) is not None
+def _has_asm_sources(repo_dir: Path, include_auxiliary: bool = False, exclude_files=None) -> bool:
+    return next(cfg_analyze._iter_asm_candidates(repo_dir, include_auxiliary, exclude_files), None) is not None
 
 
 def _has_repo_marker(directory: Path) -> bool:
@@ -224,7 +230,9 @@ def _assign_project_ids(entries: List[Tuple[str, Path]]) -> List[_BatchTarget]:
     return targets
 
 
-def _scan_corpus_entries(corpus_root: Path, include_auxiliary: bool = False) -> List[Tuple[str, Path]]:
+def _scan_corpus_entries(
+    corpus_root: Path, include_auxiliary: bool = False, exclude_files=None
+) -> List[Tuple[str, Path]]:
     entries: List[Tuple[str, Path]] = []
     top_dirs = sorted(
         entry for entry in corpus_root.iterdir()
@@ -245,7 +253,7 @@ def _scan_corpus_entries(corpus_root: Path, include_auxiliary: bool = False) -> 
         )
         if any(_has_repo_marker(child) for child in children):
             for child in children:
-                if _has_repo_marker(child) or _has_asm_sources(child, include_auxiliary):
+                if _has_repo_marker(child) or _has_asm_sources(child, include_auxiliary, exclude_files):
                     entries.append((f"{entry.name}/{child.name}", child.resolve()))
         else:
             entries.append((entry.name, entry.resolve()))
@@ -339,6 +347,7 @@ def _discover_batch_targets(
     project_list: Optional[Path],
     requested: List[str],
     include_auxiliary: bool = False,
+    exclude_files=None,
 ) -> List[_BatchTarget]:
     allow_fallback: bool
     if project_list is not None:
@@ -346,7 +355,10 @@ def _discover_batch_targets(
         allow_fallback = False
     elif corpus_root is not None:
         extracted = _is_extraction_root(corpus_root)
-        raw_entries = _load_extraction_entries(corpus_root) if extracted else _scan_corpus_entries(corpus_root, include_auxiliary)
+        raw_entries = (
+            _load_extraction_entries(corpus_root) if extracted
+            else _scan_corpus_entries(corpus_root, include_auxiliary, exclude_files)
+        )
         # 提取根只信 index.json，禁止 --project 绕过索引回退到根下任意目录。
         allow_fallback = not extracted
     else:
@@ -450,6 +462,10 @@ def _analyze_corpus_repo(
         cmd.append("--cgo")
     if args.include_auxiliary:
         cmd.append("--include-auxiliary")
+    for rel in getattr(args, "exclude_file", None) or []:
+        cmd.extend(["--exclude-file", str(rel)])
+    if getattr(args, "exclude_preflight", None) is not None:
+        cmd.extend(["--exclude-preflight", str(args.exclude_preflight)])
     if args.save_cpg:
         cmd.append("--save-cpg")
 
@@ -594,7 +610,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         requested.append(args.projects)
 
     try:
-        targets = _discover_batch_targets(corpus_root, project_list, requested, args.include_auxiliary)
+        excludes = cfg_analyze._resolve_exclude_files(args)
+        targets = _discover_batch_targets(corpus_root, project_list, requested, args.include_auxiliary, excludes)
     except (FileNotFoundError, ValueError, OSError) as exc:
         err_type = "NotFound" if isinstance(exc, FileNotFoundError) else type(exc).__name__
         _emit_json({"error": {"type": err_type, "message": str(exc)}})
@@ -613,7 +630,10 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     analysis_root = out_dir / "analysis"
     analysis_root.mkdir(parents=True, exist_ok=True)
 
-    asm_flags = {target.project_id: _has_asm_sources(target.path, args.include_auxiliary) for target in targets}
+    asm_flags = {
+        target.project_id: _has_asm_sources(target.path, args.include_auxiliary, excludes)
+        for target in targets
+    }
     # 预构建一次 plan9-cfg 提取器，避免并发与重复编译开销。
     prepare_root = next((target.path for target in targets if asm_flags[target.project_id]), None)
     built = None

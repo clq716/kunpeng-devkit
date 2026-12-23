@@ -15,24 +15,25 @@
 
 比对方式取一致性分级：`bit-exact` 逐位，`float-ulp` 按 ULP 容差（默认 8），`round-trip` 只按 `--invariant "<Go 布尔表达式>"` 判定。调用方守卫只识别 `len(x) >= N`、`n <= len(x)` 一类，不满足的用例记为契约之外，只统计不判失败；其余守卫原样列出。切片末尾留 64 字节守卫区，越界写入表现为差异。
 
-## 2. 三档预言机
+## 2. 三档预言机（原生执行）
 
 | 档 | 前提 | 做法 |
 | :--- | :--- | :--- |
-| `pure-go` | 有通过准入、与入口不同名的纯 Go 参考 | 目标机同进程对拍候选与参考 |
-| `qemu-golden` | 没有 `pure-go`，预检装有 `qemu-x86_64` | 交叉编译静态测试桩，在模拟器里用原版 `amd64` 导出黄金输入输出，目标机原生回放 |
-| `pkg-tests-only` | 以上都不可用 | 只跑仓内 `go test` 与不变式，不变式不过即失败，通过才等待人工签收 |
+| `pure-go` | 有通过准入、异名的纯 Go 参考 | 目标机同进程对拍候选与参考 |
+| `baseline-golden` | `--baseline-tree "$SOURCE_ROOT"`（`-overlay` 导出）或 `--baseline-tags`（`purego`/`noasmtest`） | 原生导出基线黄金并回放，适用孪生与父入口 |
+| `pkg-tests-only` | 以上都不可用 | 只跑仓内 `go test` 与不变式，通过后待人工签收 |
 
-`SIGILL` 等模拟错误自动降到下一档并记入 `downgrades`。每次生成的临时驱动 `<入口>_oracle_test.go` 跑完即删除，同一包同时只保留一个。
+基线导出失败时自动降档并记 `downgrades`。临时驱动 `<入口>_oracle_test.go` 跑完即删，每包同时只留一个。
 
 ```bash
 python3 -B "$S/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" \
   --package "$PKG_REL" --signature "<Go 签名>" --context "$WORK_DIR/build/csrc/<包>/<入口>.context.json" \
+  [--baseline-tree "$SOURCE_ROOT"] [--baseline-tags purego] \
   [--asm-file <候选汇编>] [--function-json <function.json>] [--oracle-mode <档>] [--max-attempts 3]
 python3 -B "$S/go_oracle.py" counterexample --receipt <回执> --work-dir "$WORK_DIR" [--dry-run]
 ```
 
-回执 `build/verify/oracle/<包>__<入口>.oracle.json` 带 `oracle_mode`、`passed`、`verification_status` 与覆盖的函数 ID，可作 `--oracle-receipt` 登记。只有包单测时状态为 `needs-human-signoff`，`gate` 拦截到签收为止。
+回执 `build/verify/oracle/<包>__<入口>.oracle.json` 带 `oracle_mode`、`passed`、`verification_status` 与函数 ID，可作 `--oracle-receipt`。仅跑包单测时记 `needs-human-signoff`，`gate` 拦截到签收为止。
 
 ## 3. 失败类别与有界修复
 

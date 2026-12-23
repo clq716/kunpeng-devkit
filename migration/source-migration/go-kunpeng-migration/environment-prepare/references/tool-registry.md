@@ -1,18 +1,18 @@
 # 工具依赖的机器级登记
 
-> 适用场景：阶段 1 自动安装失败要手动补装、新机器准备工具、预检报工具缺失，或要确认某个工具装在哪里时读取。已登记的工具由所有任务共用。任务内的源码缓存与模块代理见 [offline-dependencies.md](offline-dependencies.md)。
+> 适用场景：阶段 1 自动安装失败要手动补装、新机器准备工具、预检报工具缺失，或要确认工具装在哪里时读取。已登记的工具由所有任务共用；任务内的源码缓存与模块代理见 [offline-dependencies.md](offline-dependencies.md)。
 
 ## 1. 一台机器一份登记表
 
 登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。
 
-工具放 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/ai-migration/`、`tools/benchstat/`、`tools/bazel-<版本>/`。仅 Sonic Native 项目另需 `tools/asm2arm_tool/`（默认从 `https://gitcode.com/clq716/sonic.git` 稀疏克隆 `tools/asm2arm_tool`）与可选的 `tools/custom-llvm-install/`。
+工具放 `/opt/kunpeng-migration/tools/` 下：`go<版本>/`、`ai-migration/`、`benchstat/`、`bazel-<版本>/`。仅 Sonic Native 项目另需 `asm2arm_tool/`（稀疏克隆 `tools/asm2arm_tool` 与 `loader/`）与可选的 `custom-llvm-install/`。
 
 已有安装可以留在原处，登记绝对路径即可。
 
-阶段 1 由 `scripts/tool_installer.py` 按 `preflight.json` 的缺失项自动安装并调用 `scripts/tool_registry.py` 登记。自动安装覆盖不到或失败的项，按本页手动补装后登记。
+阶段 1 由 `scripts/tool_installer.py` 按 `preflight.json` 缺失项自动安装并登记；覆盖不到或失败的项按本页手动补装后登记。
 
-用 `scripts/tool_registry.py` 读写：`list` 查看（失效键标 `MISSING`），`register --key K --path P` 登记，`go-add --path P` 追加 Go 版本，`unset --key K` 移除。拒绝表外键名、不存在或非绝对路径。
+用 `scripts/tool_registry.py` 读写：`list` 查看（失效键标 `MISSING`）、`register --key K --path P` 登记、`go-add --path P` 追加 Go 版本、`unset --key K` 移除；拒绝表外键名、不存在或非绝对路径。
 
 ## 2. 键一览
 
@@ -27,6 +27,8 @@
 | `asm2arm_repo`、`asm2arm_branch`、`asm2arm_commit` | 仓库、分支与 commit | 仅 Sonic Native 专有链记录来源 |
 | `ai_migration`、`benchstat` | 可执行文件 | AI Migration Tool 源码迁移扫描、基准对比 |
 | `objdump`、`readelf` | 可执行文件 | ELF 检查（`c2plan9.py` 优先用内置 reader 或 `objdump`） |
+| `sonic_loader_dir` | 目录 | 与 `asm2arm_tool` 同步检出的 `loader/` 目录，仅 Sonic Native JIT 可选 |
+| `confirmed_deps` | 文件 | 跨任务共享的机器级免检清单 `kunpeng_confirmed.md` |
 
 ## 3. 查找顺序
 
@@ -46,23 +48,23 @@
 
 ```bash
 S="$SKILL_DIR/scripts"; R="python3 -B $S/tool_registry.py"
-# 1) Go：解压并登记（1.23.12 / 1.16.15 为例）
+# 1) Go：解压并登记
 sudo mkdir -p /opt/kunpeng-migration/tools
 tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && sudo mv /tmp/go /opt/kunpeng-migration/tools/go1.23.12
 tar -xzf go1.16.15.linux-arm64.tar.gz -C /tmp && sudo mv /tmp/go /opt/kunpeng-migration/tools/go1.16.15
 $R register --key go_cpg --path /opt/kunpeng-migration/tools/go1.23.12; $R go-add --path /opt/kunpeng-migration/tools/go1.16.15
-# 2) Clang 与其余工具（Sonic Native 见 native-loader-migration.md）
+# 2) Clang 与其余工具
 $R register --key clang --path /usr/bin/clang
 $R register --key ai_migration --path /opt/kunpeng-migration/tools/ai-migration/ai-migration
 $R list
 ```
 
-补装后重跑 `preflight_scan.py … --stage-reports 1 --summary` 刷新 `preflight.json` 与 `PROJECT_GO`，再进入阶段 3。
+补装后重跑 `preflight_scan.py … --stage-reports 1 --summary` 刷新 `preflight.json` 与 `PROJECT_GO`。
 
 ## 5. 约定与正反例
 
 - 写 `/opt/kunpeng-migration` 需要相应权限。阶段 1 的 `tool_installer.py` 写不进去时直接失败并说明原因，不静默降级；普通用户请管理员执行一次，或用 `--no-sudo --tools-root <可写目录>` 后登记绝对路径。
-- 不要全局 `export GOROOT`：它会让所有版本的 `go` 共用一个根目录，登记多个版本就失去意义。用某个版本时把它的 `bin` 放进 `PATH`。
+- 不要全局 `export GOROOT`：它让所有版本的 `go` 共用一个根目录，登记多个版本就失去意义；用某个版本时把它的 `bin` 放进 `PATH`。
 - 正例：`c2plan9.py` 直接调用已登记或系统 `clang`，无需重建任何编译器。
 - 反例：每个任务在 `$WORK_DIR/build` 下重新解压 Go 或编译非必要的定制编译器。
 - 反例：手工往登记表里写 `ai-migration`（键名是 `ai_migration`），预检照样报缺失。

@@ -41,6 +41,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from script_common import (  # noqa: E402
     load_json_dict,
+    load_tool_sources,
     parse_clang_vec_remarks,
     parse_sve_vl_choice,
     pick_executable,
@@ -57,6 +58,7 @@ TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
 ASM2ARM_REPO_DEFAULT = "https://gitcode.com/clq716/sonic.git"
 ASM2ARM_BRANCH_DEFAULT = "main"
 ASM2ARM_TOOL_SUBPATH = "tools/asm2arm_tool"
+ASM2ARM_LOADER_SUBPATH = "loader"
 BUILD_TOOL_SCRIPT = "scripts/build_tool.sh"
 
 BASE_CLANG_FLAGS = [
@@ -286,6 +288,60 @@ def _pick_file(candidates: List[str]) -> Optional[str]:
     return None
 
 
+def _load_sonic_loader_source() -> Dict[str, str]:
+    """读取 tool-sources.json 的 `unofficial_go_deps.sonic_loader`；缺失时回退既有默认常量。"""
+    raw = load_tool_sources().get("unofficial_go_deps")
+    src = raw.get("sonic_loader") if isinstance(raw, dict) else None
+    src = src if isinstance(src, dict) else {}
+
+    def text(key: str, default: str = "") -> str:
+        value = src.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else default
+
+    return {
+        "upstream_module": text("upstream_module"),
+        "repo": text("repo", ASM2ARM_REPO_DEFAULT),
+        "branch": text("branch", ASM2ARM_BRANCH_DEFAULT),
+        "pinned_ref": text("pinned_ref"),
+        "subpath": text("subpath", ASM2ARM_LOADER_SUBPATH),
+        "remote_replace_module": text("remote_replace_module"),
+        "remote_replace_version": text("remote_replace_version"),
+    }
+
+
+# `arm64` 作为生效标签出现（前面不是 `!` 也不是单词字符），`!arm64` 不算 arm64 证据。
+_ARM64_TAG_RE = re.compile(r"(?<![!\w])arm64\b")
+
+
+def _inspect_loader_dir(loader_dir: Path) -> Dict[str, Any]:
+    """只读核对 loader 目录：是否存在、是否含 go.mod、是否含 arm64 证据文件。
+
+    arm64 证据 = 文件名含 `_arm64.` 或头部构建约束行含生效的 `arm64` 标签的非测试 `.go` 文件。
+    """
+    exists = loader_dir.is_dir()
+    arm64_files: List[str] = []
+    if exists:
+        for path in sorted(loader_dir.rglob("*.go")):
+            if path.name.endswith("_test.go"):
+                continue
+            if "_arm64." in path.name:
+                arm64_files.append(path.relative_to(loader_dir).as_posix())
+                continue
+            try:
+                head = path.read_text(encoding="utf-8", errors="replace")[:65536]
+            except OSError:
+                continue
+            _head_lines, tag_lines = scan_header_comments(head)
+            if any(_ARM64_TAG_RE.search(line) for line in tag_lines):
+                arm64_files.append(path.relative_to(loader_dir).as_posix())
+    return {
+        "exists": exists,
+        "has_gomod": exists and (loader_dir / "go.mod").is_file(),
+        "has_arm64": bool(arm64_files),
+        "arm64_files": arm64_files,
+    }
+
+
 def probe_custom_clang(clang_path: Optional[str]) -> Tuple[bool, str, str]:
     """验证 clang 存在且支持 `-mllvm=--go-frame`（拒绝未定制的原生 LLVM）。"""
     if not clang_path:
@@ -500,6 +556,13 @@ def resolve_toolchain(
     if not link_ld:
         missing.append("link_ld")
 
+    # loader 只读核对：只补充字段，不参与 ready / missing，缺 loader/ 不使纯 SL 模式校验失败。
+    loader_value = tc_cache.get("sonic_loader_dir") or manifest.get("sonic_loader_dir") or ""
+    loader_dir = loader_value.strip() if isinstance(loader_value, str) else ""
+    loader_info = _inspect_loader_dir(Path(loader_dir)) if loader_dir else {
+        "exists": False, "has_gomod": False, "has_arm64": False, "arm64_files": [],
+    }
+
     return {
         "ready": len(missing) == 0,
         "missing": missing,
@@ -510,6 +573,9 @@ def resolve_toolchain(
         "asm2arm_tool": asm2arm_tool,
         "link_ld": link_ld,
         "cmake": cmake_bin,
+        "sonic_loader_dir": loader_dir,
+        "sonic_loader_ready": bool(loader_info["has_gomod"] and loader_info["has_arm64"]),
+        "asm2arm_pinned": bool(tc_cache.get("asm2arm_pinned")),
         "toolchain_cache": str(tc_cache_path) if (tc_cache_path and tc_cache_path.is_file()) else None,
         "setup_hint": (
             "Run `asm2arm_build.py setup --work-dir <WORK_DIR>` once per machine: it clones "
@@ -545,6 +611,10 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
         value = cache_doc.get(cache_keys.get(key, key))
         if value:
             manifest[key] = value
+    loader_dir = cache_doc.get("sonic_loader_dir")
+    if isinstance(loader_dir, str) and loader_dir and Path(loader_dir).is_dir():
+        if _inspect_loader_dir(Path(loader_dir))["has_gomod"]:
+            manifest["sonic_loader_dir"] = loader_dir
     manifest.setdefault("schema_version", 1)
     try:
         save_manifest(manifest_path, manifest)
@@ -575,14 +645,18 @@ def cmd_setup(args: argparse.Namespace) -> int:
     manifest = load_json_dict(args.manifest)
     # 统一工具目录：/opt/kunpeng-migration/tools；--prefix 是旧参数，保留兼容。
     tools_root = (args.tools_root or args.prefix or TOOLS_ROOT_DEFAULT).resolve()
-    repo_url = args.asm2arm_repo or str(manifest.get("asm2arm_repo") or "") or ASM2ARM_REPO_DEFAULT
-    repo_branch = args.asm2arm_branch or str(manifest.get("asm2arm_branch") or "") or ASM2ARM_BRANCH_DEFAULT
+    loader_source = _load_sonic_loader_source()
+    repo_url = args.asm2arm_repo or str(manifest.get("asm2arm_repo") or "") or loader_source["repo"]
+    repo_branch = args.asm2arm_branch or str(manifest.get("asm2arm_branch") or "") or loader_source["branch"]
+    pinned_ref = (getattr(args, "asm2arm_ref", "") or "").strip() or loader_source["pinned_ref"]
 
     builds = work_dir / "build"
     tool_dir = tools_root / "asm2arm_tool"
     tool_src = tool_dir / ASM2ARM_TOOL_SUBPATH
+    loader_src = tool_dir / ASM2ARM_LOADER_SUBPATH
     source_link_ld = tool_src / "scripts" / "link.ld"
     build_script = tool_src / BUILD_TOOL_SCRIPT
+    warnings: List[str] = []
 
     git_bin = _pick_exe(["git"])
     if not git_bin:
@@ -597,7 +671,20 @@ def cmd_setup(args: argparse.Namespace) -> int:
             git_bin, "clone", "--depth=1", "--branch", repo_branch,
             "--filter=blob:none", "--sparse", repo_url, str(tool_dir),
         ])
-        _run_checked([git_bin, "-C", str(tool_dir), "sparse-checkout", "set", ASM2ARM_TOOL_SUBPATH])
+        _run_checked([
+            git_bin, "-C", str(tool_dir), "sparse-checkout", "set",
+            ASM2ARM_TOOL_SUBPATH, ASM2ARM_LOADER_SUBPATH,
+        ])
+        if pinned_ref:
+            _run_checked([git_bin, "-C", str(tool_dir), "fetch", "--depth=1", "origin", pinned_ref])
+            _run_checked([git_bin, "-C", str(tool_dir), "checkout", "--detach", "FETCH_HEAD"])
+    elif (tool_dir / ".git").exists() and not loader_src.is_dir():
+        # 旧克隆只检出了 tools/asm2arm_tool：补检 loader/，失败仅告警，不阻断纯 SL 模式。
+        try:
+            _run_checked([git_bin, "-C", str(tool_dir), "sparse-checkout", "add", ASM2ARM_LOADER_SUBPATH])
+        except Asm2ArmError as exc:
+            warnings.append(f"sparse-checkout add {ASM2ARM_LOADER_SUBPATH} failed: {exc}")
+            sys.stderr.write(f"asm2arm_build: WARNING: {warnings[-1]}\n")
     if not tool_src.is_dir():
         raise Asm2ArmError(f"Expected {ASM2ARM_TOOL_SUBPATH} under {tool_dir} after cloning {repo_url}")
     if not source_link_ld.is_file():
@@ -637,6 +724,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             custom_clang, clang_ver = exe, ver
             break
 
+    loader_info = _inspect_loader_dir(loader_src)
     cache_doc = {
         "custom_clang": custom_clang,
         "custom_clang_version": clang_ver,
@@ -647,6 +735,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "asm2arm_commit": _git_head(tool_dir),
         "build_tool_script": str(build_script),
         "build_tool_script_ran": script_ran,
+        "sonic_loader_dir": str(loader_src.resolve()) if loader_info["exists"] else "",
+        "sonic_loader_has_arm64": loader_info["has_arm64"],
+        "asm2arm_pinned": bool(pinned_ref),
+        "asm2arm_pinned_ref": pinned_ref,
     }
     cache_text = json.dumps(cache_doc, ensure_ascii=False, indent=2) + "\n"
     cache_path = builds / "asm2arm_toolchain.json"
@@ -659,6 +751,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "toolchain_cache": str(cache_path),
         **cache_doc,
     }
+    if warnings:
+        result["warnings"] = warnings
     if not args.no_register:
         result["registration"] = _register_toolchain(args.manifest, cache_doc)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
@@ -2613,6 +2707,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument(
         "--asm2arm-branch",
         help=f"Branch of the asm2arm repository (default: manifest asm2arm_branch, else {ASM2ARM_BRANCH_DEFAULT})",
+    )
+    p_setup.add_argument(
+        "--asm2arm-ref",
+        default="",
+        help="Lock asm2arm_tool + loader/ to this tag or commit (default: tool-sources.json "
+             "unofficial_go_deps.sonic_loader.pinned_ref; empty means unpinned)",
     )
     p_setup.add_argument(
         "--skip-build-tool-script",

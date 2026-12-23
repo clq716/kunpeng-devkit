@@ -1038,26 +1038,35 @@ def _norm_pkg_dir(pkg):
 def _match_status_section(results, state_doc):
     """汇总算子库匹配分布、待验证条目以及资产沉淀缺口提示。"""
     buckets = {
+        "Sonic Native / asm2arm 产物": [],
         "三库算子 / c2plan9.py 生成": [],
         "avo 生成器产物": [],
         "手写 Plan 9": [],
         "豁免（hw-probe / na）": [],
     }
     targets = []
+    sonic_targets = []
     if isinstance(state_doc, dict):
         targets = [t for t in (state_doc.get("required_targets") or []) if isinstance(t, dict)]
+        sonic_targets = [t for t in (state_doc.get("sonic_native_targets") or []) if isinstance(t, dict)]
+    for t in sonic_targets:
+        sid = str(t.get("id") or "")
+        if sid:
+            buckets["Sonic Native / asm2arm 产物"].append(sid)
 
     gaps = []
     for t in targets:
         tid = str(t.get("id") or "")
         blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
-        if t.get("status") == "na" or t.get("kernel_kind") == "hw-probe":
+        if t.get("asm2arm_generated") or any(k in blob for k in ("sonic", "asm2arm")):
+            # Sonic Native 走独立台账与门禁：不进三库算子桶，也不提示算子沉淀缺口。
+            buckets["Sonic Native / asm2arm 产物"].append(tid)
+        elif t.get("status") == "na" or t.get("kernel_kind") == "hw-probe":
             buckets["豁免（hw-probe / na）"].append(tid)
         elif (
             t.get("c2plan9_generated")
             or t.get("operator_id")
-            or t.get("asm2arm_generated")
-            or any(k in blob for k in ("c2plan9", "standard-kernel", "skeleton", "sonic", "asm2arm"))
+            or any(k in blob for k in ("c2plan9", "standard-kernel", "skeleton"))
         ):
             buckets["三库算子 / c2plan9.py 生成"].append(tid)
             if t.get("status") == "migrated" and not t.get("operator_id"):
@@ -1083,8 +1092,9 @@ def _match_status_section(results, state_doc):
             if str(row.get("performance", "")) == "待验证":
                 pending.append(f"{name} / {ident}")
 
+    buckets["Sonic Native / asm2arm 产物"] = list(dict.fromkeys(buckets["Sonic Native / asm2arm 产物"]))
     lines = ["## 算子库匹配情况", ""]
-    if targets:
+    if targets or sonic_targets:
         lines += ["| 档位 | 数量 | 目标 |", "| --- | ---: | --- |"]
         for label, ids in buckets.items():
             lines.append(f"| {label} | {len(ids)} | {', '.join(f'`{i}`' for i in ids[:8]) or '-'} |")

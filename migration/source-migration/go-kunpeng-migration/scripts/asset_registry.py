@@ -75,6 +75,13 @@ REFERENCE_LIMIT = 10
 DOMAIN_SIGNAL_BONUS = 10
 BINDING_LOCK = "maintenance/analysis-bindings.lock.json"
 BINDING_ROLES = (MANAGED_REGION, ADVISORY_INLINE)
+# 共享原语头必须保持 freestanding C99/ACLE：Plan 9 与 Sonic Native（asm2arm_build.py -I atoms/primitives）共用。
+FREESTANDING_HEADERS = frozenset({
+    "stdint.h", "stddef.h", "stdbool.h", "limits.h", "float.h", "arm_neon.h", "arm_sve.h", "arm_acle.h",
+})
+# 无 #ifdef 保护的 Plan 9 汇编片段与 c2plan9 私有约定宏都不允许出现在共享原语头里。
+_PLAN9_ASM_FRAGMENT_RE = re.compile(r"\bTEXT\s|WORD\s+\$0x")
+_C2PLAN9_MACRO_RE = re.compile(r"(?i)\b\w*c2plan9\w*\b")
 # 切片外的值使用者里，这个记号表示调用方经返回值观察到该值。
 OBSERVED_BY_CALLER = "@caller"
 # 静态 IR 把向量寄存器及其别名归并为 Z<序号> 单元；标量寄存器、标志和内存值没有这个前缀。
@@ -2580,6 +2587,39 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     }
 
 
+def _freestanding_header_errors(header: Path, base: Path) -> List[str]:
+    """检查共享原语头只依赖 freestanding C99/ACLE 头，且不含无 #ifdef 保护的 Plan 9 汇编片段与 c2plan9 私有约定宏。"""
+    rel = header.relative_to(base)
+    try:
+        text = strip_c_comments(header.read_text(encoding="utf-8", errors="ignore"))
+    except OSError as exc:
+        return [f"Unreadable primitive header {rel}: {exc}"]
+    errors: List[str] = []
+    for name in re.findall(r"(?m)^\s*#\s*include\s*<([^>\n]+)>", text):
+        name = name.strip()
+        if name not in FREESTANDING_HEADERS:
+            errors.append(
+                f"Primitive header {rel} includes non-freestanding header <{name}>; "
+                "atoms/primitives must stay freestanding C99/ACLE"
+            )
+    depth = 0
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        directive = raw.lstrip()
+        if directive.startswith("#"):
+            if re.match(r"#\s*(?:if|ifdef|ifndef)\b", directive):
+                depth += 1
+            elif re.match(r"#\s*endif\b", directive):
+                depth = max(depth - 1, 0)
+        if depth == 0 and _PLAN9_ASM_FRAGMENT_RE.search(raw):
+            errors.append(
+                f"Primitive header {rel}:{lineno} has an unprotected Plan 9 assembly fragment; "
+                "guard it with #ifdef or keep it out of atoms/primitives"
+            )
+    for macro in sorted(set(_C2PLAN9_MACRO_RE.findall(text))):
+        errors.append(f"Primitive header {rel} uses c2plan9 private macro `{macro}`")
+    return errors
+
+
 def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]) -> None:
     """校验原子库结构：指令映射表、原语清单/头文件与 ABI 模板文件完整性。"""
     if not (base / "atoms" / "isa-mapping.csv").is_file():
@@ -2590,6 +2630,7 @@ def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], err
         errors.append("Missing atoms/primitives/")
     else:
         for hf in sorted(prim_dir.glob("*.h")):
+            errors.extend(_freestanding_header_errors(hf, base))
             if not hf.with_suffix(".json").is_file():
                 errors.append(f"Missing primitive manifest for {hf.relative_to(base)}")
         for jf in sorted(prim_dir.glob("*.json")):

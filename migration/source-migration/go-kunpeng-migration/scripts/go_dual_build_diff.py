@@ -275,13 +275,14 @@ def _parse_args() -> argparse.Namespace:
             "(pure-Go fallback) tags, then gate on exit codes and quality metrics."
         )
     )
-    ap.add_argument("--project-root", required=True, type=Path, help="Project tree the command runs in")
+    ap.add_argument("--project-root", required=True, type=Path, help="Project tree the candidate command runs in")
+    ap.add_argument("--baseline-tree", type=Path, help="Optional unmodified ARM64/pure-Go baseline tree (e.g. SOURCE_ROOT) for the baseline run")
     ap.add_argument("--work-dir", type=Path, help="Task work dir; logs and the default receipt go under it")
     ap.add_argument("--preflight", type=Path, help="Optional preflight.json for Go module proxy/cache environment")
     ap.add_argument("--go", help="Go binary (default: `go` from PATH)")
-    ap.add_argument("--cmd", required=True, help="Shell command run in --project-root, e.g. 'go test ./pkg -run X -count=1'")
+    ap.add_argument("--cmd", required=True, help="Shell command run in --project-root (and --baseline-tree if given), e.g. 'go test ./pkg -run X -count=1'")
     ap.add_argument("--candidate-tags", default="", help="Extra build tags for the candidate run (default: none)")
-    ap.add_argument("--baseline-tags", default=DEFAULT_BASELINE_TAGS, help=f"Build tags for the pure-Go baseline run (default: {DEFAULT_BASELINE_TAGS})")
+    ap.add_argument("--baseline-tags", default=None, help=f"Build tags for the pure-Go/ARM64 baseline run (default: empty with --baseline-tree, else {DEFAULT_BASELINE_TAGS})")
     ap.add_argument("--metric", action="append", default=[], metavar="NAME=REGEX", help="Quality metric extracted from the output; regex needs one capture group (repeatable)")
     ap.add_argument("--metric-agg", default="sum", choices=AGGREGATORS, help="How multiple matches of one metric are combined (default: sum)")
     ap.add_argument("--higher-is-better", action="append", default=[], metavar="NAME", help="Metric where a larger value is better (default: lower is better)")
@@ -300,6 +301,12 @@ def main() -> int:
     if not project_root.is_dir():
         print(f"go_dual_build_diff: ERROR: --project-root is not a directory: {project_root}", file=sys.stderr)
         return 1
+    baseline_tree = args.baseline_tree.resolve() if args.baseline_tree is not None else None
+    if baseline_tree is not None and not baseline_tree.is_dir():
+        print(f"go_dual_build_diff: ERROR: --baseline-tree is not a directory: {baseline_tree}", file=sys.stderr)
+        return 1
+    baseline_tags = args.baseline_tags if args.baseline_tags is not None else ("" if baseline_tree is not None else DEFAULT_BASELINE_TAGS)
+    args.baseline_tags = baseline_tags
     if not args.cmd.strip():
         print("go_dual_build_diff: ERROR: --cmd must not be empty", file=sys.stderr)
         return 1
@@ -319,10 +326,13 @@ def main() -> int:
     log_dir = (args.work_dir / "logs") if args.work_dir is not None else None
 
     runs: Dict[str, Dict[str, Any]] = {}
-    for label, tags in (("candidate", args.candidate_tags), ("baseline", args.baseline_tags)):
+    for label, run_root, tags in (
+        ("candidate", project_root, args.candidate_tags),
+        ("baseline", baseline_tree or project_root, baseline_tags),
+    ):
         log_path = (log_dir / f"dual_build_diff_{label}.log") if log_dir is not None else None
         runs[label] = _run_once(
-            args.cmd, project_root, go_bin, tags, args.timeout, log_path,
+            args.cmd, run_root, go_bin, tags, args.timeout, log_path,
             work_dir=args.work_dir, preflight=args.preflight,
         )
 
@@ -363,6 +373,7 @@ def main() -> int:
         "schema_version": SCHEMA_VERSION,
         "generated_at": _now_iso(),
         "project_root": str(project_root),
+        **({"baseline_tree": str(baseline_tree)} if baseline_tree is not None else {}),
         "go": go_version,
         "cmd": args.cmd,
         "candidate_tags": args.candidate_tags,

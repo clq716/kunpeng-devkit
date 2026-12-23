@@ -36,7 +36,7 @@
 | 签名、写回 | 同上 | 与同族参考相同 |
 | 转发汇编 | `clear`、`mismatch`、`unknown` | 孪生与入口同名，没有调用方把它列为另一支，调用守卫不适用；改为核对它没有调用本包由汇编实现的函数。源码不完整记为 `unknown`，不予准入 |
 
-通过后 `c_seed_route` 为 `cross-build-baseline`，上下文包的 `reference` 带 `build_conditions`（生效条件）与 `differential`（`cross-build-tags`）。孪生与入口同名，同进程对拍等于拿候选比自己：`go_oracle.py verify` 跳过 `pure-go` 档，差分用 `go_dual_build_diff.py` 在启用汇编的构建与让孪生生效的构建之间做。交付的 arm64 汇编生效后须收窄孪生的构建约束，二者不能在同一构建里定义同一个名字。
+通过后 `c_seed_route` 为 `cross-build-baseline`，上下文包 `reference` 带 `build_conditions` 与 `differential: cross-build-tags`。孪生与入口同名，不能同进程对拍：`go_oracle.py verify` 跳过 `pure-go` 档，改用 `--baseline-tree "$SOURCE_ROOT"` 或 `--baseline-tags` 走 `baseline-golden`，或用 `go_dual_build_diff.py`。交付 arm64 汇编后须收窄孪生构建标签，避免同名冲突。
 
 - 正例（Good）：`//go:build !amd64` 的同名实现签名兼容、写回一致且不调用本包汇编，入口进入通道 B，差分按构建标签做。
 - 反例（Bad）：把孪生当同进程参考，对它跑 `go_oracle.py verify --oracle-mode pure-go`；孪生只是 `return hashAsm(...)` 这样的包装，仍当作独立实现。

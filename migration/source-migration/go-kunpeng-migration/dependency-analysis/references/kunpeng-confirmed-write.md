@@ -5,7 +5,7 @@
 
 ## 1. 登记到免检清单
 
-`$WORK_DIR/kunpeng_confirmed.md` 按依赖库名索引，每个依赖一个 `## <依赖库名>` 区块加一条记录：
+`$WORK_DIR/kunpeng_confirmed.md` 按依赖库名索引，每个依赖一个 `## <依赖库名>` 区块加一条记录（字段与可选列见[模板](../assets/kunpeng_confirmed_template.md)）：
 
 ```markdown
 ## example.org/priv
@@ -15,13 +15,12 @@
 | arm64 @ abc123 | — | 本项目 | 私有 Go 模块仓，arm64 分支已含适配 |
 ```
 
-- 依赖库已存在区块时更新原记录，不新增重复区块。
-- git 类依赖填 ARM 分支或 commit；预编译包填 ARM 路径或下载地址；无该字段时填 `—`。
-- 备注写特殊要求（如需 `CGO_ENABLED=1`、需指定 `CC`）。
+- 已有区块时更新原记录，不新增重复区块；git 类填 ARM 分支或 commit，预编译包填 ARM 路径或下载地址，无该字段填 `—`；备注写特殊要求（如 `CGO_ENABLED=1`、指定 `CC`）。
+- 分层加载：任务级 `$WORK_DIR/kunpeng_confirmed.md` > 机器级（登记表 `confirmed_deps` 指向的文件，未登记时取 `/opt/kunpeng-migration/kunpeng_confirmed.md`）> Skill 内置基线 `assets/kunpeng_confirmed_builtin.md`（缺失则该层为空）。按依赖名去重，同名以先命中的一层为准，`stage_2_switch_list.md` 标注来源层。
 
 ## 2. 逐项确认后切换
 
-对 `stage_2_switch_list.md` 的每一行，先向用户确认「是否切换」，得到明确答复后再执行。
+对 `stage_2_switch_list.md` 的每一行先向用户确认，得到明确答复后再执行。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
@@ -32,7 +31,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
   --files <受影响的项目相对路径...>
 ```
 
-`--action plan` 会把受影响文件备份到 `reports/switch_backup/<依赖名>/`，并把该依赖记入 `migration_state.json` 的 `switch_items`。
+`--action plan` 把受影响文件备份到 `reports/switch_backup/<依赖名>/`，并把该依赖记入 `migration_state.json` 的 `switch_items`。子模块切换把受影响的子目录 `go.mod`/`go.sum` 一并写进 `--files`（如 `submod/go.mod submod/go.sum`），`--action verify` 逐个核对，缺失时按子模块路径报错。
 
 按构建系统执行实际切换（由模型在副本内执行，脚本只负责备份、留痕与校验）：
 
@@ -62,7 +61,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 `--action verify` 逐项核对并把结果写回 `switch_items`：
 
 - 记录过的受影响文件仍然存在；
-- `--kind path` 的目标路径存在；`--kind replace` 只在目标是本地路径形态（以 `.` 或 `/` 开头）时查盘，远端 `module@version` 目标不查盘；`go.mod` 确实引用了该目标（仅 `--kind replace`）；
+- `--kind path` 的目标路径存在；`--kind replace` 只在目标是本地路径形态（以 `.` 或 `/` 开头）时查盘，远端 `module@version` 目标不查盘；登记的每个 `go.mod` 都引用了该目标；目标是本地路径时 `switch_items` 记 `portable_warning: true`，`gate` 告警且交付报告写明补丁不可跨机复用，优先改用远端 `module@version`；
 - 受影响的 `.so` / `.a` 经 `file` 识别为 `aarch64`；
 - `--kind skip` 直接记为已验证；`--kind branch|url|remove` 只核对受影响文件，切换是否生效以阶段 4 入口 `go_verify_gate.py baseline --phase probe` 的基线构建为准。
 
@@ -70,7 +69,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 
 ## 4. 版本升级
 
-阶段 2 记录了目标架构候选版本的依赖用 `--kind version --target <版本> --files go.mod go.sum`：在工作副本内改 `require`，先 `eval "$(python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" go-env --work-dir "$WORK_DIR" --format shell)"` 注入代理与缓存再执行 `go mod tidy`，随后 `--action record` 与 `--action verify`；`--action verify` 校验 `go.mod` 的 `require` 与 `go.sum` 条目是否都指向该版本。
+阶段 2 记录了候选版本的依赖用 `--kind version --target <版本> --files go.mod go.sum`：在副本内改 `require`，`eval "$(python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" go-env --work-dir "$WORK_DIR" --format shell)"` 注入代理与缓存后 `go mod tidy`，再 `--action record` 与 `--action verify`；后者校验每个 `go.mod` 的 `require` 与同目录 `go.sum` 条目都指向该版本。
 
 默认逐项向用户确认后执行。仅当新版本与锁定版本同主版本、且只在目标架构路径新增实现（源架构路径的构建标签与导出符号未变）时可自动升级，并在阶段 4 入口 `go_verify_gate.py baseline --phase probe` 的基线构建中验证、在交付说明中告知；基线构建失败或任一条件不满足时用 `--action rollback` 回滚并回到确认流程。
 
@@ -88,6 +87,5 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 
 ## 6. 禁止动作
 
-- 未取得用户逐项确认不得执行任何切换命令。
-- 不得在 `SOURCE_ROOT` 内执行切换。
+- 未取得用户逐项确认不得执行任何切换命令，不得在 `SOURCE_ROOT` 内执行切换。
 - 不得用 `--kind skip` 掩盖未完成的切换；确实不需要切换时须在 `--action plan` 或 `--action record` 的 `--note` 写明理由。

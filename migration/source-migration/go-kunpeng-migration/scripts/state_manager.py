@@ -121,6 +121,8 @@ def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc.setdefault("required_targets", [])
     doc.setdefault("accel_tag_targets", [])
     doc.setdefault("switch_items", [])
+    doc.setdefault("delegations", [])
+    doc.setdefault("sonic_native_targets", [])
     doc.setdefault("fixes", [])
     doc.setdefault("build", {})
     doc.setdefault("delivery", {})
@@ -154,7 +156,7 @@ def _parse_kv_list(items: Optional[List[str]]) -> Dict[str, str]:
     return out
 
 
-VALID_GENERATOR_ROUTES = ("avo", "skill-builtin", "sonic-native")
+VALID_GENERATOR_ROUTES = ("avo", "skill-builtin", "sonic-native", "skip_sonic_native")
 C2PLAN9_ROUTE_KEYS = ("c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized")
 ASM2ARM_ROUTE_KEYS = ("asm2arm", "sonic")
 DECISION_ALIASES = {
@@ -938,9 +940,17 @@ def _resolve_confirm_track(
         if gen_choice not in VALID_GENERATOR_ROUTES:
             raise ValueError(
                 "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 3 "
-                "and pass --decision generator_route=avo|skill-builtin|sonic-native"
+                "and pass --decision generator_route=avo|skill-builtin|sonic-native|skip_sonic_native"
             )
-        if gen_choice == "skill-builtin":
+        if gen_choice == "skip_sonic_native":
+            # 不走 Sonic Native：路线只由剩下的 Plan 9 迁移对象决定，一个都没有才退回轻量路线。
+            track = "perf-kernel" if _non_sonic_native_actionable(actionable_files) else "lightweight"
+            if req_track in ("generator", "lightweight", "perf-kernel") and req_track != track:
+                raise ValueError(
+                    f"Conflict: --decision generator_route=skip_sonic_native resolves to --track {track} "
+                    f"(use --track auto or --track {track})"
+                )
+        elif gen_choice == "skill-builtin":
             if req_track == "generator":
                 raise ValueError(
                     "Conflict: --decision generator_route=skill-builtin conflicts with --track generator "
@@ -1001,12 +1011,25 @@ def _validate_confirmation_blockers(
             "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 3 "
             "and pass --decision cgo_strategy=neon|ksl|disable|delegate|keep"
         )
-    if actionable_files and track == "lightweight":
+    if _non_sonic_native_actionable(actionable_files) and track == "lightweight":
         raise ValueError(
             "Forbidden: project contains actionable amd64 Plan 9 asm file(s); "
             "--track lightweight / Go-source fallback is prohibited (use perf-kernel or generator)"
         )
     gate_failures: List[str] = []
+    # 走 Sonic Native 又有需源码级适配的 C 源时，登记跳过必须写明跳过的 kernel 范围。
+    if str(combined.get("generator_route") or combined.get("dep_generator_route") or "") == "sonic-native":
+        adapt_files = _sonic_native_scope(preflight)["c_adapt_files"]
+        for dec_id, choice in (("dep_native_c_delegation", "skip"), ("env_cpp_skill", "skip_cpp_skill")):
+            if not adapt_files or str(combined.get(dec_id) or "") != choice:
+                continue
+            note = str(((decision_entries or {}).get(dec_id) or {}).get("note") or "").strip()
+            if not note:
+                gate_failures.append(
+                    f"{dec_id}={choice} 与 generator_route=sonic-native 矛盾：{len(adapt_files)} 个 Sonic Native C 源"
+                    f"需源码级适配（{', '.join(adapt_files[:5])}）；请登记 delegate 委托适配，"
+                    f"或用 --note 显式写明本次跳过的 kernel 范围"
+                )
     for blocker, dec_id in BLOCKER_DECISIONS.items():
         if blocker not in blockers:
             continue
@@ -1306,6 +1329,43 @@ def _plan9_target_files(proj: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Lis
     return asm_files, actionable_files
 
 
+def _is_sonic_native_file(f: Dict[str, Any]) -> bool:
+    """判断预检文件条目是否属于 Sonic Native 生成范围（不进入 Plan 9 台账）。"""
+    blob = str(f.get("generated_by") or "").lower()
+    return "sonic" in blob or "asm2arm" in blob
+
+
+def _non_sonic_native_actionable(actionable_files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """滤掉 Sonic Native 生成的文件，剩下的才是必须走 Plan 9 路线的迁移对象。"""
+    return [f for f in actionable_files or [] if not _is_sonic_native_file(f)]
+
+
+def _scope_paths(values: Any) -> List[str]:
+    """把预检里的路径条目（字符串或带 path 的对象）规范成去重排序的相对路径列表。"""
+    out: List[str] = []
+    for item in values or []:
+        text = str(item.get("path") if isinstance(item, dict) else item or "").strip()
+        if text:
+            out.append(text)
+    return sorted(set(out))
+
+
+def _sonic_native_scope(preflight: Dict[str, Any]) -> Dict[str, Any]:
+    """汇总预检划定的 Sonic Native 范围，供阶段 4 顺序校验与阶段 5 门禁独立消费。"""
+    proj = preflight.get("project") or {}
+    cgo = proj.get("cgo") or {}
+    own = proj.get("file_ownership") or {}
+    gens = proj.get("generators") or {}
+    loader = gens.get("sonic_loader") or {}
+    return {
+        "c_files": _scope_paths(cgo.get("sonic_native_c_files") or own.get("sonic_native_c")),
+        "c_adapt_files": _scope_paths(cgo.get("sonic_native_c_adapt_files") or own.get("sonic_native_c_adapt")),
+        "asm_files": _scope_paths((proj.get("plan9_asm") or {}).get("sonic_native_asm_files")
+                                 or own.get("sonic_native_asm")),
+        "loader_needs_switch": bool(gens.get("sonic_native") and loader.get("needs_switch_review")),
+    }
+
+
 def cmd_confirm(args: argparse.Namespace) -> int:
     """执行阶段 3 条件确认：校验阻塞项、锁定路线、生成目标与加速标签台账并推进至阶段 4。"""
     doc = load_state(args.work_dir)
@@ -1377,6 +1437,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         for path, item in {**prior, **current}.items()
     ]
     doc["accel_tag_targets"] = accels
+    doc["sonic_native_scope"] = _sonic_native_scope(preflight)
 
     now = now_iso()
     phases = doc["phases"]
@@ -3189,8 +3250,24 @@ def _rollback_switch_item(work_dir: Path, proj: Path, entry: Dict[str, Any]) -> 
     return restored
 
 
+def _switch_module_files(proj: Path, entry: Dict[str, Any]) -> Tuple[List[Tuple[str, Path]], List[Tuple[str, Path]]]:
+    """取切换登记涉及的 go.mod 与 go.sum（相对路径, 实际路径）；未登记时回退根 go.mod 与同目录 go.sum。"""
+    files = [str(rel) for rel in (entry.get("files") or [])]
+    gomods = list(dict.fromkeys(rel for rel in files if Path(rel).name == "go.mod")) or ["go.mod"]
+    gosums = list(dict.fromkeys(rel for rel in files if Path(rel).name == "go.sum"))
+    if not gosums:
+        gosums = list(dict.fromkeys(str(Path(rel).parent / "go.sum") for rel in gomods))
+    return [(rel, proj / rel) for rel in gomods], [(rel, proj / rel) for rel in gosums]
+
+
+def _is_local_replace_target(target: str) -> bool:
+    """判断 replace 目标是否为本机路径形态（以 . 或 / 开头，或绝对路径）。"""
+    text = str(target or "").strip()
+    return bool(text) and (text.startswith((".", "/")) or Path(text).is_absolute())
+
+
 def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
-    """校验单条依赖切换的文件存在性、二进制架构及 go.mod/go.sum 目标引用。"""
+    """校验单条依赖切换的文件存在性、二进制架构及登记的各 go.mod/go.sum 目标引用。"""
     problems: List[str] = []
     kind = str(entry.get("kind") or "replace")
     target = str(entry.get("target") or "")
@@ -3215,27 +3292,28 @@ def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
             resolved = cand if cand.is_absolute() else (proj / cand)
             if not resolved.exists():
                 problems.append(f"switch target does not exist: {target}")
+    gomods, gosums = _switch_module_files(proj, entry)
     if kind == "replace" and target:
-        gomod = proj / "go.mod"
-        if gomod.is_file() and target not in gomod.read_text(encoding="utf-8", errors="ignore"):
-            problems.append(f"go.mod does not reference switched target: {target}")
+        for rel, gomod in gomods:
+            if not gomod.is_file():
+                problems.append(f"recorded go.mod missing after switch: {rel}")
+            elif target not in gomod.read_text(encoding="utf-8", errors="ignore"):
+                problems.append(f"{rel} does not reference switched target: {target}")
     if kind == "version" and target:
         dep = str(entry.get("dep") or "")
-        gomod = proj / "go.mod"
-        gosum = proj / "go.sum"
-        if not gomod.is_file():
-            problems.append("go.mod missing; cannot verify version switch")
-        else:
-            gomod_txt = gomod.read_text(encoding="utf-8", errors="ignore")
-            req_re = re.compile(rf"(?m)^\s*(?:require\s+)?{re.escape(dep)}\s+{re.escape(target)}(?:\s|$)")
-            if not req_re.search(gomod_txt):
-                problems.append(f"go.mod does not require {dep} {target}")
-        if not gosum.is_file():
-            problems.append("go.sum missing; cannot verify version switch")
-        else:
+        req_re = re.compile(rf"(?m)^\s*(?:require\s+)?{re.escape(dep)}\s+{re.escape(target)}(?:\s|$)")
+        for rel, gomod in gomods:
+            if not gomod.is_file():
+                problems.append(f"{rel} missing; cannot verify version switch")
+            elif not req_re.search(gomod.read_text(encoding="utf-8", errors="ignore")):
+                problems.append(f"{rel} does not require {dep} {target}")
+        for rel, gosum in gosums:
+            if not gosum.is_file():
+                problems.append(f"{rel} missing; cannot verify version switch")
+                continue
             gosum_txt = gosum.read_text(encoding="utf-8", errors="ignore")
             if f"{dep} {target} " not in gosum_txt and f"{dep} {target}/go.mod" not in gosum_txt:
-                problems.append(f"go.sum has no entry for {dep} {target}")
+                problems.append(f"{rel} has no entry for {dep} {target}")
     if not entry.get("files") and not target:
         problems.append("switch item records neither --files nor --target; nothing to verify")
     return problems
@@ -3263,6 +3341,12 @@ def cmd_switch(args: argparse.Namespace) -> int:
             items.append(entry)
         entry["kind"] = args.kind or "replace"
         entry["target"] = args.target or ""
+        if entry["kind"] == "replace":
+            entry["portable_warning"] = _is_local_replace_target(entry["target"])
+            entry["portable_warning_detail"] = (
+                "补丁与 go.mod 不可跨机复用；交付前改为远端 module@version，或在报告中写明该本机路径"
+                if entry["portable_warning"] else ""
+            )
         entry["files"] = list(args.files or [])
         entry["status"] = "planned"
         entry["planned_at"] = now_iso()
@@ -3475,10 +3559,16 @@ def _check_accel_tags(
             )
 
 
-def _check_repo_receipt(work_dir: Path, targets: List[Dict[str, Any]], failures: List[str]) -> bool:
-    """校验阶段 5 全仓回归回执的存在性、非 dry-run 与通过状态，返回是否通过。"""
+def _check_repo_receipt(work_dir: Path, doc: Dict[str, Any], failures: List[str]) -> bool:
+    """校验阶段 5 全仓回归回执的存在性、非 dry-run 与通过状态，返回是否通过。
+
+    Plan 9 已迁移、Sonic Native 已完成或 C++ 委托已合入，任一成立都必须有实测回执。
+    """
     repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
+    targets = doc.get("required_targets") or []
     has_migrated = any(t.get("status") in ("migrated", PERF_JUSTIFIED_PURE_GO) for t in targets)
+    sonic_done = any(str(e.get("status")) == "done" for e in (doc.get("sonic_native_targets") or []))
+    cpp_merged = any(d.get("status") in ("applied", "verified") for d in (doc.get("delegations") or []))
     if repo_receipt.is_file():
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
@@ -3490,7 +3580,7 @@ def _check_repo_receipt(work_dir: Path, targets: List[Dict[str, Any]], failures:
                 failures.append(f"Full-repo 阶段 5 gate receipt failed: {repo_receipt}")
         except (OSError, ValueError):
             failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
-    elif has_migrated:
+    elif has_migrated or sonic_done or cpp_merged:
         failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
     return False
 
@@ -3854,9 +3944,15 @@ def _check_workspace_hygiene(
             failures.append(f"Forbidden CONTINUATION_NOTES.md in project copy: {cont[0]}")
 
         baseline_entries = load_json_dict(work_dir / "reports" / "source_baseline.json").get("entries") or {}
+        # 已登记为 applied/verified 的 C++ 委托落盘文件是合法新增 .c；其余非 CGO 目录新增 .c 一律拦截。
+        delegated_files = {
+            str(rel) for item in (doc.get("delegations") or [])
+            if item.get("status") in ("applied", "verified")
+            for rel in (item.get("applied_files") or [])
+        }
         for cp in proj.rglob("*.c"):
             rel = cp.relative_to(proj).as_posix()
-            if _in_excluded_dir(rel) or rel in baseline_entries:
+            if _in_excluded_dir(rel) or rel in baseline_entries or rel in delegated_files:
                 continue
             pkg_has_cgo = any(
                 'import "C"' in gp.read_text(encoding="utf-8", errors="ignore")
@@ -3892,18 +3988,20 @@ def _check_workspace_hygiene(
             warnings.append(f"Could not verify baseline checksum: {exc}")
 
 
-def evaluate_gate(
+def _gate_common(
     doc: Dict[str, Any],
     work_dir: Path,
-    project_root: Optional[Path] = None,
-    source_root: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """执行阶段 5 发布门禁检查，防止半成品、未验证目标或脏工作区被交付。"""
-    failures: List[str] = []
-    warnings: List[str] = []
-    targets: List[Dict[str, Any]] = doc.get("required_targets", [])
-    accels: List[Dict[str, Any]] = doc.get("accel_tag_targets", [])
+    proj: Path,
+    source_root: Optional[Path],
+    targets: List[Dict[str, Any]],
+    accels: List[Dict[str, Any]],
+    failures: List[str],
+    warnings: List[str],
+) -> bool:
+    """所有路线共用的门禁：阶段确认、待确认项、依赖切换、加速标签、全仓回执与工作区洁净。
 
+    返回全仓回归回执是否通过，供 Plan 9 路线继续核对。
+    """
     if not doc.get("track"):
         failures.append("Track not selected in migration_state.json (run state_manager.py confirm)")
     # 确认时判定上下文仅作诊断：验收命令继承 GOFLAGS/GOAMD64/CGO_ENABLED 等环境，
@@ -3945,7 +4043,33 @@ def evaluate_gate(
                 f"Dependency switch item {item.get('dep')} not verified "
                 f"(status={item.get('status')!r}; run state_manager.py switch --action verify --dep {item.get('dep')})"
             )
+        if item.get("portable_warning"):
+            warnings.append(
+                f"Dependency switch item {item.get('dep')} uses a local-path replace target {item.get('target')}: "
+                f"{item.get('portable_warning_detail') or 'the patch cannot be reused on another machine'}"
+            )
 
+    _check_accel_tags(doc, accels, proj, work_dir, failures)
+    repo_passed = _check_repo_receipt(work_dir, doc, failures)
+    _check_workspace_hygiene(doc, work_dir, proj, source_root, failures, warnings)
+    _check_eval_report(work_dir, failures, warnings)
+    _check_scalar_oracles(doc, work_dir, failures, proj if proj and proj.is_dir() else None)
+    return repo_passed
+
+
+def _gate_plan9(
+    doc: Dict[str, Any],
+    work_dir: Path,
+    proj: Path,
+    targets: List[Dict[str, Any]],
+    repo_passed: bool,
+    failures: List[str],
+    warnings: List[str],
+    disclosures: List[Dict[str, Any]],
+) -> None:
+    """Plan 9 路线的独立门禁：目标完成度、产物与溯源、ABBA、源码新鲜度与 C 源清单。"""
+    if not targets:
+        return
     pending = [t["id"] for t in targets if t.get("status") == "pending"]
     if pending:
         failures.append(f"Incomplete required_targets still pending ({len(pending)}): {', '.join(pending)}")
@@ -3954,25 +4078,128 @@ def evaluate_gate(
     if in_prog:
         failures.append(f"Unfinished in_progress targets ({len(in_prog)}): {', '.join(in_prog)}")
 
-    proj = project_root or default_project_root(work_dir)
-    _check_accel_tags(doc, accels, proj, work_dir, failures)
-    repo_passed = _check_repo_receipt(work_dir, targets, failures)
-    disclosures: List[Dict[str, Any]] = []
     _check_targets_abba_and_freshness(doc, work_dir, proj, repo_passed, failures, warnings, disclosures)
-    _check_workspace_hygiene(doc, work_dir, proj, source_root, failures, warnings)
+    _check_csrc_manifest(work_dir, targets, failures, warnings)
+
+
+def _gate_sonic_native(doc: Dict[str, Any], work_dir: Path, proj: Path, failures: List[str]) -> None:
+    """Sonic Native 路线的独立门禁：台账完整性、产物形态、C++ 委托前置与 loader 切换决策。"""
+    entries: List[Dict[str, Any]] = doc.get("sonic_native_targets") or []
+    decisions = doc.get("decisions") or {}
+
+    def _choice(key: str) -> str:
+        return str((decisions.get(key) or {}).get("choice") or "").strip()
+
+    if not entries:
+        if "sonic-native" in (_choice("generator_route"), _choice("dep_generator_route")):
+            skipped = {_choice(key) for key in ("env_asm2arm_toolchain", "generator_route", "dep_generator_route")}
+            if "skip_sonic_native" not in skipped:
+                failures.append(
+                    "generator_route=sonic-native 但没有任何 sonic_native_targets 登记"
+                    "（运行 state_manager.py sonic-entry，或登记 skip_sonic_native 决策）"
+                )
+        return
+
+    scope = doc.get("sonic_native_scope") or {}
+    adapt_files = [str(x) for x in (scope.get("c_adapt_files") or [])]
+    if adapt_files and _choice("dep_native_c_delegation") == "delegate":
+        record = _delegation_record(doc, "sonic_native_c_adapt")
+        if record is None:
+            failures.append(
+                "需源码级适配的 Sonic Native C 源选择了 dep_native_c_delegation=delegate，"
+                "但 delegations 里没有 applied/verified 的 sonic_native_c_adapt 记录"
+            )
+        else:
+            for rel in record.get("applied_files") or []:
+                if not (proj / str(rel)).is_file():
+                    failures.append(f"delegated Sonic Native C file missing on disk: {rel}")
+
+    preflight = load_json_dict(work_dir / "reports" / "preflight.json") or {}
+    confirmed_vl = ((preflight.get("host") or {}).get("capabilities") or {}).get("sve_vl_bytes")
+    for entry in entries:
+        eid = entry.get("id") or "<unknown>"
+        status = str(entry.get("status") or "")
+        if status in ("pending", "in_progress"):
+            failures.append(f"Sonic Native target {eid} not finished (status={status!r})")
+            continue
+        if status != "done":
+            continue
+        mode = str(entry.get("mode") or "")
+        problems = _sonic_output_problems(proj, mode, entry.get("output_files") or [])
+        if mode == "SL" and not entry.get("zero_branch_checked"):
+            problems.append("SL entry has no zero_branch_checked record")
+        if str(entry.get("tier") or "") == "sve" and entry.get("vl_bytes") != confirmed_vl:
+            problems.append(
+                f"tier=sve vl_bytes={entry.get('vl_bytes')!r} does not match the preflight confirmed "
+                f"sve_vl_bytes={confirmed_vl!r}"
+            )
+        failures.extend(f"Sonic Native target {eid}: {problem}" for problem in problems)
+
+    loader = ((preflight.get("project") or {}).get("generators") or {}).get("sonic_loader") or {}
+    needs_switch = bool(loader.get("needs_switch_review") or scope.get("loader_needs_switch"))
+    jit_done = [e for e in entries if str(e.get("mode")) == "JIT" and str(e.get("status")) == "done"]
+    if not (jit_done and needs_switch):
+        return
+    choice = _choice("dep_sonic_loader_switch")
+    upstream = str(loader.get("upstream_module") or "")
+    if choice in ("remote_replace_or_require", "local_replace_loader"):
+        item = next((i for i in (doc.get("switch_items") or []) if i.get("dep") == upstream), None)
+        if item is None or item.get("status") != "verified":
+            failures.append(
+                "存在 mode=JIT 的已完成项且预检标记 sonic_loader.needs_switch_review："
+                f"dep_sonic_loader_switch={choice} 要求 switch_items 里有 {upstream or 'loader'} 且 status=verified"
+            )
+    elif choice == "fallback_sl_exception":
+        failures.append(
+            "dep_sonic_loader_switch=fallback_sl_exception 禁止存在 mode=JIT 的已完成项："
+            f"{', '.join(str(e.get('id') or '') for e in jit_done)}"
+        )
+
+
+def _gate_cgo_and_cpp(doc: Dict[str, Any], proj: Path, failures: List[str]) -> None:
+    """独立 C/C++ 委托路线的门禁：选择 delegate 时必须有 standalone_cpp 委托记录且文件落盘。"""
+    decisions = doc.get("decisions") or {}
+    if str((decisions.get("dep_standalone_cpp") or {}).get("choice") or "").strip() != "delegate":
+        return
+    record = _delegation_record(doc, "standalone_cpp")
+    if record is None:
+        failures.append(
+            "dep_standalone_cpp=delegate 但 delegations 里没有 applied/verified 的 standalone_cpp 记录"
+            "（运行 state_manager.py delegation --purpose standalone_cpp）"
+        )
+        return
+    for rel in record.get("applied_files") or []:
+        if not (proj / str(rel)).is_file():
+            failures.append(f"delegated standalone C/C++ file missing on disk: {rel}")
+
+
+def evaluate_gate(
+    doc: Dict[str, Any],
+    work_dir: Path,
+    project_root: Optional[Path] = None,
+    source_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """执行阶段 5 发布门禁检查，防止半成品、未验证目标或脏工作区被交付。"""
+    failures: List[str] = []
+    warnings: List[str] = []
+    disclosures: List[Dict[str, Any]] = []
+    targets: List[Dict[str, Any]] = doc.get("required_targets", [])
+    accels: List[Dict[str, Any]] = doc.get("accel_tag_targets", [])
+    proj = project_root or default_project_root(work_dir)
+
+    repo_passed = _gate_common(doc, work_dir, proj, source_root, targets, accels, failures, warnings)
+    _gate_plan9(doc, work_dir, proj, targets, repo_passed, failures, warnings, disclosures)
+    _gate_sonic_native(doc, work_dir, proj, failures)
+    _gate_cgo_and_cpp(doc, proj, failures)
 
     counts = {
         "total": len(targets),
-        "pending": len(pending),
-        "in_progress": len(in_prog),
+        "pending": sum(1 for t in targets if t.get("status") == "pending"),
+        "in_progress": sum(1 for t in targets if t.get("status") == "in_progress"),
         "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
         "na": sum(1 for t in targets if t.get("status") == "na"),
         "perf_justified_pure_go": sum(1 for t in targets if t.get("status") == PERF_JUSTIFIED_PURE_GO),
     }
-    _check_eval_report(work_dir, failures, warnings)
-    _check_csrc_manifest(work_dir, targets, failures, warnings)
-    _check_scalar_oracles(doc, work_dir, failures, proj if proj and proj.is_dir() else None)
-
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts,
             "disclosures": disclosures}
 
@@ -4120,7 +4347,7 @@ def _native_touched(doc: Dict[str, Any]) -> bool:
         blob = f"{item.get('route', '')} {item.get('generated_by', '')}".lower()
         if "sonic" in blob or "asm2arm" in blob:
             return True
-    return False
+    return bool(doc.get("sonic_native_targets"))
 
 
 def _avo_targets(doc: Dict[str, Any]) -> List[str]:
@@ -4315,6 +4542,11 @@ def _render_summary_advisory(doc: Dict[str, Any], facts: Dict[str, Any]) -> List
             attention.append(f"依赖 {item.get('dep')} 切换校验曾失败：{'; '.join(item.get('verify_problems') or [])}")
         if item.get("status") == "rolled-back":
             attention.append(f"依赖 {item.get('dep')} 的切换已回滚，需重新确认处置方式")
+        if item.get("portable_warning"):
+            attention.append(
+                f"依赖 {item.get('dep')} 的 replace 目标是本机路径 {item.get('target')}："
+                f"{item.get('portable_warning_detail') or '补丁不可跨机复用'}"
+            )
     attention.extend(delivery.get("attention") or [])
     lines += [f"- {a}" for a in attention] or ["- 无"]
 
@@ -4652,6 +4884,34 @@ def _render_paths_and_eval(work_dir: Path, reports: Path, proj: Optional[Path]) 
     return lines
 
 
+def _render_delegations_and_sonic(doc: Dict[str, Any]) -> List[str]:
+    """delegations 或 sonic_native_targets 非空时各输出一张精简汇总表；两者都为空时不产生小节。"""
+    lines: List[str] = []
+    delegations = doc.get("delegations") or []
+    if delegations:
+        lines += ["", "## 十三、C++ 委托台账", "",
+                  "| 用途 | 任务目录 | 状态 | 落盘文件 | patch 摘要 |", "| --- | --- | --- | --- | --- |"]
+        for item in delegations:
+            files = ", ".join(f"`{rel}`" for rel in (item.get("applied_files") or [])) or "-"
+            digest = str(item.get("patch_sha256") or "")
+            lines.append(
+                f"| {item.get('purpose', '')} | `{item.get('task_dir', '')}` | {item.get('status', '')} | "
+                f"{files} | {('`' + digest[:12] + '`') if digest else '-'} |"
+            )
+    sonic_targets = doc.get("sonic_native_targets") or []
+    if sonic_targets:
+        lines += ["", "## 十四、Sonic Native 目标台账", "",
+                  "| 目标 | 模式 | 状态 | 档位 | VL | 产物 |", "| --- | --- | --- | --- | --- | --- |"]
+        for item in sonic_targets:
+            outputs = ", ".join(f"`{rel}`" for rel in (item.get("output_files") or [])) or "-"
+            vl = item.get("vl_bytes")
+            lines.append(
+                f"| `{item.get('id', '')}` | {item.get('mode', '')} | {item.get('status', '')} | "
+                f"{item.get('tier') or '-'} | {vl if vl is not None else '-'} | {outputs} |"
+            )
+    return lines
+
+
 def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Path:
     """汇总运行证据并渲染阶段 6 迁移总结报告 `reports/migration_summary_report.md`。"""
     reports = work_dir / "reports"
@@ -4665,6 +4925,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     lines.extend(_render_changed_and_fixes(doc, facts))
     lines.extend(_render_process_and_commands(doc, facts, reports))
     lines.extend(_render_paths_and_eval(work_dir, reports, proj))
+    lines.extend(_render_delegations_and_sonic(doc))
     summary_path = reports / "migration_summary_report.md"
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return summary_path
@@ -4880,6 +5141,180 @@ def cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+DELEGATION_PURPOSES = ("sonic_native_c_adapt", "standalone_cpp")
+DELEGATION_STATUSES = ("applied", "verified", "skipped")
+SONIC_MODES = ("SL", "JIT")
+SONIC_ENTRY_STATUSES = ("pending", "in_progress", "done", "skipped")
+SONIC_TIERS = ("scalar", "neon", "sve")
+
+
+def _delegation_record(doc: Dict[str, Any], purpose: str) -> Optional[Dict[str, Any]]:
+    """取某用途已落盘的 C++ 委托记录（applied 或 verified），没有则返回 None。"""
+    for item in doc.get("delegations") or []:
+        if item.get("purpose") == purpose and item.get("status") in ("applied", "verified"):
+            return item
+    return None
+
+
+def _delegation_applied_files(proj: Path, rels: Sequence[str], require_existing: bool) -> List[str]:
+    """校验委托落盘文件：必须是项目内相对路径且不含软链接；applied/verified 还须已落盘为常规文件。"""
+    base = proj.resolve()
+    out: List[str] = []
+    for raw in rels or []:
+        rel = str(raw).strip()
+        cand = Path(rel)
+        if not rel or cand.is_absolute() or ".." in cand.parts:
+            raise ValueError(f"--applied-file must stay inside the project root: {raw}")
+        probe = proj
+        for part in cand.parts:
+            probe = probe / part
+            if probe.is_symlink():
+                raise ValueError(f"--applied-file must not be a symlink: {rel}")
+        if not (proj / cand).resolve().is_relative_to(base):
+            raise ValueError(f"--applied-file escapes the project root: {rel}")
+        if require_existing and not (proj / cand).is_file():
+            raise ValueError(f"--applied-file is not an existing regular file under the project root: {rel}")
+        out.append(cand.as_posix())
+    return out
+
+
+def cmd_delegation(args: argparse.Namespace) -> int:
+    """登记 C++ 委托交接记录：按 (purpose, task_dir) 幂等更新 delegations 台账。"""
+    doc = load_state(args.work_dir)
+    proj = args.project_root or default_project_root(args.work_dir)
+    require_files = args.status in ("applied", "verified")
+    if require_files and not args.applied_file:
+        raise ValueError(f"delegation --status {args.status} requires at least one --applied-file")
+    record: Dict[str, Any] = {
+        "purpose": args.purpose,
+        "task_dir": str(args.task_dir),
+        "status": args.status,
+        "applied_files": _delegation_applied_files(proj, args.applied_file or [], require_files),
+        "note": args.note or "",
+        "updated_at": now_iso(),
+    }
+    if args.patch:
+        patch = Path(args.patch)
+        if not patch.is_file():
+            raise ValueError(f"--patch is not a file: {patch}")
+        record["patch"] = str(patch)
+        record["patch_sha256"] = _file_sha256(patch)
+    items: List[Dict[str, Any]] = doc.setdefault("delegations", [])
+    idx = next((i for i, item in enumerate(items)
+                if item.get("purpose") == args.purpose and str(item.get("task_dir")) == record["task_dir"]), None)
+    if idx is None:
+        record["registered_at"] = now_iso()
+        items.append(record)
+    else:
+        record["registered_at"] = items[idx].get("registered_at") or now_iso()
+        items[idx] = {**items[idx], **record}
+    save_state(args.work_dir, doc)
+    print(json.dumps(items[idx if idx is not None else -1], ensure_ascii=False, indent=2))
+    return 0
+
+
+def _sonic_generated_marker(path: Path) -> bool:
+    """JIT 产物形态：.go 头部须带 asm2arm_tool 或 Code generated 生成标记。"""
+    try:
+        head = "\n".join(path.read_text(encoding="utf-8", errors="ignore").splitlines()[:64])
+    except OSError:
+        return False
+    return "asm2arm_tool" in head or "Code generated" in head
+
+
+def _sonic_output_problems(proj: Path, mode: str, output_files: Sequence[str]) -> List[str]:
+    """Sonic Native 产物形态：全部产物须在项目内存在；SL 需带生成头与双标签的 .s，JIT 需带生成标记的 .go。
+
+    登记与门禁共用这一份判定：门禁重新读盘，不沿用登记时的结论。
+    """
+    problems: List[str] = []
+    paths: List[Path] = []
+    for rel in output_files or []:
+        path = proj / str(rel)
+        if not path.is_file():
+            problems.append(f"output file missing under project root: {rel}")
+            continue
+        paths.append(path)
+    if mode == "SL":
+        asm_files = [path for path in paths if path.suffix == ".s"]
+        if not asm_files:
+            problems.append("SL mode requires at least one .s output file")
+        for path in asm_files:
+            info = _inspect_asm_artifact(path)
+            if not info["asm2arm_generated"]:
+                problems.append(f"{path.name} has no asm2arm_tool generated header")
+            if not info["dual_tags_ok"]:
+                problems.append(f"{path.name} is missing the dual //go:build and // +build tags")
+    elif mode == "JIT":
+        go_files = [path for path in paths if path.suffix == ".go"]
+        if not go_files:
+            problems.append("JIT mode requires at least one .go output file")
+        for path in go_files:
+            if not _sonic_generated_marker(path):
+                problems.append(f"{path.name} has no asm2arm_tool / Code generated header")
+    return problems
+
+
+def _sve_vl_problem(tier: str, vl_bytes: Any) -> Optional[str]:
+    """SVE 档位必须给出 16 至 256 之间、16 的倍数的向量长度。"""
+    if tier != "sve":
+        return None
+    if not isinstance(vl_bytes, int) or isinstance(vl_bytes, bool):
+        return "tier=sve requires --vl-bytes"
+    if not (16 <= vl_bytes <= 256) or vl_bytes % 16:
+        return f"tier=sve requires --vl-bytes between 16 and 256 in multiples of 16 (got {vl_bytes})"
+    return None
+
+
+def cmd_sonic_entry(args: argparse.Namespace) -> int:
+    """登记 Sonic Native 目标：按 包:符号 幂等更新 sonic_native_targets 台账。"""
+    doc = load_state(args.work_dir)
+    proj = args.project_root or default_project_root(args.work_dir)
+    outputs = [str(x) for x in (args.output_file or [])]
+    if args.status == "done":
+        scope = doc.get("sonic_native_scope") or {}
+        adapt_files = [str(x) for x in (scope.get("c_adapt_files") or [])]
+        choice = str(((doc.get("decisions") or {}).get("dep_native_c_delegation") or {}).get("choice") or "").strip()
+        if adapt_files and choice == "delegate" and _delegation_record(doc, "sonic_native_c_adapt") is None:
+            raise ValueError(
+                "sonic-entry refused: 阶段 3 选择 dep_native_c_delegation=delegate 且存在需源码级适配的 native C"
+                f"（{', '.join(adapt_files[:5])}），先运行 state_manager.py delegation --purpose sonic_native_c_adapt"
+            )
+        problems = _sonic_output_problems(proj, args.mode, outputs)
+        vl_problem = _sve_vl_problem(args.tier or "", args.vl_bytes)
+        if vl_problem:
+            problems.append(vl_problem)
+        if problems:
+            raise ValueError(f"sonic-entry refused for {_norm_pkg(args.pkg)}:{args.symbol}: " + "; ".join(problems))
+    entry: Dict[str, Any] = {
+        "id": f"{_norm_pkg(args.pkg)}:{args.symbol}",
+        "package": _norm_pkg(args.pkg),
+        "symbol": args.symbol,
+        "mode": args.mode,
+        "status": args.status,
+        "output_files": outputs,
+        "c_sources": [str(x) for x in (args.c_source or [])],
+        "tier": args.tier or "",
+        "vl_bytes": args.vl_bytes,
+        "dual_tags_ok": bool(args.dual_tags_ok),
+        "zero_branch_checked": bool(args.zero_branch_checked),
+        "loader_switched": bool(args.loader_switched),
+        "note": args.note or "",
+        "updated_at": now_iso(),
+    }
+    items: List[Dict[str, Any]] = doc.setdefault("sonic_native_targets", [])
+    idx = next((i for i, item in enumerate(items) if item.get("id") == entry["id"]), None)
+    if idx is None:
+        entry["registered_at"] = now_iso()
+        items.append(entry)
+    else:
+        entry["registered_at"] = items[idx].get("registered_at") or now_iso()
+        items[idx] = {**items[idx], **entry}
+    save_state(args.work_dir, doc)
+    print(json.dumps(items[idx if idx is not None else -1], ensure_ascii=False, indent=2))
+    return 0
+
+
 def _add_stage_subparsers(sub: Any) -> None:
     """注册阶段 1 至阶段 3 相关的初始化、阶段打点、路线、决策、切换与确认子命令。"""
     p_init = sub.add_parser("init")
@@ -4999,6 +5434,33 @@ def _add_execution_subparsers(sub: Any) -> None:
     p_ent.add_argument("--baseline-tag", help="route=na only: check the first negative tag detected by preflight "
                                               "(fallback: noasmtest); verification flags must match the confirmed context")
 
+    p_del = sub.add_parser("delegation")
+    p_del.add_argument("--work-dir", required=True, type=Path)
+    p_del.add_argument("--project-root", type=Path)
+    p_del.add_argument("--purpose", required=True, choices=list(DELEGATION_PURPOSES))
+    p_del.add_argument("--task-dir", required=True)
+    p_del.add_argument("--status", required=True, choices=list(DELEGATION_STATUSES))
+    p_del.add_argument("--patch", type=Path)
+    p_del.add_argument("--applied-file", action="append", default=[],
+                       help="Project-root relative file written by the delegation (repeatable)")
+    p_del.add_argument("--note", default="")
+
+    p_son = sub.add_parser("sonic-entry")
+    p_son.add_argument("--work-dir", required=True, type=Path)
+    p_son.add_argument("--project-root", type=Path)
+    p_son.add_argument("--pkg", required=True)
+    p_son.add_argument("--symbol", required=True)
+    p_son.add_argument("--mode", required=True, choices=list(SONIC_MODES))
+    p_son.add_argument("--status", required=True, choices=list(SONIC_ENTRY_STATUSES))
+    p_son.add_argument("--output-file", action="append", default=[])
+    p_son.add_argument("--c-source", action="append", default=[])
+    p_son.add_argument("--tier", choices=list(SONIC_TIERS))
+    p_son.add_argument("--vl-bytes", type=int)
+    p_son.add_argument("--dual-tags-ok", action="store_true")
+    p_son.add_argument("--zero-branch-checked", action="store_true")
+    p_son.add_argument("--loader-switched", action="store_true")
+    p_son.add_argument("--note", default="")
+
     p_fix = sub.add_parser("fix")
     p_fix.add_argument("--work-dir", required=True, type=Path)
     p_fix.add_argument("--summary", required=True)
@@ -5060,6 +5522,8 @@ def main() -> int:
         "next-batch": cmd_next_batch,
         "accel-tag": cmd_accel_tag,
         "entry": cmd_entry,
+        "delegation": cmd_delegation,
+        "sonic-entry": cmd_sonic_entry,
         "signoff": cmd_signoff,
         "fix": cmd_fix,
         "gate": cmd_gate,
