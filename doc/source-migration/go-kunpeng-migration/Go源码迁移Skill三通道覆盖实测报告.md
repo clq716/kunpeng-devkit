@@ -39,7 +39,7 @@
 
 当前引擎实现口径覆盖率为 0%：1436 个有效函数无一取得 `located` 基线，`upstream_c_source` 全仓 0 行。设计意图上限 29.5%（423 个），差距不是语料没有孪生，而是三个机制问题：
 
-1. 基线构建只追加单一 `noasmtest` 标签（[hosts.go](../../../tools/plan9-analyzer/src/plan9-cfg/hosts.go) 的 `baselineContext`）。这是 klauspost 系私有约定，语料孪生实际挂载的约定一个都激活不了。gmsm `internal/bigmod/nat_noasm.go`（`purego` 标签）为典型：引擎已枚举出孪生文件与签名，基线资格仍判 `no-baseline-implementation`。
+1. 基线构建只追加单一 `noasmtest` 标签（[hosts.go](../../../scripts/plan9-analysis/hosts.go) 的 `baselineContext`）。这是 klauspost 系私有约定，语料孪生实际挂载的约定一个都激活不了。gmsm `internal/bigmod/nat_noasm.go`（`purego` 标签）为典型：引擎已枚举出孪生文件与签名，基线资格仍判 `no-baseline-implementation`。
 2. 运行时分派孪生整体失格。`blake2b_generic` 这类无标签同包实现在基线构建下与汇编共存，触发 `entry-active-in-baseline` 拒判；现行提取器不再产出旧引擎的入口基线参考，entry-baseline 角色引用数为 0。
 3. 上游 C 嗅探在匹配阶段失效。12-16 全量 run 中 weaviate 有 18 条高置信 `x86-intrinsic-c` 证据，复跑全仓 `upstream_c_source` 为 0 行，匹配管线未向 `file_sources` 注入 `project_root`。
 

@@ -1,6 +1,6 @@
 # plan9-analyzer 阶段交付
 
-2026-12-22 按用户要求结束本轮迭代。分支 `go-mig-v8`，代码冻结在 `7973effe5dd635ee3148f565ad6eeb8e75811614`。从 `0b2bd68` 起 86 次本地提交只涉及 [独立分析器](../../../../tools/plan9-analyzer/README.md) 的 50 个文件，未推送。
+2026-12-22 按用户要求结束本轮迭代。分支 `go-mig-v8`，代码冻结在 `7973effe5dd635ee3148f565ad6eeb8e75811614`。从 `0b2bd68` 起 86 次本地提交只涉及 [独立分析器](../../../../scripts/plan9-analysis/README.md) 的 50 个文件，未推送。
 
 交付范围为 AMD64 Plan 9 汇编 L0 至 L3 静态分析。183 个原项目尚未全部分析完整。本轮保留六阶段、Skill 侧 L4 与三库边界，未验收 ARM64 代码生成、真机正确性或迁移性能。
 
@@ -25,7 +25,7 @@
 
 ## 已完成
 
-1. 接入提取索引并区分构建状态。扩展 [架构与指令资产](../../../../tools/plan9-analyzer/assets/plan9-analysis/)，新增五份向量与字读写模式。共 242 份资产，图检查 2,636 个节点、8,717 条边，0 错误、0 警告。
+1. 接入提取索引并区分构建状态。扩展 [架构与指令资产](../../../../assets/plan9-analysis/)，新增五份向量与字读写模式。共 242 份资产，图检查 2,636 个节点、8,717 条边，0 错误、0 警告。
 2. 改进原始字节解码、寄存器与寻址约束、控制流、栈槽和内存来源追踪。重放时重新核对输入证据，缺失索引、越界位移和未证入口保留诊断。
 3. 扩展 ABI0 转发、同文件私有尾跳和返回值依赖。9 个字节查找与计数函数的缺口 17 → 3，14 处结果写对应 28 条入口绑定，完整函数仍为 6 个。
 4. 保留所有可能返回定义，仅为发布调用摘要的目标追溯输入。43 个函数的两版分析图和摘要一致，引擎指纹另计。6 轮交替测试中，重建和摘要合计 CPU 时间中位数 487.26 → 401.87 毫秒，下降 17.5%，仅适用于该样本。
@@ -48,7 +48,7 @@ Linux amd64，Python 3.14.4，Go 1.26.10，amd64.v1，cgo 关闭。首轮脚本�
 在仓库根目录设置 `OUT` 为语料之外的全新输出目录。含辅助目录时另用新输出路径并追加 `--include-auxiliary`。
 
 ```bash
-python3 -B tools/plan9-analyzer/plan9_analyzer.py batch \
+python3 -B migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/plan9_analyzer.py batch \
   --corpus-root "$HOME/Workspace/Github/go-asm-corpus-extracted" \
   --out-dir "$OUT" --jobs 1 --timeout 900 --go-version go1.26.10 --amd64-level 1 --audit
 ```

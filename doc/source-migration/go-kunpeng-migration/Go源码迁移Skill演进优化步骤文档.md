@@ -1,6 +1,6 @@
 # Go 源码迁移 Skill 演进优化步骤
 
-对照目标流程架构与当前仓库（`tools/plan9-analyzer/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，五个阶段与随后的收口修补都已落地，均通过外置自测回归。阶段一于提交 `416ef91f`，阶段二 `056ea723`，阶段三 `c8c3440f`，阶段四 `05596786`，阶段五 `6e860a95`；收口修补 WP1 至 WP4 见第 8 节。本文只保留步骤、约束与结论。各阶段的实测数字、回归明细与决策依据见[五阶段交付](zcode/演进优化五阶段交付-20261223.md)与[收口修补交付](zcode/演进优化五阶段收口修补交付-20261223.md)，三通道占比以[基线度量报告](Go源码迁移Skill三通道基线度量报告.md)为准。全程不设交互审批卡点，每一步都同步外置自测回归。
+对照目标流程架构与当前仓库（`migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/` 与 `migration/source-migration/go-kunpeng-migration/`）最新状态，五个阶段与随后的收口修补都已落地，均通过外置自测回归。阶段一于提交 `416ef91f`，阶段二 `056ea723`，阶段三 `c8c3440f`，阶段四 `05596786`，阶段五 `6e860a95`；收口修补 WP1 至 WP4 见第 8 节。本文只保留步骤、约束与结论。各阶段的实测数字、回归明细与决策依据见[五阶段交付](zcode/演进优化五阶段交付-20261223.md)与[收口修补交付](zcode/演进优化五阶段收口修补交付-20261223.md)，三通道占比以[基线度量报告](Go源码迁移Skill三通道基线度量报告.md)为准。全程不设交互审批卡点，每一步都同步外置自测回归。
 
 ## 1. 现状基线与核心差距
 
@@ -19,26 +19,26 @@
 本阶段聚焦最小改动收益最高的静态精度问题，实际落地并已合入提交 `416ef91f`，未重构三库目录。
 
 ### 步骤 1.1（已完成）：修复 `plan9_loop_opt.py` 算法与结构判定缺陷
-1. 地址步进识别修复：在 [plan9_loop_opt.py](../../../tools/plan9-analyzer/src/plan9_loop_opt.py) 的 `_constant_gpr_step` 中改匹配静态 IR 实际产出的 `"address"`，仅在无 `index`、基址等于目标寄存器且带非零整数 `offset` 时提取指针步长。
+1. 地址步进识别修复：在 [plan9_loop_opt.py](../../../scripts/plan9-analysis/plan9_loop_opt.py) 的 `_constant_gpr_step` 中改匹配静态 IR 实际产出的 `"address"`，仅在无 `index`、基址等于目标寄存器且带非零整数 `offset` 时提取指针步长。
 2. 控制流偏序循环角色判定：物理靠前且由入口短跳直达的尾部循环，其入口 BFS 距离可能小于向量主循环，因此新增 `_execution_order` 与 `_scalar_role`，按 CFG 可达严格偏序拓扑排序（A 可达 B 且 B 不可达 A 时 A 前置；入口距离与块号仅作平局项），准确识别 `align-prolog` 与 `scalar-tail`。
 3. 共享变址展开与分支步长区间：`_unroll_hints` 按 `(mode, base, index, scale, width_bytes)` 统计带变址连续偏移展开倍数；`_memory_strides` 新增 `_per_iteration_steps` 与 `min`/`max` 提取互斥同向多分支下界 `step_bytes` 及 `step_range` 区间（支持三分支及以上）。
 
 ### 步骤 1.2（已完成）：提取并解码 `DATA`/`GLOBL` 只读常量表进结构化视图
-1. 在 [readonly.go](../../../tools/plan9-analyzer/src/plan9-cfg/readonly.go) 复用 `fileStaticTables` 与 `attachStaticTables`，扩展同时支持同文件 `bare` 符号 `name<>` 与当前包 `package` 前缀符号 `·name<>` 的静态 `RODATA` 常量表提取（当前设置 `<=64B` 上限）。
-2. 在 [plan9_regions.py](../../../tools/plan9-analyzer/src/plan9_regions.py) 新增 `data_tables(fn, data_reads)`，按 `symbol.static is True` 精确关联读站点并生成整除表长的 `u8`/`u16`/`u32`/`u64` 小端视图。
-3. 进程内重放与渲染接入：由于 `plan9_match.build_briefs` 以 `path=None` 构造且不执行 `Report.write()`，改为在 [analysis_report.py](../../../tools/plan9-analyzer/src/plan9-cfg/analysis_report.py)（导出）与 [brief.py](../../../tools/plan9-analyzer/src/plan9-cfg/brief.py) 的 `build_single_brief`（摘要行）挂载 `data_tables`；在 [lift.py](../../../tools/plan9-analyzer/src/plan9-cfg/lift.py) 输出 `data-table` 表头摘要与带越界校验（`0 <= start`、`width > 0`、`start + width <= size`）的加载旁注。
+1. 在 [readonly.go](../../../scripts/plan9-analysis/readonly.go) 复用 `fileStaticTables` 与 `attachStaticTables`，扩展同时支持同文件 `bare` 符号 `name<>` 与当前包 `package` 前缀符号 `·name<>` 的静态 `RODATA` 常量表提取（当前设置 `<=64B` 上限）。
+2. 在 [plan9_regions.py](../../../scripts/plan9-analysis/plan9_regions.py) 新增 `data_tables(fn, data_reads)`，按 `symbol.static is True` 精确关联读站点并生成整除表长的 `u8`/`u16`/`u32`/`u64` 小端视图。
+3. 进程内重放与渲染接入：由于 `plan9_match.build_briefs` 以 `path=None` 构造且不执行 `Report.write()`，改为在 [analysis_report.py](../../../scripts/plan9-analysis/analysis_report.py)（导出）与 [brief.py](../../../scripts/plan9-analysis/brief.py) 的 `build_single_brief`（摘要行）挂载 `data_tables`；在 [lift.py](../../../scripts/plan9-analysis/lift.py) 输出 `data-table` 表头摘要与带越界校验（`0 <= start`、`width > 0`、`start + width <= size`）的加载旁注。
 
 ### 步骤 1.3（已完成）：接通 `plan9_routes.py` 对 `optimization` 与 `data_tables` 的消费
 1. 在 [plan9_routes.py](../../../migration/source-migration/go-kunpeng-migration/scripts/plan9_routes.py) 新增 `vector_evidence`、`_simd_tiers`、`refine_strategy`、`_render_optimization` 与 `_render_data_tables`，并在 [plan9_match.py](../../../migration/source-migration/go-kunpeng-migration/scripts/plan9_match.py) 的 `build_briefs` 与 `match` 两条路径上幂等调用 `refine_strategy`。
 2. 当源端向量主循环宽度 `>=128b` 时自动升级策略为 `direct-simd-port`，源端主循环 `>=256b` 时候选档位按 `sve > neon` 排序（其余按 `neon > sve`）；`migration-briefs.md` 对无习语命中但策略已升级的函数同样输出 `SIMD Profile` 行、结构优化摘要与只读常量表。
 
 ### 阶段一验收与已落地测试
-- `go vet`（`tools/plan9-analyzer/src/plan9-cfg`）零告警，`plan9_analyzer.py audit graph` 零错误零警告。外置自测 `test_loop_opt_leaq_cfg_indexed.py`、`test_data_tables_view.py` 与 `test_plan9_optimization_brief.py` 通过。
+- `go vet`（`migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/src/plan9-cfg`）零告警，`plan9_analyzer.py audit graph` 零错误零警告。外置自测 `test_loop_opt_leaq_cfg_indexed.py`、`test_data_tables_view.py` 与 `test_plan9_optimization_brief.py` 通过。
 - 已知边界：只读表解码限单表不超过 64 字节且只收文件内 `static` 声明。是否放宽由步骤 5.3 按语料实测决定，结论是不扩。
 
 ## 3. 阶段二（P0，优化项 a，已完成）：基线度量、通道 B 扩编与通道 C 两阶段并行落地
 
-本阶段已落地并通过外置自测回归。扩展后的通道 B 与强化后的通道 C 并行建设，非阻断度量同步给出完整仓基线分布。静态工具 `tools/plan9-analyzer` 未改动：其全部源码计入 `engine_sha256`，改动会让现存语料分析结果过期，所以定级、降级与门禁全部落在 Skill 侧，x86 原语分类复用分析器加载的 ISA 资产。
+本阶段已落地并通过外置自测回归。扩展后的通道 B 与强化后的通道 C 并行建设，非阻断度量同步给出完整仓基线分布。静态工具 `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis` 未改动：其全部源码计入 `engine_sha256`，改动会让现存语料分析结果过期，所以定级、降级与门禁全部落在 Skill 侧，x86 原语分类复用分析器加载的 ISA 资产。
 
 ### 步骤 2.0（已完成，非阻断基线度量）：复用 `c_seed_route` 与二次拆桶统计
 1. 新增外置自测工具 [report_channel_baseline.py](../../../migration/source-migration-test/go-kunpeng-migration-selftest/report_channel_baseline.py)：只读语料运行目录，用当前 Skill 的 `asset_registry.match_function` 逐行重算 `c_seed_route`、通道、一致性准入与范围外降级，不另写判定规则。按（源文件内容摘要, 符号）去重，vendored 副本只计一次。
@@ -70,14 +70,14 @@
 2. [tool_registry.py](../../../migration/source-migration/go-kunpeng-migration/scripts/tool_registry.py) 新增 `qemu_x86_64` 键，登记路径失效时列入缺失项。未安装不产生待确认项，不阻塞主流程。
 
 ### 阶段二验收与已落地测试
-- `tools/plan9-analyzer` 未改动，`engine_sha256` 保持 `38eb4ce752f4`，现存语料分析结果继续有效。
+- `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis` 未改动，`engine_sha256` 保持 `38eb4ce752f4`，现存语料分析结果继续有效。
 - 新增外置自测 `test_stage2_channels.py`：真实提取覆盖同族参考进入通道 B、`semantic-mismatch` 转派通道 C、同包 CALL 的降级指引、探针记录覆盖分级、上下文包五类材料；纯函数用例覆盖 QEMU 三态探测、降级五条路径、Go 参数写回扫描、标量验证记录、人工签收与 `gate` 拦截、基线度量工具。
 - 文档卫生检查通过。B1 回归的夹具随之调整：基线须与汇编入口写回同一个参数，否则按新规则判为语义分歧。
 - 回归的失败项与干净基线逐条一致，明细见[五阶段交付](zcode/演进优化五阶段交付-20261223.md)。
 
 ## 4. 阶段三（P1，优化项 c，已完成）：固化归因差分矩阵、最小反例与鲲鹏多长度择优
 
-本阶段已落地。差分复用现有 `go_verify_gate.py` 的保护页长度表与进程执行，测速与门禁复用 `plan9_verify_entries.py` 与 `state_manager.py`，新增两个脚本和一份按签名生成的差分驱动模板。`tools/plan9-analyzer` 仍未改动，`engine_sha256` 不变。
+本阶段已落地。差分复用现有 `go_verify_gate.py` 的保护页长度表与进程执行，测速与门禁复用 `plan9_verify_entries.py` 与 `state_manager.py`，新增两个脚本和一份按签名生成的差分驱动模板。`migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis` 仍未改动，`engine_sha256` 不变。
 
 ### 步骤 3.1（已完成）：基于分析证据与一致性分级的差分矩阵生成
 1. 新增 [go_diff_matrix.py](../../../migration/source-migration/go-kunpeng-migration/scripts/go_diff_matrix.py)：读取入口的 Go 签名、`function.json["optimization"]` 的 `alias_risks` 与 `go_preconditions.guaranteed`，以及上下文包的 `oracle_consistency`，确定性生成四类用例。边界长度直接复用 `go_verify_gate.GUARD_DEFAULT_LENGTHS`（与保护页测试同一张表），另加向量宽度前后格和一个 1000 的常规长度；非对齐用例的起始地址余数同时避开 16 与 64 字节；重叠用例按别名对生成前向、后向、同址三种视图，错开 1 个元素或一个向量；极值用例让整数与浮点极值集合逐位旋转。
@@ -108,7 +108,7 @@
 
 ## 5. 阶段四（P1，优化项 d，已完成）：三库分层瘦身与语料晋升
 
-本阶段已落地。分层与治理规则只在 [asset_registry.py](../../../migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 维护一份，收割工具入库时调用同一条规则；`tools/plan9-analyzer` 仍未改动。
+本阶段已落地。分层与治理规则只在 [asset_registry.py](../../../migration/source-migration/go-kunpeng-migration/scripts/asset_registry.py) 维护一份，收割工具入库时调用同一条规则；`migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis` 仍未改动。
 
 ### 步骤 4.1（已完成）：重定位原子库与兼容受控生成
 1. 新增 `primitive_catalogue` 与 `catalog --primitives`：从 9 个头文件及其清单提取精简的机器可读目录，每个函数给出签名、档位、`requires` 与角色。通道 B 的上下文包直接用这份目录。
@@ -136,20 +136,20 @@
 
 ## 6. 阶段五（P2，优化项 e，已完成）：跨仓扩展、大图预算、条件表扩容与文档同步
 
-本阶段改动了 `tools/plan9-analyzer`（阶段二至四都没有碰它；提取器的 [hosts.go](../../../tools/plan9-analyzer/src/plan9-cfg/hosts.go)、[repo_callers.go](../../../tools/plan9-analyzer/src/plan9-cfg/repo_callers.go) 与 Python 侧的 [plan9_loop_opt.py](../../../tools/plan9-analyzer/src/plan9_loop_opt.py)、[plan9_patterns.py](../../../tools/plan9-analyzer/src/plan9_patterns.py)、[brief.py](../../../tools/plan9-analyzer/src/plan9-cfg/brief.py)），`engine_sha256` 随之变化，存量语料分析要重新提取后才能重放。两项扩容先量语料再决定，结论都是不扩。
+本阶段改动了 `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis`（阶段二至四都没有碰它；提取器的 [hosts.go](../../../scripts/plan9-analysis/hosts.go)、[repo_callers.go](../../../scripts/plan9-analysis/repo_callers.go) 与 Python 侧的 [plan9_loop_opt.py](../../../scripts/plan9-analysis/plan9_loop_opt.py)、[plan9_patterns.py](../../../scripts/plan9-analysis/plan9_patterns.py)、[brief.py](../../../scripts/plan9-analysis/brief.py)），`engine_sha256` 随之变化，存量语料分析要重新提取后才能重放。两项扩容先量语料再决定，结论都是不扩。
 
 ### 步骤 5.1（已完成）：Go 前置条件归一化与多模块仓调用采集
-1. 守卫归一化落在 [plan9_loop_opt.py](../../../tools/plan9-analyzer/src/plan9_loop_opt.py) 的 `_format_guards`。先把条件切成词法单元，去掉注释、多余括号与空白，再写成唯一形式：镜像写法 `16 < len(s)` 翻成 `len(s) > 16`；能证明是整型的比较（任一侧在自己的最外层调用 `len` 或 `cap`，或两侧都是整数字面量）把 `>`、`<` 化为 `>=`、`<=`，字面量写成十进制；else 分支与前置的 `!(...)` 取反，简单比较换成取反后的比较，其余保留 `!(...)`；then 分支的顶层合取拆成单项，含 `||` 的整条保留。浮点比较只镜像不移位，因为 `x > 16` 与 `x >= 17` 对浮点不等价；嵌在调用或下标里的 `len`（`m[len(k)] > 8`）证明不了外侧的类型；括号决定结合顺序的操作数原样保留（`(a > b) == (c > d)`）。
-2. 同包薄包装：[hosts.go](../../../tools/plan9-analyzer/src/plan9-cfg/hosts.go) 识别无接收者、非泛型、函数体只有一条把形参原样转给直接调用的汇编入口的语句（直接返回或没有结果）的函数，宿主记录带 `wrapper_for`、`wrapper_callers` 与 `wrapper_value_uses`。普通的包级调用改用与汇编调用同一套记录，调用点带守卫、实参、续写与互补分支。[repo_callers.go](../../../tools/plan9-analyzer/src/plan9-cfg/repo_callers.go) 把导出的薄包装映射到转发的入口，跨包调用带 `via`。[brief.py](../../../tools/plan9-analyzer/src/plan9-cfg/brief.py) 用薄包装调用方的调用点代替薄包装自己对入口的调用，没有调用方时保留；薄包装被当作函数值使用（含包级变量初值）时记为未知调用，前提不完整。只跨一跳。
+1. 守卫归一化落在 [plan9_loop_opt.py](../../../scripts/plan9-analysis/plan9_loop_opt.py) 的 `_format_guards`。先把条件切成词法单元，去掉注释、多余括号与空白，再写成唯一形式：镜像写法 `16 < len(s)` 翻成 `len(s) > 16`；能证明是整型的比较（任一侧在自己的最外层调用 `len` 或 `cap`，或两侧都是整数字面量）把 `>`、`<` 化为 `>=`、`<=`，字面量写成十进制；else 分支与前置的 `!(...)` 取反，简单比较换成取反后的比较，其余保留 `!(...)`；then 分支的顶层合取拆成单项，含 `||` 的整条保留。浮点比较只镜像不移位，因为 `x > 16` 与 `x >= 17` 对浮点不等价；嵌在调用或下标里的 `len`（`m[len(k)] > 8`）证明不了外侧的类型；括号决定结合顺序的操作数原样保留（`(a > b) == (c > d)`）。
+2. 同包薄包装：[hosts.go](../../../scripts/plan9-analysis/hosts.go) 识别无接收者、非泛型、函数体只有一条把形参原样转给直接调用的汇编入口的语句（直接返回或没有结果）的函数，宿主记录带 `wrapper_for`、`wrapper_callers` 与 `wrapper_value_uses`。普通的包级调用改用与汇编调用同一套记录，调用点带守卫、实参、续写与互补分支。[repo_callers.go](../../../scripts/plan9-analysis/repo_callers.go) 把导出的薄包装映射到转发的入口，跨包调用带 `via`。[brief.py](../../../scripts/plan9-analysis/brief.py) 用薄包装调用方的调用点代替薄包装自己对入口的调用，没有调用方时保留；薄包装被当作函数值使用（含包级变量初值）时记为未知调用，前提不完整。只跨一跳。
 3. 多模块仓：`repo_callers.go` 读根 `go.mod`、`go.work` 的 `use` 目录与嵌套的 `go.mod`，导入路径取包含该包的最深模块；嵌套模块与根目录之外的工作区模块都扫描；不在任何模块里的包算不出导入路径，按没有跨包调用方处理。边界：`go.mod` 的 `replace` 指向的本地目录仍按所在模块推导入路径。
 4. 实测（语料里最大的项目，130 个函数，阶段四提交与本次对比）：检出 1 个薄包装（29 个调用方），对应入口的调用方清单换成这些调用点；带保证守卫的入口数不变，守卫文本归一为唯一写法。
 
 ### 步骤 5.2（已完成）：大型函数 L2/L3 查询预算
-先量语料：1471 个已分析函数没有一个耗尽 250000 步预算，最大的 `decryptSm4Xts`（21888 条操作、6 个自然循环）用掉 162010 步。按循环硬分配额会让占大头的循环被卡在份额上，预算没耗尽也丢事实。所以 [plan9_patterns.py](../../../tools/plan9-analyzer/src/plan9_patterns.py) 保留全局预算，只在主预算耗尽后启用尾段：耗尽点所在的分组被排除（自然循环各一组，循环外的块合为一组），预留主预算四分之一的配额，其余分组各占一份，从耗尽处的下一个候选继续跑当前规则与后面的规则，用完配额的分组按规则记缺口。预算够用时事实与开销统计逐条不变；不足两个自然循环、或耗尽发生在规则之前时，与整体停机相同。新增缺口沿用 `budget-exhausted`，带 `group`、`phase` 与 `skipped`。
+先量语料：1471 个已分析函数没有一个耗尽 250000 步预算，最大的 `decryptSm4Xts`（21888 条操作、6 个自然循环）用掉 162010 步。按循环硬分配额会让占大头的循环被卡在份额上，预算没耗尽也丢事实。所以 [plan9_patterns.py](../../../scripts/plan9-analysis/plan9_patterns.py) 保留全局预算，只在主预算耗尽后启用尾段：耗尽点所在的分组被排除（自然循环各一组，循环外的块合为一组），预留主预算四分之一的配额，其余分组各占一份，从耗尽处的下一个候选继续跑当前规则与后面的规则，用完配额的分组按规则记缺口。预算够用时事实与开销统计逐条不变；不足两个自然循环、或耗尽发生在规则之前时，与整体停机相同。新增缺口沿用 `budget-exhausted`，带 `group`、`phase` 与 `skipped`。
 
 ### 步骤 5.3（已完成，按实证不扩容）
-1. 只读表：1471 个已分析函数里 20 个读了未解码的静态表，全部是通道 C 入口。这些符号在所在汇编文件里没有 `DATA` 定义，是 Go 侧声明的只读全局量，扩展 [readonly.go](../../../tools/plan9-analyzer/src/plan9-cfg/readonly.go) 的汇编表解码覆盖不到。占比低，覆盖范围不变。
-2. EVEX：真实项目代码里出现的写掩码与清零后缀形态，在已分析项目的输出里逐条核对，都记录了掩码语义（Go 汇编把掩码写在目的操作数之前，清零是助记符后缀 `.Z`）；内嵌广播 `{1toN}` 出现 0 次，解析不了时如实报 `unresolved-operand`。按真实项目频次，[amd64.json](../../../tools/plan9-analyzer/assets/plan9-analysis/instructions/amd64.json) 不增补规则，新增自测把这批形态钉住。
+1. 只读表：1471 个已分析函数里 20 个读了未解码的静态表，全部是通道 C 入口。这些符号在所在汇编文件里没有 `DATA` 定义，是 Go 侧声明的只读全局量，扩展 [readonly.go](../../../scripts/plan9-analysis/readonly.go) 的汇编表解码覆盖不到。占比低，覆盖范围不变。
+2. EVEX：真实项目代码里出现的写掩码与清零后缀形态，在已分析项目的输出里逐条核对，都记录了掩码语义（Go 汇编把掩码写在目的操作数之前，清零是助记符后缀 `.Z`）；内嵌广播 `{1toN}` 出现 0 次，解析不了时如实报 `unresolved-operand`。按真实项目频次，[amd64.json](../../../assets/plan9-analysis/instructions/amd64.json) 不增补规则，新增自测把这批形态钉住。
 
 ### 步骤 5.4（已完成）：主 Skill 文档同步与全量回归
 1. 主 [SKILL.md](../../../migration/source-migration/go-kunpeng-migration/SKILL.md)：原则 3 写明唯一的纯 Go 例外是三把锁的 `perf-justified-pure-go`；原则 5 协调差分预言机的 3 次尝试与 `--retune-of` 重测；原则 6 与阶段 4 步骤区分直出层与 `References` 参考层；差分先用 `go_oracle.py verify`，矩阵生成不了才手写驱动；登记命令带 `--oracle-receipt`；阶段 5 写明退化披露的出口；加载表补三通道、标量验证、字节计数填充与浮点重放。同步修订[扫描子 Skill](../../../migration/source-migration/go-kunpeng-migration/source-migration-scan/SKILL.md)（剪枝措辞、参考层）、[操作说明](../../../migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-operator-workflow.md)（差分顺序）、[异常处理](../../../migration/source-migration/go-kunpeng-migration/references/exception-handling.md)（退化出口）、[交付报告子 Skill](../../../migration/source-migration/go-kunpeng-migration/migration-summary/SKILL.md)（披露段、三把锁核对项）与[环境子 Skill](../../../migration/source-migration/go-kunpeng-migration/environment-prepare/SKILL.md)（`qemu-x86_64` 探测）。
