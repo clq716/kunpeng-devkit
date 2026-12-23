@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 # ponytail: 逃出进程组的孙进程最多再等 KILL_GRACE_SEC，其输出被丢弃；需要完整输出时改为写临时文件再读回。
 KILL_GRACE_SEC = 5
@@ -38,6 +39,58 @@ _ANALYZER_ASSET_FILES = (
 ROUTE_TOOLS_DEFAULT = (
     Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
 )
+TOOL_SOURCES_DEFAULT = (
+    Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "tool-sources.json"
+)
+SHARED_GOMODCACHE_DEFAULT = Path("/opt/kunpeng-migration/cache/gomodcache")
+MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+
+_GO_MODULE_ENV_DEFAULTS = {
+    "cache_root_default": "/opt/kunpeng-migration/cache/gomodcache",
+    "probe_timeout_sec": 3,
+    "probe_candidates": [
+        {
+            "id": "domestic_mirror",
+            "probe_url": "https://goproxy.cn/",
+            "goproxy": "https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://goproxy.io|direct",
+            "gosumdb": "sum.golang.google.cn",
+        },
+        {
+            "id": "official",
+            "probe_url": "https://proxy.golang.org/",
+            "goproxy": "https://proxy.golang.org,direct",
+            "gosumdb": "sum.golang.org",
+        },
+    ],
+    "default_official_goproxies": [
+        "",
+        "https://proxy.golang.org,direct",
+        "https://proxy.golang.org|direct",
+    ],
+}
+_AUTH_ERROR_PATTERNS = (
+    r"permission denied\s*\(publickey\)",
+    r"403\s+forbidden",
+    r"could not read username",
+    r"authentication failed",
+    r"repository not found",
+    r"host key verification failed",
+    r"terminal prompts disabled",
+)
+_NETWORK_ERROR_PATTERNS = (
+    r"dial tcp",
+    r"i/o timeout",
+    r"tls handshake timeout",
+    r"client\.timeout exceeded",
+    r"connection timed out",
+    r"no route to host",
+    r"temporary failure in name resolution",
+)
+_NETWORK_CONTEXT_RE = re.compile(
+    r"connection|timed?\s*out|refused|reset|unreachable|\beof\b|no such host|dial tcp|read tcp|network",
+    re.IGNORECASE,
+)
+_GO_FETCH_RE = re.compile(r"go:\s*(downloading|finding|verifying|reading)", re.IGNORECASE)
 
 _GO_SEMVER_RE = re.compile(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?")
 _BUILD_TAG_RE = re.compile(r"^//(?:go:build|\s*\+build)\s+")
@@ -191,6 +244,315 @@ def confirmed_build_go(work_dir: Path) -> Optional[str]:
 def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
     """读取路线到工具映射清单 route-tools.json；缺失或损坏时返回空字典。"""
     return load_json_dict(path or ROUTE_TOOLS_DEFAULT)
+
+
+def load_tool_sources(path: Optional[Path] = None) -> Dict[str, Any]:
+    """读取工具源配置 tool-sources.json；缺失或损坏时返回空字典。"""
+    return load_json_dict(path or TOOL_SOURCES_DEFAULT)
+
+
+def load_go_module_env_config(sources_path: Optional[Path] = None) -> Dict[str, Any]:
+    """读取 Go 模块环境配置并为缺失字段填充兜底值，保证调用方不必判空。"""
+    raw = load_tool_sources(sources_path).get("go_module_env")
+    raw = raw if isinstance(raw, dict) else {}
+    probes = raw.get("probe_candidates")
+    if not isinstance(probes, list) or not probes:
+        probes = [dict(item) for item in _GO_MODULE_ENV_DEFAULTS["probe_candidates"]]
+    official = raw.get("default_official_goproxies")
+    if not isinstance(official, list) or not official:
+        official = list(_GO_MODULE_ENV_DEFAULTS["default_official_goproxies"])
+    timeout = raw.get("probe_timeout_sec")
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+        timeout = _GO_MODULE_ENV_DEFAULTS["probe_timeout_sec"]
+    cache_root = raw.get("cache_root_default")
+    if not isinstance(cache_root, str) or not cache_root.strip():
+        cache_root = _GO_MODULE_ENV_DEFAULTS["cache_root_default"]
+    return {
+        "cache_root_default": cache_root,
+        "probe_timeout_sec": timeout,
+        "probe_candidates": probes,
+        "default_official_goproxies": official,
+    }
+
+
+def parse_go_proxy_offline_decision(decision: Any) -> Tuple[str, str]:
+    """解析阶段 3 的 env_go_proxy_offline 决策，返回 (选项头, 附带值)。
+
+    接受迁移状态中的 dict（choice/note）或命令行字符串（如 `provide_goproxy=<URL>`）。
+    附带值仅在 provide_goproxy / provide_gomodcache 两项上保留，其余返回空串。
+    """
+    if isinstance(decision, dict):
+        head = decision.get("choice")
+        note = decision.get("note")
+        head = head.strip() if isinstance(head, str) else ""
+        note = note.strip() if isinstance(note, str) else ""
+    elif isinstance(decision, str):
+        head, _, note = decision.partition("=")
+        head, note = head.strip(), note.strip()
+    else:
+        return "", ""
+    if "=" in head:
+        head, _, inline = head.partition("=")
+        head = head.strip()
+        if not note:
+            note = inline.strip()
+    if head in ("provide_goproxy", "provide_gomodcache") and note:
+        return head, note
+    return head, ""
+
+
+def validate_goproxy_value(value: str) -> bool:
+    """校验 GOPROXY 值：每段为 direct、off 或 http(s)/file 开头的非空白地址。"""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    for part in re.split(r"[|,]", value):
+        segment = part.strip()
+        if not segment or any(ch.isspace() for ch in segment):
+            return False
+        if segment in ("direct", "off"):
+            continue
+        if not segment.startswith(("http://", "https://", "file://")):
+            return False
+    return True
+
+
+def _dir_writable(path: Path) -> bool:
+    """真实探测目录是否可写且可进入，只读目录不得被选中。"""
+    try:
+        return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def _can_create_under(path: Path) -> bool:
+    """最近存在祖先为目录且可写可进入时，才认为 path 可被创建。"""
+    node = path
+    while not node.exists():
+        parent = node.parent
+        if parent == node:
+            return False
+        node = parent
+    return node.is_dir() and os.access(node, os.W_OK | os.X_OK)
+
+
+def _has_any_entry(path: Path) -> bool:
+    try:
+        return path.is_dir() and any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _coerce_json_doc(value: Any, default_path: Path) -> Dict[str, Any]:
+    """将 dict / 路径 / None 统一为 JSON 对象，None 时尝试读取默认报告路径。"""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (str, Path)):
+        return load_json_dict(Path(value))
+    return load_json_dict(default_path)
+
+
+def resolve_gomodcache(
+    work_dir: Union[str, Path],
+    *,
+    preflight: Any = None,
+    state: Any = None,
+    manifest_path: Optional[Union[str, Path]] = None,
+    base_env: Optional[Dict[str, str]] = None,
+    sources_path: Optional[Union[str, Path]] = None,
+) -> Tuple[Path, str]:
+    """按 6 级优先级解析 GOMODCACHE 目录，返回 (路径, cache_source)。"""
+    work = Path(work_dir)
+    env = os.environ if base_env is None else base_env
+    state_doc = _coerce_json_doc(state, work / "reports" / "migration_state.json")
+    preflight_doc = _coerce_json_doc(preflight, work / "reports" / "preflight.json")
+
+    explicit = (env.get("GOMODCACHE") or "").strip()
+    if explicit:
+        path = Path(explicit)
+        if not path.is_dir():
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+        return path, "env_explicit"
+
+    decisions = state_doc.get("decisions")
+    decision = parse_go_proxy_offline_decision(
+        decisions.get("env_go_proxy_offline") if isinstance(decisions, dict) else None
+    )
+    if decision[0] == "gomodcache" and decision[1] and Path(decision[1]).is_dir():
+        return Path(decision[1]), "user_decision"
+    effective = ((preflight_doc.get("host") or {}).get("go_module_env") or {}).get("effective")
+    if isinstance(effective, dict) and effective.get("cache_source") == "user_decision":
+        chosen = effective.get("gomodcache")
+        if isinstance(chosen, str) and chosen.strip() and Path(chosen).is_dir():
+            return Path(chosen), "user_decision"
+
+    offline = work / "downloads" / "gomodcache"
+    pkg_mod = offline / "pkg" / "mod"
+    if _has_any_entry(pkg_mod):
+        return offline, "work_dir_offline"
+    if offline.is_dir() and (
+        (offline / "cache" / "download").is_dir()
+        or any(child.is_dir() and _has_any_entry(child) for child in offline.iterdir())
+    ):
+        return offline, "work_dir_offline"
+
+    manifest = Path(manifest_path) if manifest_path is not None else MANIFEST_DEFAULT
+    registered = load_json_dict(manifest).get("gomodcache")
+    if isinstance(registered, str) and registered.strip() and _dir_writable(Path(registered)):
+        return Path(registered), "manifest_shared"
+
+    config = load_go_module_env_config(Path(sources_path) if sources_path is not None else None)
+    cache_root = Path(config.get("cache_root_default") or SHARED_GOMODCACHE_DEFAULT)
+    if cache_root.is_dir():
+        if _dir_writable(cache_root):
+            return cache_root, "machine_shared"
+    elif _can_create_under(cache_root):
+        try:
+            cache_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        if _dir_writable(cache_root):
+            return cache_root, "machine_shared"
+
+    fallback = work / "build" / "gomodcache"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback, "work_dir_fallback"
+
+
+def _goproxy_hits_mirror(goproxy: str, mirror: str) -> bool:
+    """判断 GOPROXY 链是否命中国内镜像的任一代理域名。"""
+    if not mirror:
+        return False
+    for part in re.split(r"[|,]", mirror):
+        part = part.strip()
+        if not part or part in ("direct", "off"):
+            continue
+        host = urlsplit(part).netloc
+        if host and host in goproxy:
+            return True
+    return False
+
+
+def build_project_go_env(
+    work_dir: Union[str, Path],
+    *,
+    preflight: Any = None,
+    state: Any = None,
+    goos: Optional[str] = None,
+    goarch: Optional[str] = None,
+    strip_goroot: bool = False,
+    gocache: Optional[Union[str, Path]] = None,
+    extra_env: Optional[Dict[str, str]] = None,
+    manifest_path: Optional[Union[str, Path]] = None,
+    sources_path: Optional[Union[str, Path]] = None,
+    base_env: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], Dict[str, Any]]:
+    """构造项目构建统一的 Go 环境变量与精简摘要，供所有构建/验证脚本共用。"""
+    work = Path(work_dir)
+    env = dict(os.environ if base_env is None else base_env)
+    preflight_doc = _coerce_json_doc(preflight, work / "reports" / "preflight.json")
+    state_doc = _coerce_json_doc(state, work / "reports" / "migration_state.json")
+    config = load_go_module_env_config(Path(sources_path) if sources_path is not None else None)
+
+    if strip_goroot:
+        env.pop("GOROOT", None)
+    if goos:
+        env["GOOS"] = goos
+    if goarch:
+        env["GOARCH"] = goarch
+    env["GOTOOLCHAIN"] = "local"
+    cache_dir = Path(gocache) if gocache else work / "build" / "gocache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    env["GOCACHE"] = str(cache_dir)
+    modcache, cache_source = resolve_gomodcache(
+        work,
+        preflight=preflight_doc,
+        state=state_doc,
+        manifest_path=manifest_path,
+        base_env=env,
+        sources_path=sources_path,
+    )
+    env["GOMODCACHE"] = str(modcache)
+
+    candidates = config.get("probe_candidates") or []
+    first = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+    default_goproxy = first.get("goproxy") or _GO_MODULE_ENV_DEFAULTS["probe_candidates"][0]["goproxy"]
+    default_gosumdb = first.get("gosumdb") or "sum.golang.google.cn"
+    official = config.get("default_official_goproxies") or []
+    effective = ((preflight_doc.get("host") or {}).get("go_module_env") or {}).get("effective")
+    effective = effective if isinstance(effective, dict) else {}
+    decisions = state_doc.get("decisions")
+    decision = parse_go_proxy_offline_decision(
+        decisions.get("env_go_proxy_offline") if isinstance(decisions, dict) else None
+    )
+
+    base_goproxy = (env.get("GOPROXY") or "").strip()
+    if base_goproxy and base_goproxy not in official:
+        goproxy, proxy_source = base_goproxy, "env_explicit"
+    elif decision[0] == "goproxy" and decision[1]:
+        goproxy, proxy_source = decision[1], "user_decision"
+    elif isinstance(effective.get("goproxy"), str) and effective["goproxy"].strip():
+        goproxy, proxy_source = effective["goproxy"].strip(), "preflight"
+    else:
+        goproxy, proxy_source = default_goproxy, "default_mirror"
+    env["GOPROXY"] = goproxy
+
+    base_gosumdb = (env.get("GOSUMDB") or "").strip()
+    if base_gosumdb and base_gosumdb != "sum.golang.org":
+        gosumdb = base_gosumdb
+    elif goproxy == "off":
+        gosumdb = "off"
+    elif (
+        isinstance(effective.get("gosumdb"), str)
+        and effective["gosumdb"].strip()
+        and proxy_source != "user_decision"
+    ):
+        gosumdb = effective["gosumdb"].strip()
+    elif _goproxy_hits_mirror(goproxy, first.get("goproxy") or ""):
+        gosumdb = default_gosumdb
+    elif proxy_source == "user_decision":
+        gosumdb = base_gosumdb or "sum.golang.google.cn"
+    else:
+        gosumdb = base_gosumdb or "sum.golang.google.cn"
+    env["GOSUMDB"] = gosumdb
+
+    if extra_env:
+        env.update({str(key): str(value) for key, value in extra_env.items()})
+    meta = {
+        "goproxy": env.get("GOPROXY", ""),
+        "gosumdb": env.get("GOSUMDB", ""),
+        "gomodcache": env.get("GOMODCACHE", ""),
+        "gotoolchain": env.get("GOTOOLCHAIN", ""),
+        "gocache": env.get("GOCACHE", ""),
+        "cache_source": cache_source,
+        "proxy_source": proxy_source,
+    }
+    return env, meta
+
+
+def classify_go_infra_error(output: str, timed_out: bool = False) -> Optional[str]:
+    """按构建输出判定基础设施故障类型：dependency_auth 优先于 network_timeout。"""
+    text = output or ""
+    low = text.lower()
+    if any(re.search(pattern, low, re.IGNORECASE) for pattern in _AUTH_ERROR_PATTERNS):
+        return "dependency_auth"
+    if any(re.search(pattern, low, re.IGNORECASE) for pattern in _NETWORK_ERROR_PATTERNS):
+        return "network_timeout"
+    if ("proxy.golang.org" in low or "sum.golang.org" in low) and _NETWORK_CONTEXT_RE.search(low):
+        return "network_timeout"
+    if "context deadline exceeded" in low and (
+        _GO_FETCH_RE.search(low) or "proxy" in low or "sumdb" in low
+    ):
+        return "network_timeout"
+    if timed_out and low.strip() and (
+        re.search(r"go:\s*(downloading|finding module|verifying)", low)
+        or "fetching" in low
+        or "dial tcp" in low
+    ):
+        return "network_timeout"
+    return None
 
 
 def atomic_write_text(path: Path, text: str, tmp_name: Optional[str] = None) -> None:
