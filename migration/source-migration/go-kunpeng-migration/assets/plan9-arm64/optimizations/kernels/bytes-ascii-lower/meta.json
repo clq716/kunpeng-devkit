@@ -3,7 +3,15 @@
   "id": "bytes-ascii-lower",
   "operator_id": "bytes-ascii-lower",
   "tier_role": "reference-only",
-  "go_sig": "func ASCIILower(dst, src []byte)",
+  "go_sig": "func ASCIICase(dst, src []byte, first byte)",
+  "constants": {
+    "first": {
+      "values": [
+        65,
+        97
+      ]
+    }
+  },
   "default_tier": "neon",
   "default_tier_order": [
     "scalar",

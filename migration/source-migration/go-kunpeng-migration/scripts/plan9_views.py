@@ -12,7 +12,7 @@ import itertools
 import json
 from pathlib import Path
 import sys
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -71,8 +71,10 @@ def view_problems(views: Any) -> List[str]:
             if rule.get(field) not in allowed or type(rule.get("cost")) is not int:
                 problems.append(f"{group}.{name}: {field} must be one of {', '.join(allowed)} with an integer cost")
     limits = views.get("limits") or {}
-    if any(type(limits.get(key)) is not int or limits[key] < 1 for key in ("bindings_per_kernel", "count_choices")):
+    if any(type(limits.get(key)) is not int or limits[key] < 1 for key in ("bindings_per_kernel", "count_choices", "constant_choices")):
         problems.append("limits must hold positive integers")
+    if any(type(views.get(key)) is not int for key in ("reorder_cost", "constant_cost", "shared_pointer_cost")):
+        problems.append("reorder_cost, constant_cost and shared_pointer_cost must be integers")
     return problems
 
 
@@ -124,13 +126,55 @@ def shape_of(signature: str, aliases: Optional[Dict[str, str]] = None) -> Dict[s
     return {"signature": as_function(signature), "params": params, "results": results}
 
 
+def constant_values(rule: Dict[str, Any]) -> List[int]:
+    """内核常数参数的待试取值：`values` 逐个列出，`range` 是含两端的整数区间。"""
+    if set(rule) == {"values"} and rule["values"] and all(type(value) is int for value in rule["values"]):
+        return list(rule["values"])
+    bounds = rule.get("range") if set(rule) == {"range"} else None
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(value) is int for value in bounds) and bounds[0] <= bounds[1]:
+        return list(range(bounds[0], bounds[1] + 1))
+    raise ValueError("a constant needs either a non-empty integer list `values` or an inclusive `range` [low, high]")
+
+
+def constant_problems(meta: Dict[str, Any], views: Dict[str, Any]) -> List[str]:
+    """核对内核声明的常数参数：须是签名里的标量，取值放得进类型，组合数不超过上限。"""
+    try:
+        scalars = {param["name"]: param for param in shape_of(meta["go_sig"])["params"] if param["kind"] == "scalar"}
+    except Unsupported as exc:
+        return [f"constants need a numeric signature: {exc}"]
+    problems, total = [], 1
+    for name, rule in meta["constants"].items():
+        param = scalars.get(name)
+        if param is None:
+            problems.append(f"constant {name!r} is not a scalar parameter of go_sig")
+            continue
+        try:
+            values = constant_values(rule)
+        except (ValueError, TypeError, AttributeError) as exc:
+            problems.append(f"constant {name!r}: {exc}")
+            continue
+        total *= len(values)
+        if param["class"] != "float" and any(not -(1 << param["bits"] - 1) <= value < 1 << param["bits"] for value in values):
+            problems.append(f"constant {name!r} does not fit {param['bits']} bits")
+    if total > views["limits"]["constant_choices"]:
+        problems.append(f"{total} constant combinations exceed the limit of {views['limits']['constant_choices']}")
+    return problems
+
+
+def _constant_text(slot: Dict[str, Any], value: int) -> str:
+    ctype = C_TYPES[slot["type"]]
+    return f"({ctype}){value}" if slot["class"] == "float" else f"({ctype})0x{value & (1 << slot['bits']) - 1:x}ULL"
+
+
 def _slots(shape: Dict[str, Any], slice_mode: str, count_types: Sequence[str]) -> List[Dict[str, Any]]:
     """按 C 参数次序列出内核槽位：指针、计数（注明所属切片）或标量。"""
     slots = []
     for index, param in enumerate(shape["params"]):
         item = {"param": index, "class": param["class"], "bits": param["bits"], "type": param["element"]}
         if param["kind"] == "scalar":
-            slots.append({**item, "kind": "count" if param["type"] in count_types else "scalar", "owner": None})
+            tried = (shape.get("constants") or {}).get(param["name"])
+            counted = tried is None and param["type"] in count_types
+            slots.append({**item, "kind": "count" if counted else "scalar", "owner": None, "name": param["name"], "constant": tried})
             continue
         layout = C_SLICE_MODES[slice_mode] if param["kind"] == "slice" else C_SLICE_MODES[
             "ptr-len" if param["kind"] == "string" else "ptr-only"]
@@ -156,7 +200,8 @@ def _pointer_choices(entry: Dict[str, Any], slot: Dict[str, Any], views: Dict[st
             wider = param["class"] == slot["class"] == "int" and slot["bits"] == 8 and param["bits"] > 8
             if same if rule["match"] == "same-class-and-width" else wider:
                 scale = param["bits"] // 8 if rule["scale"] == "entry-element-bytes" else 1
-                choices.append({"param": index, "text": f"(void *)a{index}", "scale": scale, "rule": rule["id"], "cost": rule["cost"]})
+                choices.append({"param": index, "text": f"(void *)a{index}", "scale": scale, "rule": rule["id"], "cost": rule["cost"],
+                                "pointer": True})
     return choices
 
 
@@ -198,19 +243,36 @@ def _count_choices(entry: Dict[str, Any], slot: Dict[str, Any], bound: Dict[int,
     return sorted(choices.values(), key=lambda item: item["cost"])
 
 
-def _assignments(slots: Sequence[Dict[str, Any]], choices: Sequence[List[Dict[str, Any]]]) -> Iterator[List[Dict[str, Any]]]:
-    """逐个槽位选来源，同一个入口参数只用一次。"""
-    if not slots:
+def _assignments(options: Sequence[List[Dict[str, Any]]], shared_cost: int, shares: int,
+                 used: FrozenSet[int] = frozenset()) -> Iterator[List[Dict[str, Any]]]:
+    """逐个槽位选来源。入口参数只用一次，指针在 `shares` 次以内可供两个内核指针共用，对应原地运算。"""
+    if not options:
         yield []
         return
-    for choice in choices[0]:
-        rest = [[item for item in options if item["param"] != choice["param"]] for options in choices[1:]]
-        for tail in _assignments(slots[1:], rest):
+    for choice in options[0]:
+        index = choice["param"]
+        if index not in used:
+            rest, left = used if index is None else used | {index}, shares
+        elif shares and choice.get("pointer"):
+            choice, rest, left = {**choice, "rule": "shared-pointer", "cost": choice["cost"] + shared_cost}, used, shares - 1
+        else:
+            continue
+        for tail in _assignments(options[1:], shared_cost, left, rest):
             yield [choice, *tail]
 
 
 def _inversions(order: Sequence[int]) -> int:
     return sum(1 for left, right in itertools.combinations(order, 2) if left > right)
+
+
+def _with_constants(binding: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """把一组接法按常数取值展开；没有常数参数时原样返回。"""
+    open_slots = [(position, slot) for position, slot in enumerate(binding.pop("slots")) if slot]
+    for values in itertools.product(*(slot["constant"] for _, slot in open_slots)):
+        arguments = list(binding["arguments"])
+        for (position, slot), value in zip(open_slots, values):
+            arguments[position] = _constant_text(slot, value)
+        yield {**binding, "arguments": arguments, "constants": {slot["name"]: value for (_, slot), value in zip(open_slots, values)}}
 
 
 def bindings(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any], slice_mode: str = "ptr-len") -> List[Dict[str, Any]]:
@@ -231,29 +293,34 @@ def bindings(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any
                 {"param": index, "text": f"a{index}", "scale": 1, "rule": rule["id"], "cost": rule["cost"]}
                 for rule in views["scalar_views"] for index, param in enumerate(entry["params"])
                 if param["kind"] == "scalar" and (param["class"], param["bits"]) == (slot["class"], slot["bits"])
-            ])
+            ] + ([{"param": None, "text": slot["name"], "rule": "kernel-constant", "cost": views["constant_cost"]}] if slot["constant"] else []))
     if not all(options):
         return []
     found: List[Tuple[int, int, Dict[str, Any]]] = []
     serial = itertools.count()
     required = {index for index, param in enumerate(entry["params"])}
-    for chosen in _assignments(fixed, options):
+    for chosen in _assignments(options, views["shared_pointer_cost"], int(kernel.get("shares", 1))):
         used = {choice["param"] for choice in chosen}
         missing = required - used
         if any(entry["params"][index]["kind"] != "scalar" for index in missing):
             continue
         bound = {slot["param"]: choice for slot, choice in zip(fixed, chosen) if slot["kind"] == "pointer"}
         base = sum(choice["cost"] for choice in chosen)
-        base += views["reorder_cost"] * _inversions([choice["param"] for choice in chosen])
-        counts = [_count_choices(entry, slot, bound, views) for slot in slots if slot["kind"] == "count"]
+        base += views["reorder_cost"] * _inversions([choice["param"] for choice in chosen if choice["param"] is not None])
+        count_slots = [slot for slot in slots if slot["kind"] == "count"]
+        counts = [_count_choices(entry, slot, bound, views) for slot in count_slots]
         if not all(counts):
             continue
-        for combination in itertools.islice(itertools.product(*counts), views["limits"]["count_choices"]):
+        # 各切片自带的长度槽位用同一种来源：要么都取自身长度，要么都取最短长度，混用没有意义。
+        uniform = (item for item in itertools.product(*counts)
+                   if len({choice["rule"] for slot, choice in zip(count_slots, item) if slot["owner"] is not None}) <= 1)
+        for combination in itertools.islice(uniform, views["limits"]["count_choices"]):
             if missing - {index for item in combination for index in item["uses"]}:
                 continue
             pool, tally = iter(chosen), iter(combination)
             picked = [next(tally) if slot["kind"] == "count" else next(pool) for slot in slots]
             found.append((base + sum(item["cost"] for item in combination), next(serial), {
+                "slots": [slot if slot["kind"] == "scalar" and item["param"] is None else None for slot, item in zip(slots, picked)],
                 "arguments": [item["text"] for item in picked], "views": sorted({item["rule"] for item in picked}),
                 "parameters": [None if slot["kind"] == "count" else item["param"] for slot, item in zip(slots, picked)],
             }))
@@ -263,7 +330,7 @@ def bindings(entry: Dict[str, Any], kernel: Dict[str, Any], views: Dict[str, Any
         if key not in seen:
             seen.add(key)
             kept.append({**binding, "cost": cost})
-    return kept[: views["limits"]["bindings_per_kernel"]]
+    return [expanded for binding in kept[: views["limits"]["bindings_per_kernel"]] for expanded in _with_constants(binding)]
 
 
 # ---------------------------------------------------------------- 适配 C

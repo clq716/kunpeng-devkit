@@ -43,6 +43,7 @@ python3 -B "$S/plan9_adopt.py" run --work-dir "$WORK_DIR" \
 
 - `requires` 含 `exact-or-disjoint`：缓冲区部分重叠时内核与 Go 参考不同。核对全部调用方，把位置写进计划区域的 `caller_evidence`；正式差分把同一段文字传给 `--no-partial-overlap`。证明不了就不采用。
 - `boundary_differences`：元素取到类型极值时与参考不同，通常是溢出处理不同。对照源汇编确认哪一方正确，再决定是否采用。
+- `constants`：内核的常数参数取了哪些值（移位数、初值、运算种类等），由对拍选出。`ambiguous_constants` 非空表示多组取值在矩阵内结果相同，对照源汇编的立即数确认选中的一组。
 - `closest`：参数接得上但行为不同的内核。只差一个常数时可作改写起点，按通道 B 写 C 并重新差分，禁止直接采用。
 
 ## 4. 接入计划
@@ -67,6 +68,7 @@ python3 -B "$S/plan9_adopt.py" run --work-dir "$WORK_DIR" \
 ## 5. 扩充资产
 
 - 新内核在 `meta.json` 每个档位写 `symbol`（源文件里唯一的外部函数名），契约写明 `effects` 与 `alias`，即可参加试跑，不用改脚本。
-- 参数写法不同的接法（字节视图、长度来源、参数次序）在 `assets/plan9-arm64/adapters/signature-views.json` 增加规则。
+- 算法相同、常数不同时，把常数改成内核的普通参数，并在 `meta.json` 的 `constants` 列出待试取值（`{"values": [0, 65535]}` 或 `{"range": [1, 24]}`），不要按常数复制内核。只用于参考层内核。
+- 参数写法不同的接法（字节视图、长度来源、参数次序、原地运算共用指针）在 `assets/plan9-arm64/adapters/signature-views.json` 增加规则。
 - 文本类输入在 `assets/plan9-arm64/tests/byte-vocabularies.json` 增加字母表。
 - 新算子须来自至少两个独立项目，见[资产分层](plan9-asset-tiers.md)。

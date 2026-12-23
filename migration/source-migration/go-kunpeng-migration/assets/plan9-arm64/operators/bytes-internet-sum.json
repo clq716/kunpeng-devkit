@@ -16,9 +16,11 @@
     "bounds": "bounded",
     "result": "checksum",
     "effects": "read-only",
-    "dependency": "associative-reduction"
+    "dependency": "associative-reduction",
+    "initial": "one's-complement sum starts from initial",
+    "constants": "xorout 0 returns the sum, 0xffff its complement"
   },
-  "go_sig": "func InternetSum(p []byte) uint16",
+  "go_sig": "func InternetSum(p []byte, initial, xorout uint16) uint16",
   "match_rules": {
     "name_tokens": [
       "internetsum",

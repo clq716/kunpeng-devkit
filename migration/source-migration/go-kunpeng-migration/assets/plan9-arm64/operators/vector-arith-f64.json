@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "vector-arith-f64",
+  "aliases": [],
+  "title": "Element-wise float64 subtraction, multiplication or division",
+  "domain": "numeric-vector",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-arith-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "elementwise-arithmetic",
+    "element_bits": 64,
+    "element_type": "float",
+    "access": "contiguous",
+    "bounds": "shorter-of-all-three",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constants": "op 0 add, 1 subtract, 2 multiply, 3 divide; addition has a kernel of its own"
+  },
+  "go_sig": "func ArithF64(dst, a, b []float64, op int)",
+  "match_rules": {
+    "name_tokens": [
+      "subfloat64",
+      "mulfloat64",
+      "divfloat64",
+      "vsubf64",
+      "vmulf64",
+      "vdivf64"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "nan",
+      "signed-zero"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ]
+}

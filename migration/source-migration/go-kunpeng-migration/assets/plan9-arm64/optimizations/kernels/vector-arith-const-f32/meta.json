@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "vector-arith-const-f32",
+  "operator_id": "vector-arith-const-f32",
+  "tier_role": "reference-only",
+  "go_sig": "func ArithConstF32(dst, a []float32, c float32, op int)",
+  "constants": {
+    "op": {
+      "values": [
+        0,
+        2
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "ArithConstF32Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "ArithConstF32NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "symbol": "ArithConstF32SVE",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

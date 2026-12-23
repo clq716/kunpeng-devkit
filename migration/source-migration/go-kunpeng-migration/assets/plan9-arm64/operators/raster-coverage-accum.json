@@ -13,12 +13,13 @@
  "optimization_ref": "optimizations/kernels/raster-coverage-accum",
  "playbook_ref": null,
  "semantic_contract": {
-  "operation": "coverage-accum-wrap-scale: for each element j in [0,w), running 32-bit two's-complement wrap sum c += src[j], then dst[j] = uint8(min(uint32(abs(c)) >> 12, 255)); the shift is logical and equals 2*phi-8 for phi fractional fixed-point bits (default phi=10)",
+  "operation": "coverage-accum-wrap-scale: for each element j in [0,w), running 32-bit two's-complement wrap sum c += src[j], then dst[j] = uint8(min(uint32(abs(c)) >> shift, 255)); the shift is logical and equals 2*phi-8 for phi fractional fixed-point bits",
   "element_bits": 8,
   "bounds": "noop-unless-dlen-and-slen-ge-w",
-  "effects": "writes-dst-first-w-bytes"
+  "effects": "writes-dst-first-w-bytes",
+  "constants": "shift in [1,24]"
  },
- "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int)",
+ "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int, shift int)",
  "match_rules": {
   "name_tokens": [
    "accumulatesimd",

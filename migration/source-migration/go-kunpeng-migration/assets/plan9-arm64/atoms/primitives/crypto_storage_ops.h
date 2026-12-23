@@ -282,6 +282,12 @@ static inline uint16_t kp_internet_sum_fold16(uint64_t acc) {
     return __builtin_bswap16((uint16_t)s);
 }
 
+/* Adds a starting value to a folded sum and flips the bits given in xorout (0xffff gives the header checksum). */
+static inline uint16_t kp_internet_sum_finish(uint16_t sum, uint16_t initial, uint16_t xorout) {
+    uint32_t total = (uint32_t)sum + initial;
+    return (uint16_t)(((total & 0xffffu) + (total >> 16)) ^ xorout);
+}
+
 static inline uint16_t kp_internet_sum_scalar(const uint8_t *p, int64_t n) {
     uint64_t acc = 0;
     int64_t i = 0;

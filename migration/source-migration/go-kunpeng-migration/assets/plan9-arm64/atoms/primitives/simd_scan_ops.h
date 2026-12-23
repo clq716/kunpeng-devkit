@@ -372,44 +372,54 @@ static inline int64_t kp_last_any2_sve(const uint8_t *p, int64_t n, uint8_t c0, 
 #endif
 
 /* ---- ASCII tolower & printable checks ---- */
-static inline void kp_ascii_lower_scalar(uint8_t *dst, const uint8_t *src, int64_t n) {
+/* Switches the case of the 26 letters that start at first ('A' lowers, 'a' raises); every other byte is copied. */
+static inline void kp_ascii_case_scalar(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first) {
     for (int64_t i = 0; i < n; i++) {
         uint8_t c = src[i];
-        dst[i] = (uint8_t)(c + ((unsigned)(c - (uint8_t)'A') <= 25u ? 32u : 0u));
+        dst[i] = (uint8_t)(c ^ ((uint8_t)(c - first) <= 25u ? 32u : 0u));
     }
 }
 
+static inline void kp_ascii_lower_scalar(uint8_t *dst, const uint8_t *src, int64_t n) {
+    kp_ascii_case_scalar(dst, src, n, (uint8_t)'A');
+}
+
 #if defined(__ARM_NEON)
-static inline void kp_ascii_lower_neon(uint8_t *dst, const uint8_t *src, int64_t n) {
+static inline void kp_ascii_case_neon(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first) {
     int64_t i = 0;
-    uint8x16_t vA = vdupq_n_u8((uint8_t)'A');
+    uint8x16_t vFirst = vdupq_n_u8(first);
     uint8x16_t vRange = vdupq_n_u8(25u);
     uint8x16_t v32 = vdupq_n_u8(32u);
     for (; i + 16 <= n; i += 16) {
         uint8x16_t v = vld1q_u8(src + i);
-        uint8x16_t is_up = vcleq_u8(vsubq_u8(v, vA), vRange);
-        vst1q_u8(dst + i, vaddq_u8(v, vandq_u8(is_up, v32)));
+        uint8x16_t is_letter = vcleq_u8(vsubq_u8(v, vFirst), vRange);
+        vst1q_u8(dst + i, veorq_u8(v, vandq_u8(is_letter, v32)));
     }
-    for (; i < n; i++) {
-        uint8_t c = src[i];
-        dst[i] = (uint8_t)(c + ((unsigned)(c - (uint8_t)'A') <= 25u ? 32u : 0u));
-    }
+    kp_ascii_case_scalar(dst + i, src + i, n - i, first);
+}
+
+static inline void kp_ascii_lower_neon(uint8_t *dst, const uint8_t *src, int64_t n) {
+    kp_ascii_case_neon(dst, src, n, (uint8_t)'A');
 }
 #endif
 
 #if defined(__ARM_FEATURE_SVE)
-static inline void kp_ascii_lower_sve(uint8_t *dst, const uint8_t *src, int64_t n) {
+static inline void kp_ascii_case_sve(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first) {
     if (n <= 0) return;
     uint64_t i = 0, un = (uint64_t)n;
-    svuint8_t vA = svdup_n_u8((uint8_t)'A');
+    svuint8_t vFirst = svdup_n_u8(first);
     svbool_t pg = svwhilelt_b8(i, un);
     while (svptest_any(svptrue_b8(), pg)) {
         svuint8_t v = svld1_u8(pg, src + i);
-        svbool_t is_up = svcmple_n_u8(pg, svsub_u8_x(pg, v, vA), 25u);
-        svst1_u8(pg, dst + i, svadd_n_u8_m(is_up, v, 32u));
+        svbool_t is_letter = svcmple_n_u8(pg, svsub_u8_x(pg, v, vFirst), 25u);
+        svst1_u8(pg, dst + i, sveor_n_u8_m(is_letter, v, 32u));
         i += svcntb();
         pg = svwhilelt_b8(i, un);
     }
+}
+
+static inline void kp_ascii_lower_sve(uint8_t *dst, const uint8_t *src, int64_t n) {
+    kp_ascii_case_sve(dst, src, n, (uint8_t)'A');
 }
 #endif
 

@@ -52,12 +52,23 @@
       "signature": "uint32_t kp_eqmask_u8x16_neon(uint8x16_t lhs, uint8x16_t rhs)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-byte-equal-mask"],
-      "recognition_fields": ["width", "lane_bits"],
-      "requires": {"width": 128, "lane_bits": 8},
+      "operations": [
+        "vector-byte-equal-mask"
+      ],
+      "recognition_fields": [
+        "width",
+        "lane_bits"
+      ],
+      "requires": {
+        "width": 128,
+        "lane_bits": 8
+      },
       "analysis_binding": {
         "pattern": "vector-byte-equal-mask",
-        "parameters": ["lhs", "rhs"],
+        "parameters": [
+          "lhs",
+          "rhs"
+        ],
         "result": "result"
       }
     },
@@ -66,12 +77,23 @@
       "signature": "uint32_t kp_eqmask_u8x32_neon(uint8x16x2_t lhs, uint8x16x2_t rhs)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-byte-equal-mask"],
-      "recognition_fields": ["width", "lane_bits"],
-      "requires": {"width": 256, "lane_bits": 8},
+      "operations": [
+        "vector-byte-equal-mask"
+      ],
+      "recognition_fields": [
+        "width",
+        "lane_bits"
+      ],
+      "requires": {
+        "width": 256,
+        "lane_bits": 8
+      },
       "analysis_binding": {
         "pattern": "vector-byte-equal-mask",
-        "parameters": ["lhs", "rhs"],
+        "parameters": [
+          "lhs",
+          "rhs"
+        ],
         "result": "result"
       }
     },
@@ -216,6 +238,24 @@
     {
       "name": "kp_compress_filter_eq_sve",
       "signature": "int64_t kp_compress_filter_eq_sve( uint8_t *dst, const uint8_t *src, int64_t n, uint8_t drop )",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ascii_case_scalar",
+      "signature": "void kp_ascii_case_scalar(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ascii_case_neon",
+      "signature": "void kp_ascii_case_neon(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ascii_case_sve",
+      "signature": "void kp_ascii_case_sve(uint8_t *dst, const uint8_t *src, int64_t n, uint8_t first)",
       "tier": "sve",
       "guard_page_safe": true
     }

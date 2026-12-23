@@ -10,15 +10,16 @@
   "optimization_ref": "optimizations/kernels/bytes-ascii-lower",
   "playbook_ref": null,
   "semantic_contract": {
-    "operation": "ascii-lower",
+    "operation": "ascii-case",
     "element_bits": 8,
     "access": "contiguous",
     "bounds": "bounded",
-    "result": "lowercase-bytes",
+    "result": "bytes with the case of 26 letters switched",
     "effects": "output-writes",
-    "dependency": "independent-elements"
+    "dependency": "independent-elements",
+    "constants": "first 65 lowers A-Z, 97 raises a-z"
   },
-  "go_sig": "func ASCIILower(dst, src []byte)",
+  "go_sig": "func ASCIICase(dst, src []byte, first byte)",
   "match_rules": {
     "name_tokens": [
       "asciilower",

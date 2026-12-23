@@ -3,7 +3,20 @@
   "id": "bytes-internet-sum",
   "operator_id": "bytes-internet-sum",
   "tier_role": "reference-only",
-  "go_sig": "func InternetSum(p []byte) uint16",
+  "go_sig": "func InternetSum(p []byte, initial, xorout uint16) uint16",
+  "constants": {
+    "initial": {
+      "values": [
+        0
+      ]
+    },
+    "xorout": {
+      "values": [
+        0,
+        65535
+      ]
+    }
+  },
   "default_tier": "neon",
   "default_tier_order": [
     "scalar",

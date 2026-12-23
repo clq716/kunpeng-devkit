@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "vector-arith-f64",
+  "operator_id": "vector-arith-f64",
+  "tier_role": "reference-only",
+  "go_sig": "func ArithF64(dst, a, b []float64, op int)",
+  "constants": {
+    "op": {
+      "values": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "ArithF64Scalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "ArithF64NEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "symbol": "ArithF64SVE",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

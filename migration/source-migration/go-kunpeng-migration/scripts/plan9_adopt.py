@@ -73,6 +73,8 @@ def kernel_catalogue(registry: Dict[str, Any]) -> List[Dict[str, Any]]:
         except plan9_views.Unsupported:
             continue
         contract = (registry["operators"].get(meta.get("operator_id") or name) or {})
+        shape["constants"] = {key: plan9_views.constant_values(rule) for key, rule in (meta.get("constants") or {}).items()}
+        shape["shares"] = int((contract.get("semantic_contract") or {}).get("alias") != "disjoint")
         tiers = {tier: info for tier, info in meta["tiers"].items() if info.get("symbol")}
         if tiers:
             listed.append({
@@ -576,9 +578,13 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     receipt["closest"] = sorted(near, key=lambda item: -item["passed"])[:5]
     # 同一内核的几组绑定都通过时取代价最低的一组：差别只在契约内看不出来的长度来源。
     best: Dict[str, Dict[str, Any]] = {}
+    same: Dict[str, List[Dict[str, int]]] = {}
     for call, outcome in zip(calls, outcomes):
         if not outcome["failures"]:
             best.setdefault(call["kernel"]["id"], call)
+            tried = same.setdefault(call["kernel"]["id"], [])
+            if call["binding"]["constants"] not in tried:
+                tried.append(call["binding"]["constants"])
     if not best:
         return finish("no-match", "every kernel with matching parameters disagrees with the reference")
     finals, objects = prepare([{**call, "tier": tier} for call in best.values() for tier in usable_tiers(call["kernel"], args.march)])
@@ -586,7 +592,8 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
     results: Dict[str, Dict[str, Any]] = {}
     for call, outcome in zip(finals, outcomes):
         item = results.setdefault(call["kernel"]["id"], {
-            "kernel": call["kernel"]["id"], "arguments": call["binding"]["arguments"], "views": call["binding"]["views"], "tiers": {}})
+            "kernel": call["kernel"]["id"], "arguments": call["binding"]["arguments"], "views": call["binding"]["views"],
+            "constants": call["binding"]["constants"], "tiers": {}})
         item["tiers"][call["tier"]] = {
             "passed": not outcome["failures"], "timing_ns": outcome["timing_ns"], "boundary_differences": outcome.get("boundary_differences") or [],
             "overlap_differences": outcome.get("overlap_differences") or [],
@@ -609,7 +616,8 @@ def adopt(row: Dict[str, Any], found: Dict[str, Any], builder: Builder, args: ar
                   requires=["exact-or-disjoint"] if outcome["overlap_differences"] else [], selected={
         "asset": kernel["id"], "tier": tier, "march": info["march"], "c_file": str(c_file.relative_to(args.work_dir)), "c_func": c_func,
         "c_sha256": hash_file_sha256(c_file), "arguments": chosen["binding"]["arguments"], "strict_fp": bool(info.get("strict_fp")),
-        "no_vectorize": bool(info.get("no_vectorize")),
+        "no_vectorize": bool(info.get("no_vectorize")), "constants": chosen["binding"]["constants"],
+        "ambiguous_constants": same[kernel["id"]] if len(same[kernel["id"]]) > 1 else [],
     })
 
 

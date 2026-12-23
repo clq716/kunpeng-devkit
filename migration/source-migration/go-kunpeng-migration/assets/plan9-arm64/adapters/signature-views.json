@@ -5,7 +5,8 @@
   "notes": [
     "A view only says that a value can be passed; whether the kernel computes the same result is decided by the differential run.",
     "Lower cost is tried first. Costs order the candidates and never reject one.",
-    "Add a rule here to support a new signature shape. Constants baked into a kernel belong to the kernel's own parameters."
+    "Add a rule here to support a new signature shape. Constants baked into a kernel belong to the kernel's own parameters: its meta.json lists the values to try under constants.",
+    "A shared pointer feeds two kernel pointers with one entry pointer, which is how an in-place operation maps to a kernel with a separate destination."
   ],
   "pointer_views": [
     {"id": "same-element", "match": "same-class-and-width", "scale": 1, "cost": 0},
@@ -25,5 +26,7 @@
   ],
   "count_types": ["int", "uint", "uintptr"],
   "reorder_cost": 4,
-  "limits": {"bindings_per_kernel": 24, "count_choices": 48}
+  "constant_cost": 2,
+  "shared_pointer_cost": 5,
+  "limits": {"bindings_per_kernel": 24, "count_choices": 48, "constant_choices": 32}
 }

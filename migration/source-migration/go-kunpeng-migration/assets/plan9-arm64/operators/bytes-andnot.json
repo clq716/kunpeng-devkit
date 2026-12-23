@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "bytes-andnot",
+  "aliases": [],
+  "title": "Byte-wise AND with the complement of the second input",
+  "domain": "numeric-vector",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-andnot",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "bitwise-andnot",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "shorter-of-all-three",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "result": "a & ~b"
+  },
+  "go_sig": "func AndNotBytes(dst, a, b []byte)",
+  "match_rules": {
+    "name_tokens": [
+      "andnotbytes",
+      "bytesandnot",
+      "andnotslice",
+      "bitsetandnot",
+      "andnotwords"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ]
+}

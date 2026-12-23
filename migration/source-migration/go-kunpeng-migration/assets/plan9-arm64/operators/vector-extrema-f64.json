@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "vector-extrema-f64",
+  "aliases": [],
+  "title": "Largest or smallest float64 of a bounded slice",
+  "domain": "numeric-vector",
+  "tier_role": "reference-only",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-extrema-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "extrema-reduction",
+    "element_bits": 64,
+    "element_type": "float",
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "read-only",
+    "constants": "want_max selects the direction; identity 1 starts from the identity and returns it for an empty input, 0 starts from the first element and returns zero for an empty input; propagate_nan 1 returns a NaN when one is present, 0 keeps the current value on an unordered comparison"
+  },
+  "go_sig": "func ExtremaF64(a []float64, want_max, identity, propagate_nan int) float64",
+  "match_rules": {
+    "name_tokens": [
+      "maxfloat64",
+      "minfloat64",
+      "maxf64",
+      "minf64"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "nan-first",
+      "nan-later",
+      "signed-zero"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ]
+}

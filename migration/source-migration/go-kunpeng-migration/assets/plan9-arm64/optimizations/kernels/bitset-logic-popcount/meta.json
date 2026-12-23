@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "bitset-logic-popcount",
+  "operator_id": "bitset-logic-popcount",
+  "tier_role": "reference-only",
+  "go_sig": "func BitsetLogicPopcount(a, b []byte, op int) uint64",
+  "constants": {
+    "op": {
+      "values": [
+        1,
+        3
+      ]
+    }
+  },
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "symbol": "BitsetLogicPopcountScalar",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "symbol": "BitsetLogicPopcountNEON",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "symbol": "BitsetLogicPopcountSVE",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/elementwise_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

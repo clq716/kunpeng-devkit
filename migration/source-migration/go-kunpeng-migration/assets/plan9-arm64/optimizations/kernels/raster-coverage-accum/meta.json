@@ -3,7 +3,15 @@
   "id": "raster-coverage-accum",
   "operator_id": "raster-coverage-accum",
   "tier_role": "reference-only",
-  "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int)",
+  "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int, shift int)",
+  "constants": {
+    "shift": {
+      "range": [
+        1,
+        24
+      ]
+    }
+  },
   "default_tier": "neon",
   "default_tier_order": [
     "scalar",

@@ -2701,6 +2701,15 @@ def _symbol_registered(tier: Dict[str, Any], source: Path) -> bool:
     return symbol.isidentifier() and f"{symbol}(" in source.read_text(encoding="utf-8") and tier.get("c_func", symbol) == symbol
 
 
+def _constant_problems(base: Path, meta: Dict[str, Any]) -> List[str]:
+    """带常数参数的内核只能是参考层：直出通道按 go_sig 逐个传参，不会替它填常数。"""
+    from plan9_views import constant_problems, load_views
+
+    if tier_role(meta) != REFERENCE_ONLY:
+        return ["constants are only allowed on reference-only kernels"]
+    return constant_problems(meta, load_views(base))
+
+
 def _validate_adapters(base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]) -> None:
     """校验参数视图表；格式规则由使用它的模块给出。"""
     from plan9_views import VIEWS_FILE, view_problems
@@ -2752,6 +2761,8 @@ def _validate_optimizations(
                 except ValueError as exc:
                     errors.append(str(exc))
             if kind == "kernel":
+                if "constants" in doc:
+                    errors.extend(f"{meta.relative_to(base)}: {problem}" for problem in _constant_problems(base, doc))
                 for tname, tinfo in (doc.get("tiers") or {}).items():
                     if isinstance(tinfo, dict):
                         try:

@@ -12,13 +12,13 @@
  * running offset alive across group boundaries.
  *
  * No runtime ISA probe is required: NEON is baseline on aarch64. */
-#define RASTER_COVERAGE_ACCUM_SHIFT 12
 
-void RasterCoverageAccumNEON(uint8_t *dst, int64_t dlen, const int32_t *src, int64_t slen, int64_t w) {
+void RasterCoverageAccumNEON(uint8_t *dst, int64_t dlen, const int32_t *src, int64_t slen, int64_t w, int64_t shift) {
     if (w <= 0) return;
     if (dlen < w || slen < w) return;
     const int32x4_t vzero = vdupq_n_s32(0);
     const uint32x4_t v255 = vdupq_n_u32(255u);
+    const int32x4_t vright = vdupq_n_s32(-(int32_t)(shift & 31)); /* a negative left shift is a right shift */
     int32x4_t voffset = vzero;
     int64_t i = 0;
     for (; i + 4 <= w; i += 4) {
@@ -32,7 +32,7 @@ void RasterCoverageAccumNEON(uint8_t *dst, int64_t dlen, const int32_t *src, int
         /* add running total carried from previous groups */
         x = vaddq_s32(x, voffset);
         uint32x4_t a = vreinterpretq_u32_s32(vabsq_s32(x));
-        uint32x4_t y = vshrq_n_u32(a, RASTER_COVERAGE_ACCUM_SHIFT);
+        uint32x4_t y = vshlq_u32(a, vright);
         y = vminq_u32(y, v255);
         /* narrow lanes and store exactly 4 bytes */
         uint16x4_t t16 = vmovn_u32(y);
@@ -47,7 +47,7 @@ void RasterCoverageAccumNEON(uint8_t *dst, int64_t dlen, const int32_t *src, int
         acc += (uint32_t)src[i]; /* wrapping 32-bit add */
         int32_t c = (int32_t)acc;
         uint32_t a = (c < 0) ? (0u - (uint32_t)c) : (uint32_t)c;
-        uint32_t y = a >> RASTER_COVERAGE_ACCUM_SHIFT;
+        uint32_t y = a >> (shift & 31);
         if (y > 255u) y = 255u;
         dst[i] = (uint8_t)y;
     }

@@ -71,12 +71,21 @@
       "signature": "uint64x2_t kp_rotl64_32_neon(uint64x2_t x)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-rotate64-half"],
-      "recognition_fields": ["dword_control"],
-      "requires": {"width": 128, "dword_control": 177},
+      "operations": [
+        "vector-rotate64-half"
+      ],
+      "recognition_fields": [
+        "dword_control"
+      ],
+      "requires": {
+        "width": 128,
+        "dword_control": 177
+      },
       "analysis_binding": {
         "pattern": "vector-rotate64-half",
-        "parameters": ["x"],
+        "parameters": [
+          "x"
+        ],
         "result": "result"
       }
     },
@@ -85,12 +94,21 @@
       "signature": "uint64x2_t kp_rotl64_1_neon(uint64x2_t x)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-rotate64-one"],
-      "recognition_fields": ["lane_bits"],
-      "requires": {"width": 128, "lane_bits": 64},
+      "operations": [
+        "vector-rotate64-one"
+      ],
+      "recognition_fields": [
+        "lane_bits"
+      ],
+      "requires": {
+        "width": 128,
+        "lane_bits": 64
+      },
       "analysis_binding": {
         "pattern": "vector-rotate64-one",
-        "parameters": ["x"],
+        "parameters": [
+          "x"
+        ],
         "result": "result"
       }
     },
@@ -99,12 +117,23 @@
       "signature": "uint64x2_t kp_madd_even_u32_neon(uint64x2_t acc, uint32x4_t a, uint32x4_t b)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-madd-even-u32"],
-      "recognition_fields": ["lane_bits"],
-      "requires": {"width": 128, "lane_bits": 64},
+      "operations": [
+        "vector-madd-even-u32"
+      ],
+      "recognition_fields": [
+        "lane_bits"
+      ],
+      "requires": {
+        "width": 128,
+        "lane_bits": 64
+      },
       "analysis_binding": {
         "pattern": "vector-madd-even-u32",
-        "parameters": ["acc", "a", "b"],
+        "parameters": [
+          "acc",
+          "a",
+          "b"
+        ],
         "result": "result"
       }
     },
@@ -113,13 +142,23 @@
       "signature": "uint8x16_t kp_xor3_u8x16_neon(uint8x16_t a, uint8x16_t b, uint8x16_t c)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-xor-three"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 128},
+      "operations": [
+        "vector-xor-three"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 128
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "vector-xor-three",
-        "parameters": ["a", "b", "c"],
+        "parameters": [
+          "a",
+          "b",
+          "c"
+        ],
         "result": "result"
       }
     },
@@ -128,13 +167,23 @@
       "signature": "uint8x16x2_t kp_xor3_u8x32_neon(uint8x16x2_t a, uint8x16x2_t b, uint8x16x2_t c)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-xor-three"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 256},
+      "operations": [
+        "vector-xor-three"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 256
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "vector-xor-three",
-        "parameters": ["a", "b", "c"],
+        "parameters": [
+          "a",
+          "b",
+          "c"
+        ],
         "result": "result"
       }
     },
@@ -143,24 +192,46 @@
       "signature": "uint8x16_t kp_xor_shuffle_bytes_neon(uint8x16_t a, uint8x16_t b, uint8x16_t index)",
       "tier": "neon",
       "guard_page_safe": true,
-      "operations": ["vector-xor-byte-shuffle"],
-      "recognition_fields": ["lane_bits"],
-      "requires": {"width": 128, "lane_bits": 8},
+      "operations": [
+        "vector-xor-byte-shuffle"
+      ],
+      "recognition_fields": [
+        "lane_bits"
+      ],
+      "requires": {
+        "width": 128,
+        "lane_bits": 8
+      },
       "analysis_binding": {
         "pattern": "vector-xor-byte-shuffle",
-        "parameters": ["a", "b", "index"],
+        "parameters": [
+          "a",
+          "b",
+          "index"
+        ],
         "result": "result"
       }
     },
     {
       "name": "kp_rotl32_16_neon",
       "signature": "uint32x4_t kp_rotl32_16_neon(uint32x4_t x)",
-      "operations": ["vector-rotate-left"],
-      "recognition_fields": ["lane_bits", "distance"],
-      "requires": {"width": 128, "lane_bits": 32, "distance": 16},
+      "operations": [
+        "vector-rotate-left"
+      ],
+      "recognition_fields": [
+        "lane_bits",
+        "distance"
+      ],
+      "requires": {
+        "width": 128,
+        "lane_bits": 32,
+        "distance": 16
+      },
       "analysis_binding": {
         "pattern": "vector-rotate-left",
-        "parameters": ["x"],
+        "parameters": [
+          "x"
+        ],
         "result": "result"
       },
       "tier": "neon",
@@ -219,15 +290,29 @@
       "signature": "kp_u64_pair_t kp_u64_product(uint64_t a, uint64_t b)",
       "tier": "generic",
       "guard_page_safe": true,
-      "operations": ["limb-product"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 64},
+      "operations": [
+        "limb-product"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 64
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-product",
-        "parameters": ["a", "b"],
-        "input_load_bits": {"b": 64},
-        "result": ["lo", "hi"]
+        "parameters": [
+          "a",
+          "b"
+        ],
+        "input_load_bits": {
+          "b": 64
+        },
+        "result": [
+          "lo",
+          "hi"
+        ]
       }
     },
     {
@@ -235,14 +320,29 @@
       "signature": "kp_u64_words_t kp_u64_add_pair(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs, uint64_t hi_rhs)",
       "tier": "generic",
       "guard_page_safe": true,
-      "operations": ["limb-add-adjacent"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 64},
+      "operations": [
+        "limb-add-adjacent"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 64
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-add-adjacent",
-        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs", "hi_rhs"],
-        "result": ["lo_result", "hi_result", "flag_out"]
+        "parameters": [
+          "lo_lhs",
+          "lo_rhs",
+          "hi_lhs",
+          "hi_rhs"
+        ],
+        "result": [
+          "lo_result",
+          "hi_result",
+          "flag_out"
+        ]
       }
     },
     {
@@ -250,14 +350,29 @@
       "signature": "kp_u64_words_t kp_u64_sub_pair(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs, uint64_t hi_rhs)",
       "tier": "generic",
       "guard_page_safe": true,
-      "operations": ["limb-sub-adjacent"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 64},
+      "operations": [
+        "limb-sub-adjacent"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 64
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-sub-adjacent",
-        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs", "hi_rhs"],
-        "result": ["lo_result", "hi_result", "flag_out"]
+        "parameters": [
+          "lo_lhs",
+          "lo_rhs",
+          "hi_lhs",
+          "hi_rhs"
+        ],
+        "result": [
+          "lo_result",
+          "hi_result",
+          "flag_out"
+        ]
       }
     },
     {
@@ -265,14 +380,28 @@
       "signature": "kp_u64_words_t kp_u64_add_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs)",
       "tier": "generic",
       "guard_page_safe": true,
-      "operations": ["limb-add-word"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 64},
+      "operations": [
+        "limb-add-word"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 64
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-add-word",
-        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs"],
-        "result": ["lo_result", "hi_result", "flag_out"]
+        "parameters": [
+          "lo_lhs",
+          "lo_rhs",
+          "hi_lhs"
+        ],
+        "result": [
+          "lo_result",
+          "hi_result",
+          "flag_out"
+        ]
       }
     },
     {
@@ -280,14 +409,28 @@
       "signature": "kp_u64_words_t kp_u64_sub_word(uint64_t lo_lhs, uint64_t lo_rhs, uint64_t hi_lhs)",
       "tier": "generic",
       "guard_page_safe": true,
-      "operations": ["limb-sub-word"],
-      "recognition_fields": ["width"],
-      "requires": {"width": 64},
+      "operations": [
+        "limb-sub-word"
+      ],
+      "recognition_fields": [
+        "width"
+      ],
+      "requires": {
+        "width": 64
+      },
       "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-sub-word",
-        "parameters": ["lo_lhs", "lo_rhs", "hi_lhs"],
-        "result": ["lo_result", "hi_result", "flag_out"]
+        "parameters": [
+          "lo_lhs",
+          "lo_rhs",
+          "hi_lhs"
+        ],
+        "result": [
+          "lo_result",
+          "hi_result",
+          "flag_out"
+        ]
       }
     },
     {
@@ -408,6 +551,12 @@
       "name": "kp_barrett_reduce_i16_neon",
       "signature": "void kp_barrett_reduce_i16_neon(int16_t *p, int64_t plen, int32_t q, int32_t m, int32_t k)",
       "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_internet_sum_finish",
+      "signature": "uint16_t kp_internet_sum_finish(uint16_t sum, uint16_t initial, uint16_t xorout)",
+      "tier": "scalar",
       "guard_page_safe": true
     }
   ]
