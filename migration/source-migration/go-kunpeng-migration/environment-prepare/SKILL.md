@@ -49,13 +49,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 探测采集分四类：
 
 - 主机与指令集：架构、CPU 型号、`/proc/cpuinfo` 的 `Features`（`asimd`/`sve`/`sve2`/`crc32`/`aes`/`pmull`/`atomics`/`asimddp`/`i8mm`），以及 SVE 向量长度 `sve_vl_bytes` / `sve_vl_bits`（优先实时 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length`）。
-- Go 与编译工具链：已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、系统 Clang、`objdump`/`llvm-objdump`、`readelf`、GCC 与交叉编译器、`g++`/`clang++`。
+- Go 与编译工具链：已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、系统 Clang、`objdump`/`llvm-objdump`、`readelf`、GCC 与交叉编译器、`g++`/`clang++`；另采集 Go 模块代理原始值（`GOPROXY`/`GOSUMDB`/`GOMODCACHE` 等），按 3 秒超时做只读 HEAD 探针写入 `host.go_module_env`（离线加 `--no-network-probe`）。
 - 构建与迁移工具：`git`、`file`、CMake、`make`/`ninja`、`bazel`/`blade`、`benchstat`、AI Migration Tool（`ai-migration`）、`asm2arm_tool`（Sonic Native 可选）、`qemu-x86_64`（只读探测，供差分预言机导出 x86 黄金数据，缺失不阻断也不自动安装）与同级 `cpp-kunpeng-migration` Skill。
 - 容量与构建系统：工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）、项目主构建系统。
 
 ## 自动修复范围
 
-`tool_installer.py` 按 `preflight.json` 的 `project.routing.confirmation_blockers` 生成修复计划，逐项执行「下载 → 架构与校验和核对 → 安装 → 跑真实命令验证 → 登记 `manifest.json`」。下载源、版本与真实资产名来自 [tool-sources.json](assets/tool-sources.json)，链接按内部定制版 > 国内镜像 > 官方选取。
+`tool_installer.py` 按 `preflight.json` 的 `project.routing.confirmation_blockers` 生成修复计划，逐项执行「下载 → 架构与校验和核对 → 安装 → 跑真实命令验证 → 登记 `manifest.json`」。下载源、版本与真实资产名来自 [tool-sources.json](assets/tool-sources.json)，链接按内部定制版 > 国内镜像 > 官方选取。安装后统一初始化共享 Go 模块缓存 `/opt/kunpeng-migration/cache/gomodcache`（`--cache-root` 可覆盖；无权限或只读父目录时记录 `shared_gomodcache.status=fallback` 并回退 `$WORK_DIR/build/gomodcache`，不阻断退出码）。
 
 | 缺失项 | 自动动作 | 落点 |
 | :--- | :--- | :--- |
@@ -69,7 +69,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 按路线裁剪的边界：baseline（Go、`git`、`file`、C 编译器、主构建系统工具）永不裁剪；Plan 9 工具（`go_cpg`、`clang`、`objdump`）的判定条件是「存在可迁移 amd64 `.s`」，不随 track 变化，因为 `generator` 路线下同仓手写 `.s` 仍走三库 + `c2plan9.py`。`--routes <路线 id>` 可只按指定路线规划。
 
-不自动处理、保持待确认项：`missing_asm2arm_toolchain`、`missing_sve_vl`、`non_arm64_host`、`missing_cpp_skill`、`multi_module_ambiguous`、磁盘不足、`cgo_strategy_needed`、`generator_route_choice`。
+不自动处理、保持待确认项：`missing_asm2arm_toolchain`、`missing_sve_vl`、`non_arm64_host`、`missing_cpp_skill`、`multi_module_ambiguous`、磁盘不足、`cgo_strategy_needed`、`generator_route_choice`、`missing_offline_gomodcache`。
 
 常用开关：`--dry-run` 只出计划；`--offline --offline-dir <目录>` 只用预下载资产；`--only go,ai_migration` 限定工具；`--no-sudo` 禁用提权（系统包与 `/usr/local` 链接改由用户手动完成）。脚本非交互，退出码 `0` 全部就绪、`1` 存在失败项、`2` 输入不可用。
 

@@ -38,7 +38,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 
 | 构建系统 | 切换动作 |
 | :--- | :--- |
-| go mod | 在 `go.mod` 增改 `replace`，必要时执行 `go mod tidy` |
+| go mod | 在 `go.mod` 增改 `replace`，必要时先 `eval "$(go_verify_gate.py go-env --format shell)"` 注入代理与缓存再 `go mod tidy` |
 | Bazel | 切换 `WORKSPACE` / `MODULE.bazel` 中的依赖 URL 或 commit |
 | Make / Blade | 改 `CGO_LDFLAGS`、依赖路径变量或 `go_repository` 声明 |
 | 预编译 C 库 | 替换为 arm64 产物，或改为从源码编译 |
@@ -64,15 +64,15 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 - 记录过的受影响文件仍然存在；
 - `--kind path` 的目标路径存在；`--kind replace` 只在目标是本地路径形态（以 `.` 或 `/` 开头）时查盘，远端 `module@version` 目标不查盘；`go.mod` 确实引用了该目标（仅 `--kind replace`）；
 - 受影响的 `.so` / `.a` 经 `file` 识别为 `aarch64`；
-- `--kind skip` 直接记为已验证；`--kind branch|url|remove` 只核对受影响文件，切换是否生效以阶段 4 的基线构建为准。
+- `--kind skip` 直接记为已验证；`--kind branch|url|remove` 只核对受影响文件，切换是否生效以阶段 4 入口 `go_verify_gate.py baseline --phase probe` 的基线构建为准。
 
 全部通过时状态为 `verified`；`state_manager.py gate` 要求每个切换项都是 `verified`。
 
 ## 4. 版本升级
 
-阶段 2 记录了目标架构候选版本的依赖用 `--kind version --target <版本> --files go.mod go.sum`：在工作副本内改 `require` 并执行 `go mod tidy`，再 `--action record` 与 `--action verify`；`--action verify` 校验 `go.mod` 的 `require` 与 `go.sum` 条目是否都指向该版本。
+阶段 2 记录了目标架构候选版本的依赖用 `--kind version --target <版本> --files go.mod go.sum`：在工作副本内改 `require`，先 `eval "$(go_verify_gate.py go-env --format shell)"` 注入代理与缓存再执行 `go mod tidy`，随后 `--action record` 与 `--action verify`；`--action verify` 校验 `go.mod` 的 `require` 与 `go.sum` 条目是否都指向该版本。
 
-默认逐项向用户确认后执行。仅当新版本与锁定版本同主版本、且只在目标架构路径新增实现（源架构路径的构建标签与导出符号未变）时可自动升级，并在阶段 4 基线构建中验证、在交付说明中告知；基线构建失败或任一条件不满足时用 `--action rollback` 回滚并回到确认流程。
+默认逐项向用户确认后执行。仅当新版本与锁定版本同主版本、且只在目标架构路径新增实现（源架构路径的构建标签与导出符号未变）时可自动升级，并在阶段 4 入口 `go_verify_gate.py baseline --phase probe` 的基线构建中验证、在交付说明中告知；基线构建失败或任一条件不满足时用 `--action rollback` 回滚并回到确认流程。
 
 ## 5. 失败回滚
 

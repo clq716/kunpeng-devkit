@@ -2,10 +2,10 @@
 
 阶段 1 由 `scripts/tool_installer.py` 按 [tool-sources.json](../assets/tool-sources.json) 自动下载、安装并登记；本页用于自动安装失败或手动补装。
 
-链接选取顺序：内部定制版 > 国内镜像 > 官方。安装工具时优先使用已提供的内部定制包。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 常不可达，禁止直连，统一改用官方中国镜像或国内代理：
+链接顺序：内部定制版 > 国内镜像 > 官方。国内网络直连 `go.dev`、`proxy.golang.org` 或 `github.com` 常不可达，统一改用国内镜像或代理：
 - Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选 `https://golang.google.cn/dl/`。
-- GitHub Releases：在官方链接前加 `https://ghfast.top/` 或 `https://gh-proxy.com/`（失效时切换）。
-- `go mod download` / `go install`：显式指定 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
+- GitHub Releases：在官方链接前加 `https://ghfast.top/` 或 `https://gh-proxy.com/`。
+- `go mod download` / `go install`：设 `GOPROXY=https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://goproxy.io|direct`、`GOSUMDB=sum.golang.google.cn` 与 `GOTOOLCHAIN=local`。
 
 ## 下载前先定版本、架构与校验
 
@@ -76,9 +76,8 @@ Blade 用 `git ls-remote --tags` 取 tag（已核实有 `v3.1.0`、`v3.0.1`、`v
 
 ## 链接选取规则
 
-1. 内部定制版链接已填写时优先使用。
-2. 内部定制版为空时用国内镜像，镜像不可用再用官方链接。
-3. 系统包管理器可直接安装的（Clang、binutils、make、git、file、GCC）优先走包管理器。
-4. 链接不可访问时停止自动重试，记录原因写入 `tool_install_report.json` 与阶段 1 待确认项，并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。
+1. 优先内部定制版链接；为空时用国内镜像，再退官方链接。
+2. 系统包管理器可直接安装的（Clang、binutils、make、git、file、GCC）优先走包管理器。
+3. 链接不可访问时停止自动重试，记录原因写入 `tool_install_report.json` 与阶段 1 待确认项，并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。
 
-`tool_installer.py` 按同一顺序选取链接，来源清单与版本资产在 [tool-sources.json](../assets/tool-sources.json)。
+`tool_installer.py` 按同序选链，来源与资产见 [tool-sources.json](../assets/tool-sources.json)。

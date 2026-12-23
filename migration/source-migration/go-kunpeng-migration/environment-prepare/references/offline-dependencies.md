@@ -8,16 +8,16 @@
 
 ## 2. 提取器构建（CPG，阶段 4）
 
-从 Skill 内置的 `scripts/plan9-analysis/` 定位本地分析器。`scripts/plan9-analysis/plan9-cfg/vendor/` 已包含 gasm-sdk v0.38.0，无需模块代理。`prepare` 要求 Go 1.23+，可用本机工具链或预下载的 tarball。
+内置 `scripts/plan9-analysis/plan9-cfg/vendor/` 已含 gasm-sdk v0.38.0，无需模块代理；`prepare` 要求 Go 1.23+，可用本机或预下载 tarball。
 
-国内环境常用中国镜像或国内代理（`mirrors.aliyun.com/golang/`、`goproxy.cn`、`ghfast.top` 等地址列表见 [build-tools-reference.md](build-tools-reference.md)），预下载示例：
+国内镜像与代理见 [build-tools-reference.md](build-tools-reference.md)，预下载示例：
 
 ```bash
-# 有网机器：预下载 Go >= 1.23 工具链（示例 go1.23.12，阿里云镜像实测可达）
+# 有网机器：预下载 Go >= 1.23（示例 go1.23.12）
 curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-amd64.tar.gz
 curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz
 
-# 迁移机：解压到机器级目录并登记（每台机器一次，之后所有任务复用），再指向其 bin/go 构建提取器
+# 迁移机：解压并登记（每台机器一次），再指向其 bin/go 构建提取器
 tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/tools/go1.23.12
 python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key go_cpg --path /opt/kunpeng-migration/tools/go1.23.12
 ```
@@ -30,19 +30,19 @@ python3 -B "$SKILL_DIR/scripts/plan9-analysis/plan9_analyzer.py" prepare --build
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 新工作目录期望 0
 ```
 
-提取器使用内置依赖，`--goproxy` 与 `--gosumdb` 默认均为 `off`。缺少提取器源码或 `vendor/` 时先修复 Skill 内置分析器目录。项目自身的 Go 模块依赖另行准备。
+提取器内置依赖，`--goproxy` 与 `--gosumdb` 默认均为 `off`；缺源码或 `vendor/` 先修复内置分析器目录。项目 Go 模块依赖另行准备。
 
 ## 3. 预下载清单（有网机器按阶段 1/2 产出执行）
 
 | 依赖 | 用途 | 获取方式 | 迁移机消费方式 |
 |---|---|---|---|
-| `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | 解压到 `/opt/kunpeng-migration/tools/go<版本>/` 后 `tool_registry.py register --key go_cpg` |
+| `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz` | 解压到 `/opt/kunpeng-migration/tools/go<版本>/` 后 `tool_registry.py register --key go_cpg` |
 | 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压到 `/opt/kunpeng-migration/tools/go<版本>/` 后 `tool_registry.py go-add --path <目录>`，不要全局设置 `GOROOT` |
 | `clang` + `objdump` | 阶段 4 `c2plan9.py` 编译转码 | 使用系统发行版标准包（如 `clang`、`llvm`、`binutils` 离线安装包） | `tool_registry.py register --key clang --path <clang>` |
-| AI Migration Tool tarball | 阶段 4 扫描 | 取 `DevKit-AI-Migration-Tool-26.2.RC1-Linux-Kunpeng.tar.gz`，见 [ai-migration-download.md](ai-migration-download.md) | 解压取 `ai-migration` 后 `register --key ai_migration` |
+| AI Migration Tool tarball | 阶段 4 扫描 | 见 [ai-migration-download.md](ai-migration-download.md) | 解压取 `ai-migration` 后 `register --key ai_migration` |
 | Sonic Native（仅特例） | Sonic Native 项目 | 仅当选定 `sonic-native` 路线时按 [native-loader-migration.md](../../source-migration-scan/references/native-loader-migration.md) 离线打包编译 | 登记 `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` |
-| benchstat | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@<commit>`（无 tag，钉 commit）后拷出二进制 | `tool_registry.py register --key benchstat --path <benchstat>`，或放进 `PATH` |
-| 项目 Go 模块依赖 | 阶段 4 起的编译与测试 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在工作副本执行，覆盖 amd64/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |
+| benchstat | 端到端基准对比 | `GOPROXY='https://goproxy.cn\|https://mirrors.aliyun.com/goproxy/\|https://goproxy.io\|direct' GOSUMDB=sum.golang.google.cn go install golang.org/x/perf/cmd/benchstat@<commit>`（无 tag，钉 commit）后拷出二进制 | `tool_registry.py register --key benchstat --path <benchstat>`，或放进 `PATH` |
+| 项目 Go 模块依赖 | 阶段 4 起的编译与测试 | `GOPROXY='https://goproxy.cn\|https://mirrors.aliyun.com/goproxy/\|https://goproxy.io\|direct' GOSUMDB=sum.golang.google.cn go mod download all`（在工作副本执行，覆盖 amd64/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |
 | CGO 的 ARM 依赖库 | CGO 项目（阶段 2 列出） | 阶段 2 依赖分析报告的待确认项 | `downloads/` |
 
 版本、架构与校验要求见 [download-verification.md](download-verification.md)；资产名以 [tool-sources.json](../assets/tool-sources.json) 为准。
@@ -50,9 +50,8 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 新工作
 命令示例（有网机器，`<proj>` 为工作副本）：
 
 ```bash
-# 项目依赖：双架构下载并打包模块缓存（必须显式指定国内可达代理；
-# go 默认 GOPROXY=proxy.golang.org 在国内网络不可达）
-cd <proj> && GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all
+# 项目依赖：双架构下载并打包模块缓存（显式指定国内可达代理）
+cd <proj> && GOPROXY='https://goproxy.cn|https://mirrors.aliyun.com/goproxy/|https://goproxy.io|direct' GOSUMDB=sum.golang.google.cn go mod download all
 tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GOMODCACHE)")"
 ```
 
@@ -60,12 +59,13 @@ tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GO
 
 ```bash
 # 模块缓存（项目依赖离线化）
-GOMODCACHE="$WORK_DIR/downloads/gomodcache/pkg/mod" GOPROXY=off <go> build ./...
+GOMODCACHE="$WORK_DIR/downloads/gomodcache" GOPROXY=off <go> build ./...
 
-# 工具链：把需要的那一版 Go 的 bin 放进 PATH。不要全局 export GOROOT，
-# 它会让机器上所有版本的 go 共用一个根目录
+# 工具链：所需 Go 的 bin 放进 PATH，不要全局 export GOROOT（会共用根目录）
 PATH="/opt/kunpeng-migration/tools/go<版本>/bin:$PATH" go version
 ```
+
+默认优先复用机器共享缓存 `/opt/kunpeng-migration/cache/gomodcache`（`tool_registry.py register --key gomodcache --path <目录>` 可覆盖，阶段 1 自动初始化）；严禁执行 `go clean -modcache`。
 
 工具本体的安装位置与登记方式见 [tool-registry.md](tool-registry.md)。
 

@@ -42,7 +42,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ### 阶段 1：环境检测与准备（[environment-prepare/SKILL.md](environment-prepare/SKILL.md)）
 
-探测 → `tool_installer.py` 自动安装 → 复检后按项目实际的 Go 版本与 CGO 重扫，取首个可用 Go 作为 `PROJECT_GO`，后续 `--go` 一律用它。本阶段严禁试编译、运行项目探针或改动工作副本；返回 `no_go_sources` 时按 [exception-handling.md](references/exception-handling.md) 中止确认。
+探测（含 Go 模块代理原始值与 3 秒只读探针，离线可加 `--no-network-probe`）→ `tool_installer.py` 自动安装并初始化共享 `gomodcache` → 复检后按项目实际的 Go 版本与 CGO 重扫，取首个可用 Go 作为 `PROJECT_GO`，后续 `--go` 一律用它。本阶段严禁试编译、运行项目探针或改动工作副本；返回 `no_go_sources` 时按 [exception-handling.md](references/exception-handling.md) 中止确认。
 
 ### 阶段 2：依赖分析与静态兼容性评估（[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)）
 
@@ -61,11 +61,13 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ### 阶段 4：源码适配与按包优化（[source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）
 
-1. 基线构建：预检 `routing.ai_migration_required` 为 true 时必须执行 AI Migration Tool 扫描，阶段 3 已记录 `env_ai_migration=skip_ai_migration` 时按子 Skill 手工核查；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过，`lightweight` 路径完成后直接闭合阶段 4。
-2. `perf-kernel` 路径：`state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件；Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
-3. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
-4. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
-5. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付。
+1. **4.0 入口摸底**：阶段 3 依赖切换后先运行 `go_verify_gate.py baseline --phase probe`，确认 amd64 默认构建不退化；失败时核查或回滚阶段 3 依赖切换，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理；`arm64` 主机 CGO 项目缺交叉编译器时 amd64 步骤记 `skipped_cgo_cross`，不阻断。
+2. **4.1 扫描与非汇编适配**：预检 `routing.ai_migration_required` 为 true 时必须执行 AI Migration Tool 扫描，阶段 3 已记录 `env_ai_migration=skip_ai_migration` 时按子 Skill 手工核查；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥。
+3. **4.2 适配后基线**：运行 `go_verify_gate.py baseline --phase ready`；无纯 Go 回退的已登记 `amd64-only` 目标包仅报 `missing function body`/`build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行，并验证排除目标包后的非目标包真实编译通过；混入 `undefined:` 等非缺失汇编错误或非目标包报错即阻断。`lightweight` 路径在此闭合阶段 4。
+4. **4.3 生成器与 Plan 9 迁移**：`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件；Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
+5. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
+6. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+7. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付。
 
 ### 产物落点
 

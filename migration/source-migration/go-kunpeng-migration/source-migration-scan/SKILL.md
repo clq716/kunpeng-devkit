@@ -11,7 +11,13 @@ metadata:
 
 所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
-## 1. 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
+## 1. 入口摸底构建
+
+阶段 3 完成依赖切换后，先运行一次 `go_verify_gate.py baseline --phase probe`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"`）：amd64 默认构建必须通过；失败时核查或回滚阶段 3 依赖切换后重跑，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理（用 `go_verify_gate.py go-env` 核对代理与缓存）。`arm64` 主机 CGO 项目缺 `x86_64-linux-gnu-gcc` 时 amd64 步骤记 `skipped_cgo_cross`，不阻断；`arm64_error_packages` 只作诊断。
+
+## 2. AI Migration 扫描与 C / 构建配置适配
+
+### 2.1 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
 
 * 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
   - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链、`scripts/plan9-analysis/plan9_analyzer.py` 和 `plan9_match.py` 接管。
@@ -20,7 +26,7 @@ metadata:
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
     - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
 
-### 1.1 取工具路径并校验
+### 2.1.1 取工具路径并校验
 
 工具由阶段 1 的 `tool_installer.py` 下载安装并登记，本阶段不下载、不定位：
 
@@ -37,7 +43,7 @@ export AI_MIGRATION_BIN
 
 仍不可用则向用户提问（提供已安装路径 / 手动下载 / 中止），门户链接用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。
 
-### 1.2 扫描与报告汇总
+### 2.1.2 扫描与报告汇总
 
 ```bash
 SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
@@ -65,17 +71,10 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 硬约束：
 
 - 不得绕过 `ai-migration` 去定位工具包内部脚本，也不得用 `python3` 调用其内部实现。
-- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 1.1 重新校验工具架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
+- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 2.1.1 重新校验工具架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
 - Automake 项目在扫描前必须先跑 `./configure` 生成 `Makefile`，否则扫描不全，此时 `-b` 传 `make`。
 
-## 2. 按阶段 3 锁定的路径处理生成器
-
-按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md)（入口与强制约束；阶段 1–3 与工具链准备见 [native-loader-prepare.md](references/native-loader-prepare.md)，编译调用与验证交付见 [native-loader-build.md](references/native-loader-build.md)）处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进第 4 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以 [native-loader-prepare.md](references/native-loader-prepare.md) 第 1.1 节的可行性核对结论为准。
-* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节三库算子与 `c2plan9.py` 流程。
-* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
-
-## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
+### 2.2 构建配置与 Build Tags 互斥修复（使基线构建通过）
 
 1. 构建配置：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
 2. 复核纯 Go 加速标签候选（`missing_arm64_accel_files`，人工复核）：核对 `preflight.json` 两端 `amd64_active`/`arm64_active`（null=待复核）；共享纯 Go 实现补齐 `arm64` 并实测正反构建后 `state_manager.py accel-tag --path <文件> --status done`；同包已有另一份 arm64 声明（如 `386 || amd64` 配同名 `arm64` 文件）则保留原标签，`--status skipped --note <活动文件、另一实现、验证命令、依据>`，计算入口验收独立执行。
@@ -89,20 +88,31 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
    - 含括号或逻辑或的标签由生成器调用 PATH 中 Go 1.17+ 的 `gofmt` 转换。保留全部旧式约束行，用 `go vet` 核对。缺工具或无法等价转换时停止生成，不得直接替换运算符。例如 `a && (b || c)` 对应两行 `// +build a` 和 `// +build b c`，不能写成 `// +build a,(b c)`。
    - 若还支持 `noasm`，实现条件应再加 `&& !noasm`，旧式行同步加 `,!noasm`，回退也要保留 `noasm` 分支。不得误排除同文件内其他入口。
    - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
-4. 快速互斥核查。以下以无额外约束为例。按包补测原有负向标签，确认每个入口恰有一个实现。
-   ```bash
-   GOOS=linux GOARCH=arm64 go build ./...
-   GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
-   GOOS=linux GOARCH=amd64 go build ./...
-   GOOS=linux GOARCH=amd64 go build -tags noasmtest ./...
-   ```
+4. 快速互斥核查由第 3 节 `go_verify_gate.py baseline --phase ready` 统一按包验证默认与负向标签构建，不要另写裸 `go build` 命令；确认每个入口恰有一个实现。
    - 正例。AMD64 始终选用原实现，ARM64 只在未设 `noasmtest` 时启用，则原 `!amd64` 回退改为 `!amd64 && (!arm64 || noasmtest)`。仅在这两端都受 `!noasmtest` 控制时使用 `(!amd64 && !arm64) || noasmtest`。
    - 反例。AMD64 不受标签控制时使用后一条件，加标签会重复定义。只写单行 `//go:build arm64` 会被 Go 1.16 忽略，且与 `noasmtest` 冲突。不得顺手把无关 Go 循环改写为 `for range N`。
 
-## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
+## 3. 适配后基线构建
 
-基线构建通过后：
-- `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
+第 2 节适配完成后运行 `go_verify_gate.py baseline --phase ready`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"`，按需 `--neg-tag`）。
+
+- 无纯 Go 回退的已登记 `amd64-only` 目标包（手写 `.s`、`avo` 或 `sonic-native` 作用域 `.s`，无同臂实现、非 `hw-probe` 且无纯 Go 回退）在 arm64 构建仅报 `missing function body` 或 `build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行；排除目标包后的其余业务包须真实编译通过。
+- 正例：目标包仅缺汇编实现且非目标包全部通过，回执 `ready_for_asm=true`、退出码 0。
+- 反例：目标包混入 `undefined:`、类型/语法错，或非目标包报错；整包记入 `unexpected_error_packages`，退出码 1，严禁放行。
+- `network_timeout`/`dependency_auth` 退出码 2，先用 `go_verify_gate.py go-env` 核对代理与缓存。`lightweight` 路径在此闭合阶段 4 并进入阶段 5。
+
+## 4. 生成器与 Plan 9 逐包迁移
+
+### 4.1 按阶段 3 锁定的路径处理生成器
+
+按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md)（入口与强制约束；阶段 1–3 与工具链准备见 [native-loader-prepare.md](references/native-loader-prepare.md)，编译调用与验证交付见 [native-loader-build.md](references/native-loader-build.md)）处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进 4.2 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走 4.2 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以 [native-loader-prepare.md](references/native-loader-prepare.md) 第 1.1 节的可行性核对结论为准。
+* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进 4.2 节三库算子与 `c2plan9.py` 流程。
+* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走 4.2 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
+
+### 4.2 Plan 9 汇编迁移与优化（按热度顺序推进）
+
+第 3 节 baseline ready 通过后（`lightweight` 路径已在第 3 节闭合阶段 4）：
 - `perf-kernel` 路径：
   - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁为省事剪枝目标回退纯 Go；按性能理由交付纯 Go 只走主 Skill 原则 3 的三把锁）。
   - 按[操作说明](references/plan9/plan9-operator-workflow.md)由单 Agent 在工作副本内按包串行推进。先用 `scripts/plan9-analysis/plan9_analyzer.py prepare --build-go "$BUILD_GO"` 准备 1 次提取器。
