@@ -2,7 +2,7 @@
 
 ## 入口
 
-阶段 4 由工具解析生效且符合准入边界的 amd64 汇编，输出计算语义、算子候选、参数绑定、优化结构证据、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[收敛与重构方案](AMD64静态分析收敛与重构方案.md)、[优化方案](AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
+阶段 4 由工具解析生效且符合准入边界的 amd64 汇编，输出计算语义、算子候选、参数绑定、优化结构证据、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[收敛与重构方案](../archive/analyze/AMD64静态分析收敛与重构方案.md)、[优化方案](../archive/analyze/AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
 
 静态分析引擎与规则资产均内置于迁移 Skill `migration/source-migration/go-kunpeng-migration/`：脚本位于 `scripts/plan9-analysis/`，规则资产位于 `assets/plan9-analysis/`。两个入口共用分析引擎，默认 `--scope` 为 `repo-callstack`。
 

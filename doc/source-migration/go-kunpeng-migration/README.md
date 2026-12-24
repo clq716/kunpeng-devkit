@@ -18,14 +18,14 @@ verified: ef740ee4
 | 要改什么 | 先读 | 代码（相对 Skill 目录） |
 | :--- | :--- | :--- |
 | 六阶段流程、状态、门禁、多路线 | [设计文档](go-kunpeng-migration%20设计文档.md) | `scripts/state_manager.py`、`scripts/go_verify_gate.py` |
-| Plan 9 全链路概览 | [流程与资产梳理](claude/Plan9迁移流程与资产梳理-20261224.md) | `scripts/plan9_*.py`、`scripts/c2plan9.py` |
+| Plan 9 全链路概览 | [流程与资产梳理](analyze/Plan9迁移流程与资产梳理.md) | `scripts/plan9_*.py`、`scripts/c2plan9.py` |
 | 单包交付命令 | [阶段 4 流程](analyze/Plan9阶段4流程收敛设计.md) | `scripts/plan9_deliver.py` |
 | 库内核的召回与对拍认定 | [通用召回与对拍认定](analyze/Plan9算子通用召回与对拍认定设计.md) | `scripts/plan9_adopt.py` |
 | 签名视图、聚合类型、循环段 | [签名展开与循环段](analyze/Plan9签名展开与循环段匹配设计.md) | `scripts/plan9_views.py` |
 | 带常量参数的算子 | [算子参数化](analyze/Plan9算子参数化设计.md) | `scripts/asset_registry.py` |
-| 短输入、内核性能、上下文包 | [耗时与性能分析](claude/Plan9迁移耗时与性能分析及优化思路-20261224.md) | `scripts/go_oracle.py`、`assets/plan9-arm64/` |
+| 短输入、内核性能、上下文包 | [耗时与性能分析](plans/Plan9迁移耗时与性能分析及优化思路-20261224.md) | `scripts/go_oracle.py`、`assets/plan9-arm64/` |
 | AMD64 静态分析 | [静态分析工具设计](analyze/AMD64静态分析工具设计.md)，专题见第 2 节 | `scripts/plan9-analysis/`、`assets/plan9-analysis/` |
-| Skill 的 Plan 9 参考文档 | [处置表](claude/plan9-docs-restructure-20261224/处置表.md)、[说法冲突核实](claude/plan9-docs-restructure-20261224/说法冲突核实.md) | `source-migration-scan/references/plan9/` |
+| Skill 的 Plan 9 参考文档 | [处置表](plans/plan9-docs-restructure-20261224/处置表.md)、[说法冲突核实](plans/plan9-docs-restructure-20261224/说法冲突核实.md) | `source-migration-scan/references/plan9/` |
 | 算子入库与溯源 | [收割工具](../../../tools/go-kunpeng-asset-harvester/SKILL.md) | `tools/go-kunpeng-asset-harvester/` |
 
 ## 2. 静态分析专题
@@ -48,10 +48,12 @@ verified: ef740ee4
 | 文档 | 内容 |
 | :--- | :--- |
 | [使用文档](go-kunpeng-migration%20使用文档.md) | 面向使用者：环境、触发方式、产物和异常处理 |
-| [全量迁移实测](Go源码迁移Skill全量迁移实测报告-20261224.md) | 11 个项目，被测版本 `9f43e29`，早于单包命令和试跑认定 |
-| [Plan 9 迁移实测记录](claude/Plan9迁移实测记录-20261224.md) | xxhash、fzf、parquet-go 的实验数据，版本 `8e80e21c` |
-| [三通道基线](Go源码迁移Skill三通道基线度量报告.md) | 145 个项目的通道分布，早于试跑认定 |
+| [全量迁移实测](reports/Go源码迁移Skill全量迁移实测报告-20261224.md) | 11 个项目，被测版本 `9f43e29`，早于单包命令和试跑认定 |
+| [Plan 9 迁移实测记录](reports/Plan9迁移实测记录-20261224.md) | xxhash、fzf、parquet-go 的实验数据，版本 `8e80e21c` |
+| [三通道基线](reports/Go源码迁移Skill三通道基线度量报告.md) | 145 个项目的通道分布，早于试跑认定 |
 | [资产沉淀报告](资产沉淀报告.md) | 由收割工具从 `asset-provenance-ledger.json` 生成，不要手改 |
+
+`archive/` 是已完成或被取代的文档，[归档索引](archive/README.md)写明每一篇的状态。除非追查历史，不要读。
 
 ## 4. 维护规则
 
