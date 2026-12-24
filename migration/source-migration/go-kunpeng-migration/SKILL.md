@@ -78,6 +78,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 #### 4.3a 生成器路线：Sonic Native（C++ 委托 → 生成）与 avo
 
 按阶段 3 锁定路线先处理生成器产物：Sonic Native 先登记 `delegation` 再用 `asm2arm_tool` 从 C 源码生成，产物用 `state_manager.py sonic-entry --mode SL|JIT ...` 登记，其 C 源码严禁参考 amd64 汇编；`avo` 重新生成 `*_arm64.s`。
+Sonic Native 的产物模式（JIT 或 SL）取阶段 3 确认的 `dep_sonic_native_mode`，不得先用另一种模式试跑。
 
 #### 4.3b Plan 9 逐包迁移
 

@@ -855,6 +855,104 @@ def _detect_sonic_native_config(p: Path, rel: str, suf: str) -> bool:
     return False
 
 
+# Sonic Native 入口在源架构上的两种形态。JIT：机器码文本由 loader 在运行时装载，证据是
+# WrapGoC 调用或 loader.CFunc 元数据；这里的 JIT 不是类型 JIT 编译器，loader.Load 不算证据。
+# SL：生成的 Plan 9 汇编静态链接，证据是带生成标记且定义了入口符号的 .s，或「入口地址加偏移」的子例程表。
+_SONIC_WRAPGOC_RE = re.compile(r"\b(?:loader\.)?WrapGoC\s*\(")
+_SONIC_CFUNC_RE = re.compile(r"\bloader\.CFunc\b")
+_GO_FUNC_DECL_PREFIX_RE = re.compile(r"\bfunc\s*(?:\([^)]*\)\s*)?$")
+_SONIC_SL_FORM_RE = re.compile(r"\b__\w*entry__\(\)\s*\+")
+_SONIC_SL_ENTRY_TEXT_RE = re.compile(r"^TEXT\s+·__\w*entry__\(SB\)", re.MULTILINE)
+_NON_SOURCE_ARCHES = frozenset({
+    "arm64", "arm", "386", "ppc64", "ppc64le", "riscv64", "s390x", "loong64",
+    "mips", "mipsle", "mips64", "mips64le", "wasm",
+})
+# 按指令集档位命名的目录：文件名与构建标签都不限架构时，用所在目录判断归属。
+_SOURCE_ISA_DIRS = frozenset({"amd64", "x86", "x86_64", "sse", "sse2", "sse4", "sse42", "avx", "avx2", "avx512"})
+_TARGET_ISA_DIRS = frozenset({"arm64", "aarch64", "neon", "asimd", "sve", "sve2"})
+SONIC_MODE_EVIDENCE_LIMIT = 20
+
+
+def _source_arch_scope(rel: str, tags: List[str]) -> str:
+    """文件相对源架构 amd64 的归属：`amd64`（限定源架构）、`neutral`（不限架构）或空串（其他架构）。
+
+    依次看文件名后缀、构建标签、所在目录的指令集档位名；前一项给出结论就不再看后一项。
+    """
+    *dirs, name = rel.split("/")
+    parts = set(name.rsplit(".", 1)[0].split("_"))
+    if "amd64" in parts:
+        return "amd64"
+    if parts & _NON_SOURCE_ARCHES:
+        return ""
+    tag_str = " ".join(tags)
+    if re.search(r"(?<![!\w])amd64\b", tag_str):
+        return "amd64"
+    if re.search(r"(?<![!\w])(?:%s)\b" % "|".join(sorted(_NON_SOURCE_ARCHES)), tag_str):
+        return ""
+    if _SOURCE_ISA_DIRS.intersection(dirs):
+        return "amd64"
+    if _TARGET_ISA_DIRS.intersection(dirs):
+        return ""
+    return "neutral"
+
+
+def _has_sonic_jit_form(code_only: str) -> bool:
+    """去注释后的 Go 源码里有 loader.CFunc 元数据或 WrapGoC 调用；WrapGoC 的函数声明本身不算。"""
+    if _SONIC_CFUNC_RE.search(code_only):
+        return True
+    for match in _SONIC_WRAPGOC_RE.finditer(code_only):
+        line_start = code_only.rfind("\n", 0, match.start()) + 1
+        if not _GO_FUNC_DECL_PREFIX_RE.search(code_only[line_start:match.start()]):
+            return True
+    return False
+
+
+def _sonic_go_mode_evidence(rel: str, tags: List[str], code_only: str) -> Optional[Tuple[str, str]]:
+    """Sonic Native 作用域内的非测试 Go 文件给出的入口形态证据，返回 (模式, 架构归属)；没有证据返回 None。"""
+    scope = _source_arch_scope(rel, tags)
+    if not scope:
+        return None
+    if _has_sonic_jit_form(code_only):
+        return "JIT", scope
+    if _SONIC_SL_FORM_RE.search(code_only):
+        return "SL", scope
+    return None
+
+
+def _sonic_asm_mode_evidence(pending_asms: List[Tuple[Path, str, str]]) -> List[Tuple[str, str, str]]:
+    """带生成标记且头部定义了入口符号的源架构 `.s` 是 SL 形态证据，返回 (模式, 架构归属, 路径) 列表。
+
+    只带生成标记、没有入口符号的 `.s`（例如运行时辅助桩）不算证据。
+    """
+    found: List[Tuple[str, str, str]] = []
+    for p, rel, _rel_dir in pending_asms:
+        head = _read_asm_head_lines(p)
+        if not _is_sonic_native_generated_head(head) or not _SONIC_SL_ENTRY_TEXT_RE.search("\n".join(head)):
+            continue
+        scope = _source_arch_scope(rel, extract_build_tags("\n".join(head)))
+        if scope:
+            found.append(("SL", scope, rel))
+    return found
+
+
+def _sonic_native_mode_info(evidence: List[Tuple[str, str, str]]) -> Dict[str, Any]:
+    """按源架构证据判定 Sonic Native 入口的原模式；限定 amd64 的证据优先于不限架构的文件。
+
+    `original_mode` 取 `JIT`、`SL`、`mixed`（两种形态并存）或 `unknown`（没有证据）。
+    """
+    for scope in ("amd64", "neutral"):
+        jit = sorted(rel for mode, sc, rel in evidence if sc == scope and mode == "JIT")
+        sl = sorted(rel for mode, sc, rel in evidence if sc == scope and mode == "SL")
+        if jit or sl:
+            return {
+                "original_mode": "mixed" if jit and sl else ("JIT" if jit else "SL"),
+                "evidence_scope": scope,
+                "jit_evidence": jit[:SONIC_MODE_EVIDENCE_LIMIT],
+                "sl_evidence": sl[:SONIC_MODE_EVIDENCE_LIMIT],
+            }
+    return {"original_mode": "unknown", "evidence_scope": "", "jit_evidence": [], "sl_evidence": []}
+
+
 def _is_non_prod(rel_path: str) -> bool:
     """vendor 与 testdata 下的文件不参与生产代码信号扫描。"""
     parts = Path(rel_path).parts
@@ -1203,7 +1301,7 @@ def _scan_go_file(
     is_test = p.name.endswith("_test.go")
     signals: Dict[str, Any] = {
         "tags": tags, "benchmarks": [], "negative_tags": [],
-        "avo": None, "avo_dirs": [], "cgo": None, "audit_records": [],
+        "avo": None, "avo_dirs": [], "cgo": None, "audit_records": [], "sonic_mode": None,
     }
     if is_test:
         signals["benchmarks"] = re.findall(r"(?m)^func\s+(Benchmark\w+)\s*\(", txt)
@@ -1212,6 +1310,8 @@ def _scan_go_file(
 
     # 通过 Go import 识别 avo 生成器（不限于 _generate/ 目录）
     code_only = strip_go_comments(txt)
+    if not is_test and in_sonic_native_scope(rel):
+        signals["sonic_mode"] = _sonic_go_mode_evidence(rel, tags, code_only)
     m_avo = re.search(r'"([^"\s]+/avo)(?:/(?:build|gotypes|operand|reg|attr|ir|x86|arm64))?"', code_only)
     if not is_test and m_avo:
         avo_module = m_avo.group(1)
@@ -1276,6 +1376,7 @@ def _scan_project_files(project_root: Path, all_files: List[Path]) -> Dict[str, 
     negative_tag_files, not_arm64_files, not_amd64_fallback_files, missing_arm64_accel_files = [], [], [], []
     avo_generators: List[Dict[str, Any]] = []
     sonic_native = False
+    sonic_mode_evidence: List[Tuple[str, str, str]] = []
     go_file_count = 0
     audit_sinks = {
         "negative_fallback": negative_tag_files, "not_arm64": not_arm64_files,
@@ -1335,6 +1436,8 @@ def _scan_project_files(project_root: Path, all_files: List[Path]) -> Dict[str, 
             avo_pkg_dirs.update(signals["avo_dirs"])
         if signals["cgo"]:
             cgo_files.append(signals["cgo"])
+        if signals["sonic_mode"]:
+            sonic_mode_evidence.append((*signals["sonic_mode"], rel))
         for sink_key, audit_record in signals["audit_records"]:
             audit_sinks[sink_key].append(audit_record)
 
@@ -1344,7 +1447,8 @@ def _scan_project_files(project_root: Path, all_files: List[Path]) -> Dict[str, 
         "cgo_files": cgo_files, "raw_c_cpp_files": raw_c_cpp_files, "gnu_asm_files": gnu_asm_files,
         "avo_generators": avo_generators, "avo_gen_dirs": avo_gen_dirs, "avo_pkg_dirs": avo_pkg_dirs,
         "all_gomods": all_gomods, "all_gomod_details": all_gomod_details,
-        "sonic_native": sonic_native, "vendor_bins": vendor_bins, "go_file_count": go_file_count,
+        "sonic_native": sonic_native, "sonic_mode_evidence": sonic_mode_evidence,
+        "vendor_bins": vendor_bins, "go_file_count": go_file_count,
         "negative_tag_files": negative_tag_files, "not_arm64_files": not_arm64_files,
         "not_amd64_fallback_files": not_amd64_fallback_files,
         "missing_arm64_accel_files": missing_arm64_accel_files,
@@ -1995,6 +2099,9 @@ def scan_project(
             "avo": fs["avo_generators"],
             "sonic_native": fs["sonic_native"],
             "sonic_loader": _inspect_sonic_loader_dep(build_sys, host),
+            **({"sonic_native_mode": _sonic_native_mode_info(
+                fs["sonic_mode_evidence"] + _sonic_asm_mode_evidence(fs["pending_asms"])
+            )} if fs["sonic_native"] else {}),
         },
         # 归属互斥：plan9_asm / avo_generated_asm 取自通用汇编清单，sonic_native_asm 取自
         # 只登记路径与大小的 Sonic Native 清单，两侧来源不相交。
@@ -2881,6 +2988,48 @@ def _stage2_test_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
     return items
 
 
+SONIC_MODE_OPTION_LABELS = {
+    "jit": "按 JIT 生成（机器码文本由 loader 在运行时装载）",
+    "sl": "按 SL 生成（Plan 9 汇编静态链接）",
+}
+
+
+def _stage2_sonic_mode_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """项目含 Sonic Native 生成链时生成 ARM64 产物模式待确认项；推荐值取源架构的原模式，另一种按例外列出。"""
+    gens = proj.get("generators") or {}
+    if not gens.get("sonic_native"):
+        return []
+    info = gens.get("sonic_native_mode") or {}
+    original = str(info.get("original_mode") or "unknown")
+    evidence = [str(x) for x in (info.get("jit_evidence") or [])] + [str(x) for x in (info.get("sl_evidence") or [])]
+    shown = "、".join(evidence[:3]) + (" 等" if len(evidence) > 3 else "")
+    tail = "若走 Sonic Native 路线，ARM64 产物按哪种模式生成？"
+    exception = "例外：与源架构不同，须写明原因"
+    if original in ("JIT", "SL"):
+        keep, other = original.lower(), ("sl" if original == "JIT" else "jit")
+        question = f"Sonic Native 入口在源架构上是 {original} 形态（证据：{shown}）。{tail}"
+        options = [
+            {"id": keep, "label": f"{SONIC_MODE_OPTION_LABELS[keep]}，与源架构一致（推荐）"},
+            {"id": other, "label": f"{SONIC_MODE_OPTION_LABELS[other]}，{exception}"},
+        ]
+    elif original == "mixed":
+        question = f"Sonic Native 入口在源架构上同时有 JIT 与 SL 两种形态（证据：{shown}）。{tail}"
+        options = [
+            {"id": "per_entry", "label": "各入口保留源架构上各自的模式（推荐）"},
+            {"id": "jit", "label": f"全部{SONIC_MODE_OPTION_LABELS['jit']}，{exception}"},
+            {"id": "sl", "label": f"全部{SONIC_MODE_OPTION_LABELS['sl']}，{exception}"},
+        ]
+    else:
+        question = f"没有找到 Sonic Native 入口在源架构上的形态证据。{tail}"
+        options = [{"id": key, "label": label} for key, label in SONIC_MODE_OPTION_LABELS.items()]
+        options.append({"id": "per_entry", "label": "各入口分别确定模式（两种形态并存时选）"})
+    return [_pending_item(
+        "dep_sonic_native_mode", "依赖分析", question, options,
+        "JIT 指机器码文本加 loader 运行时装载（WrapGoC 绑定），不是类型 JIT 编译器；SL 指生成的 Plan 9 汇编静态链接。"
+        "选定后构建、登记与门禁按此校验，阶段 4 不得自行改用另一种模式",
+    )]
+
+
 def _sonic_loader_switch_needed(proj: Dict[str, Any]) -> bool:
     """项目走 Sonic Native 且官方 sonic/loader 仍被锁定时需要 loader 切换评审。"""
     gens = proj.get("generators") or {}
@@ -2915,7 +3064,8 @@ def _stage2_sonic_loader_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
             {"id": "keep_locked_verified", "label": "保持当前锁定版本（已自行核实 arm64 可用）"},
             {"id": "fallback_sl_exception", "label": "不切换 loader，仅按 SL 模式生成"},
         ],
-        "配套仓库与子目录取自 tool-sources.json；本地路径 replace 会带本机路径告警，交付时不可跨机复用",
+        "配套仓库与子目录取自 tool-sources.json；本地路径 replace 会带本机路径告警，交付时不可跨机复用；"
+        "选「仅按 SL 模式生成」时 dep_sonic_native_mode 须同为 sl",
     )]
 
 
@@ -2957,13 +3107,14 @@ def build_stage2_pending(
     project_root: Path,
     confirmed: Optional[List[Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
-    """把阶段 2 的依赖类证据转成待确认项（范围决策、vendor、replace、loader、amd64 专属、委托与测试）。"""
+    """把阶段 2 的依赖类证据转成待确认项（范围决策、产物模式、vendor、replace、loader、amd64 专属、委托与测试）。"""
     proj = doc.get("project", {})
     blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
     if confirmed is None:
         confirmed = load_layered_confirmed_list(None)
     items: List[Dict[str, Any]] = []
     items.extend(_stage2_scope_items(blockers, proj))
+    items.extend(_stage2_sonic_mode_items(proj))
     items.extend(_vendor_x86_items(proj))
     items.extend(_missing_replace_items(project_root, proj))
     items.extend(_stage2_sonic_loader_items(proj))
@@ -3011,7 +3162,7 @@ GENERATED_PENDING_IDS = frozenset({
     "env_cpp_skill", "env_go_proxy_offline", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
     "dep_standalone_cpp", "dep_native_c_delegation", "dep_testdata_missing", "dep_test_network",
-    "dep_sonic_loader_switch", "dep_amd64_only_modules",
+    "dep_sonic_loader_switch", "dep_sonic_native_mode", "dep_amd64_only_modules",
     "asm_arch_unconfirmed",
 })
 GENERATED_PENDING_PREFIXES = ("dep_vendor_binary_", "dep_replace_missing_")

@@ -27,7 +27,10 @@ grep -En 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:gen
 - 切换方式以远端固定版本优先：`require` 或 `replace` 到远端 `module@version` 可跨机复用；本机路径 `replace`（目标以 `.` 或 `/` 开头）会让 `switch_items` 记 `portable_warning: true`，`gate` 告警并在交付报告写明补丁不可跨机复用，只在拿不到远端版本时用。
 - JIT 需要 `--tmpl` 模板与 `loader.WrapGoC` 形态的导出层，项目通常只带源架构模板；缺模板说明接入层待补，不得据此判定 loader 不支持目标架构。
 - 依赖中已生成的 native 文本包是架构专属的：loader 支持目标架构只解决能否编译，不提供文本，须逐包确认目标架构覆盖。
-- 模式以核对结论为准并记录依据；确需把 JIT 入口改成 SL 时按例外登记并经用户确认，不得静默互换。
+- 模式由用户在阶段 3 确认：待确认项 `dep_sonic_native_mode` 的推荐值是预检判定的原模式（`jit` 或 `sl`），两种形态并存时推荐 `per_entry`，没有证据时三项都列出且不给推荐值。未确认时 `confirm` 拒绝进入阶段 4。
+- 确需改用另一种模式属于例外：先向用户说明原因并取得确认，再运行 `state_manager.py decision --id dep_sonic_native_mode --choice <jit|sl> --note <原因>`。没有备注时 `confirm`、`build`、`sonic-entry` 与 `gate` 都拒绝。
+- 选 `dep_sonic_loader_switch=fallback_sl_exception` 时 `dep_sonic_native_mode` 须同为 `sl`，否则 `confirm` 判两项矛盾。
+- Good：源架构是 `loader.WrapGoC` 加机器码文本，确认 `jit` 后按 `--mode JIT --tmpl` 生成。Bad：因为 SL 接入层更简单就先用 `--mode SL` 试跑，或把机器码文本当成 SL。
 
 ## 2. 准备工具链（阶段 3 确认后每台机器一次）
 

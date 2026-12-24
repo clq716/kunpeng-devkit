@@ -2,11 +2,13 @@
 
 > 适用范围：仅当项目含 Sonic Native JIT/SL Loader 且阶段 3 选定 `generator_route == sonic-native` 时使用；常规 Plan 9 汇编走 [plan9-operator-workflow.md](plan9/plan9-operator-workflow.md)。
 
-正文按主题拆分（规则、命令、路径与 URL 逐字搬运）：阶段 1–3 VL 探测、1.1 JIT 可行性核对与 2 工具链准备见 [native-loader-prepare.md](native-loader-prepare.md) L5-L51；3 编译与调用 `asm2arm_tool` 与 4 验证交付见 [native-loader-build.md](native-loader-build.md) L5-L54。
+正文按主题拆分（规则、命令、路径与 URL 逐字搬运）：阶段 1–3 VL 探测、1.1 JIT 可行性核对与 2 工具链准备见 [native-loader-prepare.md](native-loader-prepare.md) L5-L54；3 编译与调用 `asm2arm_tool` 与 4 验证交付见 [native-loader-build.md](native-loader-build.md) L5-L67。
 
 强制约束：
 - 不得手改生成的机器码字节数组、`WORD` 编码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
-- Native JIT 与静态链接（SL）按入口保留原模式，不得互换；发行版 LLVM 不可替代定制 LLVM19（须通过 `-mllvm=--go-frame` 探测）。
+- 模式按源架构入口的形态判定。机器码文本由 `loader.WrapGoC` 在运行时装载、带 `loader.CFunc` 元数据的是 JIT；生成的 Plan 9 `.s` 静态链接、子例程表写成入口地址加偏移的是 SL。这里的 JIT 不是类型 JIT 编译器。
+- ARM64 产物按入口保留原模式，不得互换。预检把判定写在 `generators.sonic_native_mode`，阶段 3 由用户确认 `dep_sonic_native_mode`，`build`、`sonic-entry` 与 `gate` 按确认结果校验，细则见 [第 1.1 节](native-loader-prepare.md)。
+- 发行版 LLVM 不可替代定制 LLVM19（须通过 `-mllvm=--go-frame` 探测）。
 - 选定 JIT 或 SL 前必须完成第 1.1 节的 JIT 可行性核对；不得仅凭上游已发布的 loader 版本缺目标架构实现就判定 JIT 不可用。
 - 生成任何 SVE 目标前必须探测并确认目标机 SVE 向量长度 (VL，字节)，且显式传入 `--vl=<bytes>`，严禁默认写死 `32` 或留空。
 - Sonic Native 作用域（`/native/`、`/loader/` 目录与 `native_amd64` 产物，即预检 `cgo.sonic_native_c_files` 与 `plan9_asm.sonic_native_asm_files`）的实现与生成物排除出 CPG、brief、三库算子与优先级排序流程；严禁读取、移植其 amd64 汇编或机器码。

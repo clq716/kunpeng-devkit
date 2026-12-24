@@ -30,7 +30,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 文件 | 内容 |
 | :--- | :--- |
 | `reports/dependency_analysis_<项目名>.md` | go.mod 依赖（含只读探测结论与纯 Go 回退性能优化提示）、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 预编译二进制、构建标签、汇编生成器、测试用例与 testdata、待用户手动确认清单八节 |
-| `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块，含 `dep_sonic_loader_switch` 与 `dep_amd64_only_modules`），无项时写「无待确认项」 |
+| `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块，含 `dep_sonic_native_mode`、`dep_sonic_loader_switch` 与 `dep_amd64_only_modules`），无项时写「无待确认项」 |
 | `reports/stage_2_switch_list.md` | 命中免检清单的待切换依赖，不生成待确认项 |
 
 ## 步骤
@@ -42,6 +42,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - `build_system.go_mod` 与 `go_mods`：汇总各模块声明、私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
    - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码；其中含 x86 专属 intrinsics、头或内联汇编的记入 `sonic_native_c_adapt_files` 并生成 `dep_native_c_delegation`）；
    - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
+   - Sonic Native 产物模式：`generators.sonic_native_mode` 按源架构证据给出 `original_mode`（`JIT`、`SL`、`mixed` 或 `unknown`）与证据文件，并生成 `dep_sonic_native_mode`，推荐值取原模式，另一种模式按例外列出；
    - `dependencies.third_party_probe`：`preflight_scan.py` 调 `scripts/go_dep_probe.py` 只读探测项目实际 import 的外部模块，按四档给结论：`arm64-blocked`（架构不匹配）、`arm64-pure-go-fallback`（静态未见架构障碍，arm64 为纯 Go 回退）、`arm64-supported`（静态未见架构障碍）、`unknown`（未知待验证）；本地找不到源码的模块标 `source-unavailable`（未知待验证）。只有 `arm64-blocked` 且未被 loader 切换项或免检清单接管的模块生成 `dep_amd64_only_modules`，`arm64-pure-go-fallback` 只在报告给性能优化提示、不阻塞阶段 3；
    - loader 类依赖：`generators.sonic_loader` 记录官方 sonic/loader 的 `gomod_path`、`locked_version`、`has_replace`/`replace_target`、配套仓库与子目录（`default_repo`/`default_subpath`，取自 `tool-sources.json`）与本机 `local_loader_dir`/`local_loader_ready`；`needs_switch_review` 为真时生成 `dep_sonic_loader_switch`（`remote_replace_or_require` 推荐、`local_replace_loader`、`keep_locked_verified`、`fallback_sl_exception`），远端固定版本优先于本机路径 `replace`。核对以配套仓库为准，本机模块缓存只作线索；存在目标架构实现时不得据上游已发布版本判定不可行，结论与证据进阶段 3 待确认项；
    - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；`sonic_native_asm_files` 只登记路径与大小，不读内容、不进通用汇编清单；按[平台查询登记条件](../source-migration-scan/references/plan9/plan9-source-disposition.md)逐个核对空探测及真实 ARM64 空实现，无法确认时保留待处理；

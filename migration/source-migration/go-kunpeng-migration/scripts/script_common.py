@@ -206,6 +206,68 @@ def hash_file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+# ---- Sonic Native 产物模式决策（阶段 3 待确认项 dep_sonic_native_mode）----
+# confirm、sonic-entry、gate 与 asm2arm_build.py build 共用下面的判定，规则只写这一处。
+SONIC_MODE_CHOICES = ("jit", "sl", "per_entry")
+# confirm 自动写入决策记录时用的备注；它不算用户写下的原因。
+CONFIRM_AUTO_NOTE = "阶段 3 confirm"
+SONIC_MODE_REDECIDE_HINT = (
+    "先经用户确认，再运行 state_manager.py decision --id dep_sonic_native_mode "
+    "--choice <jit|sl> --note <原因> 重新登记"
+)
+
+
+def sonic_mode_choice(decisions: Any) -> str:
+    """取 dep_sonic_native_mode 的选项值（小写）；兼容 {id: 选项} 与 {id: {choice, note}} 两种结构。"""
+    raw = (decisions or {}).get("dep_sonic_native_mode")
+    if isinstance(raw, dict):
+        raw = raw.get("choice")
+    return str(raw or "").strip().lower()
+
+
+def sonic_mode_note(decision_entries: Any, choice: str) -> str:
+    """取例外原因：只认与当前选项对应、由 decision --note 写下的备注，confirm 自动写的备注不算原因。"""
+    entry = (decision_entries or {}).get("dep_sonic_native_mode")
+    if not isinstance(entry, dict) or str(entry.get("choice") or "").strip().lower() != choice:
+        return ""
+    note = str(entry.get("note") or "").strip()
+    return "" if note == CONFIRM_AUTO_NOTE else note
+
+
+def sonic_mode_decision_problem(original: str, choice: str, note: str) -> Optional[str]:
+    """已登记的产物模式决策是否成立：成立返回 None，否则返回一句可直接展示的问题。
+
+    不成立有三种：尚未确认；per_entry 用在源架构只有一种形态的工程上；与源架构原模式不同却没有写明原因。
+    预检没有找到形态证据（unknown）时三个选项都可选，避免漏判把两种形态并存的工程卡死。
+    """
+    if choice not in SONIC_MODE_CHOICES:
+        return (
+            f"dep_sonic_native_mode 未确认：走 Sonic Native 路线须在阶段 3 让用户选定产物模式"
+            f"（预检判定源架构原模式为 {original}），再运行 state_manager.py decision "
+            "--id dep_sonic_native_mode --choice <jit|sl|per_entry>"
+        )
+    if choice == "per_entry":
+        if original in ("mixed", "unknown"):
+            return None
+        return (
+            f"dep_sonic_native_mode=per_entry 不适用：预检判定源架构只有 {original} 一种形态，"
+            "请用户改选 jit 或 sl 后重新登记"
+        )
+    if original in ("JIT", "SL", "mixed") and choice.upper() != original and not note.strip():
+        return f"dep_sonic_native_mode={choice} 与源架构原模式 {original} 不同，属于例外：{SONIC_MODE_REDECIDE_HINT}"
+    return None
+
+
+def sonic_mode_mismatch(choice: str, mode: str) -> Optional[str]:
+    """入口登记或构建用的模式须与确认结果一致；per_entry 下各入口各取其模式，不比较。"""
+    if choice == "per_entry" or str(mode).upper() == choice.upper():
+        return None
+    return (
+        f"mode={mode} 与阶段 3 确认的 dep_sonic_native_mode={choice} 不一致；"
+        f"确需改用另一种模式时{SONIC_MODE_REDECIDE_HINT}"
+    )
+
+
 def load_json_dict(path: Optional[Path]) -> Dict[str, Any]:
     """容错读取 JSON 对象文件；路径缺失、不可读、损坏或顶层非 dict 时返回空字典。"""
     if path is None:

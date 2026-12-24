@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """asm2arm 构建驱动：把 C/.s 经自定义 Clang 与 asm2arm_tool 生成 ARM64 Plan 9 汇编或 JIT 代码。
 
-统一承担：C 到 ARM64 Plan 9 汇编（`--mode SL`）与 Sonic Native 代码生成（`--mode JIT`）、
+统一承担：Sonic Native 两种产物形态的生成（`--mode SL` 为 Plan 9 汇编静态链接，`--mode JIT` 为机器码文本
+加 loader 运行时装载；Sonic Native 项目的模式以阶段 3 确认的 dep_sonic_native_mode 为准）、
 宿主 SVE 向量长度（VL）探测与传递（`--vl=<字节>`）、`-mllvm=--go-frame` 支持校验、
 栈用量与 LLVM 向量化 remark 解析、SL 产物 Go 1.16+ 双构建标签保证，
 以及用 `go tool asm` 验证生成的 `.s`。
@@ -47,6 +48,10 @@ from script_common import (  # noqa: E402
     pick_executable,
     run_process_group,
     scan_header_comments,
+    sonic_mode_choice,
+    sonic_mode_decision_problem,
+    sonic_mode_mismatch,
+    sonic_mode_note,
     to_legacy_build_tags,
 )
 import clang_ast  # noqa: E402
@@ -146,16 +151,61 @@ def _cpuinfo_has_sve() -> bool:
     return False
 
 
+def _state_work_dir(work_dir: Optional[Path], preflight_path: Optional[Path]) -> Optional[Path]:
+    """定位任务 WORK_DIR：显式传入优先，否则由 `reports/preflight.json` 的位置反推；都没有返回 None。"""
+    if work_dir is not None:
+        return work_dir
+    if preflight_path is None:
+        return None
+    try:
+        pf_parent = preflight_path.resolve().parent
+    except OSError:
+        pf_parent = preflight_path.parent
+    return pf_parent.parent if pf_parent.name == "reports" else None
+
+
+def resolve_build_mode(requested: Optional[str], work_dir: Optional[Path], preflight_path: Optional[Path]) -> str:
+    """解析构建模式：走 Sonic Native 路线的项目以阶段 3 确认的 dep_sonic_native_mode 为准，其余场景缺省为 SL。
+
+    预检判定了原模式而阶段 3 尚未确认时拒绝构建；`--mode` 与确认结果不一致时拒绝构建，
+    不在这里改用另一种模式。
+    """
+    mode = str(requested or "").upper()
+    wd = _state_work_dir(work_dir, preflight_path)
+    pf_path = preflight_path or (wd / "reports" / "preflight.json" if wd else None)
+    gens = ((load_json_dict(pf_path).get("project") or {}).get("generators") or {}) if pf_path else {}
+    info = gens.get("sonic_native_mode")
+    if not (gens.get("sonic_native") and isinstance(info, dict)):
+        return mode or "SL"
+    decisions = (load_json_dict(wd / "reports" / "migration_state.json").get("decisions") or {}) if wd else {}
+
+    def _choice(key: str) -> str:
+        raw = decisions.get(key)
+        return str((raw.get("choice") if isinstance(raw, dict) else raw) or "").strip().lower()
+
+    route = _choice("dep_generator_route") or _choice("generator_route")
+    if route and route != "sonic-native":
+        return mode or "SL"
+    original = str(info.get("original_mode") or "unknown")
+    choice = sonic_mode_choice(decisions)
+    problem = sonic_mode_decision_problem(original, choice, sonic_mode_note(decisions, choice))
+    if problem:
+        raise Asm2ArmError(f"MODE_UNCONFIRMED: {problem}")
+    if choice == "per_entry":
+        if not mode:
+            raise Asm2ArmError(
+                "MODE_REQUIRED: dep_sonic_native_mode=per_entry，须显式传 --mode SL|JIT，取该入口在源架构上的模式"
+            )
+        return mode
+    mismatch = sonic_mode_mismatch(choice, mode) if mode else None
+    if mismatch:
+        raise Asm2ArmError(f"MODE_MISMATCH: {mismatch}")
+    return choice.upper()
+
+
 def _load_state_vl_decision(work_dir: Optional[Path], preflight_path: Optional[Path]) -> Optional[str]:
     """从 WORK_DIR 的 migration_state.json 读出阶段 3 的 env_sve_vl 决策项；读不到返回 None。"""
-    wd = work_dir
-    if wd is None and preflight_path is not None:
-        try:
-            pf_parent = preflight_path.resolve().parent
-        except OSError:
-            pf_parent = preflight_path.parent
-        if pf_parent.name == "reports":
-            wd = pf_parent.parent
+    wd = _state_work_dir(work_dir, preflight_path)
     if wd is None:
         return None
     st = load_json_dict(wd / "reports" / "migration_state.json")
@@ -2061,9 +2111,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     """单次构建入口：先探测 VL 与工具链，再调用 _build_single 并输出 JSON 回执。"""
     if not args.input and not args.asm_input:
         raise Asm2ArmError("One of `--input` (.c) or `--asm-input` (.s) is required")
-    _require_persistent_output(args, args.mode.upper())
-
     work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
+    args.mode = resolve_build_mode(args.mode, work_dir, args.preflight)
+    _require_persistent_output(args, args.mode)
+
     vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
     uses_sve = _tier_uses_sve(args.tier, args.march, args.features)
     if uses_sve and not vl_info.get("vl_bytes"):
@@ -2558,7 +2609,11 @@ def _batch_variant_args(
         return pp if pp.is_absolute() else (base_dir / pp).resolve()
 
     return argparse.Namespace(
-        mode=v.get("mode") or manifest.get("mode") or "SL",
+        mode=resolve_build_mode(
+            v.get("mode") or manifest.get("mode"),
+            args.work_dir.resolve() if getattr(args, "work_dir", None) else None,
+            args.preflight,
+        ),
         tier=tier,
         input=_res(v.get("input")),
         asm_input=_res(v.get("asm_input")),
@@ -2726,7 +2781,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_bld = sub.add_parser("build", help="Compile C/.s and generate ARM64 Plan 9 (.s) or JIT code via asm2arm_tool")
     _add_common_tool_flags(p_bld)
-    p_bld.add_argument("--mode", choices=["SL", "JIT"], default="SL", help="asm2arm_tool mode: SL (Plan 9 .s) or JIT")
+    p_bld.add_argument(
+        "--mode", choices=["SL", "JIT"], default=None,
+        help="asm2arm_tool mode: SL (Plan 9 .s) or JIT. In a Sonic Native project it defaults to the mode "
+             "confirmed as dep_sonic_native_mode and must not differ from it; elsewhere it defaults to SL",
+    )
     p_bld.add_argument("--tier", choices=["scalar", "neon", "sve"], default="neon", help="Target ISA tier")
     p_bld.add_argument("--input", type=Path, help="Freestanding C input file")
     p_bld.add_argument("--asm-input", type=Path, help="Pre-compiled Custom Clang ARM64 .s input file")
@@ -2782,6 +2841,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+# 错误前缀到 JSON status 的映射；命中时退出码为 2，其余错误为 1。
+_STATUS_ERRORS = (
+    ("VL_MISSING", "vl_missing"), ("TOOL_MISSING", "tool_missing"),
+    ("MODE_UNCONFIRMED", "mode_unconfirmed"), ("MODE_MISMATCH", "mode_mismatch"), ("MODE_REQUIRED", "mode_required"),
+)
+
+
 def main() -> int:
     """解析命令行并分发到子命令；把已知异常转换为 JSON 状态输出与对应退出码。"""
     args = _build_parser().parse_args()
@@ -2798,8 +2864,8 @@ def main() -> int:
             raise Asm2ArmError(f"Unknown command: {args.cmd}")
         return handler(args)
     except (Asm2ArmError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        if "VL_MISSING" in str(exc) or "TOOL_MISSING" in str(exc):
-            status = "vl_missing" if "VL_MISSING" in str(exc) else "tool_missing"
+        status = next((name for key, name in _STATUS_ERRORS if key in str(exc)), None)
+        if status:
             sys.stdout.write(json.dumps({"status": status, "error": str(exc)}, ensure_ascii=False, indent=2) + "\n")
             sys.stderr.write(f"asm2arm_build: {exc}\n")
             return 2

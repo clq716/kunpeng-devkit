@@ -35,7 +35,9 @@ if str(_SCRIPT_DIR) not in sys.path:
 from upstream_c_sniff import c_arch_signals  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
+    CONFIRM_AUTO_NOTE,
     ORACLE_MODES,  # noqa: E402
+    SONIC_MODE_CHOICES,
     SIGNOFF_ENV,  # noqa: E402
     VERIFICATION_STATUSES,  # noqa: E402
     amd64_target_state,  # noqa: E402
@@ -52,6 +54,10 @@ from script_common import (
     parse_go_proxy_offline_decision,
     parse_go_semver,
     signoff_complete,
+    sonic_mode_choice,
+    sonic_mode_decision_problem,
+    sonic_mode_mismatch,
+    sonic_mode_note,
     parse_sve_vl_choice,
     required_go_version,
     scalar_oracle_record,
@@ -912,6 +918,10 @@ def cmd_set_track(args: argparse.Namespace) -> int:
 def cmd_decision(args: argparse.Namespace) -> int:
     """登记单条阶段 3 用户决策，并同步写入其别名键以兼容多处查询。"""
     doc = load_state(args.work_dir)
+    if args.id == "dep_sonic_native_mode":
+        args.choice = str(args.choice or "").strip().lower()
+        if args.choice not in SONIC_MODE_CHOICES:
+            raise ValueError("dep_sonic_native_mode 只接受 --choice jit|sl|per_entry")
     entry = {
         "choice": args.choice,
         "note": args.note or "",
@@ -1044,6 +1054,7 @@ def _validate_confirmation_blockers(
     gate_failures: List[str] = []
     # 走 Sonic Native 又有需源码级适配的 C 源时，登记跳过必须写明跳过的 kernel 范围。
     if str(combined.get("generator_route") or combined.get("dep_generator_route") or "") == "sonic-native":
+        gate_failures.extend(_sonic_mode_decision_problems(combined, preflight, decision_entries))
         adapt_files = _sonic_native_scope(preflight)["c_adapt_files"]
         for dec_id, choice in (("dep_native_c_delegation", "skip"), ("env_cpp_skill", "skip_cpp_skill")):
             if not adapt_files or str(combined.get(dec_id) or "") != choice:
@@ -1307,7 +1318,10 @@ def _record_confirm_decisions(
 ) -> None:
     """将阶段 3 confirm 收集的决策与默认策略记录写入状态文档。"""
     for k, v in dec_map.items():
-        rec = {"choice": v, "note": "阶段 3 confirm", "recorded_at": now_iso()}
+        prev = doc["decisions"].get(k)
+        if isinstance(prev, dict) and str(prev.get("choice") or "").strip() == v:
+            continue  # 选项没变：保留 decision 命令登记的备注与问题原文
+        rec = {"choice": v, "note": CONFIRM_AUTO_NOTE, "recorded_at": now_iso()}
         doc["decisions"][k] = rec
         alias = DECISION_ALIASES.get(k)
         if alias:
@@ -1329,7 +1343,7 @@ def _record_confirm_decisions(
         "confirm_proceed",
         {
             "choice": confirm_choice,
-            "note": "阶段 3 confirm",
+            "note": CONFIRM_AUTO_NOTE,
             "recorded_at": now_iso(),
         },
     )
@@ -1375,6 +1389,55 @@ def _scope_paths(values: Any) -> List[str]:
     return sorted(set(out))
 
 
+def _sonic_mode_decision_problems(
+    combined: Dict[str, str],
+    preflight: Dict[str, Any],
+    decision_entries: Optional[Dict[str, Any]],
+) -> List[str]:
+    """走 Sonic Native 路线时校验产物模式决策：决策本身须成立，且不与 loader 决策矛盾。
+
+    预检没有给出 `sonic_native_mode`（旧版预检结果）时不校验，重跑预检后生效。
+    """
+    gens = (preflight.get("project") or {}).get("generators") or {}
+    info = gens.get("sonic_native_mode")
+    if not isinstance(info, dict):
+        return []
+    original = str(info.get("original_mode") or "unknown")
+    choice = sonic_mode_choice(combined)
+    problem = sonic_mode_decision_problem(original, choice, sonic_mode_note(decision_entries, choice))
+    problems = [problem] if problem else []
+    loader_choice = str(combined.get("dep_sonic_loader_switch") or "").strip()
+    if choice in ("jit", "per_entry") and loader_choice == "fallback_sl_exception":
+        problems.append(
+            f"dep_sonic_native_mode={choice} 与 dep_sonic_loader_switch=fallback_sl_exception 矛盾："
+            "JIT 产物需要目标架构可用的 loader"
+        )
+    return problems
+
+
+def _sonic_original_mode(doc: Dict[str, Any], work_dir: Optional[Path]) -> str:
+    """取预检判定的源架构原模式：优先用确认时写入状态的值，尚未确认时读任务目录里的预检结果。"""
+    original = str((doc.get("sonic_native_scope") or {}).get("original_mode") or "")
+    if original or work_dir is None:
+        return original
+    preflight = load_json_dict(work_dir / "reports" / "preflight.json") or {}
+    gens = (preflight.get("project") or {}).get("generators") or {}
+    return str((gens.get("sonic_native_mode") or {}).get("original_mode") or "")
+
+
+def _sonic_entry_mode_problem(doc: Dict[str, Any], mode: str, work_dir: Optional[Path] = None) -> Optional[str]:
+    """入口模式须与阶段 3 确认的产物模式一致；预检没有给出原模式（旧版预检结果）时不校验。"""
+    original = _sonic_original_mode(doc, work_dir)
+    if not original:
+        return None
+    decisions = doc.get("decisions") or {}
+    choice = sonic_mode_choice(decisions)
+    return (
+        sonic_mode_decision_problem(original, choice, sonic_mode_note(decisions, choice))
+        or sonic_mode_mismatch(choice, mode)
+    )
+
+
 def _sonic_native_scope(preflight: Dict[str, Any]) -> Dict[str, Any]:
     """汇总预检划定的 Sonic Native 范围，供阶段 4 顺序校验与阶段 5 门禁独立消费。"""
     proj = preflight.get("project") or {}
@@ -1383,6 +1446,7 @@ def _sonic_native_scope(preflight: Dict[str, Any]) -> Dict[str, Any]:
     gens = proj.get("generators") or {}
     loader = gens.get("sonic_loader") or {}
     return {
+        "original_mode": str((gens.get("sonic_native_mode") or {}).get("original_mode") or ""),
         "c_files": _scope_paths(cgo.get("sonic_native_c_files") or own.get("sonic_native_c")),
         "c_adapt_files": _scope_paths(cgo.get("sonic_native_c_adapt_files") or own.get("sonic_native_c_adapt")),
         "asm_files": _scope_paths((proj.get("plan9_asm") or {}).get("sonic_native_asm_files")
@@ -1408,6 +1472,8 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     # 台账输入走共享路径 _plan9_target_files（amd64_target_state 集中三态）。
     asm_files, actionable_files = _plan9_target_files(proj)
     dec_map = _parse_kv_list(args.decision)
+    if "dep_sonic_native_mode" in dec_map:
+        dec_map["dep_sonic_native_mode"] = dec_map["dep_sonic_native_mode"].lower()
     combined = _collect_combined_decisions(doc, dec_map)
     req_track = getattr(args, "track", "auto") or "auto"
 
@@ -4196,6 +4262,9 @@ def _gate_sonic_native(doc: Dict[str, Any], work_dir: Path, proj: Path, failures
             continue
         mode = str(entry.get("mode") or "")
         problems = _sonic_output_problems(proj, mode, entry.get("output_files") or [])
+        mode_problem = _sonic_entry_mode_problem(doc, mode, work_dir)
+        if mode_problem:
+            problems.append(mode_problem)
         if mode == "SL" and not entry.get("zero_branch_checked"):
             problems.append("SL entry has no zero_branch_checked record")
         if str(entry.get("tier") or "") == "sve" and entry.get("vl_bytes") != confirmed_vl:
@@ -5351,6 +5420,10 @@ def cmd_sonic_entry(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     proj = args.project_root or default_project_root(args.work_dir)
     outputs = [str(x) for x in (args.output_file or [])]
+    if args.status != "skipped":
+        mode_problem = _sonic_entry_mode_problem(doc, args.mode, args.work_dir)
+        if mode_problem:
+            raise ValueError(f"sonic-entry refused for {_norm_pkg(args.pkg)}:{args.symbol}: {mode_problem}")
     if args.status == "done":
         scope = doc.get("sonic_native_scope") or {}
         adapt_files = [str(x) for x in (scope.get("c_adapt_files") or [])]

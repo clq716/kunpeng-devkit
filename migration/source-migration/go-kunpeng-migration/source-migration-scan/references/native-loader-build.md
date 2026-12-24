@@ -12,7 +12,11 @@
 | 场景 | `--mode` 参数 | 输出产物 | 接入要点 |
 |---|---|---|---|
 | Native SL | `--mode SL --go-sig ...` 或 `--goproto <file>` | `*_arm64.s`、`*_subr_arm64.go` | 自动补齐 Go 1.16+ 双构建标签；`--go` 调 `go tool asm` 核验；ABI 规则见 [go-runtime-abi.md](plan9/go-runtime-abi.md) 与 [go116-word-encoding.md](plan9/go116-word-encoding.md) |
-| Native JIT | `--mode JIT --tmpl <模板>` | `input.go`、`input_subr.go`、`input_text_arm64.go` | 模板须含独占一行 `package {{PACKAGE}}` |
+| Native JIT | `--mode JIT --tmpl <模板>` | `input.go`、`input_subr.go`、`input_text_arm64.go` | 模板须含独占一行 `package {{PACKAGE}}`；产物符号取自输入文件名，文件名须与入口 C 函数同名 |
+
+`--mode` 省略时取阶段 3 确认的 `dep_sonic_native_mode`，`per_entry` 下必须显式传入。与确认结果不一致时 `build` 以 `MODE_MISMATCH` 拒绝，尚未确认时以 `MODE_UNCONFIRMED` 拒绝。
+
+被拒绝时请用户确认该项，不得换一种模式试跑，也不得去掉 `--work-dir` 绕开校验。下面两个示例按确认的模式二选一，先 SL 后 JIT。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
@@ -23,6 +27,14 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
   --output-dir "$WORK_DIR/build/asm2arm/$PKG_SLUG/sve" \
   --out-s "$PROJECT_ROOT/$PKG_REL/kernel_sve_arm64.s" \
   --out-go "$PROJECT_ROOT/$PKG_REL/kernel_sve_subr_arm64.go" --go "$PROJECT_GO"
+```
+
+```bash
+python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
+  --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" \
+  --mode JIT --tier neon --input "$WORK_DIR/build/csrc/kernel.c" \
+  --tmpl "$PROJECT_ROOT/$PKG_REL/native_arm64.tmpl" --package "$PKG_NAME" \
+  --output-dir "$WORK_DIR/build/asm2arm/$PKG_SLUG/jit" --go "$PROJECT_GO"
 ```
 
 登记（本机与目标机 VL 为 16 字节时，先与充分展开的 NEON 同场实测择优）：
@@ -40,6 +52,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" sonic-entry \
 
 - SL：`--mode SL --dual-tags-ok --zero-branch-checked`，`--output-file` 至少 1 个 `.s`，须带 `asm2arm_tool` 生成头与 Go 1.16+ 双构建标签；`gate` 另核对 `zero_branch_checked` 记录。
 - JIT：`--mode JIT --loader-switched`，`--output-file` 至少 1 个 `.go`，头部须含 `asm2arm_tool` 或 `Code generated`，不要求 `.s` 或 `TEXT` 符号。
+- `--mode` 须与阶段 3 确认的 `dep_sonic_native_mode` 一致（`per_entry` 除外），否则登记被拒，`gate` 对已完成项重查。
 - `--status done` 逐项校验：产物在 `PROJECT_ROOT` 内存在；`--tier sve` 的 `--vl-bytes` 须在 16 至 256 之间且为 16 的倍数（`gate` 另核对与预检 `host.capabilities.sve_vl_bytes` 一致）；存在需适配 native C 且阶段 3 选 `dep_native_c_delegation=delegate` 时，`delegations` 里必须有 `sonic_native_c_adapt` 的 applied 或 verified 记录。
 - `--status pending|in_progress|done|skipped` 按 `包:符号` 幂等更新 `sonic_native_targets`；`pending` 与 `in_progress` 会被 `gate` 拦截。
 
