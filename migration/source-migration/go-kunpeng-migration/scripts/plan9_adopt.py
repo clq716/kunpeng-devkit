@@ -670,8 +670,8 @@ def entry_signature(receipt: Dict[str, Any]) -> str:
     return f"func {receipt['entry']}{signature[4:]}" if signature.startswith("func(") else signature
 
 
-def verify_arguments(row: Dict[str, Any], receipt: Dict[str, Any], tree: Path) -> List[str]:
-    """正式差分 `go_oracle.py verify` 除目录与工具外的参数；调用方证据要逐个核对，留成尖括号占位。"""
+def reference_arguments(row: Dict[str, Any], receipt: Dict[str, Any], tree: Path) -> List[str]:
+    """正式差分 `go_oracle.py verify` 里由回执确定的参数：签名、参考与具名类型。"""
     reference = receipt["reference"]
     arguments = ["--package", receipt["package"], "--signature", entry_signature(receipt)]
     if reference["name"] == receipt["entry"]:
@@ -681,18 +681,31 @@ def verify_arguments(row: Dict[str, Any], receipt: Dict[str, Any], tree: Path) -
         arguments += ["--oracle-mode", "pure-go", "--reference", reference["name"]]
     for name, layout in ((row.get("go_host") or {}).get("numeric_types") or {}).items():
         arguments += ["--numeric-type", f"{name}={layout}"]
+    return arguments
+
+
+def verify_arguments(row: Dict[str, Any], receipt: Dict[str, Any], tree: Path) -> List[str]:
+    """正式差分除目录与工具外的全部参数；调用方证据要逐个核对，留成尖括号占位。"""
+    arguments = reference_arguments(row, receipt, tree)
     for rule in receipt["requires"]:
         arguments += [ALIAS_RULES[rule][1], EVIDENCE]
     return arguments + (["--guaranteed", "<guard>", EVIDENCE] if receipt.get("reference_panics") else [])
 
 
+def target_asm_file(source: str) -> str:
+    """源端汇编对应的 ARM64 输出：同目录、同名，架构后缀换成 `_arm64`。"""
+    path = Path(source)
+    return (path.parent / (path.name.replace("_amd64", "").removesuffix(".s") + "_arm64.s")).as_posix()
+
+
 def plan_entry(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
-    """采用结果对应的计划条目：整个入口由一个 `adopted-kernel` 区域认领。"""
+    """采用结果对应的计划条目：整个入口由一个 `adopted-kernel` 区域认领。
+
+    回执里需要核对的事项写成空白字段，填上依据后 `plan9_deliver.py` 才继续。
+    """
     selected = receipt["selected"]
-    source = Path(row["file"])
-    name = source.name.replace("_amd64", "").removesuffix(".s") + "_arm64.s"
     entry = {
-        "target": {"symbol": receipt["entry"], "asm_file": (source.parent / name).as_posix(), "go_sig": entry_signature(receipt), "march": receipt["march"]},
+        "target": {"symbol": receipt["entry"], "asm_file": target_asm_file(row["file"]), "go_sig": entry_signature(receipt), "march": receipt["march"]},
         "sources": [row["function_id"]], "c_file": selected["c_file"], "c_func": selected["c_func"],
         "regions": [{
             "id": "whole", "region": "function", "source": "adopted-kernel", "asset": selected["asset"], "tier": selected["tier"],
@@ -702,6 +715,12 @@ def plan_entry(row: Dict[str, Any], receipt: Dict[str, Any]) -> Dict[str, Any]:
     if receipt["requires"]:
         # 留空时计划校验不通过：调用方是否传入部分重叠的缓冲区要由人或模型给出位置。
         entry["regions"][0]["caller_evidence"] = ""
+    if receipt.get("reference_panics"):
+        entry["differential"] = {"guaranteed": [["", ""]]}
+    confirm = {name: "" for name, found in (("boundary_differences", receipt["boundary_differences"]),
+                                            ("ambiguous_constants", selected["ambiguous_constants"])) if found}
+    if confirm:
+        entry["confirm"] = confirm
     if selected["strict_fp"]:
         entry["strict_fp"] = True
     return entry

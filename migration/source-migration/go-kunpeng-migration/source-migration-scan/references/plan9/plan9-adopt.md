@@ -17,16 +17,16 @@
 
 ## 2. 命令
 
-在 ARM64 目标机执行，工作目录须在项目外：
+[单包交付命令](plan9-deliver.md)会自动试跑，以下供单独诊断。在 ARM64 目标机执行，工作目录须在项目外：
 
 ```bash
 python3 -B "$S/plan9_adopt.py" run --work-dir "$WORK_DIR" \
   --briefs "matching/$TARGET_SLUG/migration-briefs.json" --package "$PACKAGE" \
-  --tree "$PROJECT_ROOT" --go "$PROJECT_GO" --plan "build/csrc/$PACKAGE/plan.json"
+  --tree "$SOURCE_ROOT" --go "$PROJECT_GO" --plan "build/csrc/$PACKAGE/plan.json"
 ```
 
 - `--entry` 只处理指定入口，可重复；`--march` 是允许使用的特性上限，默认 `armv8-a+simd`，确认目标机支持后才加 `+sve`。
-- 参考源码不在 `--tree` 时用 `--baseline-tree` 指向原始源码。
+- `--tree` 是能调用到 Go 参考的源码树，通常是原始源码；参考是已验证的标量 C 时改用 `$PROJECT_ROOT`。
 - `shapes` 子命令只列出参数接得上的内核，不编译也不运行，可在任意机器执行。
 
 ## 3. 结果
@@ -44,11 +44,11 @@ python3 -B "$S/plan9_adopt.py" run --work-dir "$WORK_DIR" \
 回执里的附加字段须处理：
 
 - `requires` 含 `exact-or-disjoint`：缓冲区部分重叠时内核与 Go 参考不同。核对全部调用方，把位置写进计划区域的 `caller_evidence`；正式差分把同一段文字传给 `--no-partial-overlap`。值为 `disjoint` 时两个参数同址也不同，须证明调用方总是传入不同的缓冲区，选项改用 `--no-overlap`；调用方确实原地使用时加 `--in-place` 重新试跑。证明不了就不采用。
-- `boundary_differences`：元素取到类型极值时与参考不同，通常是溢出处理不同。对照源汇编确认哪一方正确，再决定是否采用。
-- `constants`：内核的常数参数取了哪些值（移位数、初值、运算种类等），由对拍选出。`ambiguous_constants` 非空表示多组取值在矩阵内结果相同，对照源汇编的立即数确认选中的一组。
+- `boundary_differences`：元素取到类型极值时与参考不同，通常是溢出处理不同。对照源端语义确认哪一方正确，把依据写进计划入口的 `confirm.boundary_differences`，再决定是否采用。
+- `constants`：内核的常数参数取了哪些值（移位数、初值、运算种类等），由对拍选出。`ambiguous_constants` 非空表示多组取值在矩阵内结果相同，对照源端立即数确认选中的一组，依据写进 `confirm.ambiguous_constants`。
 - `closest`：参数接得上但行为不同的内核。只差一个常数时可作改写起点，按通道 B 写 C 并重新差分，禁止直接采用。
 
-- `reference_panics`：这些输入让 Go 参考发生 panic，没有对照结果，常见于长度参数超过切片。核对全部调用方不会这样传，再把守卫和位置交给正式差分：`--guaranteed "n <= len(p)" <文件:行>`。
+- `reference_panics`：这些输入让 Go 参考发生 panic，没有对照结果，常见于长度参数超过切片。核对全部调用方不会这样传，再把守卫和位置写进计划入口的 `differential.guaranteed`，正式差分据此传 `--guaranteed "n <= len(p)" <文件:行>`。
 
 ## 4. 接入计划
 

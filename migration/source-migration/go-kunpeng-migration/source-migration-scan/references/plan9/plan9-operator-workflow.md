@@ -4,6 +4,8 @@
 
 须遵守主 Skill 原则 3、5、7。
 
+常规迁移用[单包交付命令](plan9-deliver.md)，它按下面的顺序执行全部步骤。只在诊断单个步骤、签名生成不了差分矩阵或核对质量指标时按本文手工执行，之后仍可继续用该命令。
+
 ## 1. 提取 CPG 与函数摘要
 
 按[构建条件](plan9-layout-inputs.md)恢复 `ASM_CONTEXT`。用阶段 3 确认的 `asm_judgment_context.go_bin` 构建一次提取器。
@@ -32,7 +34,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_match.py" --project-root "$PROJECT_ROOT" \
   --work-dir "$WORK_DIR" --analysis-dir "analysis/$TARGET_SLUG" || exit 1
 ```
 
-读 `matching/<tag>/migration-briefs.md`。按需[查图与布局](plan9-layout-inputs.md)。
+读 `matching/<tag>/migration-briefs.md`。按需[查图与布局](plan9-layout-inputs.md)。跨包筛查源端缺口时去掉 `--package-dir`、`--tag` 与 `--save-cpg`，加 `--exclude-preflight "$WORK_DIR/reports/preflight.json" --summary-only`，它跳过 Sonic Native 的 `.s`；结果不代替按包分析。
 
 禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 

@@ -28,7 +28,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -184,6 +184,28 @@ def _primitive(registry: Dict[str, Any], asset: str) -> Tuple[str, Optional[Dict
     entry = next((item for item in (manifest or {}).get("functions") or [] if item.get("name") == function), None)
     path = directory / str((manifest or {}).get("header") or "")
     return function, entry, directory, path if path.is_file() else None
+
+
+def managed_assets(registry: Dict[str, Any], row: Dict[str, Any], blocks: Iterable[str], features: Set[str]) -> Dict[str, List[str]]:
+    """列出在这些块内局部适用、目标特性也满足的受管资产及其站点位置：自写区域须绑定它或写明放弃依据。"""
+    sites = [site for site in _sites(row) if site["anchor"].split("/")[0] in blocks]
+    found = {}
+    for item in row["candidates"]:
+        if item["kind"] not in ("primitive", "skeleton") or item["applicability"] not in ("partial", "full"):
+            continue
+        if item["kind"] == "primitive":
+            _, entry, _, _ = _primitive(registry, item["id"])
+            # 受管项按区域、目标 ISA 和资产 ID 逐个核对；可选内联与普通积木不要求绕过依据。
+            if not entry or TIER_FEATURES.get(entry.get("tier"), set()) - features or primitive_role(entry) != MANAGED_REGION:
+                continue
+            bound = _bound_sites(item)
+            anchors = [site["anchor"] for site in sites if site["site_id"] in bound]
+        else:
+            operations = {str(reason).split(":", 1)[1] for reason in item.get("recall") or [] if str(reason).startswith("operation:")}
+            anchors = [site["anchor"] for site in sites if site["operation"] in operations]
+        if anchors:
+            found[item["id"]] = anchors
+    return found
 
 
 def _kernel_source(registry: Dict[str, Any], kernel: str, tier: Optional[str]) -> Tuple[Optional[Path], Dict[str, Any]]:
@@ -2020,27 +2042,8 @@ class _Validator:
         """
         region_id = str(region.get("region") or "")
         blocks = self.region_blocks(row, function, region_id, declared)
-        sites = [site for site in _sites(row) if site["anchor"].split("/")[0] in blocks]
-        region_sites = {site["site_id"] for site in sites}
-        overlapping = []
-        for item in row["candidates"]:
-            if item["kind"] not in ("primitive", "skeleton") or item["applicability"] not in ("partial", "full"):
-                continue
-            if item["kind"] == "primitive":
-                _, entry, _, _ = _primitive(self.registry, item["id"])
-                if not entry or TIER_FEATURES.get(entry.get("tier"), set()) - features:
-                    continue
-                # 受管项按区域、目标 ISA 和资产 ID 逐个核对；可选内联与普通积木不要求绕过依据。
-                if primitive_role(entry) != MANAGED_REGION:
-                    continue
-                applicable = _bound_sites(item)
-                if applicable & region_sites:
-                    overlapping.append(item)
-                continue
-            operations = {str(reason).split(":", 1)[1] for reason in item.get("recall") or [] if str(reason).startswith("operation:")}
-            if any(fact["operation"] in operations for fact in sites):
-                overlapping.append(item)
-        if not overlapping:
+        applicable_ids = set(managed_assets(self.registry, row, blocks, features))
+        if not applicable_ids:
             return
         entry = next((item for item in self.plan["entries"] if str((item.get("target") or {}).get("symbol")) == name), {})
         bound = {str(item.get("asset")) for item in entry.get("regions") or [] if item.get("source") in LIBRARY_SOURCES}
@@ -2048,7 +2051,6 @@ class _Validator:
         entries = [region["override"]] if region.get("override") is not None else []
         listed = region.get("overrides") or []
         entries += listed if isinstance(listed, list) else [listed]
-        applicable_ids = {item["id"] for item in overlapping}
         named = set()
         for item in entries:
             if not isinstance(item, dict):

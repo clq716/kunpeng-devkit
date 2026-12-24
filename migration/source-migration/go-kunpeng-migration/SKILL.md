@@ -81,11 +81,19 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 #### 4.3b Plan 9 逐包迁移
 
-`perf-kernel` 路径经 `state_manager.py prioritize` 排序后循环 `next-batch --max-parallel 1` 逐包 `scripts/plan9-analysis/plan9_analyzer.py analyze --save-cpg` 与 `plan9_match.py`，读 `migration-briefs.md` 按函数核对缺口，有 `Trial run` 行的入口先在目标机运行 `plan9_adopt.py run`，认定后不再读候选，其余候选按基本原则 6 使用，纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；反汇编参考仅用于非 Sonic Native 文件。
+`perf-kernel` 路径先运行一次 `state_manager.py prioritize --work-dir "$WORK_DIR"`，再循环下面这一条命令，直到 `status` 为 `idle`：
 
-1. 计划与受控生成：`plan.json` 写明每个 ARM64 入口认领的源函数、各区域来源与证据指令；`plan9_plan.py materialize --project-root "$PROJECT_ROOT"` 成功后才用 `c2plan9.py --batch <批次清单> --build-record <记录>` 生成单档位 `*_arm64.s` 与 Go 包装层，短标量叶函数也要按批次生成。失败或仍有 `pending` 时必须停止，禁止沿用旧清单或绕过校验另写整核。
-2. 每包运行 1 次 `go_verify_gate.py pkg --stage quick`，差分先用 `go_oracle.py verify`（矩阵生成不了的槽位改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较）；带 `--diff-manifest` 时每个 `--expect-symbol` 必须对应唯一条目且实际命中为正整数，禁止跳过用例、提前返回或只声明不计数。语义与质量差分用 `go_dual_build_diff.py`，通过条件见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md)。随即 `state_manager.py entry` 按源符号登记（通道 C 入口登记为完成必带 `--oracle-mode` 与 `--verification-status`，`verified` 还须带同候选的 `--oracle-receipt`；没有标量验证记录直接报错，待签收的由 `gate` 拦截），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
-3. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付。
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
+```
+
+它对一个包依次完成语义提取、库内核试跑、计划草稿、Go 侧接线、受控生成、三种构建、正式差分、单包门禁、检查点提交和按源符号登记。用法与各动作的要求见 [plan9-deliver.md](source-migration-scan/references/plan9/plan9-deliver.md)。
+
+1. 退出码 2 时一次做完 `next` 的所有项再重跑同一命令。`next` 已给出文件、字段、调用位置和要读的文档，不要预先通读其他参考文档或脚本源码。
+2. 写 C 以摘要、上下文包和其中的 Go 参考为准，禁止直接照 amd64 汇编逐条翻译；通道 C 先还原并验证标量 C。反汇编参考仅用于非 Sonic Native 文件。
+3. 调用方证据、常数与极值结论必须来自实际核对的文件和行号，禁止编造、代签或删字段消除待办。计划被拒时修正计划或 C 源，禁止沿用旧清单、绕过校验或手改生成物。
+4. 差分同一入口最多失败 3 次，退出码 3 时停下交用户决定，禁止跳过用例或删除失败用例。矩阵生成不了的签名改用 `render-diff`/`render-float-diff` 手写驱动，量化结果须精确比较；压缩率等质量指标用 `go_dual_build_diff.py`，见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
+5. 整文件空探测和混合文件按 [plan9-source-disposition.md](source-migration-scan/references/plan9/plan9-source-disposition.md) 分开核对：证据不足不得豁免，计算入口必须实际交付，禁止改写 AMD64 源码来绕过核验。
 
 ### 产物落点
 
@@ -123,6 +131,7 @@ Plan 9 专题参考在 `source-migration-scan/references/plan9/`：
 
 | 触发场景 | 文件 |
 | :--- | :--- |
+| 运行单包交付命令、处理它给出的 `next` | `plan9-deliver.md` |
 | 骨架提供唯一 `entry_point`，要验证整个入口并生成适配 C | `plan9-direct-entry.md` |
 | 摘要有 `Trial run` 行，要试跑库内核、读回执或处理重叠与极值差异 | `plan9-adopt.md` |
 | 三库资产结构、候选适用性与适用条件字段 | `operator-libraries.md` |
