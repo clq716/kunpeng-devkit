@@ -7,4 +7,4 @@
 1. 读[文档入口](../../doc/source-migration/go-kunpeng-migration/README.md)，按任务找到对应的一篇设计。
 2. 想换做法时先查[决策记录](../../doc/source-migration/go-kunpeng-migration/决策记录.md)，找工作时看[待办](../../doc/source-migration/go-kunpeng-migration/待办.md)。
 3. `doc/source-migration/go-kunpeng-migration/archive/` 只用于追查历史，不作依据。
-4. 改了代码，就在同一次提交里更新对应文档。
+4. 改了代码，就在同一次提交里更新对应文档。更新完运行 `python3 -B tools/go-migration-docs/doc_check.py status --write` 和 `check`。
