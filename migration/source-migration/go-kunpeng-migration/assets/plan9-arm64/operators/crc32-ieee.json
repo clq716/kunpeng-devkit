@@ -6,6 +6,7 @@
   ],
   "title": "CRC32 IEEE 802.3 (0xEDB88320) incremental checksum update",
   "domain": "crypto-storage",
+  "input_focus": "long",
   "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",

@@ -46,6 +46,7 @@ from asset_registry import (  # noqa: E402
     ADVISORY_INLINE,
     MANAGED_REGION,
     annotate_variant_families,
+    merged_variants,
     binding_role,
     compare_go_signatures,
     entry_review,
@@ -1370,6 +1371,10 @@ class _Validator:
         self.package_name = next(iter(packages), Path(self.plan["package"]).name)
         self.origins = {fid: {"file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
                         for fid, row in rows.items() if fid in claimed}
+        # 冗余档位随它的参考一起交付；计划单独认领的不算在内。
+        self.merged = {owner: [{"function_id": row["function_id"], "file": row.get("file", ""), "symbol": row["symbol"].lstrip("·")}
+                               for row in found if row["function_id"] not in claimed]
+                       for owner, found in merged_variants(list(rows.values())).items()}
         for entry in entries:
             for field in ("word_view", "slice_result"):
                 if field in (entry.get("target") or {}):
@@ -2545,6 +2550,8 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
     entry_sources = {}
     # 通道 C 的来源清单随物化记录固定：登记与门禁据此要求标量验证记录，不听信登记时的自述。
     channel_c_entries: Dict[str, Dict[str, List[str]]] = {}
+    # 各入口顺带替代的冗余 x86 档位，只用于登记覆盖，不进入来源证明。
+    merged_sources: Dict[str, Dict[str, List[Dict[str, str]]]] = {}
     generation = list(_generation_entries(plan["entries"], result["entries"]))
     for entry, report in generation:
         target = entry["target"]
@@ -2560,6 +2567,9 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             ]
             if pending:
                 channels[symbol] = list(pending)
+            merged = [item for source in sources for item in validator.merged.get(source, [])]
+            if merged:
+                merged_sources.setdefault(target["asm_file"], {})[symbol] = merged
     out_dir = Path(plan.get("csrc_dir") or Path("build/csrc") / package)
     out_dir = out_dir if out_dir.is_absolute() else work_dir / out_dir
     problems: List[Dict[str, Any]] = []
@@ -2633,6 +2643,7 @@ def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str)
             "entries": [item["go_sig"] for item in group["variants"] + aliases], "assets_used": group["assets_used"],
             "regions": group["regions"], "generated": [str(path) for path in group["generated"]],
             "entry_sources": entry_sources.get(str(asm_file), {}),
+            **({"merged_sources": merged_sources[asm_file]} if asm_file in merged_sources else {}),
             "scalar_oracles": group.get("scalar_oracles") or {},
             "channel_c_entries": channel_c_entries.get(asm_file, {}),
             "compile_options": {

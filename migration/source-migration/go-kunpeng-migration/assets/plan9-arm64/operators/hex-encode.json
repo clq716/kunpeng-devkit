@@ -6,6 +6,7 @@
   ],
   "title": "Encode byte slice into lowercase ASCII hexadecimal bytes",
   "domain": "codec-parse",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",

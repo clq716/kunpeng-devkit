@@ -1,0 +1,76 @@
+package {{PACKAGE}}
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand"
+	"testing"
+
+	{{IMPORTS}}
+)
+
+// encodeWithPackage runs the public encoder that ends in the migrated assembly.
+func encodeWithPackage(input []byte) ([]byte, error) {
+	{{ENCODE}}
+}
+
+// decodeWithStandardLibrary must not use code of this package: a decoder that was migrated too can hide the same mistake.
+func decodeWithStandardLibrary(encoded []byte) ([]byte, error) {
+	{{DECODE}}
+}
+
+func Test{{NAME}}RoundTrip(t *testing.T) {
+	random := rand.New(rand.NewSource(1))
+	contents := map[string]func([]byte){
+		"zero": func(p []byte) {},
+		"period": func(p []byte) {
+			for i := range p {
+				p[i] = "abcdefg"[i%7]
+			}
+		},
+		"repeats": func(p []byte) {
+			for i := 0; i < len(p); {
+				n := 1 + random.Intn(40)
+				if i > 0 && random.Intn(2) == 0 {
+					// Copy an earlier part so that matches of every distance and length appear.
+					from := random.Intn(i)
+					for ; n > 0 && i < len(p); n, i, from = n-1, i+1, from+1 {
+						p[i] = p[from]
+					}
+					continue
+				}
+				for ; n > 0 && i < len(p); n, i = n-1, i+1 {
+					p[i] = byte('a' + random.Intn(16))
+				}
+			}
+		},
+		"random": func(p []byte) { random.Read(p) },
+	}
+	lengths := []int{1000, 4095, 4096, 4097, 32767, 32768, 32769, 65535, 65536, 65537, 1 << 18}
+	for n := 0; n <= 260; n++ {
+		lengths = append(lengths, n)
+	}
+	for name, fill := range contents {
+		for _, n := range lengths {
+			random = rand.New(rand.NewSource(int64(n) + 1))
+			input := make([]byte, n)
+			fill(input)
+			label := fmt.Sprintf("%s length %d", name, n)
+			encoded, err := encodeWithPackage(append([]byte(nil), input...))
+			if err != nil {
+				t.Fatalf("%s: encode: %v", label, err)
+			}
+			decoded, err := decodeWithStandardLibrary(encoded)
+			if err != nil {
+				t.Fatalf("%s: the standard library cannot decode the output: %v", label, err)
+			}
+			if !bytes.Equal(decoded, input) {
+				at := 0
+				for at < len(decoded) && at < len(input) && decoded[at] == input[at] {
+					at++
+				}
+				t.Fatalf("%s: decoded %d bytes, first difference at %d", label, len(decoded), at)
+			}
+		}
+	}
+}

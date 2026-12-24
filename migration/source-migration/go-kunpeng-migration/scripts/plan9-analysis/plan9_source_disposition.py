@@ -24,7 +24,7 @@ if not __package__:
     ensure_import_paths()
 
 from run import package_assembly, run as cfg_run  # noqa: E402
-from plan9_feature_query import asm_leaf_evidence as _asm_leaf_evidence, feature_query_evidence  # noqa: E402
+from plan9_feature_query import asm_leaf_evidence as _asm_leaf_evidence, cpu_probe_evidence, feature_query_evidence  # noqa: E402
 from prepare import PreparationError, classify_constraints, prepare  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -518,6 +518,69 @@ def verify_file_probes(project_root, work_dir, candidates, context):
     return results
 
 
+def _arm64_functions(project_root, active):
+    """ARM64 构建里本包定义或声明的函数名。"""
+    return {name for rel, builds in active.items() if (builds or {}).get("arm64") is True
+            for name in re.findall(r"^func\s+(\w+)\s*[(\[]", (project_root / rel).read_text(encoding="utf-8"), re.M)}
+
+
+def _unused_probe(name, cpg, fn, decl, active, arm64_functions):
+    """证明一个 CPU 探测函数在 ARM64 上没有用处，不必迁移。
+
+    依据是结果的全部去向：它只赋给一个私有布尔变量，读这个变量的汇编函数和 Go 函数在 ARM64 上都另有实现。
+    证明不要求整包的图完整，只要求引用列全：语法诊断和没有展开的宏会漏掉引用，原始字节不会引用符号。
+    返回与其他处置相同形状的记录，`compute_sources` 是读取探测结果的汇编入口，它们须先有 ARM64 交付。
+    """
+    if (cpg.get("diagnostics") or cpg.get("host_diagnostics")
+            or any(other.get("macro_incomplete") for other in cpg["functions"] if other.get("build_active") is not False)):
+        raise VerificationError("source diagnostics may hide references to the probe")
+    record, reasons = cpu_probe_evidence(fn, decl.get("frame"))
+    if reasons:
+        raise VerificationError(reasons[0])
+    if name[:1].isupper():
+        raise VerificationError(f"{name} is exported")
+    flags = [flag for flag in cpg.get("package_probe_flags") or [] if flag["function"] == name]
+    if len(flags) != 1 or flags[0]["type"] != "bool" or flags[0]["exported"]:
+        raise VerificationError(f"the result of {name} must go to exactly one private bool, assigned where it is declared or at the top level of init")
+    flag = flags[0]
+    variable, uses = flag["variable"], flag["references"]
+    readers, compute = [], set()
+    for use in uses:
+        place = f"{use['file']}:{use['line']}"
+        if use["kind"] in ("query", "set"):
+            continue
+        if use["kind"] != "read":
+            raise VerificationError(f"{use['name']} is {'written' if use['kind'] == 'write' else 'used'} again at {place}")
+        owner = use.get("owner") or ""
+        if not owner or owner == "init" or use.get("method") or owner not in arm64_functions:
+            raise VerificationError(f"{variable} is read at {place} by {owner or 'a package initializer'}, which has no ARM64 counterpart")
+        readers.append(use)
+        compute.update(use.get("targets") or [])
+    if {name, variable} & set(cpg.get("data_symbol_references") or []):
+        raise VerificationError("a data table refers to the probe or its result")
+    for other in cpg["functions"]:
+        for ins in (ins for block in other["blocks"] for ins in block.get("instructions") or []):
+            symbols = [arg.get("symbol") or {} for arg in ins.get("operands") or []]
+            touched = {symbol.get("name") for symbol in symbols if symbol.get("pseudo") == "SB"} & {name, variable}
+            if not touched or other.get("build_active") is False:
+                continue
+            access = [item.get("access") for item in ins.get("memory") or [] if ((item.get("address") or {}).get("symbol") or {}).get("name") == variable]
+            if touched != {variable} or other["goarch"] != "amd64" or access != ["read"]:
+                raise VerificationError(f"{_source_site(other, ins)}: assembly uses {sorted(touched)} in a way other than reading the result")
+            compute.add(other["name"])
+    files = {decl["file"], flag["file"], *(use["file"] for use in uses)}
+    shared = sorted(rel for rel in files if (active.get(rel) or {}).get("amd64") is not True or active[rel].get("arm64") is not False)
+    if shared:
+        raise VerificationError(f"{', '.join(shared)} is part of the ARM64 build and uses the probe or its result")
+    compute.discard(name)
+    if not compute:
+        raise VerificationError(f"no computation depends on {variable}")
+    caller = {"function": name, "file": flag["file"], "line": flag["line"], "variable": variable, "var_references": readers,
+              "sites": [use for use in uses if use["kind"] == "query"], "queries": [name], "compute_sources": sorted(compute)}
+    return {"verdict": "qualified", "basis": "unused-on-arm64", "reasons": [], "asm": record, "callers": [caller], "compute_sources": sorted(compute),
+            "declaration": {key: decl.get(key) for key in ("file", "line", "end_line", "signature", "baseline_state")}}, files | {fn["file"]}
+
+
 def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_only, build_go=None,
                         project_go=None, go_version="", tags="", amd64_level=1, cgo=False,
                         baseline_tag="noasmtest", module=None, revision=None, scratch=None):
@@ -544,10 +607,30 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
     features = {h["name"] for h in cpg["go_hosts"]
                 if h["name"] in symbols and h["role"] == "declaration" and h["goarch"] == "amd64"
                 and any(slot.get("type") == "bool" for slot in (h.get("frame") or {}).get("results", []))}
-    if cpg.get("status") != "complete":
+    unused, unproven = {}, {}
+    if not source_only:
+        by_name = defaultdict(list)
+        for fn in cpg["functions"]:
+            if fn.get("goarch") == "amd64" and fn.get("build_active") is not False:
+                by_name[fn["name"]].append(fn)
+        go_active = classify_constraints(
+            project_root, work_dir, build_go or args.project_go,
+            sorted(_rel(path, project_root) for path in package_dir.glob("*.go") if not path.name.endswith("_test.go")),
+            tags=tags, go_version=go_version, amd64_level=int(amd64_level), cgo=bool(cgo), scratch=scratch,
+        )["active"] if features else {}
+        arm64_functions = _arm64_functions(project_root, go_active)
+        for name in sorted(features):
+            hosts = [h for h in cpg["go_hosts"] if h["name"] == name and h["goarch"] == "amd64" and not h.get("receiver")]
+            try:
+                if len(by_name[name]) != 1 or len(hosts) != 1 or hosts[0].get("assembly") != [by_name[name][0]["id"]]:
+                    raise VerificationError(f"expected one active TEXT and matching Go declaration for {name}")
+                unused[name] = _unused_probe(name, cpg, by_name[name][0], hosts[0], go_active, arm64_functions)
+            except VerificationError as exc:
+                unproven[name] = f"not shown to be unused on ARM64: {exc}"
+    if cpg.get("status") != "complete" and not set(symbols) <= unused.keys():
         failure = _source_replay_failure(cpg) if features else None
         if not features or failure is not None:
-            raise VerificationError(_incomplete_graph_message(cpg, failure))
+            raise VerificationError("\n".join([_incomplete_graph_message(cpg, failure), *(f"{name}: {text}" for name, text in unproven.items())]))
     if cpg.get("host_diagnostics"):
         raise VerificationError("incomplete Go source evidence: " + str(cpg["host_diagnostics"][:3]))
     assembly, declarations, implementations, refs, initializers = (defaultdict(list) for _ in range(5))
@@ -695,6 +778,11 @@ def _verify_dispositions(project_root, work_dir, asm_files, symbols, *, source_o
             reasons.append(f"assembly also references {sorted(watched & asm_uses)}")
         if not reasons:
             item["verdict"] = "source-only" if source_only else "qualified"
+        elif name in unused:
+            # 不满足逐处分派的形状时，结果的全部去向都在 AMD64 一侧同样足以说明不必迁移。
+            verdicts[name], chains[name] = unused[name]
+        elif name in unproven:
+            reasons.append(unproven[name])
 
     # 同包重验按文件分组；记录所有参与分析的 Go 文件，活动性限制只应用到每条查询链。
     check_pairs = any(c.get("dispatch_pairs") for item in verdicts.values() for c in item.get("callers", []))

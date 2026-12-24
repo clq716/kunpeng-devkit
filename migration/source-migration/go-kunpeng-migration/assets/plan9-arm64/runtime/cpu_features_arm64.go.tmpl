@@ -1,0 +1,47 @@
+//go:build arm64
+
+package {{PACKAGE}}
+
+import "os"
+
+// cpuFeatures lists the optional ARM64 instructions this machine and its kernel support.
+// NEON is part of every ARMv8-A processor and needs no check.
+var cpuFeatures = readCPUFeatures()
+
+type arm64Features struct {
+	AES, PMULL, SHA1, SHA2, CRC32, Atomics, SHA3, SM3, SM4, DotProd, SHA512, SVE, SVE2, I8MM bool
+}
+
+// readCPUFeatures reads what the Linux kernel reports for this process.
+// When it cannot be read every feature stays off and callers use the portable code.
+func readCPUFeatures() arm64Features {
+	auxv, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return arm64Features{}
+	}
+	return featuresFromAuxv(auxv)
+}
+
+// featuresFromAuxv decodes little-endian (type, value) pairs of 8 bytes each.
+func featuresFromAuxv(auxv []byte) arm64Features {
+	const atHWCAP, atHWCAP2 = 16, 26
+	var hwcap, hwcap2 uint64
+	for ; len(auxv) >= 16; auxv = auxv[16:] {
+		var pair [2]uint64
+		for i, b := range auxv[:16] {
+			pair[i/8] |= uint64(b) << (i % 8 * 8)
+		}
+		switch pair[0] {
+		case atHWCAP:
+			hwcap = pair[1]
+		case atHWCAP2:
+			hwcap2 = pair[1]
+		}
+	}
+	has := func(word uint64, bit uint) bool { return word>>bit&1 == 1 }
+	return arm64Features{
+		AES: has(hwcap, 3), PMULL: has(hwcap, 4), SHA1: has(hwcap, 5), SHA2: has(hwcap, 6), CRC32: has(hwcap, 7),
+		Atomics: has(hwcap, 8), SHA3: has(hwcap, 17), SM3: has(hwcap, 18), SM4: has(hwcap, 19), DotProd: has(hwcap, 20),
+		SHA512: has(hwcap, 21), SVE: has(hwcap, 22), SVE2: has(hwcap2, 1), I8MM: has(hwcap2, 13),
+	}
+}

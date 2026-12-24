@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Join byte planes back into multi-byte elements",
   "domain": "codec-transform",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",

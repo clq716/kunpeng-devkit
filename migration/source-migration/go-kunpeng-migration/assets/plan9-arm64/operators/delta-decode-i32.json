@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Running sum of 32-bit integers with a constant bias",
   "domain": "codec-transform",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",

@@ -39,14 +39,14 @@ from script_common import (  # noqa: E402
 ensure_plan9_analyzer()
 
 from plan9_adopt import ALIAS_RULES, DEFAULT_MARCH, reference_arguments, target_asm_file  # noqa: E402
-from asset_registry import default_assets_dir, load_registry  # noqa: E402
+from asset_registry import default_assets_dir, load_registry, long_input_only, merged_variants  # noqa: E402
 from plan9_api import evidence  # noqa: E402
 from plan9_binding import registry_digest  # noqa: E402
-from plan9_plan import _march_features, _sites, digest_of, managed_assets  # noqa: E402
+from plan9_plan import _go_function, _march_features, _sites, digest_of, managed_assets  # noqa: E402
 
 DOCS = "source-migration-scan/references/plan9"
 CSRC = "build/csrc"
-STEPS = ("analyze", "adopt", "draft", "wire", "ready", "generate", "build", "differential", "gate", "checkpoint", "register")
+STEPS = ("analyze", "adopt", "draft", "wire", "ready", "generate", "build", "calibrate", "differential", "gate", "checkpoint", "register")
 BASELINE_TAG = "noasmtest"
 EXIT_CODES = {"delivered": 0, "idle": 0, "action-needed": 2, "stopped": 3, "error": 1}
 TAIL = 1200
@@ -55,6 +55,8 @@ BATCH = 8
 # 逐入口的步骤做到这个时间就先返回，避免被外层工具的超时打断；已完成的入口都有记录。
 SOFT_SECONDS = 420
 TRIAL_BATCH = 4
+# 实测之前先用一个 NEON 向量的长度，`calibrate` 会换成实测值。
+DEFAULT_CUTOFF = 16
 GO_BUILD = "//go:build "
 MISSING_BODY = "missing function body"
 _AMD64_TERM = re.compile(r"\bamd64(?:\.v\d)?\b")
@@ -166,6 +168,43 @@ def deliverable(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def is_adopted(entry: Dict[str, Any]) -> bool:
     return [region.get("source") for region in entry.get("regions") or []] == ["adopted-kernel"] and entry["regions"][0].get("region") == "function"
+
+
+def local_name(name: str) -> str:
+    """包内辅助函数的名字前缀，不新增导出符号。"""
+    return name[0].lower() + name[1:]
+
+
+def go_function_text(text: str, name: str) -> str:
+    """Go 源码里带函数体的 `func name` 全文；没有时返回空串。"""
+    found = _go_function(text, name)
+    if not found:
+        return ""
+    start = sum(len(line) for line in text.splitlines(keepends=True)[:found["line"] - 1])
+    start = text.index("func", start)
+    return text[start:text.index(found["body"], text.index("{", start)) + len(found["body"]) + 1]
+
+
+def imports_used(source: str, code: str) -> List[str]:
+    """`source` 的导入里 `code` 用到的那几条，写成可直接放进文件的导入行。"""
+    header = source[:next((match.start() for match in re.finditer(r"^(?:func|var|const|type)\b", source, re.M)), len(source))]
+    listed = [(match[1] or "", match[2]) for match in re.finditer(r'^\s*(?:import\s+)?(?:([\w.]+)\s+)?"([^"]+)"', header, re.M)]
+    return [f'import {alias + " " if alias else ""}"{path}"' for alias, path in listed
+            if re.search(rf"\b{re.escape(alias or path.rsplit('/', 1)[-1])}\.", code)]
+
+
+def length_expression(signature: str, parameter: str = "") -> Tuple[str, List[str], bool]:
+    """按长度分派用的表达式、转发调用的实参和有无返回值。默认取第一个切片或字符串参数。"""
+    from go_diff_matrix import describe
+
+    shape = describe(signature)
+    params = shape["params"]
+    sized = [slot for slot in params if slot["kind"] in ("slice", "string")]
+    chosen = next((slot for slot in params if slot["name"] == parameter), None) if parameter else next(iter(sized), None)
+    if chosen is None or any(not re.fullmatch(r"[A-Za-z]\w*", slot["name"] or "") for slot in params):
+        raise ValueError(f"cannot tell the input length of `{signature}`; name a slice, string or integer parameter with --cutoff <entry>=<parameter>:<length>")
+    text = f"len({chosen['name']})" if chosen in sized else f"int({chosen['name']})"
+    return text, [slot["name"] + ("..." if slot.get("variadic") else "") for slot in params], bool(shape["results"])
 
 
 def draft_entry(rows: Sequence[Dict[str, Any]], package: str, march: str, registry: Dict[str, Any]) -> Dict[str, Any]:
@@ -283,6 +322,13 @@ class Delivery:
         options["reference_tags"] = args.reference_tags or options.get("reference_tags") or []
         options["reference"] = {**options.get("reference", {}), **dict(item.split("=", 1) for item in args.reference)}
         self.options = options
+        # 长度分派不影响提取与试跑，单独记录，改动它不会让已有结论失效。
+        cutoffs = self.record.setdefault("cutoff", {})
+        for item in getattr(args, "cutoff", None) or []:
+            name, _, value = item.partition("=")
+            parameter, _, length = value.rpartition(":")
+            cutoffs[name] = {"parameter": parameter, "length": int(length) if length.isdigit() else None, "fixed": length.isdigit()}
+        self.record.setdefault("long_input", {}).update(item.split("=", 1) for item in getattr(args, "long_input", None) or [])
         briefs = load_json_dict(self.plan_path).get("briefs")
         self.tag = Path(briefs).parent.relative_to("matching").as_posix() if briefs else self.slug
         self.started = time.monotonic()
@@ -372,6 +418,11 @@ class Delivery:
         if not self.rows:
             raise ValueError(f"no assembly function found in package {self.package}; check --package and the build context")
 
+    def source_name(self, entry: Dict[str, Any]) -> str:
+        """入口替代的源函数名。汇编入口可以改名，试跑记录与 Go 参考始终按源函数名查找。"""
+        row = self.by_id.get(next(iter(entry.get("sources") or []), ""))
+        return entry_name(row) if row else entry["target"]["symbol"]
+
     # ---- 试跑
 
     def undecided(self, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -383,7 +434,7 @@ class Delivery:
     def adopt(self) -> None:
         """对未认定的入口试跑库内核。分不出内核时换一组输入再试，源码目录跑不起参考时改用工作副本。"""
         known, plan = self.record.setdefault("adopt", {}), self.plan()
-        planned = {entry["target"]["symbol"] for entry in plan.get("entries") or [] if is_adopted(entry)}
+        planned = {self.source_name(entry) for entry in plan.get("entries") or [] if is_adopted(entry)}
         references = digest_of([hash_file_sha256(path) for path in sorted((self.source / self.package).glob("*.go"))])
         wanted = {}
         for row in self.undecided(plan):
@@ -477,7 +528,7 @@ class Delivery:
         rows = [self.by_id[source] for source in entry.get("sources") or [] if source in self.by_id]
         plan_file = (self.csrc / "plan.json").as_posix()
         if is_adopted(entry):
-            line = self.record.get("adopt", {}).get(name, {})
+            line = self.record.get("adopt", {}).get(self.source_name(entry), {})
             hints = [text for key, text in CONFIRMATIONS.items() if any(key in blank for blank in blanks)]
             detail = f"Fill the listed plan fields. {'; '.join(hints)}. If one cannot be shown, replace the region with your own C."
             return [action("confirm-callers", detail, entry=name, plan=plan_file, fields=blanks,
@@ -488,9 +539,14 @@ class Delivery:
         if not absent and not blanks:
             return []
         channel = rows[0].get("channel") if rows else None
-        tried = self.record.get("adopt", {}).get(name, {})
+        tried = self.record.get("adopt", {}).get(self.source_name(entry), {})
         reading = [(self.csrc / f"{entry_name(row)}.context.json").as_posix() for row in rows if row.get("channel") == "B"]
         reading += self.lifted([row for row in rows if row.get("channel") != "B"])
+        if "sve" in entry["target"]["march"]:
+            # SVE 的谓词写法与 AVX-512 掩码对应，冗余档位里有时一并给出。
+            variants = merged_variants(self.rows)
+            reading += self.lifted([item for row in rows for item in variants.get(row["function_id"], [])
+                                    if "AVX512" in ((item.get("fingerprints") or {}).get("isa_tags") or [])])
         nearest = dict.fromkeys(f"{item['kernel']} passed {item['passed']}/{item['total']}" for item in tried.get("closest") or [])
         reason = (tried.get("reason") or "").partition("\n")[0][:400]
         trial = f"no library kernel was adopted ({tried['status']}: {reason})" if tried.get("status") else ""
@@ -520,14 +576,21 @@ class Delivery:
             raise Stop([action("wire-go", f"`build_tags` changed after wiring; replace `{before}` with `{plan['build_tags']}` in these files, "
                                "including the matching `// +build` lines", files=stale)])
         self.record["wired_for"] = plan["build_tags"]
-        graph = load_json_dict(self.work_dir / "analysis" / self.tag / "cpg.json")
-        found = [row for item in graph.get("go_host_packages") or [] if item["goarch"] == "arm64" and Path(item["directory"]).as_posix() == self.package
-                 for row in item.get("target_definitions") or [] if row["main"] and row["kind"] == "body"]
+        if self.record.get("cutoff"):
+            self.dispatch_by_length(plan)
+        found = self.go_bodies()
         active = self.active_files("arm64")
         targets = {entry["target"]["symbol"]: entry["target"] for entry in plan["entries"]}
-        replaced = {*targets, *((entry.get("wrapper") or {}).get("function") for entry in plan["entries"])}
-        bodies = {self.project / row["file"] for row in found if row["name"] in replaced} & set(active)
+        wrappers = {(entry.get("wrapper") or {}).get("function"): str((entry.get("wrapper") or {}).get("file") or "") for entry in plan["entries"]}
+        # 计划声明的包装函数就在 ARM64 构建里，退出的只是其他文件里的同名旧实现。
+        bodies = {self.project / row["file"] for row in found if row["name"] in {*targets, *wrappers} and row["file"] != wrappers.get(row["name"])} & set(active)
         for path in sorted(bodies):
+            taken = sorted(row["name"] for row in found if self.project / row["file"] == path and row["name"] in targets)
+            if set(conjuncts(plan["build_tags"])) <= set(conjuncts(constraint_of(path.read_text(encoding="utf-8"), self.gofmt))):
+                raise Stop([action("wire-go", f"{path.relative_to(self.project).as_posix()} is built only together with the assembly and gives {', '.join(taken)} a Go body, "
+                                   "so excluding it would remove the function. Rename `target.symbol` and `target.go_sig` in the plan and declare the Go function as the "
+                                   "entry's `wrapper`; to send short inputs to Go, use --cutoff instead", entries=taken, plan=(self.csrc / "plan.json").as_posix(),
+                                   doc="plan9-deliver.md")])
             path.write_text(exclude_target(path.read_text(encoding="utf-8"), plan["build_tags"], self.gofmt), encoding="utf-8")
             wired[path.relative_to(self.project).as_posix()] = "excluded"
         text = "\n".join(path.read_text(encoding="utf-8") for path in active if path not in bodies and path.suffix == ".go")
@@ -566,6 +629,96 @@ class Delivery:
                 path.write_text(declarations(signatures), encoding="utf-8")
             wired[relative] = "declared"
         self.save()
+
+    def go_bodies(self) -> List[Dict[str, Any]]:
+        """提取时 ARM64 构建里带函数体的 Go 定义。"""
+        graph = load_json_dict(self.work_dir / "analysis" / self.tag / "cpg.json")
+        return [row for item in graph.get("go_host_packages") or [] if item["goarch"] == "arm64" and Path(item["directory"]).as_posix() == self.package
+                for row in item.get("target_definitions") or [] if row["main"] and row["kind"] == "body"]
+
+    def short_side(self, name: str) -> Tuple[str, List[str]]:
+        """处理短输入的 Go 实现：原来的可移植实现改名为 `<入口>Short`，连同它用到的导入行；包里没有时返回空串。"""
+        defined = {self.project / row["file"] for row in self.go_bodies() if row["name"] == name}
+        mark = f"!({self.plan()['build_tags']})"
+        for path in sorted((self.project / self.package).glob("*.go")):
+            source = path.read_text(encoding="utf-8")
+            # 旧实现接线后不在 ARM64 构建里，约束里的排除条件就是接线时写下的。
+            if path not in defined and mark not in source.partition("\npackage ")[0]:
+                continue
+            if text := go_function_text(source, name):
+                return re.sub(rf"^func\s+{re.escape(name)}\b", f"func {local_name(name)}Short", text), imports_used(source, text)
+        return "", []
+
+    def dispatch_by_length(self, plan: Dict[str, Any]) -> None:
+        """按 `--cutoff` 让短输入走 Go：汇编入口改名，原函数名留给 Go 侧的长度判断。内核的 C 源与试跑回执都不变。"""
+        entries = {self.source_name(entry): entry for entry in plan["entries"]}
+        changed = False
+        for name, option in self.record["cutoff"].items():
+            entry = entries.get(name)
+            if entry is None:
+                raise ValueError(f"--cutoff names {name}, which is not an entry of this package; entries: {', '.join(sorted(entries))}")
+            path = (self.project / entry["target"]["asm_file"]).with_suffix(".go")
+            text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            base = local_name(name)
+            assembly, short = f"{base}Asm", f"{base}Short"
+            before = entry["target"]["go_sig"]
+            written = re.search(rf"^const {re.escape(base)}Cutoff = \d+$", text, re.M)
+            if entry.get("wrapper") and not written:
+                raise ValueError(f"{name} already has a wrapper of its own; put the length check there")
+            if not entry.get("wrapper"):
+                # 重新试跑会写回原来的入口名，所以每次都按计划现状改名。
+                entry["target"].update(symbol=assembly, go_sig=before.replace(f"func {name}(", f"func {assembly}(", 1))
+                entry["wrapper"] = {"file": path.relative_to(self.project).as_posix(), "function": name}
+                changed = True
+                # 旧名的生成产物会与同名的分派函数冲突，删掉后由本次重新生成。
+                old = path.with_suffix(".s")
+                if old.is_file() and inspect_asm_header(old.read_text(encoding="utf-8", errors="ignore"))["c2plan9_generated"]:
+                    old.unlink()
+            if written:
+                if option["fixed"]:
+                    self.set_cutoff(path, base, option["length"])
+                continue
+            condition, arguments, returns = length_expression(before, option["parameter"])
+            package = "\n".join(item.read_text(encoding="utf-8") for item in sorted((self.project / self.package).glob("*.go")))
+            clash = [item for item in (assembly, short, f"{base}Cutoff") if re.search(rf"\b{item}\b", package)]
+            if clash:
+                raise ValueError(f"the package already uses {', '.join(clash)}; add the length check by hand through the entry's `wrapper`")
+            fallback, imports = self.short_side(name)
+            if not fallback:
+                raise Stop([action("write-short", f"no Go body of {name} was found to handle short inputs; write `{short}` with the same signature in the ARM64 file, "
+                                   "then declare the length check through the entry's `wrapper`", entry=name, file=path.relative_to(self.project).as_posix(),
+                                   doc="plan9-deliver.md")])
+            call, give = f"({', '.join(arguments)})", "return " if returns else ""
+            dispatch = (
+                f"// {base}Cutoff is the length from which the assembly is faster than Go on the target machine.\n"
+                f"const {base}Cutoff = {option['length'] or DEFAULT_CUTOFF}\n\n"
+                f"{before} {{\n\tif {condition} < {base}Cutoff {{\n\t\t{give}{short}{call}\n{'' if returns else chr(9) * 2 + 'return' + chr(10)}\t}}\n"
+                f"\t{give}{assembly}{call}\n}}\n\n// {short} is the portable implementation of {name}, used for short inputs.\n"
+                f"{fallback}\n\n//go:noescape\n{before.replace(f'func {name}(', f'func {assembly}(', 1)}\n")
+            # 原来的无体声明由上面的函数取代。
+            text = re.sub(rf"(?:^//[^\n]*\n)*^func {re.escape(name)}\([^{{\n]*\n+", "", text, count=1, flags=re.M)
+            if not text:
+                import c2plan9
+
+                owner = next(row["go_host"]["package"] for row in self.rows if row.get("go_host"))
+                text = c2plan9._format_go_decls_file("ARM64 side of this package: add the constants and dispatch functions this architecture needs here.",
+                                                     plan["build_tags"], owner, [before]).replace(f"//go:noescape\n{before}\n", "")
+            missing = [line for line in imports if line.removeprefix("import ") not in text]
+            if missing:
+                text = re.sub(r"^(package \w+[^\n]*\n)", lambda match: match[1] + "\n" + "\n".join(missing) + "\n", text, count=1, flags=re.M)
+            done = subprocess.run([self.gofmt], input=text.rstrip("\n") + "\n\n" + dispatch, capture_output=True, text=True, timeout=30)
+            if done.returncode:
+                raise ValueError(f"cannot write the length check of {name}: {done.stderr.strip()[-TAIL:]}")
+            path.write_text(done.stdout, encoding="utf-8")
+        if changed:
+            atomic_write_json(self.plan_path, plan)
+
+    @staticmethod
+    def set_cutoff(path: Path, base: str, length: int) -> None:
+        text = path.read_text(encoding="utf-8")
+        updated = re.sub(rf"^(const {re.escape(base)}Cutoff = )\d+$", rf"\g<1>{length}", text, flags=re.M)
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
 
     def go_side(self) -> List[Dict[str, Any]]:
         """Go 侧还缺的声明与调用：ARM64 编译错误里除去等待汇编的那些，以及没有任何调用方的入口。"""
@@ -676,15 +829,87 @@ class Delivery:
             if items:
                 raise Stop(items)
 
+    # ---- 长度阈值
+
+    def long_input(self, entry: Dict[str, Any]) -> str:
+        """入口只看长输入时返回依据，否则返回空串。认定的内核看算子声明，自写的看 `--long-input`。"""
+        declared = self.record.get("long_input", {}).get(self.source_name(entry), "")
+        asset = str(entry["regions"][0].get("asset") or "") if is_adopted(entry) else ""
+        return declared or (f"operator {asset} processes bulk data" if long_input_only(load_registry(default_assets_dir())["operators"].get(asset)) else "")
+
+    def calibrate(self) -> None:
+        """在目标机实测短输入：汇编在短输入上更慢时，从实测的长度起才用汇编，短输入交给原来的 Go 实现。
+
+        只看长输入的入口、自带包装函数的入口和没有 Go 实现的入口不测。内核没变时沿用上次的结论。
+        """
+        cutoffs, measured, added = self.record.setdefault("cutoff", {}), self.record.setdefault("short_input", {}), False
+        for entry in self.plan()["entries"]:
+            name, target = self.source_name(entry), entry["target"]
+            option, base = cutoffs.get(name), local_name(name)
+            # 输出允许不同的实现可能共用内部状态，不能按长度混用。
+            if option["fixed"] if option else entry.get("wrapper") or self.long_input(entry) or "round-trip" in (entry.get("differential") or {}):
+                continue
+            source = self.work_dir / str(entry.get("c_file") or "")
+            key = digest_of([entry["regions"], target["march"], hash_file_sha256(source) if source.is_file() else "", (option or {}).get("parameter") or ""])
+            if (option or measured.get(name) or {}).get("key") == key:
+                continue
+            extra: List[Any] = []
+            if not option:
+                fallback, imports = self.short_side(name)
+                if not fallback or not re.search(r"\[\]|\bstring\b", target["go_sig"].partition(")")[0]):
+                    continue
+                owner = next(row["go_host"]["package"] for row in self.rows if row.get("go_host"))
+                beside = self.home / f"{slugify(name, 'entry')}_short_test.go"
+                beside.write_text("\n".join([f"package {owner}", "", *imports, "", fallback, ""]), encoding="utf-8")
+                extra = ["--test-file", beside]
+            row = self.by_id[entry["sources"][0]]
+            print(f"[deliver] timing short inputs of {name}", file=sys.stderr, flush=True)
+            code, output = self.script(
+                "calibrate", "go_oracle.py", "cutoff", "--work-dir", self.work_dir, "--tree", self.project, "--go", self.go, "--preflight", self.preflight,
+                "--package", self.package, "--entry", target["symbol"], "--signature", target["go_sig"], "--reference", f"{base}Short", *extra,
+                *(part for kind, layout in (row["go_host"].get("numeric_types") or {}).items() for part in ("--numeric-type", f"{kind}={layout}")))
+            if code and option:
+                raise Stop([action("fix-calibrate", shorten(output), entry=name, log=self.log("calibrate"), doc="plan9-short-input.md")])
+            if code:
+                # 测不了不影响交付：性能对比仍会检查短输入，届时可用 --cutoff 给出长度。
+                measured[name] = {"key": key, "skipped": shorten(output)[-400:]}
+                continue
+            result = json.loads(output)
+            if option and result["length"] is None:
+                raise Stop([action("tune-long-input", "the assembly is not faster than Go at the longest measured length, so a length check cannot help; "
+                                   "improve the C source first", entry=name, points=result["points"][-4:], doc="plan9-short-input.md")])
+            measured[name] = {"key": key, "length": result["length"], "points": result["points"]}
+            if option:
+                option.update(key=key, length=result["length"])
+                self.set_cutoff((self.project / target["asm_file"]).with_suffix(".go"), base, result["length"])
+            elif result["length"]:
+                cutoffs[name], added = {"parameter": "", "length": result["length"], "fixed": False, "key": key}, True
+        self.save()
+        if added:
+            for step in ("wire", "ready", "generate", "build"):
+                getattr(self, step)()
+
     # ---- 差分
 
     def oracle_arguments(self, entry: Dict[str, Any]) -> List[str]:
         """差分参数：认定的入口取自试跑回执，自写入口取自上下文包，计划里的 `differential` 与调用方证据最后追加。"""
         target, rows = entry["target"], [self.by_id[source] for source in entry["sources"]]
-        arguments = ["--entry", target["symbol"], "--asm-file", target["asm_file"], *(text for row in rows for text in ("--function-id", row["function_id"]))]
+        # 有包装时差分测 Go 侧的包装函数：它的签名与源函数一致，长度阈值两侧和参数转换都在覆盖范围内。
+        wrapper = entry.get("wrapper") or {}
+        name = wrapper.get("function") or target["symbol"]
+        signature = target["go_sig"]
+        if wrapper:
+            signature = f"func {name}{rows[0]['go_host']['signature'][4:]}"
+        files = [target["asm_file"], *([wrapper["file"]] if wrapper else [])]
+        restored = (entry.get("differential") or {}).get("round-trip")
+        if restored:
+            # 输出允许不同时由包内测试还原输入，不与另一个实现对拍，其余对拍选项都用不上。
+            return ["--entry", target["symbol"], "--package", self.package, "--signature", target["go_sig"], *(text for file in files for text in ("--asm-file", file)),
+                    *(text for row in rows for text in ("--function-id", row["function_id"])), *option_arguments({"round-trip": restored})]
+        arguments = ["--entry", name, *(text for file in files for text in ("--asm-file", file)), *(text for row in rows for text in ("--function-id", row["function_id"]))]
         if is_adopted(entry):
             region = entry["regions"][0]
-            receipt, line = load_json_dict(self.work_dir / region["receipt"]), self.record["adopt"][target["symbol"]]
+            receipt, line = load_json_dict(self.work_dir / region["receipt"]), self.record["adopt"][self.source_name(entry)]
             if Path(line["tree"]) == self.project:
                 receipt["reference"]["tags"] = [BASELINE_TAG]
             arguments += reference_arguments(rows[0], receipt, Path(line["tree"]))
@@ -692,7 +917,7 @@ class Delivery:
         else:
             row = rows[0]
             context = self.work_dir / self.csrc / f"{entry_name(row)}.context.json"
-            arguments += ["--package", self.package, "--signature", target["go_sig"], "--baseline-tree", str(self.source)]
+            arguments += ["--package", self.package, "--signature", signature, "--baseline-tree", str(self.source)]
             arguments += [text for name, layout in (row["go_host"].get("numeric_types") or {}).items() for text in ("--numeric-type", f"{name}={layout}")]
             arguments += (["--context", str(context)] if row.get("channel") == "B" and context.is_file() else
                           ["--function-json", str(self.work_dir / "analysis" / self.tag / row["static_analysis"]["directory"] / "function.json")])
@@ -705,7 +930,10 @@ class Delivery:
         for position, entry in enumerate(entries):
             name, asm = entry["target"]["symbol"], self.project / entry["target"]["asm_file"]
             arguments = self.oracle_arguments(entry)
-            key = digest_of([arguments, hash_file_sha256(asm)])
+            beside = [self.project / entry["wrapper"]["file"]] if entry.get("wrapper") else []
+            if "--round-trip" in arguments:
+                beside += sorted((self.project / self.package).glob("*.go"))
+            key = digest_of([arguments, hash_file_sha256(asm), *(hash_file_sha256(path) for path in beside)])
             if (known.get(name) or {}).get("key") == key and known[name]["status"] in ("passed", "needs-signoff"):
                 continue
             if not items:
@@ -727,7 +955,9 @@ class Delivery:
             detail = str(result.get("message") or f"{result['status']}: {result.get('next_action') or ''}")
             if example:
                 detail += (" If no caller can pass this input, say so in the plan entry instead: "
-                           '`"differential": {"guaranteed": [["<condition such as len(p) >= 32>", "<file:line>"]]}`.')
+                           '`"differential": {"guaranteed": [["<condition such as len(p) >= 32>", "<file:line>"]]}`. '
+                           "If the package allows different output, as compressors do, prove that it can be restored: "
+                           '`"differential": {"round-trip": [["<test>", "<standard library decoder>", "<reason, file:line>"]]}`.')
             if is_adopted(entry):
                 detail += " Otherwise replace the adopted region with your own C."
             rows = [self.by_id[source] for source in entry.get("sources") or [] if source in self.by_id]
@@ -770,6 +1000,8 @@ class Delivery:
         owners = {source: entry for entry in entries.values() for key in ("sources", "forward_sources", "address_sources") for source in entry.get(key) or []}
         common = ("entry", "--work-dir", self.work_dir, "--project-root", self.project, "--pkg", self.package, "--status", "done")
         candidates = []
+        registered = {symbol for target in load_state(self.work_dir)["required_targets"] if (target.get("package") or ".") == self.package
+                      for symbol in target.get("symbol_map") or {}}
         for name, (output, sources) in self.delivered().items():
             entry = entries.get(name) or owners[sources[0]["function_id"]]
             proof = self.record["differential"][entry["target"]["symbol"]]
@@ -780,15 +1012,19 @@ class Delivery:
             self.expect(
                 "register", "state_manager.py", *common, "--symbol", name, "--route", "c2plan9", "--c2plan9-generated", "--operator-id", asset or "none",
                 "--selected-isa", tier, "--asm-file", output["asm_file"], "--abi0-verified", "--dual-tags-ok",
-                *(part for source in sources for part in ("--source-symbol", source["symbol"])), "--build-record", self.build_record(output),
+                *(part for source in [*sources, *(output.get("merged_sources") or {}).get(name, [])] for part in ("--source-symbol", source["symbol"])), "--build-record", self.build_record(output),
                 "--gate-receipt", self.receipt, "--fix-note",
-                f"{'adopted ' + asset if is_adopted(entry) else 'own C'}; {proof['mode']} differential {proof['status']}",
+                f"{'adopted ' + asset if is_adopted(entry) else 'own C'}; {proof['mode']} differential {proof['status']}"
+                + ("; output bytes and compression ratio not compared" if proof["mode"] == "round-trip" else ""),
+                *(["--replaces", old] if (old := (entry.get("wrapper") or {}).get("function")) in registered - {name} else []),
+                *(["--cutoff-applied"] if self.source_name(entry) in self.record.get("cutoff", {}) else []),
                 *scalar, doc="plan9-plan-records.md")
             candidates.append(f"{self.package}:{name}:{slugify(name, 'entry')}-{tier}:{tier}:{output['asm_file']}")
             if proof["status"] == "needs-signoff":
                 self.pending.append(action("sign-off", "no runtime oracle ran for this entry; the release gate waits for a human sign-off", entry=name,
                                            receipt=proof["receipt"], doc="plan9-scalar.md"))
         self.record["candidates"] = candidates
+        self.record["long_inputs"] = [f"{self.package}:{name}={basis}" for name, entry in entries.items() if (basis := self.long_input(entry))]
 
         def targets() -> List[Dict[str, Any]]:
             return [target for target in load_state(self.work_dir)["required_targets"] if (target.get("package") or ".") == self.package]
@@ -853,7 +1089,10 @@ class Delivery:
             name = entry["target"]["symbol"]
             region = entry["regions"][0] if is_adopted(entry) else {}
             warnings = [item.get("code") or item.get("message") for item in (self.variants.get(name) or {}).get("health_warnings") or []]
-            listed.append({"entry": name, "implementation": f"adopted {region['asset']}/{region['tier']}" if region else "own C",
+            cutoff = self.record.get("cutoff", {}).get(self.source_name(entry)) or {}
+            skipped = (self.record.get("short_input", {}).get(self.source_name(entry)) or {}).get("skipped")
+            listed.append({"entry": name, **({"assembly_from_length": cutoff["length"]} if cutoff else {}), **({"short_input_not_timed": skipped} if skipped else {}),
+                           "implementation": f"adopted {region['asset']}/{region['tier']}" if region else "own C",
                            "differential": (self.record.get("differential", {}).get(name) or {}).get("status", "pending"),
                            **({"warnings": warnings} if warnings else {})})
         return listed
@@ -891,11 +1130,13 @@ def quick_verify(work_dir: Path) -> List[Dict[str, Any]]:
 
     records = [load_json_dict(path) for path in sorted((work_dir / "build" / "deliver").glob("*/delivery.json"))]
     candidates = [item for record in records for item in record.get("candidates") or []]
+    focused = [item for record in records for item in record.get("long_inputs") or []]
     go = (load_state(work_dir).get("asm_judgment_context") or {}).get("go_bin")
     return [action("quick-verify", "stage 5: once the repo gate has passed, run `plan9_verify_entries.py quick-verify` with these arguments. "
                    "The baseline runs without assembly: if the project skips a test or benchmark in that case, name the ones that run on both sides with "
                    "--tests and --benchmarks", arguments=[
         "--tree", str(default_project_root(work_dir)), "--go", str(go), *(part for item in candidates for part in ("--candidate", item)),
+        *(part for item in focused for part in ("--long-input", item)),
         "--baseline-tags", BASELINE_TAG, "--output", str(work_dir / "build" / "verify" / "abba" / "final")], doc="plan9-diff-oracle.md")] if candidates else []
 
 
@@ -935,7 +1176,12 @@ def cmd_run(args: argparse.Namespace) -> Dict[str, Any]:
     manage_state(work_dir, "phase", "--phase", "4", "--event", "start")
     result = Delivery(work_dir, package, args).run()
     result["remaining_packages"] = [name for name in waiting_packages(work_dir) if name != package]
-    if result["status"] == "action-needed":
+    if result.get("next") and {item["action"] for item in result["next"]} <= {"review-probe", "sign-off"}:
+        # 入口都已登记，只差探测函数的证据：性能对比不等它。
+        result["then"] = "the entries of this package are registered: go on with the other work, then settle the probe and rerun the same command"
+        if not result["remaining_packages"]:
+            result["next"] = [*result["next"], *quick_verify(work_dir)]
+    elif result["status"] == "action-needed":
         result["then"] = "rerun the same command"
     elif result["status"] == "delivered" and result["remaining_packages"]:
         result["then"] = "rerun without --package for the next package"
@@ -957,11 +1203,20 @@ def main() -> int:
     run.add_argument("--reference-tags", action="append", default=[], help="build tag that selects the Go reference (repeatable, remembered)")
     run.add_argument("--march", help=f"features the library kernels may use (default: {DEFAULT_MARCH}, remembered)")
     run.add_argument("--in-place", action="store_true", help="callers pass the same buffer for input and output (remembered)")
+    run.add_argument("--cutoff", action="append", default=[], metavar="ENTRY[=[PARAMETER:]LENGTH]",
+                     help="send inputs shorter than LENGTH to the Go implementation. Without this option the length is measured on this machine; "
+                          "PARAMETER names the argument that holds the length when it is not the first slice (repeatable, remembered)")
+    run.add_argument("--long-input", action="append", default=[], metavar="ENTRY=REASON",
+                     help="this entry only processes bulk data such as checksums or compression, so short inputs are reported but not optimised (repeatable, remembered)")
     run.add_argument("--clang", help="Clang to use (default: the one found by preflight)")
     run.add_argument("--refresh", action="store_true", help="forget earlier results of this package; the plan and C sources are kept")
     args = parser.parse_args()
     if any("=" not in item for item in args.reference):
         parser.error("--reference expects ENTRY=FUNCTION")
+    if any(not re.fullmatch(r"\w+=.*\S.*", item) for item in args.long_input):
+        parser.error("--long-input expects ENTRY=REASON")
+    if any(not re.fullmatch(r"\w+(?:=(?:\w+:)?\d+|=[A-Za-z_]\w*:)?", item) for item in args.cutoff):
+        parser.error("--cutoff expects ENTRY, ENTRY=LENGTH, ENTRY=PARAMETER: or ENTRY=PARAMETER:LENGTH")
     try:
         if not (args.work_dir / "reports" / "migration_state.json").is_file():
             raise ValueError(f"{args.work_dir} has no reports/migration_state.json; finish stages 1 to 3 first")

@@ -143,7 +143,10 @@ Plan 9 专题参考在 `source-migration-scan/references/plan9/`：
 | 跨函数直接跳转，或结果返回符号地址 | `plan9-external-jumps.md`、`plan9-symbol-address.md` |
 | 写 `plan.json`、归并多个源符号、读生成记录、按源符号登记 | `plan9-plan-records.md` |
 | 计划校验、受控生成、差分清单报错，确认入口是否仍需迁移 | `plan9-failure-handling.md` |
-| 差分失败归因、调优后重测、长度阈值分派，按性能理由交付纯 Go | `plan9-diff-oracle.md` |
+| 差分失败归因、调优后重测，按性能理由交付纯 Go | `plan9-diff-oracle.md` |
+| 短输入比 Go 慢，或入口只处理整块数据 | `plan9-short-input.md` |
+| 压缩一类入口的输出允许与原实现不同 | `plan9-round-trip.md` |
+| CPU 探测函数是否需要迁移 | `plan9-unused-probe.md`、`plan9-source-disposition.md` |
 | 多档位 `.s` 归组、HWCAP 探测、ARM64 阶梯、ABI0 写宽与布局（窄整数或双返回看第 7 节） | `isa-tier-dispatch.md`、`go-runtime-abi.md` |
 | 汇编含 `SYSCALL`/`SVC` 或 Linux 系统调用封装 | `linux-syscall-abi.md` |
 | 复杂状态机、向量化诊断、栈深、SVE 内核 | `arm64-performance-patterns.md`、`sve-idioms.md`、`assets/plan9-arm64/optimizations/playbooks/*.md` |

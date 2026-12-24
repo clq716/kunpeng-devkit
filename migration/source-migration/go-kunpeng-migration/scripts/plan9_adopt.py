@@ -754,14 +754,15 @@ def plan_region(receipt: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def update_plan(path: Path, package: str, briefs: str, entries: List[Dict[str, Any]]) -> None:
-    """把采用的入口写进计划：同名入口替换，其余入口保留。"""
+    """把采用的入口写进计划：替换同名或来源相同的入口（汇编入口可能已改名），其余入口保留。"""
     tag = Path(briefs).parent.relative_to("matching").as_posix()
     plan = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {
         "schema_version": 2, "package": package, "briefs": briefs, "cpg": f"analysis/{tag}/cpg.json", "entries": []}
     if plan["package"] != package or plan["briefs"] != briefs:
         raise ValueError(f"{path} belongs to another package or analysis: {plan['package']}, {plan['briefs']}")
-    names = {entry["target"]["symbol"] for entry in entries}
-    plan["entries"] = [entry for entry in plan["entries"] if (entry.get("target") or {}).get("symbol") not in names] + entries
+    names, sources = {entry["target"]["symbol"] for entry in entries}, {source for entry in entries for source in entry["sources"]}
+    plan["entries"] = [entry for entry in plan["entries"] if (entry.get("target") or {}).get("symbol") not in names
+                       and not sources & set(entry.get("sources") or [])] + entries
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(path, plan)
 

@@ -15,7 +15,7 @@
 | 字段 | 取值 |
 | :--- | :--- |
 | `scalar_oracle_src` | `$WORK_DIR` 下标量 C 的路径 |
-| `oracle_mode` | `none`、`pkg-tests-only`、`baseline-golden`、`pure-go`，后两个是运行期预言机 |
+| `oracle_mode` | `none`、`pkg-tests-only`、`round-trip`、`baseline-golden`、`pure-go`，后三个是运行期预言机 |
 | `verification_status` | `pending`、`verified`、`needs-human-signoff`、`signed-off` |
 | `oracle_receipt` | `verified` 时的对拍回执路径 |
 | `scalar_verified`、`review_required` | 由状态推出，不得手填相反的值 |

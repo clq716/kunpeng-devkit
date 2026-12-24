@@ -2,7 +2,7 @@
 
 import plan9_isa as isa
 from plan9_frame import (
-    direct_predecessors, eligible_frame, fp_slot_names, frame_bytes, matches_arg_size, plain_entry, resolved_exit,
+    _is_acyclic_leaf, direct_predecessors, eligible_frame, fp_slot_names, frame_bytes, matches_arg_size, plain_entry, resolved_exit,
 )
 from plan9_gc_safety import offset, simple_address
 from plan9_flow import edge_excludes
@@ -467,6 +467,71 @@ def _feature(code, result):
     if ret["op"] != "RET" or ret["operation"] != "return" or ret["operands"]:
         raise ValueError("expected a final bare RET")
     return {"name": name, "op": query["op"], "selector": selector, "value": value, "register": reg, "bit": bit}
+
+
+# 汇编器不认识 `XGETBV` 时的写法，逐字节一致才算这条指令。
+_XGETBV_BYTES = [0x0F, 0x01, 0xD0]
+# 只在寄存器间计算或按标志跳转的操作，不读写内存时没有其他作用。
+_PROBE_OPERATIONS = frozenset({"copy", "compare", "test", "and", "or", "xor", "not", "shl", "shr", "sar", "add", "sub", "bit-test", "setcc",
+                               "zero-extend", "branch", "jump", "nop"})
+
+
+def _probe_instruction(ins, result):
+    """核对探测函数的一条指令，返回它是否写了结果槽。"""
+    where = f"line {ins.get('line')}: "
+    query, memory = isa.CPU_QUERIES.get(ins["op"]), ins.get("memory") or []
+    if "encoding_evidence" in ins:
+        raw = [arg.get("value") for item in ins["encoding_evidence"] for arg in item.get("operands") or []]
+        if ins["op"] != "XGETBV" or raw != _XGETBV_BYTES or any(item.get("op") != "BYTE" for item in ins["encoding_evidence"]):
+            raise ValueError(where + "raw bytes other than the exact XGETBV encoding")
+    if (ins.get("gaps") or []) != (["unmodelled-instruction-formula:" + ins["op"]] if query and ins["operation"] == isa.FORMULA_UNKNOWN else []):
+        raise ValueError(where + f"{ins['op']} has unknown effects")
+    if query:
+        if ins.get("operands") or memory or ins["reads"] != sorted(query["reads"]) or ins["writes"] != sorted(query["writes"]):
+            raise ValueError(where + "expected a plain CPU query")
+        return False
+    if ins["op"] == "RET" and ins["operation"] == "return" and not ins.get("operands"):
+        return False
+    if ins["operation"] not in _PROBE_OPERATIONS:
+        raise ValueError(where + f"{ins['op']} is not part of a CPU probe")
+    if not memory:
+        if any((arg.get("symbol") or {}).get("pseudo") for arg in ins.get("operands") or [] if ins["operation"] not in ("branch", "jump")):
+            raise ValueError(where + "takes the address of a symbol")
+        return False
+    address = memory[0].get("address") or {}
+    symbol = address.get("symbol") or {}
+    if (len(memory) != 1 or memory[0].get("access") != "write" or memory[0].get("width_bits") != 8 or not simple_address(address)
+            or symbol.get("pseudo") != "FP" or symbol.get("name") != result or offset(address) != 0):
+        raise ValueError(where + "memory access other than writing the result")
+    return True
+
+
+def cpu_probe_evidence(fn, frame):
+    """证明一个无参布尔函数只查询处理器能力：允许多个分支，不允许调用、循环、参数和结果槽之外的内存访问。
+
+    不判断它查的是哪项能力。能不能省掉它，由调用方按结果的用途判断。
+    """
+    frame = applicable_frame(fn, frame) or {}
+    evidence = {"file": fn["file"], "blocks": len(fn.get("blocks") or []), "frame": fn.get("frame"), "args_size": fn.get("args_size"),
+                "results": frame.get("results") or [], "queries": []}
+    try:
+        symbol = fn["symbol"]
+        if (not fn.get("build_active") or fn.get("macro_incomplete") or symbol.get("linkage") != "package" or symbol.get("pseudo") != "SB"
+                or symbol.get("offset") or symbol.get("package") or symbol.get("static") or symbol.get("name") != fn["name"] or eligible_frame(fn) != 0):
+            raise ValueError("expected one active, package-local, zero-frame ABI0 function")
+        result = _result_name(fn, frame)
+        acyclic, _ = _is_acyclic_leaf(fn)
+        blocks = {block["id"] for block in fn["blocks"]}
+        if not acyclic or any(edge["kind"] not in ("taken", "fallthrough", "jump", "next", "return") or edge.get("unresolved_reason")
+                              or edge["kind"] != "return" and edge.get("to") not in blocks for edge in fn["edges"]):
+            raise ValueError("calls, loops or unresolved control transfers")
+        stores = [_probe_instruction(ins, result) for block in fn["blocks"] for ins in block["instructions"]]
+        evidence["queries"] = [{"op": ins["op"], "line": ins["line"]} for block in fn["blocks"] for ins in block["instructions"] if ins["op"] in isa.CPU_QUERIES]
+        if not evidence["queries"] or not any(stores):
+            raise ValueError("no CPU query or no result")
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+        return evidence, [f"not a pure CPU probe: {exc}"]
+    return evidence, []
 
 
 def feature_query_evidence(fn, frame):

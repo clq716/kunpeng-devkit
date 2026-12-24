@@ -843,6 +843,8 @@ type hostFacts struct {
 	// NameReferences 记录无体汇编声明名与这类初值变量、初始化函数在全包的每个引用点，
 	// 引用完整性用于核对查询结果没有被分派之外的路径观察。
 	NameReferences []goNameReference `json:"package_name_references,omitempty"`
+	// ProbeFlags 记录 AMD64 构建里接收无参汇编查询结果的包级变量及其全部引用。
+	ProbeFlags []goProbeFlag `json:"package_probe_flags,omitempty"`
 	// Packages 记录每个含生效汇编的包目录在主构建与基线构建下的 Go 文件集，供重放核对候选文件集。
 	Packages []goPackage `json:"packages,omitempty"`
 	// CrossCalls, CrossDispatches, CrossValueUses, CrossCallFiles record repo-wide non-test Go callers.
@@ -2959,6 +2961,9 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 	}
 	h.VarInits = append(h.VarInits, varInits...)
 	h.NameReferences = append(h.NameReferences, nameRefs...)
+	if arch == "amd64" {
+		h.ProbeFlags = append(h.ProbeFlags, probeFlags(set, files, info, source.declared[pkg], source.packageText)...)
+	}
 	// 初值证据在本构建的文件集与类型信息下复核：直调记录与候选按唯一目标附在声明上，
 	// 另一构建未提取到的记录不会混入该端。
 	initInfo := info

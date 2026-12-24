@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "lz-sequence-execute, overrun-vs-exact, prefetch",
   "domain": "compression",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

@@ -979,10 +979,10 @@ def parse_clang_vec_remarks(diag_text: str, with_reason: bool = False) -> List[D
     return [by_loc[k] for k in ordered_keys]
 
 
-# 通道 C 标量还原的预言机与验证状态。运行期预言机指与同进程纯 Go 参考或原生 ARM64/纯 Go 基线构建实际对拍的对照；
-# 包内单测与没有对照都不足以证明等价。
-ORACLE_MODES = ("none", "pkg-tests-only", "baseline-golden", "pure-go")
-RUNTIME_ORACLES = ("baseline-golden", "pure-go")
+# 通道 C 标量还原的预言机与验证状态。运行期预言机指与同进程纯 Go 参考或原生 ARM64/纯 Go 基线构建实际对拍的对照，
+# 以及输出允许不同时由标准库还原输入的 `round-trip`；包内单测与没有对照都不足以证明等价。
+ORACLE_MODES = ("none", "pkg-tests-only", "round-trip", "baseline-golden", "pure-go")
+RUNTIME_ORACLES = ("round-trip", "baseline-golden", "pure-go")
 VERIFICATION_STATUSES = ("pending", "verified", "needs-human-signoff", "signed-off")
 SIGNOFF_FIELDS = ("by", "at", "note")
 SCALAR_ORACLE_FIELDS = frozenset({

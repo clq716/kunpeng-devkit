@@ -43,7 +43,7 @@
 | 字段 | 要求 |
 | :--- | :--- |
 | `entries[].strict_fp` | 动态舍入、异常状态或禁隐式融合时填 `true`。显式 FMA 须保留。内核档位启用时入口不能取消。变体持久化 `-ffp-model=strict -ffp-contract=off`，AST、生成和重建须一致 |
-| `entries[].sources` | 认领的计算源 `function_id` 列表 |
+| `entries[].sources` | 认领的计算源 `function_id` 列表。并入它们的[冗余 x86 档位](isa-tier-dispatch.md#2-源侧多档位识别与去重不逐档通读)自动登记，不用列 |
 | 顶层 `query_sources` | 只列待重验的[私有单特性查询](plan9-source-disposition.md)完整 `function_id`，不得重复或混入计算源 |
 | `target.go_sig` | 须兼容各源签名。包装适配另写 `wrapper: {file, function}` |
 | `target.asm_file` | 须在 `package` 本层 |

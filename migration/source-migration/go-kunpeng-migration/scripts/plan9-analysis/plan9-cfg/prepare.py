@@ -30,7 +30,8 @@ GO_VERSION = "go1.23"
 # 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go", "repo_callers.go", "dispatch.go", "slice_dispatch.go", "preprocess.go",
-                "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "header_layout.go", "array_types.go", "value_layout.go", "readonly.go")
+                "macro_origin.go", "asmheader.go", "address_expr.go", "local_layout.go", "header_layout.go", "array_types.go", "value_layout.go", "readonly.go",
+                "probe_flags.go")
 
 
 class PreparationError(ValueError):

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "two-stage-batch, kogge-stone-prefix, bitunpack",
   "domain": "codec-parse",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

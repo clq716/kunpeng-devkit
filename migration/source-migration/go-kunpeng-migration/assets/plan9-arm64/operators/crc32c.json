@@ -7,6 +7,7 @@
   ],
   "title": "crc32c",
   "domain": "crypto-storage",
+  "input_focus": "long",
   "tier_role": "fast-path",
   "family": "kernel",
   "optimization_status": "implemented",

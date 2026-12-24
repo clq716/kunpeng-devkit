@@ -6,6 +6,7 @@
   ],
   "title": "table-driven variable-length code emission into an lsb-first bitstream",
   "domain": "compression",
+  "input_focus": "long",
   "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",

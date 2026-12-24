@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "Differences between neighbouring 64-bit integers",
   "domain": "codec-transform",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "kernel",
   "optimization_status": "implemented",

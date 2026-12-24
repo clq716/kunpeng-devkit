@@ -645,6 +645,11 @@ def tier_role(operator: Dict[str, Any]) -> str:
     return role if role in TIER_ROLES else derived_tier_role(operator)
 
 
+def long_input_only(operator: Optional[Dict[str, Any]]) -> bool:
+    """算子只处理整块数据（校验和、编解码、压缩一类）。没有声明的算子短输入也算重点。"""
+    return (operator or {}).get("input_focus") == "long"
+
+
 def usable_constraints(operator: Dict[str, Any]) -> bool:
     """算子是否有可用的约束：声明了适用性，或带有优先级之外的召回规则。两者都没有的算子只是壳。"""
     if operator.get("applicability"):
@@ -2099,21 +2104,79 @@ def _local_sites(primitives: List[Dict[str, Any]], key: str) -> List[Dict[str, A
 
 
 # 同族变体归组：剥离纯 x86 档位后缀得到族名；安全与位宽语义后缀不同的变体不合并。
-TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$", re.I)
+# `v3` 这类后缀也剥离，它可能是 GOAMD64 级别，也可能是算法版本，要与实际指令集吻合才算档位。
+_X86_TIERS = r"avx512\w*|avx2|avx|bmi2|bmi|(?-i:SSSE3|ssse3)|sse\d*(?:_\d)?|fma\d?|shani|aesni|vaes|gfni|pclmul(?:qdq)?|clmul|amd64|archv\d+"
+TIER_SUFFIX_RE = re.compile(rf"(?:_?(?:{_X86_TIERS}|v\d+))+$", re.I)
+_X86_TIER_SUFFIX_RE = re.compile(rf"(?:{_X86_TIERS})(?:_?v\d+)*$", re.I)
 SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
 
 
-def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[List[List[str]]] = None) -> None:
-    """将同文件内多档位 x86 变体归组并标注主变体/冗余变体，同时保护独立安全边界语义变体。
+def _semantic_tag(symbol: str) -> str:
+    """符号名中的安全边界/位宽语义后缀（如 safe/unsafe/exact/overrun）。"""
+    match = SEMANTIC_MODE_SUFFIX_RE.search(TIER_SUFFIX_RE.sub("", symbol.lstrip("·")))
+    return match.group(0).lstrip("_").lower() if match else ""
 
-    `isa_tags` 按下标给出每个变体的 ISA 标签，供没有 `fingerprints` 的重放结果使用；缺省读行内的指纹。
+
+def _version_suffix(symbol: str) -> str:
+    """名字后缀里的版本号，如 `hashV2SSE2` 的 `V2`；`ArchV3` 指明了架构，不算。"""
+    name = symbol.lstrip("·")
+    found = re.search(r"(?<!arch)v\d+", name[len(TIER_SUFFIX_RE.sub("", name)):], re.I)
+    return found[0] if found else ""
+
+
+def _are_levels(members: List[Tuple[str, Set[str]]]) -> bool:
+    """一组变体的版本号是不是 GOAMD64 级别：都写在名字末尾，指令集与级别吻合（v3 有 AVX2，v4 有 AVX-512），且至少有一个 v3 或 v4。"""
+    found = []
+    for symbol, tags in members:
+        if _version_suffix(symbol):
+            level = re.search(r"v(\d+)$", symbol, re.I)
+            if not level or int(level[1]) not in ((4,) if "AVX512" in tags else (3,) if "AVX2" in tags else (1, 2)):
+                return False
+            found.append(int(level[1]))
+    return any(level in (3, 4) for level in found)
+
+
+def _variant_group(row: Dict[str, Any], source: Dict[str, Any]) -> Tuple[str, str, str]:
+    """归组键：范围、族名和 Go 签名。签名已知且文件参与构建时在整个包内归组，否则只看同一文件。"""
+    symbol = str(row.get("symbol") or "").lstrip("·")
+    signature = re.sub(r"^func\s+\w+", "func", str((source.get("go_host") or {}).get("signature") or ""))
+    file = str(row.get("file") or "")
+    scope = Path(file).parent.as_posix() + "/" if signature and source.get("build_active") is not False else file
+    return scope, TIER_SUFFIX_RE.sub("", symbol) or symbol, signature
+
+
+def _reference_rank(row: Dict[str, Any], tags: Set[str]) -> Tuple[Any, ...]:
+    """同族变体里谁做 ARM64 实现的参考，小者优先。
+
+    用了 AES、SHA、无进位乘法指令的版本在 ARM64 有对应的硬件指令，排在最前。其余按与 NEON 的对应关系：128 位向量版同宽，
+    最直接，其次是 256 位，再次是标量；AVX-512 的掩码写法只适合给 SVE 参考。
+    同为 SSE 时取级别高的，它的查表和混合指令在 NEON 里有直接对应。
+    """
+    symbol = str(row.get("symbol") or "").lower()
+    level = re.search(r"sse(\d)", symbol)
+    return (
+        bool(_semantic_tag(symbol)), "avx512" in symbol or "AVX512" in tags, "bmi" in symbol,
+        "AES_CRYPTO" not in tags, 0 if "SSE" in tags and "AVX2" not in tags else 1 if "AVX2" in tags else 2,
+        -int(level[1]) if level else 0, "amd64" not in symbol, symbol,
+    )
+
+
+def annotate_variant_families(
+    briefs: List[Dict[str, Any]], isa_tags: Optional[List[List[str]]] = None, sources: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """将同一函数的多个 x86 档位归组，只留一个作为 ARM64 实现的参考，同时保护独立安全边界语义变体。
+
+    同包、同族、同签名且带 x86 档位后缀的变体只保留 `primary`，其余标为 `redundant-x86-tier`。`v3`、`v4` 与指令集吻合时
+    也算档位。没有档位后缀的同族函数可能被别处直接调用，不标冗余。没有参数的查询函数各档位含义不同，也不合并。
+    `isa_tags` 按下标给出每个变体的 ISA 标签，`sources` 给出带 `go_host` 与 `build_active` 的摘要行，供缺少这些字段的
+    重放结果使用；缺省读行内的内容。
     """
     tags_of = {
         id(item): set(isa_tags[index] if isa_tags is not None else (item.get("fingerprints") or {}).get("isa_tags") or [])
         for index, item in enumerate(briefs)
     }
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-    for b in briefs:
+    groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for b, source in zip(briefs, sources or briefs):
         raw_sym = b.get("symbol", "").lstrip("·")
         if b.get("scope_status") in ("out-of-scope", "hw-probe"):
             b.update(
@@ -2126,28 +2189,19 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
             # 档位后缀不能证明平台操作或尚未还原的路径等价。
             b.update(variant_family=raw_sym, variant_role="primary", skip_reason="")
             continue
-        fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
-        key = f"{b.get('file', '')}::{fam}"
-        b["variant_family"] = fam
-        groups.setdefault(key, []).append(b)
+        groups.setdefault(_variant_group(b, source), []).append(b)
 
-    def _semantic_tag(sym_name: str) -> str:
-        """提取符号名中的安全边界/位宽语义后缀（如 safe/unsafe/exact/overrun）。"""
-        base = TIER_SUFFIX_RE.sub("", sym_name.lstrip("·"))
-        m = SEMANTIC_MODE_SUFFIX_RE.search(base)
-        return m.group(0).lstrip("_").lower() if m else ""
+    families: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    for (scope, family, signature), members in groups.items():
+        versions = {_version_suffix(b.get("symbol") or "").lower() for b in members}
+        levels = _are_levels([(b.get("symbol") or "", tags_of[id(b)]) for b in members])
+        for b in members:
+            # 版本号没有指令集佐证时是算法的不同版本，各成一族。
+            version = _version_suffix(b.get("symbol") or "") if signature and len(versions) > 1 and not levels else ""
+            b["variant_family"] = family + version
+            families.setdefault((scope, family + version, signature), []).append(b)
 
-    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
-        """计算同族变体排序键：优先选择无语义特化且基础档位的符号作为 primary。"""
-        sym = item.get("symbol", "").lower()
-        tags = tags_of[id(item)]
-        is_sem = 1 if _semantic_tag(sym) else 0
-        is_bmi2 = 1 if ("bmi2" in sym or "bmi" in sym) else 0
-        is_avx512 = 1 if ("avx512" in sym or "AVX512" in tags) else 0
-        is_amd64 = 0 if "amd64" in sym else 1
-        return (is_sem, is_bmi2, is_avx512, is_amd64, sym)
-
-    for _, members in groups.items():
+    for (_, _, signature), members in families.items():
         if len(members) <= 1:
             sym = members[0].get("symbol", "")
             if _semantic_tag(sym):
@@ -2159,11 +2213,13 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
                 members[0]["variant_role"] = "primary"
             members[0]["skip_reason"] = ""
             continue
-        ranked = sorted(members, key=tier_rank)
+        ranked = sorted(members, key=lambda item: _reference_rank(item, tags_of[id(item)]))
         primary = ranked[0]
         primary_sym = primary.get("symbol", "").lstrip("·")
         primary["variant_role"] = "primary"
         primary["skip_reason"] = ""
+        same_function = bool(signature) and not signature.startswith("func()")
+        levels = same_function and _are_levels([(item.get("symbol") or "", tags_of[id(item)]) for item in members])
         for dup in ranked[1:]:
             sym_l = dup.get("symbol", "").lower()
             if _semantic_tag(sym_l) != _semantic_tag(primary_sym):
@@ -2173,12 +2229,30 @@ def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[L
                     f"Distinct memory-slack/bit-budget semantic mode from `{primary_sym}`; "
                     "MUST preserve separate overrun-fast vs bounds-exact arm64 kernel and Go dispatch"
                 )
-            elif "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
+            elif ("bmi" in sym_l or "avx512" in sym_l or same_function and _X86_TIER_SUFFIX_RE.search(sym_l)
+                  or levels and _version_suffix(sym_l)):
                 dup["variant_role"] = "redundant-x86-tier"
                 dup["skip_reason"] = f"Redundant x86 ISA tier of `{primary_sym}`; ARM64 merges into primary dispatch"
             else:
                 dup["variant_role"] = "sibling-variant"
                 dup["skip_reason"] = ""
+
+
+def merged_variants(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """各参考变体替代的冗余档位：键是参考的函数 ID，值是冗余档位的摘要行。"""
+    def key(row: Dict[str, Any]) -> Tuple[str, str, str]:
+        scope, _, signature = _variant_group(row, row)
+        return scope, str(row.get("variant_family") or ""), signature
+
+    primary, merged = {}, {}
+    for row in rows:
+        if row.get("variant_role") == "primary":
+            primary[key(row)] = row.get("function_id")
+    for row in rows:
+        owner = primary.get(key(row)) if row.get("variant_role") == "redundant-x86-tier" else None
+        if owner:
+            merged.setdefault(owner, []).append(row)
+    return merged
 
 
 def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
@@ -2204,7 +2278,7 @@ def replay_variant_routes(document: Any, results: List[Dict[str, Any]], isa_tags
         and all(row.get("symbol") is not None and row.get("file") for row in results)
     )
     if complete:
-        annotate_variant_families(results, isa_tags)
+        annotate_variant_families(results, isa_tags, rows)
     finalize_variant_routes(results)
 
 
@@ -2863,6 +2937,8 @@ def _validate_operators(
                 if doc.get("applicability"):
                     errors.append(f"Operator `{oid}` declares both applicability and applicability_pending")
             # 分层角色必须声明，且与规则推出的一致：实现了且带可机检适用性的才是 fast-path。
+            if doc.get("input_focus", "long") != "long":
+                errors.append(f"Operator `{oid}` input_focus can only be 'long'; leave it out when short inputs matter")
             role = doc.get("tier_role")
             if role not in TIER_ROLES:
                 errors.append(f"Operator `{oid}` tier_role must be one of {', '.join(TIER_ROLES)}: {role!r}")

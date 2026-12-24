@@ -395,7 +395,9 @@ def _generation_record_link(
     output = _materialized_output(record_path, record.get("inputs") or {}, problems)
     if output is not None:
         problems.extend(_plan_input_problems(output, info["plan_digest"]))
+        # 冗余 x86 档位由同一入口替代，与来源一起计入覆盖。
         info["source_keys"] = [dict(item) for item in (output.get("entry_sources") or {}).get(symbol) or []]
+        info["source_keys"] += [dict(item, merged=True) for item in (output.get("merged_sources") or {}).get(symbol) or []]
         info["assets_used"] = [dict(item) for item in output.get("assets_used") or [] if item.get("entry") == symbol]
         info["materialize_record"] = output["materialize_record"]
         info["batch_manifest"] = output["batch_manifest"]
@@ -1848,6 +1850,8 @@ def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
         "selection_reason": entry.get("selection_reason") or row.get("selection_reason"),
         "geomean_ratio": row.get("geomean_ratio"),
         "micro_regressions": list(row.get("micro_regressions") or entry.get("micro_regressions") or []),
+        "input_focus": entry.get("input_focus"),
+        "short_regressions": list(row.get("short_regressions") or []),
         "workloads": len(row.get("measurements") or {}),
         "perf_compared": any(
             isinstance(v, dict) and bool(v.get("measurements")) for v in variants.values()
@@ -1865,6 +1869,7 @@ def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
                 "geomean_ratio": variant.get("geomean_ratio"),
                 "regression_scope": _regression_scope(variant.get("measurements")) if variant.get("measurements") else "unknown",
                 "length_profile": variant.get("length_profile") or [],
+                "cutoff": variant.get("cutoff"),
                 "candidate": list(variant.get("candidate") or []),
             }
             for ident, variant in variants.items()
@@ -2752,7 +2757,10 @@ def _check_target_abba(
         ratios = ", ".join(f"{item.get('id')}={item.get('geomean_ratio')}" for item in evidence.get("candidates") or [])
         failures.append(
             f"Target {tid} ABBA did not beat baseline or failed tolerance (selected {selected or 'none'}; "
-            f"candidate ratio {ratios or 'none recorded'}); tune candidate or pass --rounds"
+            f"candidate ratio {ratios or 'none recorded'}); " + (
+                f"it is faster from length {split} on, so send shorter inputs to Go with plan9_deliver.py run --cutoff instead of changing the kernel"
+                if (split := next((item["cutoff"]["length"] for item in evidence.get("candidates") or [] if item.get("cutoff")), None))
+                else "tune candidate or pass --rounds")
         )
         return
     reason = evidence.get("selection_reason")
@@ -4523,6 +4531,18 @@ def _collect_summary_facts(doc: Dict[str, Any], work_dir: Path, proj: Optional[P
     }
 
 
+def _final_evidence(targets: List[Dict[str, Any]]) -> List[Tuple[str, Dict[str, Any]]]:
+    """已迁移目标的 final 性能结论，按入口展开成 `(名称, 结论)`；没有结论的给空字典。"""
+    found: List[Tuple[str, Dict[str, Any]]] = []
+    for t in targets:
+        if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
+            continue
+        tid, per = t.get("id", ""), t.get("abba_per_entry")
+        rows = per if per is not None else [(None, (t.get("abba") or {}).get("final"))]
+        found.extend((f"{tid}（入口 {name}）" if name else tid, evidence or {}) for name, evidence in rows)
+    return found
+
+
 def _render_summary_advisory(doc: Dict[str, Any], facts: Dict[str, Any]) -> List[str]:
     """渲染总结报告头信息与「一、重要提示与建议」章节。"""
     phases = facts["phases"]
@@ -4593,6 +4613,10 @@ def _render_summary_advisory(doc: Dict[str, Any], facts: Dict[str, Any]) -> List
         attention.append(f"以下目标未被基准覆盖，性能排序依据不足：{', '.join(facts['unprofiled'][:8])}")
     if facts["cutoff_targets"]:
         attention.append(f"以下入口已登记长度 cutoff，短输入结果见各自实测：{', '.join(facts['cutoff_targets'][:8])}")
+    for label, evidence in _final_evidence(facts["targets"]):
+        if evidence.get("short_regressions"):
+            attention.append(f"目标 {label} 只按长输入裁定（{(evidence.get('input_focus') or {}).get('basis')}），"
+                             f"短输入慢于纯 Go：{', '.join(evidence['short_regressions'][:6])}")
     if facts["abba_pending"] or facts["abba_failed"]:
         attention.append(
             f"ABBA 存在待验证 {len(facts['abba_pending'])} 项、功能失败 {len(facts['abba_failed'])} 项，详见「三、待验证与未实测项」"
@@ -4676,20 +4700,13 @@ def _render_pending_and_decisions(doc: Dict[str, Any], facts: Dict[str, Any]) ->
         pending.append("未执行 Go 1.16 兼容构建（`compat_go` 未检测到）")
     for tid in facts["unprofiled"]:
         pending.append(f"目标 {tid} 未被基准覆盖（`profile_status` 非 covered）")
-    for t in facts["targets"]:
-        if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
-            continue
-        tid = t.get("id", "")
-        per = t.get("abba_per_entry")
-        rows = per if per is not None else [(None, (t.get("abba") or {}).get("final"))]
-        for name, evidence in rows:
-            label = f"{tid}（入口 {name}）" if name else tid
-            if not evidence or not evidence.get("perf_compared"):
-                pending.append(f"目标 {label} 缺少 final ABBA 性能证据")
-            elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
-                pending.append(f"目标 {label} 的 ABBA 入选的是纯 Go 基线（候选落选）")
-            elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
-                pending.append(f"目标 {label} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
+    for label, evidence in _final_evidence(facts["targets"]):
+        if not evidence or not evidence.get("perf_compared"):
+            pending.append(f"目标 {label} 缺少 final ABBA 性能证据")
+        elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+            pending.append(f"目标 {label} 的 ABBA 入选的是纯 Go 基线（候选落选）")
+        elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
+            pending.append(f"目标 {label} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
     pending.extend(f"ABBA 待验证：{item}" for item in facts["abba_pending"])
     pending.extend(f"ABBA 功能失败：{item}" for item in facts["abba_failed"])
     pending.extend(f"依赖 {name} 的 ARM 兼容性未知待验证" for name in facts["unknown_mods"])

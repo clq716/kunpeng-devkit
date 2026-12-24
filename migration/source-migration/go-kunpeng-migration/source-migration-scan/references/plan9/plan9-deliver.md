@@ -26,9 +26,11 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | `--reference <入口>=<函数>` | 试跑报没有参考，且已逐行核对包内某个 Go 函数语义相同 |
 | `--march <特性>` | 确认目标机支持更高特性后放宽，如 `armv8-a+sve` |
 | `--in-place` | 调用方确实原地使用缓冲区 |
+| `--cutoff <入口>[=[<参数>:]<长度>]` | 短于该长度的输入改走 Go，见[短输入与长输入](plan9-short-input.md) |
+| `--long-input <入口>=<依据>` | 自写入口只处理整块数据，短输入只披露 |
 | `--refresh` | 怀疑记录过期时重新提取和试跑，计划与 C 源保留 |
 
-`--reference`、`--march`、`--in-place` 会记住，不用重复传。
+除 `--package`、`--refresh` 外都会记住，不用重复传。
 
 ## 2. 各动作的要求
 
@@ -44,9 +46,10 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | `fix-plan` | 按 `problems` 改计划或 C 源 |
 | `fix-difference` | 按 `counterexample` 改 C，规则见[差分预言机](plan9-diff-oracle.md)。逐个核对 `callers` 后确认不会传入该输入时，改填计划的 `differential.guaranteed` |
 | `quick-verify` | 全部包交付后出现，是阶段 5 性能对比的完整参数，全仓校验通过后使用。项目在没有汇编时会跳过的用例，改用 `--tests`、`--benchmarks` 指定两边都能跑的 |
-| `sign-off` | 没有运行时参考，等待人工签收，禁止代签 |
-| `review-probe` | CPU 探测函数的证据不足，按[查询函数](plan9-source-disposition.md)复核 |
-| `cover-symbols` | 把剩余源符号写进替代它的入口的 `sources` |
+| `write-short`、`fix-calibrate`、`tune-long-input` | 短输入的实测与分派，见[短输入与长输入](plan9-short-input.md) |
+| `sign-off` | 没有运行时参考，等待人工签收，禁止代签。输出允许不同的入口先试[还原验证](plan9-round-trip.md) |
+| `review-probe` | CPU 探测函数的证据不足，按[查询函数](plan9-source-disposition.md)复核。`then` 是不受它影响、可以先做的工作 |
+| `cover-symbols` | 把剩余源符号写进替代它的入口的 `sources`。已并入参考的[同族档位](isa-tier-dispatch.md#2-源侧多档位识别与去重不逐档通读)会自动登记，不会出现在这里 |
 | `choose-output` | 目标 `*_arm64.s` 是项目原有文件，换一个 `target.asm_file` |
 
 - `primitives` 列出本区域适用的库原语。用它时单独写一个 `primitive` 区域并删掉草稿里的 `overrides` 项，不用时在 `basis` 写明理由。
@@ -68,6 +71,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 
 - 给出入口函数体的 Go 回退文件，约束自动改为 `(原约束) && !(目标约束)`，`noasmtest` 等负向标签下仍走原实现。
 - 缺的声明写进 `<输出名>_arm64.go`，只创建一次，之后由你维护。
+- 汇编在短输入上更慢时自动加入长度判断，短输入仍走原来的 Go 实现。
 - 每个未导出入口都必须在 ARM64 构建里有调用方，只生成不调用不算交付。
 
 ## 5. 不适用的情形

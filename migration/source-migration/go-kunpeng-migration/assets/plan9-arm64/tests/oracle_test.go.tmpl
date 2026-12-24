@@ -16,6 +16,8 @@ import (
 	oracleOs "os"
 	oracleReflect "reflect"
 	oracleRuntime "runtime"
+	oracleSort "sort"
+	oracleTime "time"
 	oracleUnsafe "unsafe"
 	"testing"
 {{EXTRA_IMPORTS}})
@@ -145,6 +147,7 @@ type oracleReport struct {
 	OutOfContract int             `json:"out_of_contract_mismatches"`
 	MaxULP        uint64          `json:"max_ulp,omitempty"`
 	Cases         []oracleOutcome `json:"cases"`
+	Timing        []oracleTimingPoint `json:"timing,omitempty"`
 }
 
 // oracleIntExtremes holds bit patterns; signed kinds read them as two's complement.
@@ -895,10 +898,54 @@ func oracleJoin(parts []oraclePart) (string, []string) {
 	return text, layout
 }
 
+// oracleTimingPoint is the time of one call of each side at one input length, taken from the fastest round.
+type oracleTimingPoint struct {
+	Length      int     `json:"length"`
+	CandidateNs float64 `json:"candidate_ns"`
+	ReferenceNs float64 `json:"reference_ns"`
+}
+
+// oracleTiming measures both sides alternately, so a change of machine load affects them equally.
+func oracleTiming(candidate, reference func(*oracleArgs) oracleOut) []oracleTimingPoint {
+	const rounds, target = 9, 2 * oracleTime.Millisecond
+	once := func(call func(*oracleArgs) oracleOut, args *oracleArgs, count int) oracleTime.Duration {
+		started := oracleTime.Now()
+		for i := 0; i < count; i++ {
+			call(args)
+		}
+		return oracleTime.Since(started)
+	}
+	var points []oracleTimingPoint
+	for _, c := range oracleCases {
+		calls := []func(*oracleArgs) oracleOut{candidate, reference}
+		var samples [2][]float64
+		var counts [2]int
+		var args [2]*oracleArgs
+		for side, call := range calls {
+			args[side] = &oracleArgs{}
+			oracleBuild(c, args[side])
+			for counts[side] = 64; once(call, args[side], counts[side]) < target; {
+				counts[side] *= 2
+			}
+		}
+		for round := 0; round < rounds; round++ {
+			for i := range calls {
+				side := (i + round) % 2
+				samples[side] = append(samples[side], float64(once(calls[side], args[side], counts[side]))/float64(counts[side]))
+			}
+		}
+		// Other work on the machine only ever adds time, so the fastest round is the closest to the real cost.
+		oracleSort.Float64s(samples[0])
+		oracleSort.Float64s(samples[1])
+		points = append(points, oracleTimingPoint{Length: c.Length, CandidateNs: samples[0][0], ReferenceNs: samples[1][0]})
+	}
+	return points
+}
+
 func {{TEST_NAME}}(t *testing.T) {
 	mode := oracleOs.Getenv("KP_ORACLE_MODE")
 	if mode == "" {
-		t.Skip("driven by go_oracle.py: set KP_ORACLE_MODE to in-process, export, replay or invariant")
+		t.Skip("driven by go_oracle.py: set KP_ORACLE_MODE to in-process, export, replay, invariant or timing")
 	}
 	resultPath, goldenPath := oracleOs.Getenv("KP_ORACLE_RESULT"), oracleOs.Getenv("KP_ORACLE_GOLDEN")
 	if resultPath == "" || ((mode == "export" || mode == "replay") && goldenPath == "") {
@@ -948,6 +995,12 @@ func {{TEST_NAME}}(t *testing.T) {
 		oracleWrite(resultPath, &report)
 	}
 	defer flush()
+
+	if mode == "timing" {
+		report.Timing = oracleTiming(callCandidate, callReference)
+		report.Complete, report.Passed = true, true
+		return
+	}
 
 	// execute runs one case in the current mode and returns its outcome.
 	execute := func(c oracleCase) oracleOutcome {

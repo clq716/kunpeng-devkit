@@ -8,6 +8,9 @@
    再对候选树回放比对；导出失败即降到第 3 档；
 3. `pkg-tests-only`：只跑仓内既有 `go test` 与不变式核对，结论记为等待人工签收，由状态门禁拦截。
 
+输出允许与原实现不同的入口（压缩、编码一类）用 `--round-trip` 代替上面三档：核实包内测试能用标准库把输出还原成输入，
+规则见 `go_round_trip.py`。
+
 每次 `verify` 按差分矩阵生成临时差分驱动 `<入口>_oracle_test.go`，跑完即删除；同一包同时只保留一个驱动。
 失败类别三种：`local_boundary_or_alias` 修补守卫或指针分支，`compile_or_lowering` 换 ACLE 写法或降档，
 `whole_semantic_mismatch` 退回通道 C 复查。同一入口的失败尝试默认最多 3 次，用尽即停机转人工。
@@ -19,6 +22,10 @@
       [--context <上下文包>] [--function-json <function.json>] [--invariant "<Go 布尔表达式>"] \\
       [--asm-file <候选汇编> ...] [--preflight reports/preflight.json] [--oracle-mode <档>] \\
       [--max-attempts 3]
+  python3 -B go_oracle.py verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package <包> \\
+      --signature "<Go 签名>" --asm-file <候选汇编> --round-trip <包内测试> <标准库解码包> "<输出可以不同的理由，含文件:行>"
+  python3 -B go_oracle.py cutoff --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package <包> \\
+      --signature "<Go 签名>" --reference <同签名的 Go 函数>
   python3 -B go_oracle.py counterexample --receipt <oracle.json> --work-dir "$WORK_DIR" [--dry-run]
 
 退出码：0 有运行期预言机并通过，或只有包单测而等待人工签收（`status` 为 `needs-signoff`）；1 参数或环境错误；
@@ -56,9 +63,12 @@ ORACLE_SCHEMA = 1
 ORACLE_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "oracle_test.go.tmpl"
 TIERS = ("pure-go", "baseline-golden", "pkg-tests-only")
 PKG_TESTS_ONLY = "pkg-tests-only"
+ROUND_TRIP = "round-trip"
 FAILURE_CLASSES = ("local_boundary_or_alias", "compile_or_lowering", "whole_semantic_mismatch")
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_TIMEOUT = 600
+# 长度阈值的实测点，短输入一侧取得密。
+CUTOFF_LENGTHS = (1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 192, 256)
 DRIVER_ADDRESS_SPACE = 8 << 30  # 差分驱动各进程的虚拟内存上限；Go 运行时预留的地址空间约 1 到 2 GiB
 # 常规规模用例：`bulk` 长度，或任何不小于这个长度的用例。常规规模通过而别的用例失败才是局部边界问题。
 # 差异字节占比不超过这个值的失败算稀疏：只有末尾、守卫区或个别元素不对，是局部边界问题。
@@ -670,12 +680,64 @@ def _reference_spec(spec: Dict[str, Any], consistency: Optional[Dict[str, Any]])
     return {"name": name, "method": method, "import": imported}, True
 
 
+def _stopped(history: Dict[str, Any], history_file: Path, entry: str, max_attempts: int) -> Dict[str, Any]:
+    return {
+        "status": "stopped", "stop": True, "passed": False, "entry": entry, "oracle_mode": None,
+        "attempts": history["attempts"][-1]["attempt"], "max_attempts": max_attempts, "next_action": STOP_ACTION,
+        "history": str(history_file),
+    }
+
+
+def _verify_round_trip(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """`--round-trip`：不生成差分矩阵，由包内的往返测试给出结论。回执、失败次数与停机规则同其他档位。"""
+    from go_round_trip import LIMITS, verify_round_trip
+
+    given = [name for name in ("reference", "invariant", "oracle_mode", "baseline_tags") if spec.get(name)]
+    if given:
+        raise ValueError(f"--round-trip replaces the comparison with another implementation; drop --{given[0].replace('_', '-')}")
+    match = re.match(r"\s*func\s+(\w+)", spec.get("signature") or "")
+    entry = str(spec.get("entry") or (match[1] if match else "")).lstrip("·")
+    if not _IDENTIFIER.match(entry):
+        raise ValueError("--round-trip needs --entry or --signature")
+    if not spec.get("asm_files"):
+        raise ValueError("--round-trip needs --asm-file: the check that the test notices a wrong entry replaces its TEXT")
+    work_dir = Path(spec["work_dir"]).resolve()
+    out_dir = work_dir / str(spec.get("out_dir") or "build/verify/oracle")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    preflight = Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json"
+    package, max_attempts = str(spec["package"] or "."), int(spec.get("max_attempts") or DEFAULT_MAX_ATTEMPTS)
+    history_file = history_path(out_dir, package, entry)
+    history, stem = load_history(history_file, package, entry), history_file.name[: -len(".counterexample.json")]
+    if attempts_exhausted(history, max_attempts):
+        return _stopped(history, history_file, entry, max_attempts)
+    ctx = _Context(spec, {}, entry, "", out_dir, stem, None, None, preflight_path=preflight)
+
+    def run(name: str, arguments: List[str], timeout: int) -> Tuple[Dict[str, Any], str]:
+        step = run_step(name, [ctx.go, *arguments], ctx.tree, ctx.native_env, timeout, tail_chars=2000, keep_full_output=True)
+        return step, step.pop("full_output")
+
+    receipt: Dict[str, Any] = {
+        "schema_version": ORACLE_SCHEMA, "entry": entry, "symbol": entry, "package": package,
+        "function_ids": sorted(set(spec.get("function_ids") or [])), "comparison": ROUND_TRIP, "limits": LIMITS,
+        "candidate": _candidate_digests(ctx.tree, spec["asm_files"]), "go_module_env": ctx.go_module_env, "generated_at": now_iso(),
+    }
+    verdict, step, extra = verify_round_trip(
+        spec["round_trip"], tree=ctx.tree, package_dir=ctx.package_dir, pkg_arg=ctx.pkg_arg, tag_args=ctx.tag_args, entry=entry,
+        asm_files=spec["asm_files"], out_dir=out_dir, stem=stem, timeout=ctx.timeout, run=run)
+    receipt.update(oracle_mode=ROUND_TRIP, passed=verdict["status"] == "passed", result=None,
+                   tiers=[{"mode": ROUND_TRIP, "status": verdict["status"], "reason": verdict["reason"], "step": step, **extra}],
+                   verdict={key: value for key, value in verdict.items() if key != "result"})
+    return _finish(receipt, verdict, history, history_file, work_dir, out_dir, stem, max_attempts)
+
+
 def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     """跑一轮三档预言机：生成矩阵与驱动，按档位尝试，写回执；失败时记录最小反例并判断是否停机。
 
     `spec` 的键对应命令行参数（`function_json`、`context`、`preflight` 是路径）。返回的字典多出 `status`、
     `stop`、`receipt_path`、`counterexample` 与 `next_action`。
     """
+    if spec.get("round_trip"):
+        return _verify_round_trip(spec)
     work_dir = Path(spec["work_dir"]).resolve()
     out_dir = work_dir / str(spec.get("out_dir") or "build/verify/oracle")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -712,11 +774,7 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
     history_file = history_path(out_dir, package, entry)
     history = load_history(history_file, package, entry)
     if attempts_exhausted(history, max_attempts):
-        return {
-            "status": "stopped", "stop": True, "passed": False, "entry": entry, "oracle_mode": None,
-            "attempts": history["attempts"][-1]["attempt"], "max_attempts": max_attempts, "next_action": STOP_ACTION,
-            "history": str(history_file),
-        }
+        return _stopped(history, history_file, entry, max_attempts)
     stem = history_file.name[: -len(".counterexample.json")]
     test = test_name_for(entry)
     matrix_path = out_dir / f"{stem}.matrix.json"
@@ -766,6 +824,55 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
         verdict={key: value for key, value in verdict.items() if key != "result"},
     )
     return _finish(receipt, verdict, history, history_file, work_dir, out_dir, stem, max_attempts)
+
+
+def cutoff_from(points: Sequence[Dict[str, Any]]) -> Optional[int]:
+    """从哪个实测长度起汇编一直不慢于 Go；每个长度都不慢时为 0，最长的长度仍更慢时为 None。噪声下限与性能对比一致。"""
+    from plan9_verify_entries import ABS_NOISE_FLOOR_NS, NOISE_BAND
+
+    ordered = sorted(points, key=lambda point: point["length"])
+    slower = [index for index, point in enumerate(ordered) if point["candidate_ns"] > point["reference_ns"] * (1 + NOISE_BAND)
+              and point["candidate_ns"] - point["reference_ns"] > ABS_NOISE_FLOOR_NS]
+    if not slower:
+        return 0
+    return ordered[slower[-1] + 1]["length"] if slower[-1] + 1 < len(ordered) else None
+
+
+def measure_cutoff(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """同一进程里按长度给汇编入口与 Go 实现计时，返回分派阈值与各长度的耗时。输入与差分矩阵用同一套生成规则。"""
+    work_dir = Path(spec["work_dir"]).resolve()
+    out_dir = work_dir / "build" / "verify" / "cutoff"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    matrix = go_diff_matrix.build_matrix(spec["signature"], aliases=go_diff_matrix.numeric_types(spec.get("numeric_type")))
+    if not any(slot["kind"] in ("slice", "string") for slot in matrix["params"]):
+        raise ValueError("the entry has no slice or string parameter whose length could be varied")
+    # 标记放在末尾之后：查找类函数不会提前返回，其余函数不受影响。
+    matrix["cases"] = [go_diff_matrix._case("planted", length, plant=length) for length in CUTOFF_LENGTHS]
+    entry = str(spec.get("entry") or matrix["entry"]).lstrip("·")
+    test, stem = test_name_for(entry), slugify(f"{spec['package']}__{entry}", "entry")
+    preflight = Path(spec["preflight"]) if spec.get("preflight") else work_dir / "reports" / "preflight.json"
+    ctx = _Context(spec, matrix, entry, test, out_dir, stem, None, None, preflight_path=preflight)
+    driver = ctx.package_dir / f"{entry}_oracle_test.go"
+    if driver.exists():
+        raise ValueError(f"{driver} already exists; keep one oracle driver per package at a time (remove it first)")
+    beside = ctx.package_dir / Path(spec["test_file"]).name if spec.get("test_file") else None
+    if beside and beside.exists():
+        raise ValueError(f"{beside} already exists; remove it first")
+    try:
+        driver.write_text(render_driver(matrix, package=go_package_name(ctx.package_dir), entry=entry, test_name=test,
+                                        reference={"name": spec["reference"]}), encoding="utf-8")
+        if beside:
+            beside.write_text(Path(spec["test_file"]).read_text(encoding="utf-8"), encoding="utf-8")
+        verdict, step, extra = _driver_run(ctx, "timing")
+    finally:
+        driver.unlink(missing_ok=True)
+        if beside:
+            beside.unlink(missing_ok=True)
+    points = (_read_json(extra["result_path"]) or {}).get("timing") or []
+    if verdict["status"] != "passed" or len(points) != len(CUTOFF_LENGTHS):
+        raise ValueError(f"the timing run did not finish: {verdict.get('reason') or (step.get('output_tail') or '').strip()[-800:]}")
+    return {"entry": entry, "reference": spec["reference"], "length": cutoff_from(points), "points": points,
+            "result": str(extra["result_path"].relative_to(work_dir))}
 
 
 def _relative(path: Optional[Path], work_dir: Path) -> Optional[str]:
@@ -844,6 +951,9 @@ def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--context", type=Path, help="channel B context package (oracle_consistency, signature, reference)")
     parser.add_argument("--function-json", type=Path, help="analysis/<tag>/.../function.json (reads optimization)")
     parser.add_argument("--invariant", help='round-trip comparison: a Go boolean expression over a (inputs) and candidate (results)')
+    parser.add_argument("--round-trip", nargs=3, action="append", default=[], metavar=("TEST", "DECODER", "REASON"),
+                        help="for entries whose output may differ from the original: a test of this package that restores the input, the standard library "
+                             "package it decodes with, and why the output may differ (file:line); replaces the comparison with another implementation")
     parser.add_argument("--asm-file", action="append", default=[], help="candidate assembly file, project relative (repeatable)")
     parser.add_argument("--function-id", action="append", default=[],
                         help="analyzer function ID this entry verifies (repeatable; channel C entries have no context package)")
@@ -869,13 +979,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "work_dir", "tree", "package", "signature", "entry", "reference", "reference_method", "reference_import",
         "reference_alias", "context", "function_json", "invariant", "asm_file", "function_id", "go", "preflight",
         "baseline_tree", "baseline_tags", "oracle_mode", "tags", "max_attempts", "max_length", "vector_bytes",
-        "timeout", "out_dir", "keep_driver", "numeric_type", "no_partial_overlap", "no_overlap", "guaranteed",
+        "timeout", "out_dir", "keep_driver", "numeric_type", "no_partial_overlap", "no_overlap", "guaranteed", "round_trip",
     )}
     spec["asm_files"] = spec.pop("asm_file")
     spec["function_ids"] = spec.pop("function_id")
     result = verify(spec)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return {"passed": 0, "needs-signoff": 0, "environment": 1, "failed": 2, "stopped": 3}[result["status"]]
+
+
+def cmd_cutoff(args: argparse.Namespace) -> int:
+    """实测长度阈值，输出 JSON。"""
+    print(json.dumps(measure_cutoff({key: value for key, value in vars(args).items() if key != "command"}), ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_counterexample(args: argparse.Namespace) -> int:
@@ -901,17 +1017,29 @@ def cmd_counterexample(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    """命令行入口：`verify` 跑一轮三档预言机，`counterexample` 从回执重新归因。"""
+    """命令行入口：`verify` 跑一轮预言机，`cutoff` 实测长度阈值，`counterexample` 从回执重新归因。"""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     _add_verify_arguments(sub.add_parser("verify"))
+    cutoff = sub.add_parser("cutoff", help="measure from which input length the assembly entry is at least as fast as a Go function")
+    cutoff.add_argument("--work-dir", required=True, type=Path)
+    cutoff.add_argument("--tree", required=True, type=Path, help="working copy that holds both functions")
+    cutoff.add_argument("--package", required=True, help="project-relative Go package directory")
+    cutoff.add_argument("--signature", required=True, help="Go signature shared by both functions")
+    cutoff.add_argument("--entry", help="assembly entry (default: the name in the signature)")
+    cutoff.add_argument("--reference", required=True, help="Go function used for short inputs")
+    cutoff.add_argument("--test-file", type=Path, help="Go test file placed in the package during the run, for a reference the build does not contain")
+    cutoff.add_argument("--numeric-type", action="append", default=[], help="<type>=[N]<element> for named layouts (repeatable)")
+    cutoff.add_argument("--go", default="go")
+    cutoff.add_argument("--preflight", type=Path)
+    cutoff.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     counter = sub.add_parser("counterexample")
     counter.add_argument("--receipt", required=True, type=Path, help="oracle receipt written by go_oracle.py verify")
     counter.add_argument("--work-dir", required=True, type=Path, help="to locate the result file named by the receipt")
     counter.add_argument("--dry-run", action="store_true", help="print the counterexample without recording an attempt")
     args = parser.parse_args()
     try:
-        return cmd_counterexample(args) if args.command == "counterexample" else cmd_verify(args)
+        return {"counterexample": cmd_counterexample, "cutoff": cmd_cutoff, "verify": cmd_verify}[args.command](args)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False))
         return 1

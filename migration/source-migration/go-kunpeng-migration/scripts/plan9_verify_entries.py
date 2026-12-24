@@ -58,9 +58,14 @@ MODE_DEFAULTS = {
     "final": {"rounds": 3, "benchtime": "50ms", "budget": 45.0, "min_rounds": 2, "max_rounds": 30, "max_workloads": 6},
 }
 CANDIDATE_MIGRATIONS = {"asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"}
-# 按长度画像：从基准名的最后一段读出数据长度，读不出长度的负载不进画像。
+# 按长度画像：从基准名读出数据长度，读不出长度的负载不进画像。
 LENGTH_UNITS = {"B": 1, "KB": 1024, "KIB": 1024, "MB": 1024**2, "MIB": 1024**2, "GB": 1024**3, "GIB": 1024**3}
 _LENGTH_NAME = re.compile(r"^(?:(?:size|n|len|length|bytes|count)[-_]?=?)?(\d+)([KMG]?I?B)?$", re.IGNORECASE)
+# 长度写在函数名或其他段的末尾，如 `BenchmarkFind_10/asm`。
+_LENGTH_SUFFIX = re.compile(r"^(?P<stem>.*[A-Za-z].*?)_(?P<size>\d+)(?P<unit>[KMG]?I?B)?$", re.IGNORECASE)
+# 只看长输入的入口，低于这个长度的负载不参与裁定，只披露。64 字节是四个 NEON 向量，块循环从这里开始占主要时间。
+SHORT_INPUT_BYTES = 64
+LONG_INPUT = "long"
 REGRESSION_SCOPES = ("whole-range", "partial", "winning", "unclear", "unknown")
 TUNING_HINTS = (
     "热字段进局部标量",
@@ -749,14 +754,60 @@ def length_of(workload):
     return int(match.group(1)) * LENGTH_UNITS[(match.group(2) or "B").upper()]
 
 
+def workload_lengths(workloads):
+    """每个负载的 `(长度, 去掉长度后的系列名)`。
+
+    最后一段就是长度时直接采用。长度写在别处时（`BenchmarkFind_10/asm`），名字里的数字也可能是算法名的一部分
+    （`BenchmarkSum_256`），所以只在同一系列测了两个以上不同长度时采用。
+    """
+    found, inferred = {}, defaultdict(dict)
+    for workload in workloads:
+        parts = str(workload).split("/")
+        length = length_of(workload)
+        if length is not None:
+            found[workload] = (length, "/".join(parts[:-1]))
+            continue
+        for index in range(len(parts) - 1, -1, -1):
+            match = _LENGTH_NAME.fullmatch(parts[index].strip()) if index else None
+            size, unit, stem = (match.group(1), match.group(2), "") if match else ("", "", "")
+            if not match and (match := _LENGTH_SUFFIX.fullmatch(parts[index])):
+                size, unit, stem = match["size"], match["unit"], match["stem"]
+            if match:
+                series = "/".join([*parts[:index], stem, *parts[index + 1:]])
+                inferred[series][workload] = int(size) * LENGTH_UNITS[(unit or "B").upper()]
+                break
+    for series, lengths in inferred.items():
+        if len(set(lengths.values())) > 1:
+            found.update({workload: (length, series) for workload, length in lengths.items()})
+    return found
+
+
 def length_profile(measurements):
-    """逐负载结果按长度排成画像 `[{workload, length, ratio, effect}]`。"""
+    """逐负载结果按长度排成画像 `[{workload, length, series, ratio, effect}]`。"""
+    rows = {workload: row for workload, row in (measurements or {}).items() if isinstance(row, dict)}
     points = [
-        {"workload": workload, "length": length_of(workload), "ratio": row.get("paired_median_ratio"), "effect": row.get("effect")}
-        for workload, row in (measurements or {}).items()
-        if isinstance(row, dict) and length_of(workload) is not None
+        {"workload": workload, "length": length, "series": series, "ratio": rows[workload].get("paired_median_ratio"),
+         "effect": rows[workload].get("effect")}
+        for workload, (length, series) in workload_lengths(rows).items()
     ]
     return sorted(points, key=lambda point: (point["length"], point["workload"]))
+
+
+def affected_series(profile):
+    """去掉在每个长度上都测不出差别的系列：那是基准里的对照写法，没有经过候选，不能用来找长度阈值。全都没有差别时原样返回。"""
+    moved = {point.get("series") for point in profile if point["effect"] in ("faster", "slower")}
+    return [point for point in profile if not moved or point.get("series") in moved]
+
+
+def judged_measurements(measurements, focus):
+    """裁定用的负载和只披露的短输入退化。只看长输入的入口不因短输入落选；没有测到长输入时全部参与裁定。"""
+    if (focus or {}).get("value") != LONG_INPUT:
+        return measurements, []
+    short = {workload for workload, (length, _) in workload_lengths(measurements).items() if length < SHORT_INPUT_BYTES}
+    if short == set(measurements):
+        return measurements, []
+    return ({workload: row for workload, row in measurements.items() if workload not in short},
+            sorted(workload for workload in short if _is_material_regression(measurements[workload])))
 
 
 def regression_scope(measurements):
@@ -787,7 +838,7 @@ def length_segments(profile):
 
 def cutoff_length(profile):
     """长度阈值：从它起每个长度都更快，且它之前存在不更快的长度；不需要切分时返回 None。"""
-    profile = list(profile or [])
+    profile = affected_series(list(profile or []))
     lengths = sorted({point["length"] for point in profile})
     for length in lengths[1:]:
         if (all(point["effect"] == "faster" for point in profile if point["length"] >= length)
@@ -880,14 +931,15 @@ def _measure_rounds(
     return data
 
 
-def _select_winner(active, base_id, data, tested, screen_mode, outcome):
+def _select_winner(active, base_id, data, tested, screen_mode, outcome, focus=None):
     """对比所有通过功能测试的候选与基线，按几何均值与两两占优规则选出最终胜者。"""
     contenders = []
     cand_evals = {}
     for v in active[1:]:
         ident = v["id"]
         differences = compare(data[base_id], data[ident], screen_mode=screen_mode)
-        accepted, sel_reason, gm, micro_regs = evaluate_candidate(differences)
+        judged, short_regressions = judged_measurements(differences, focus)
+        accepted, sel_reason, gm, micro_regs = evaluate_candidate(judged)
         cand_evals[ident] = (gm, sel_reason, micro_regs)
         tested[ident].update(
             performance="已测未采用",
@@ -896,7 +948,11 @@ def _select_winner(active, base_id, data, tested, screen_mode, outcome):
             measurements=differences,
             regression_scope=regression_scope(differences),
             length_profile=length_profile(differences),
+            # 落选的候选同样给出阈值：长输入更快、短输入更慢时，加长度分派就能胜出，不必改内核。
+            cutoff=cutoff_length(length_profile(differences)),
         )
+        if short_regressions:
+            tested[ident]["short_regressions"] = short_regressions
         if micro_regs:
             tested[ident]["micro_regressions"] = micro_regs
         if accepted:
@@ -957,6 +1013,8 @@ def verify(
         "selected": None,
         "variants": tested,
     }
+    if entry.get("input_focus"):
+        outcome["input_focus"] = entry["input_focus"]
     if entry.get("promoted_from_screen"):
         outcome["promoted_from_screen"] = list(entry["promoted_from_screen"])
 
@@ -1004,7 +1062,7 @@ def verify(
             active, base["id"], selected_benchmarks, directory, tested, test_bins,
             rounds, adaptive, budget_s, benchtime, extra_env, screen_mode, outcome,
         )
-        winner = _select_winner(active, base["id"], data, tested, screen_mode, outcome)
+        winner = _select_winner(active, base["id"], data, tested, screen_mode, outcome, entry.get("input_focus"))
         if perf_stat:
             ps = {}
             for pv in dict.fromkeys((base["id"], winner)):
@@ -1357,6 +1415,14 @@ def _parse_entry_override(raw, kind):
     return (_norm_pkg_dir(pkg), symbol.strip()), items
 
 
+def parse_long_input(raw):
+    """解析 `--long-input` 的 `PKG:SYMBOL=BASIS`，依据写进结果并在报告里披露。"""
+    key, _, basis = str(raw).partition("=")
+    check(":" in key and basis.strip(), f"--long-input expects PKG:SYMBOL=BASIS, got {raw!r}")
+    pkg, symbol = key.split(":", 1)
+    return (_norm_pkg_dir(pkg), symbol.strip()), {"value": LONG_INPUT, "basis": basis.strip()}
+
+
 def _parse_tag_list(raw):
     """按逗号或空白切分 Go 构建标签串并校验每个标签字符合法。"""
     tags = [t.strip() for t in re.split(r"[,\s]+", str(raw or "")) if t.strip()]
@@ -1459,6 +1525,7 @@ def scaffold(
     entry_tests=None,
     entry_benchmarks=None,
     baseline_tags=None,
+    long_input=None,
 ):
     """从工作树构建纯 Go 基线树与各候选隔离树，并写出经过校验的 `entries.json` 规格。"""
     tree = Path(tree).resolve(strict=True)
@@ -1487,6 +1554,12 @@ def scaffold(
         )
         for (package_dir, entry), group in sorted(groups.items())
     ]
+    focuses = dict(parse_long_input(raw) for raw in long_input or [])
+    unknown = sorted(set(focuses) - set(groups))
+    check(not unknown, f"--long-input names entries without a candidate: {', '.join(':'.join(key) for key in unknown)}")
+    for item in entries:
+        if (item["package_dir"], item["entry"]) in focuses:
+            item["input_focus"] = focuses[item["package_dir"], item["entry"]]
     doc = {"schema_version": 1, "entries": entries}
     spec = out / SPEC_NAME
     spec.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1587,6 +1660,9 @@ def feedback_text(doc, entry_filter=None):
                 )
             if row.get("micro_regressions"):
                 lines.append("- 微输入退化: " + ", ".join(str(x) for x in row["micro_regressions"]))
+            if row.get("cutoff"):
+                lines.append(f"- 从长度 {row['cutoff']['length']} 起每个长度都更快，退化只在 {row['cutoff']['regressed_below']}：先加长度分派"
+                             "（`plan9_deliver.py run --cutoff <源函数名>`），不必先改内核")
             counters = (entry.get("perf_stat") or {}).get(ident) or {}
             shown = [f"{k}={counters[k]}" for k in ("ipc", "branch-misses", "L1-icache-load-misses") if k in counters]
             if shown:
@@ -1731,6 +1807,9 @@ def _build_parser():
     p.add_argument("--benchmarks", nargs="*", default=None, help="scaffold: named Go benchmarks to use instead of discovery")
     p.add_argument("--entry-tests", action="append", default=[], metavar="PKG:SYMBOL=NAMES", help="scaffold/quick-verify: per-entry Go tests (comma separated), overrides --tests for that entry (repeatable)")
     p.add_argument("--entry-benchmarks", action="append", default=[], metavar="PKG:SYMBOL=NAMES", help="scaffold/quick-verify: per-entry Go benchmarks (comma separated), overrides --benchmarks for that entry (repeatable)")
+    p.add_argument("--long-input", action="append", default=[], metavar="PKG:SYMBOL=BASIS",
+                   help=f"scaffold/quick-verify: this entry only processes bulk data, so workloads below {SHORT_INPUT_BYTES} bytes are disclosed instead of judged; "
+                        "state why (repeatable)")
     p.add_argument("--baseline-tags", default="", help="scaffold/quick-verify: build tags for the baseline row (e.g. noasmtest); keeps the candidate files in the baseline tree instead of stripping them")
     p.add_argument("--no-perf", action="store_true", help="scaffold: functional-only verification (candidates get perf=false)")
     p.add_argument("--input", action="append", default=[], type=Path, help="merge: results.json to merge (repeatable)")
@@ -1767,7 +1846,7 @@ def main():
             scaffold(
                 a.tree, sc_dir, a.candidate, baseline_id=a.baseline_id, go=a.go,
                 tests=a.tests, benchmarks=a.benchmarks, perf=not a.no_perf,
-                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags,
+                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags, long_input=a.long_input,
             )
             spec_path = sc_dir / SPEC_NAME
             entries = prepare(sc_dir, read(spec_path))
@@ -1778,7 +1857,7 @@ def main():
             summary = scaffold(
                 a.tree, a.output, a.candidate, baseline_id=a.baseline_id, go=a.go,
                 tests=a.tests, benchmarks=a.benchmarks, perf=not a.no_perf,
-                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags,
+                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags, long_input=a.long_input,
             )
             print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
             return 0

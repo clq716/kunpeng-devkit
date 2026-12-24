@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "vqtbl-64b-lut, deferred-validation, pshufb-replacement",
   "domain": "codec-parse",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "hash-table-zero, size-tiered-table, unrolled-simd-clear",
   "domain": "compression",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

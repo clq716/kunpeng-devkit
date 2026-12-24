@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "gf256-dual-tbl16, constant-time, predicated-16b-tbl-load",
   "domain": "crypto-storage",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

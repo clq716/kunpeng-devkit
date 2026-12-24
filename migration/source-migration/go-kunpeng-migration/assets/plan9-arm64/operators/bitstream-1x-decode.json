@@ -4,6 +4,7 @@
   "aliases": [],
   "title": "1x-bitstream, table-decode, packed-writeback",
   "domain": "compression",
+  "input_focus": "long",
   "tier_role": "fast-path",
   "family": "skeleton",
   "optimization_status": "implemented",

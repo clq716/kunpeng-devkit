@@ -6,6 +6,7 @@
   ],
   "title": "4-way vertical ChaCha20 RFC 8439 quarter-round block generator",
   "domain": "crypto-storage",
+  "input_focus": "long",
   "tier_role": "reference-only",
   "family": "skeleton",
   "optimization_status": "implemented",

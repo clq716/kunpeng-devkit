@@ -13,14 +13,15 @@
 | `overlap` | 写入参数与另一个切片前向、后向、同址重叠，错开 1 个元素或一个向量 |
 | `extreme` | 整数与浮点极值集合逐位旋转 |
 
-比对方式取一致性分级：`bit-exact` 逐位，`float-ulp` 按 ULP 容差（默认 8），`round-trip` 只按 `--invariant "<Go 布尔表达式>"` 判定。调用方守卫只识别 `len(x) >= N`、`n <= len(x)` 一类，不满足的用例记为契约之外，只统计不判失败；其余守卫原样列出。静态分析漏掉的守卫核对全部调用方后用 `--guaranteed <守卫> <文件:行>` 补充，写法同上，不认识的写法报错。切片末尾留 64 字节守卫区，越界写入表现为差异。
+比对方式取一致性分级：`bit-exact` 逐位，`float-ulp` 按 ULP 容差（默认 8），`round-trip` 按 `--invariant "<Go 布尔表达式>"` 或[还原验证](plan9-round-trip.md)判定。调用方守卫只识别 `len(x) >= N`、`n <= len(x)` 一类，不满足的用例记为契约之外，只统计不判失败；其余守卫原样列出。静态分析漏掉的守卫核对全部调用方后用 `--guaranteed <守卫> <文件:行>` 补充，写法同上，不认识的写法报错。切片末尾留 64 字节守卫区，越界写入表现为差异。
 
-## 2. 三档预言机（原生执行）
+## 2. 四档预言机（原生执行）
 
 | 档 | 前提 | 做法 |
 | :--- | :--- | :--- |
 | `pure-go` | 有通过准入、异名的纯 Go 参考 | 目标机同进程对拍候选与参考 |
 | `baseline-golden` | `--baseline-tree "$SOURCE_ROOT"`（`-overlay` 导出）或 `--baseline-tags`（`purego`/`noasmtest`） | 原生导出基线黄金并回放，适用孪生与父入口 |
+| `round-trip` | 输出允许与原实现不同，且能用标准库还原 | [还原验证](plan9-round-trip.md) |
 | `pkg-tests-only` | 以上都不可用 | 只跑仓内 `go test` 与不变式，通过后待人工签收 |
 
 基线导出失败时自动降档并记 `downgrades`。临时驱动 `<入口>_oracle_test.go` 跑完即删，每包同时只留一个。
@@ -49,7 +50,7 @@ python3 -B "$S/go_oracle.py" counterexample --receipt <回执> --work-dir "$WORK
 
 ## 4. 长度阈值与调优重测
 
-`quick-verify` 按基准名里的长度（`64B`、`16KB`、`size=1024`）给出 `segments`、`geomean_speed` 与 `cutoff`。短慢长快时把 `cutoff.length` 写进 Go 分派的长度判断，再登记 `--cutoff-applied`。
+`quick-verify` 按基准名里的长度（`64B`、`16KB`、`size=1024`、`_10/`）给出 `segments`、`geomean_speed` 与 `cutoff`。短慢长快时按[短输入与长输入](plan9-short-input.md)加入长度判断。
 
 候选在每个实测长度上都输给基线（`regression_scope` 为 `whole-range`）时，门禁只在调优并重测后放行：
 
@@ -82,7 +83,7 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" -
 | 报错 | 处理 |
 | :--- | :--- |
 | `slots the matrix cannot generate` | 签名含结构体、接口等参数，改用 `go_verify_gate.py render-diff` 手写驱动 |
-| `the comparison is round-trip` | 补 `--invariant` |
+| `the comparison is round-trip` | 补 `--invariant` 或 `--round-trip` |
 | `Attempts exhausted` | 停机转人工，由人决定是否提高上限 |
 | `without a retune and re-test` | 调优后带 `--retune-of` 重测并重新登记 |
 | `needs delivery_policy perf-first`、`needs a human confirmation`、`regressed over the whole measured range` | 补齐对应的锁，缺一把都不得交付纯 Go |
