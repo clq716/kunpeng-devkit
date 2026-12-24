@@ -90,5 +90,5 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 - 安装失败不无限重试：单个下载按 `--retries` 重试，失败原因写进 `tool_install_report.json`，对应待确认项的选项收敛为重试、提供路径或中止。
 - 磁盘不足只写待确认项，严禁删除项目或系统文件腾空间。
 - 阶段 3 的 `generator_route` / `cgo_strategy` 决策改变路线后，必须重跑 `tool_installer.py` 与预检，补齐新路线需要的工具。
-- 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。不要用 `--stage-reports all`，原因见主 `SKILL.md` 阶段 3 第 2 步。
+- 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。不要用 `--stage-reports all`，原因见主 `SKILL.md` 阶段 3 第 3 步。
 - 自动安装仍装不上的项，按 [tool-registry.md](references/tool-registry.md)、[download-verification.md](references/download-verification.md)、[build-tools-reference.md](references/build-tools-reference.md)、[ai-migration-download.md](references/ai-migration-download.md) 手动处理；弱网或离线环境先读 [offline-dependencies.md](references/offline-dependencies.md)；Sonic Native 专有链见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。

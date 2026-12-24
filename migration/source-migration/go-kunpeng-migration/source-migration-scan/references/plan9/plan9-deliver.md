@@ -18,7 +18,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | 3 | `stopped` | 差分失败达到上限，把 `next` 的反例交给用户决定 |
 | 1 | `error` | 按 `message` 修环境或输入，不改脚本 |
 
-`next` 已列出文件、字段、调用位置和要读的文档。先一次做完所有项再重跑，不必另查 `--help` 或脚本源码。`after_these` 是下一批的入口，本批做完后会给出详情。`log` 是该步骤的完整输出，`next` 不够用时才读。
+`next` 已列出文件、字段、调用位置和要读的文档。先一次做完所有项再重跑，不必另查 `--help` 或脚本源码。`after_these` 是下一批的入口。`log` 是该步骤的完整输出，不够用时才读。
 
 | 选项 | 何时使用 |
 | :--- | :--- |
@@ -36,11 +36,12 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 
 | `action` | 做什么 |
 | :--- | :--- |
+| `run-baseline` | 按顺序执行 `commands`，两次全仓构建都通过才开始迁移，见[提前构建](../../../references/early-build.md) |
 | `write-c` | 读 `read` 列出的上下文，把 C 写到 `file`，函数名用 `function`。再到计划里填该入口各区域的 `reason`、`reads`、`checks` |
 | `complete-plan` | 填写 `fields` 列出的计划字段 |
 | `confirm-callers` | 打开 `callers` 的每个位置核对，把结论和 `<文件:行>` 填进 `fields`。证明不了就把该区域改成自写 |
 | `wire-go` | 在生成的 `*_arm64.go` 里补 `errors` 或 `callers` 需要的常量和分派函数，对照 `declared_at` |
-| `rerun` | 本步入口较多，已完成的有记录，直接重跑同一命令 |
+| `rerun` | 已完成的有记录，直接重跑同一命令 |
 | `deliver-first` | 先用 `--package` 做完列出的包 |
 | `change-signature` | 生成器不支持该签名（如返回值超过两个）。入口改用输出指针，由保留原签名的 Go 函数转调，并在计划里写 `wrapper` |
 | `fix-plan` | 按 `problems` 改计划或 C 源；带 `entry` 时按 `detail` 补该入口的 `differential` |
@@ -50,7 +51,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | `write-short`、`fix-calibrate`、`tune-long-input` | 短输入的实测与分派，见[短输入与长输入](plan9-short-input.md) |
 | `sign-off` | 没有运行时参考，等待人工签收，禁止代签。输出允许不同的入口先试[还原验证](plan9-round-trip.md) |
 | `review-probe` | CPU 探测函数的证据不足，按[查询函数](plan9-source-disposition.md)复核。`then` 是不受它影响、可以先做的工作 |
-| `cover-symbols` | 把剩余源符号写进替代它的入口的 `sources`。已并入参考的[同族档位](isa-tier-dispatch.md#2-源侧多档位识别与去重不逐档通读)会自动登记，不会出现在这里 |
+| `cover-symbols` | 把剩余源符号写进替代它的入口的 `sources`。已并入参考的[同族档位](isa-tier-dispatch.md#2-源侧多档位识别与去重不逐档通读)会自动登记 |
 | `choose-output` | 目标 `*_arm64.s` 是项目原有文件，换一个 `target.asm_file` |
 
 - `primitives` 列出本区域适用的库原语。用它时单独写一个 `primitive` 区域并删掉草稿里的 `overrides` 项，不用时在 `basis` 写明理由。
@@ -58,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 - 循环里有一段是常见运算时，可先[单独试跑这一段](plan9-adopt.md#5-循环段)再写 C。
 
 正例：`callers` 有两处，分别打开确认都传入不同的切片，填写 `x.go:25, x.go:55 pass separate slices`。
-反例：没有打开调用位置就填“已确认”；为消除待办删掉计划字段；改写 AMD64 源码来绕过核验。
+反例：没有打开调用位置就填“已确认”；为消除待办删掉计划字段。
 
 ## 3. 计划里的补充字段
 
@@ -78,5 +79,5 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 ## 5. 不适用的情形
 
 - avo 与 Sonic Native 目标按各自的生成器文档处理。
-- 需要手工执行某一步时见[算子工作流](plan9-operator-workflow.md)，做完可以继续用本命令。
+- 需要手工执行某一步时见[算子工作流](plan9-operator-workflow.md)。
 - 每个包的运行记录在 `build/deliver/<包>/`，不要手改 `delivery.json`。

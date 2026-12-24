@@ -4155,7 +4155,7 @@ def _gate_common(
 
     # 阶段 3 前置产物：待确认项必须逐条有决策记录，依赖切换项必须全部 verified
     decisions = doc.get("decisions") or {}
-    for pend_name in ("stage_1_pending_items.md", "stage_2_pending_items.md"):
+    for pend_name in ("stage_1_pending_items.md", "stage_2_pending_items.md", "stage_3_pending_items.md"):
         pend_file = work_dir / "reports" / pend_name
         if not pend_file.is_file():
             continue

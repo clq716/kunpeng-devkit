@@ -2330,6 +2330,20 @@ def _pending_item(
     }
 
 
+def go_proxy_offline_item(question: str, context: str) -> Dict[str, Any]:
+    """Go 模块依赖下载不了的待确认项，阶段 1 的探针和阶段 3 的提前构建共用同一组选项。"""
+    return _pending_item(
+        "env_go_proxy_offline", "环境检测", question,
+        [
+            {"id": "provide_goproxy", "label": "提供可达的内网或企业 Go 模块代理地址（推荐）"},
+            {"id": "provide_gomodcache", "label": "提供已预下载的离线 gomodcache 目录路径"},
+            {"id": "retry_after_network", "label": "恢复网络或放置离线缓存包后重跑阶段 1 预检"},
+            {"id": "abort", "label": "中止"},
+        ],
+        context,
+    )
+
+
 def _stage1_go_items(
     blockers: List[str],
     proj: Dict[str, Any],
@@ -2524,15 +2538,8 @@ def _stage1_base_env_items(
         ))
 
     if "missing_offline_gomodcache" in blockers:
-        items.append(_pending_item(
-            "env_go_proxy_offline", "环境检测",
+        items.append(go_proxy_offline_item(
             "项目声明了外部 Go 模块依赖，但 Go 模块代理探针全部不可达且未发现本地缓存或 vendor。如何处理？",
-            [
-                {"id": "provide_goproxy", "label": "提供可达的内网或企业 Go 模块代理地址（推荐）"},
-                {"id": "provide_gomodcache", "label": "提供已预下载的离线 gomodcache 目录路径"},
-                {"id": "retry_after_network", "label": "恢复网络或放置离线缓存包后重跑阶段 1 预检"},
-                {"id": "abort", "label": "中止"},
-            ],
             "阶段 1 已按国内镜像与官方代理做只读 HEAD 探测；离线时需提供代理地址或预下载 gomodcache 目录，"
             "也可先放置离线缓存或恢复网络后重跑预检",
         ))

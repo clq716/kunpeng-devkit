@@ -50,10 +50,11 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ### 阶段 3：汇总待确认项与条件确认
 
-1. 合并两份 `*_pending_items.md`，逐条读取 `- id:`、`question`、`options`，用 `state_manager.py decision` 逐项登记。只要存在待确认项或 `project.routing.confirmation_blockers` 非空，就用阻塞提问工具一次问清（单次最多 4 个 question，超出分批），严禁提供纯 Go 回退选项；`confirmation_blockers` 每一项都必须有决策。
-2. 补齐阶段 1 装不上的工具并刷新预检：路线变了先重跑 `tool_installer.py` 再重跑预检，仍装不上的按加载表手动安装；更换版本或构建条件后必须重新确认并重新提取。严禁用 `--stage-reports all`：它会覆盖阶段 2 的 `stage_2_switch_list.md`、`dependency_analysis_<项目名>.md` 与模型追加的待确认项。
-3. 依赖切换（`stage_2_switch_list.md` 有命中项时）先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，按 `plan`（先备份）、`record`、`verify` 逐项执行，失败写 `reports/switch_failures.txt` 并可 `rollback`。未取得用户逐项确认不得执行任何切换命令。
-4. `state_manager.py confirm --preflight "$WORK_DIR/reports/preflight.json" [--decision generator_route=...]` 锁定路径；必需工具未就绪且未登记显式跳过时返回退出码 2，先补装登记并重跑预检。经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
+1. 先运行 `go_verify_gate.py baseline --phase early`，在切换依赖之前编译一次原项目；没有待迁移的 Plan 9 汇编时自动跳过。它必须在提问和切换依赖之前结束，随后把 `--phase prewarm` 放到后台，不等它。用法与结果处理见 [early-build.md](references/early-build.md)。阶段 3 只记录 ARM64 编译错误，严禁在此修源码。
+2. 合并各阶段的 `*_pending_items.md`（提前构建失败时有阶段 3 的一份），逐条读取 `- id:`、`question`、`options`，用 `state_manager.py decision` 逐项登记。只要存在待确认项或 `project.routing.confirmation_blockers` 非空，就用阻塞提问工具一次问清（单次最多 4 个 question，超出分批），严禁提供纯 Go 回退选项；`confirmation_blockers` 每一项都必须有决策。
+3. 补齐阶段 1 装不上的工具并刷新预检：路线变了先重跑 `tool_installer.py` 再重跑预检，仍装不上的按加载表手动安装；更换版本或构建条件后必须重新确认并重新提取。严禁用 `--stage-reports all`：它会覆盖阶段 2 的 `stage_2_switch_list.md`、`dependency_analysis_<项目名>.md` 与模型追加的待确认项。
+4. 依赖切换（`stage_2_switch_list.md` 有命中项时）先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，按 `plan`（先备份）、`record`、`verify` 逐项执行，失败写 `reports/switch_failures.txt` 并可 `rollback`。未取得用户逐项确认不得执行任何切换命令。
+5. `state_manager.py confirm --preflight "$WORK_DIR/reports/preflight.json" [--decision generator_route=...]` 锁定路径；必需工具未就绪且未登记显式跳过时返回退出码 2，先补装登记并重跑预检。经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
 
 - `perf-kernel`（含手写 `.s`，或选 `generator_route=skill-builtin`）：阶段 4 按包经三库 + `c2plan9.py` 直出单档位 `*_arm64.s`，严禁改跑 `avo`。
 - `generator`（含 `avo` / Sonic Native 且选 `avo|sonic-native`）：阶段 4 生成器产物按原路线生成，其余手写 `.s` 仍走三库 + `c2plan9.py`。
@@ -65,7 +66,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 #### 4.0 入口摸底（probe）
 
-阶段 3 依赖切换后先运行 `go_verify_gate.py baseline --phase probe`，确认 amd64 默认构建不退化；失败时核查或回滚阶段 3 依赖切换，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理；`arm64` 主机 CGO 项目缺交叉编译器时 amd64 步骤记 `skipped_cgo_cross`，不阻断。
+阶段 3 依赖切换后先运行 `go_verify_gate.py baseline --phase probe`，确认 amd64 默认构建不退化；源码、依赖和 Go 版本自提前构建后没有变化时直接沿用。失败时按回执的 `failure_origin` 处理：`dependency-switch` 核查或回滚依赖切换，`project` 是原项目自身的问题，不回滚。`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理；`arm64` 主机 CGO 项目缺交叉编译器时 amd64 步骤记 `skipped_cgo_cross`，不阻断。
 
 #### 4.1 扫描、独立 C++ 委托与 CGO/标签适配
 
@@ -88,7 +89,7 @@ Sonic Native 的产物模式（JIT 或 SL）取阶段 3 确认的 `dep_sonic_nat
 python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 ```
 
-它对一个包依次完成语义提取、库内核试跑、计划草稿、Go 侧接线、受控生成、三种构建、正式差分、单包门禁、检查点提交和按源符号登记。用法与各动作的要求见 [plan9-deliver.md](source-migration-scan/references/plan9/plan9-deliver.md)。
+它先核对 4.0 与 4.2 两份构建回执，缺失、未通过或依赖已变时返回 `run-baseline`，再对一个包依次完成语义提取、库内核试跑、计划草稿、Go 侧接线、受控生成、三种构建、正式差分、单包门禁、检查点提交和按源符号登记。用法与各动作的要求见 [plan9-deliver.md](source-migration-scan/references/plan9/plan9-deliver.md)。
 
 1. 退出码 2 时一次做完 `next` 的所有项再重跑同一命令。`next` 已给出文件、字段、调用位置和要读的文档，不要预先通读其他参考文档或脚本源码。
 2. 写 C 以摘要、上下文包和其中的 Go 参考为准，禁止直接照 amd64 汇编逐条翻译；通道 C 先还原并验证标量 C。反汇编参考仅用于非 Sonic Native 文件。
@@ -118,6 +119,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | 触发场景 | 文档 |
 | :--- | :--- |
 | 缺源码路径、非鲲鹏主机、脚本报错或返回空结果（先反问或降级，禁止盲目猜测） | [exception-handling.md](references/exception-handling.md) |
+| 阶段 3 提前构建、入口摸底失败的归因、交付命令返回 `run-baseline` | [early-build.md](references/early-build.md) |
 | 判断 CGO/依赖/工具链兼容，修改 `kunpeng_confirmed.md` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md)、[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) |
 | 阶段 3 依赖切换、免检清单、版本升级或回滚 | `dependency-analysis/references/` 下的 `kunpeng-confirmed-write.md` |
 | 弱网或离线准备工具链、模块缓存、AI Migration Tool | `offline-dependencies.md`、`build-tools-reference.md` |

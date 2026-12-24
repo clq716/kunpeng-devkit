@@ -33,7 +33,10 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from go_toolchain import select_compat_go  # noqa: E402
+from build_receipts import (  # noqa: E402
+    ORIGIN_ACTIONS, PENDING_FILE, failure_origin, input_digests, pending_items, plan9_packages, receipt_path, reusable_early,
+)
+from go_toolchain import probe_go_version, select_compat_go  # noqa: E402
 import go_vet_baseline  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 from script_common import (
@@ -69,6 +72,8 @@ PLACEHOLDER_RE = re.compile(r"{{\s*([A-Z0-9_]+)\s*}}")
 DIGEST_SUFFIXES = (".go", ".s", ".S", ".h", ".c", ".cc", ".cpp", ".cxx")
 DIGEST_NAMES = ("go.mod", "go.sum")
 DIGEST_SKIP_DIRS = frozenset({"testdata", "vendor"})
+GO_TOO_OLD_RE = re.compile(r"[^\n]*requires go >= [^\n]*\(running go [^\n]*")
+CGO_INCONCLUSIVE = "a dependency may need cgo, and x86_64-linux-gnu-gcc is missing"
 TOKEN_STOPWORDS = frozenset({
     "amd64", "arm64", "asm", "avx", "avx2", "avx512", "sse", "sse2", "sse4",
     "bmi", "bmi2", "scalar", "neon", "sve", "generic", "other", "purego",
@@ -461,6 +466,11 @@ def run_step(
         oom_pkgs = detect_oom_killed_packages(full_out)
         if oom_pkgs:
             step["oom_killed_pkgs"] = oom_pkgs
+        if "signal: killed" in full_out.lower():
+            step["killed"] = True
+        too_old = GO_TOO_OLD_RE.search(full_out)
+        if too_old:
+            step["go_too_old"] = too_old.group(0).strip()
     if keep_full_output:
         step["full_output"] = full_out
     return step
@@ -2019,17 +2029,18 @@ def _is_missing_asm_diag(line: str, allow_native_undefined: bool = False) -> boo
     return ("missing function body" in low) or ("build constraints exclude all go files" in low)
 
 
-def _can_cross_compile_amd64(preflight: Dict[str, Any], host_arch: str) -> bool:
-    """判断当前主机能否执行 amd64 构建；arm64 + CGO 且缺交叉编译器时需要跳过。"""
-    arch = (host_arch or "").lower()
-    if arch not in ("arm64", "aarch64"):
-        return True
+def _amd64_build_mode(preflight: Dict[str, Any], host_arch: str) -> str:
+    """当前主机怎样执行 amd64 构建：`build` 照常构建，`skip` 跳过，`try` 构建但失败时不下结论。
+
+    只有 arm64 主机缺交叉 C 编译器时才有后两种：项目自己有 CGO 文件就跳过；没有时 Go 交叉构建会自动关闭 CGO，
+    照常能构建，失败则可能是依赖需要 CGO。
+    """
+    if (host_arch or "").lower() not in ("arm64", "aarch64") or shutil.which("x86_64-linux-gnu-gcc"):
+        return "build"
     proj = preflight.get("project") or {}
-    cgo_files = (proj.get("cgo") or {}).get("files") or []
-    context_cgo = ((proj.get("plan9_asm") or {}).get("constraint_context") or {}).get("cgo") is True
-    if not cgo_files and not context_cgo:
-        return True
-    return shutil.which("x86_64-linux-gnu-gcc") is not None
+    if (proj.get("cgo") or {}).get("files"):
+        return "skip"
+    return "try" if ((proj.get("plan9_asm") or {}).get("constraint_context") or {}).get("cgo") is True else "build"
 
 
 def _skipped_cgo_step(name: str) -> Dict[str, Any]:
@@ -2153,17 +2164,25 @@ def _baseline_dry_run(
     work_dir: Path,
     preflight: Dict[str, Any],
     neg_tags: List[str],
-    can_amd64: bool,
+    amd64_mode: str,
 ) -> int:
     """只读打印 baseline 执行计划与解析后的 Go 环境，不创建目录、不调用 go。"""
     _, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True, create=False)
     planned: List[Dict[str, Any]] = []
-    if args.phase == "probe":
+    can_amd64 = amd64_mode != "skip"
+    packages = plan9_packages(preflight)
+    if args.phase in ("early", "prewarm") and not packages:
+        planned.append({"name": args.phase, "skipped": True, "skip_reason": "no_plan9_target"})
+    elif args.phase == "prewarm":
+        planned += [{"name": name, "cmd": cmd} for name, cmd in _prewarm_commands(args.go, project_root, work_dir, packages)]
+    elif args.phase in ("early", "probe"):
         if can_amd64:
             planned.append({"name": "amd64_build_all", "cmd": [args.go, "build", "./..."]})
         else:
             planned.append({"name": "amd64_build_all", "skipped": True, "skip_reason": "skipped_cgo_cross"})
         planned.append({"name": "arm64_probe_build", "cmd": [args.go, "build", "./..."]})
+        if args.phase == "early":
+            planned.append({"name": "arm64_test_dependencies", "cmd": _test_dependency_command(args.go, packages)})
     else:
         planned.append({"name": "arm64_build_all", "cmd": [args.go, "build", "./..."]})
         planned.append({
@@ -2196,73 +2215,172 @@ def _baseline_dry_run(
     return 0
 
 
-def _baseline_probe(
-    args: argparse.Namespace,
-    project_root: Path,
-    out_path: Path,
-    module_path: str,
-    can_amd64: bool,
-    env_arm64: Dict[str, str],
-    env_amd64: Dict[str, str],
-    meta: Dict[str, Any],
-) -> int:
-    """执行阶段 4 入口摸底构建；遇网络超时或鉴权故障立即早停返回 2。"""
-    steps: List[Dict[str, Any]] = []
-    if can_amd64:
-        amd_step = run_step(
-            "amd64_build_all", [args.go, "build", "./..."], project_root,
-            env_amd64, args.timeout_sec, keep_full_output=True,
-        )
-        amd_step.pop("full_output", None)
-    else:
-        amd_step = _skipped_cgo_step("amd64_build_all")
-    steps.append(amd_step)
+def _entry_inputs(go_bin: str, project_root: Path, env: Dict[str, str]) -> Dict[str, str]:
+    """决定入口构建结果的输入：源码与依赖摘要，以及所用 Go 的版本。"""
+    return {**input_digests(project_root), "go_version": probe_go_version(go_bin, env) or ""}
 
-    arm64_passed = False
-    arm_packages: List[str] = []
+
+def _cut_short(step: Dict[str, Any]) -> bool:
+    """构建因超时、内存不足或 Go 版本不够而中断：结果只反映本机条件，不能说明代码有没有问题。"""
+    return bool(step.get("timed_out") or step.get("killed") or step.get("go_too_old"))
+
+
+def _entry_builds(
+    args: argparse.Namespace, project_root: Path, module_path: str, amd64_mode: str, proven: bool,
+    env_arm64: Dict[str, str], env_amd64: Dict[str, str],
+) -> Dict[str, Any]:
+    """先 amd64 后 arm64 各做一次全仓构建，返回回执的构建部分；联网或鉴权故障立即停。
+
+    `proven` 表示 amd64 在本机构建通过过。没有这个证明时，`try` 方式下的失败记为 `amd64_inconclusive`，不算不通过；
+    两种架构报同一条错误说明与 CGO 无关，仍算项目自身的问题。
+    """
+    def build(name: str, env: Dict[str, str]) -> Tuple[Dict[str, Any], Dict[str, set]]:
+        step = run_step(name, [args.go, "build", "./..."], project_root, env, args.timeout_sec, keep_full_output=True)
+        output = step.pop("full_output", "") or step.get("output_tail", "")
+        if step["passed"] or step.get("error_kind") or _cut_short(step):
+            return step, {}
+        groups = _parse_go_build_errors_by_pkg(output, module_path, project_root=project_root)
+        return step, {pkg: {line.strip() for line in lines if line.strip()} for pkg, lines in groups.items() if any(line.strip() for line in lines)}
+
+    amd_step, amd_errors = (_skipped_cgo_step("amd64_build_all"), {}) if amd64_mode == "skip" else build("amd64_build_all", env_amd64)
+    steps, arm_errors = [amd_step], {}
     if not amd_step.get("error_kind"):
-        arm_step = run_step(
-            "arm64_probe_build", [args.go, "build", "./..."], project_root,
-            env_arm64, args.timeout_sec, keep_full_output=True,
-        )
-        arm_full = arm_step.pop("full_output", "") or arm_step.get("output_tail", "")
-        arm64_passed = bool(arm_step.get("passed"))
-        if not arm64_passed:
-            groups = _parse_go_build_errors_by_pkg(arm_full, module_path, project_root=project_root)
-            arm_packages = sorted(
-                pkg for pkg, lines in groups.items() if any(line.strip() for line in lines)
-            )
+        arm_step, arm_errors = build("arm64_probe_build", env_arm64)
         steps.append(arm_step)
-
-    error_kind = _pick_error_kind(steps)
-    amd64_passed = bool(amd_step.get("passed"))
-    passed = amd64_passed and not error_kind
-    receipt: Dict[str, Any] = {
-        "schema_version": 1,
-        "mode": "baseline",
-        "phase": "probe",
-        "passed": passed,
-        "error_kind": error_kind,
-        "go_module_env": meta,
-        "amd64_passed": amd64_passed,
-        "arm64_passed": arm64_passed,
-        "arm64_error_packages": arm_packages,
+    shared = any(not _is_missing_asm_diag(line) for pkg, lines in amd_errors.items() for line in lines & arm_errors.get(pkg, set()))
+    inconclusive = (amd64_mode == "try" and not proven and not shared and not amd_step["passed"]
+                    and not amd_step.get("error_kind") and not _cut_short(amd_step))
+    if inconclusive:
+        amd_step["inconclusive"] = CGO_INCONCLUSIVE
+    return {
+        "amd64_mode": amd64_mode,
+        "amd64_passed": bool(amd_step["passed"]),
+        "amd64_verified": bool(amd_step["passed"]) and not amd_step.get("skipped"),
+        "amd64_inconclusive": inconclusive,
+        "amd64_error_packages": sorted(amd_errors),
+        "arm64_passed": len(steps) > 1 and bool(steps[1]["passed"]),
+        "arm64_error_packages": sorted(arm_errors),
         "steps": steps,
-        "receipt_path": str(out_path),
     }
-    if not passed:
+
+
+def _finish_entry(receipt: Dict[str, Any], out_path: Path) -> int:
+    """汇总入口构建的结论，写回执并返回退出码：0 通过，1 amd64 不通过，2 联网或鉴权故障。"""
+    kind = receipt["error_kind"] = _pick_error_kind(receipt["steps"])
+    receipt["passed"] = not kind and (receipt["amd64_passed"] or receipt["amd64_inconclusive"])
+    if kind:
+        receipt.setdefault("next_action", "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试，或改用本地 GOMODCACHE 与 GOPROXY=off")
+    elif not receipt["passed"] and _cut_short(receipt["steps"][0]):
+        too_old = receipt["steps"][0].get("go_too_old")
         receipt["next_action"] = (
-            "Go 模块联网或鉴权失败：核对 go_verify_gate.py go-env 输出的代理与缓存配置后重试，"
-            "或改用本地 GOMODCACHE 与 GOPROXY=off"
-            if error_kind else
-            "amd64 默认构建失败：核查或回滚阶段 3 依赖切换（go.mod/go.sum/replace）后重跑 baseline --phase probe"
+            f"当前 Go 版本不够，还没有结论：装好要求的版本并刷新预检，用新的 --go 重跑（{too_old}）" if too_old else
+            "amd64 构建超时或内存不足，还没有结论：调大 --timeout-sec 或空出内存后重跑，已编译的部分有缓存"
         )
+    _write_baseline_receipt(receipt, out_path)
+    return 2 if kind else 0 if receipt["passed"] else 1
+
+
+def _write_baseline_receipt(receipt: Dict[str, Any], out_path: Path) -> None:
+    """落盘并打印一份全仓构建回执。"""
+    receipt["receipt_path"] = str(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
-    if error_kind:
+
+
+def _baseline_receipt(phase: str, meta: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
+    """各阶段回执共有的开头。"""
+    return {"schema_version": 1, "mode": "baseline", "phase": phase, "passed": False, "error_kind": None, "go_module_env": meta, **fields}
+
+
+def _test_dependency_command(go_bin: str, packages: Sequence[str]) -> List[str]:
+    """列出目标包及其测试的全部依赖；缺少的模块在这一步下载。"""
+    return [go_bin, "list", "-deps", "-test", "-f", "{{if .Error}}{{.Error}}{{end}}", *(normalize_pkg_spec(package) for package in packages)]
+
+
+def _prewarm_commands(go_bin: str, project_root: Path, work_dir: Path, packages: Sequence[str]) -> List[Tuple[str, List[str]]]:
+    """预编译的两条命令：源码分析工具，以及目标包的 ARM64 测试。
+
+    测试用 `-exec true` 只编译不运行。目标包缺汇编时自己编译不过，但它依赖的包都会编译好并留在缓存里。
+    """
+    launcher = shutil.which(go_bin) or go_bin
+    return [
+        ("extractor", [sys.executable, "-B", str(_SCRIPT_DIR / "plan9-analysis" / "plan9_analyzer.py"), "prepare",
+                       "--project-root", str(project_root), "--work-dir", str(work_dir), "--build-go", launcher]),
+        ("arm64_test_compile", [go_bin, "test", "-vet=off", "-run", "^$", "-exec", "true", *(normalize_pkg_spec(package) for package in packages)]),
+    ]
+
+
+def _baseline_early(
+    args: argparse.Namespace, project_root: Path, work_dir: Path, out_path: Path, module_path: str, preflight: Dict[str, Any],
+    amd64_mode: str, env_arm64: Dict[str, str], env_amd64: Dict[str, str], meta: Dict[str, Any],
+) -> int:
+    """阶段 3 切换依赖之前的构建：有待迁移的 Plan 9 汇编才执行，失败写成待确认项，供统一提问。"""
+    from preflight_scan import render_pending_items
+
+    packages, pending = plan9_packages(preflight), work_dir / "reports" / PENDING_FILE
+    pending.unlink(missing_ok=True)
+    if not packages:
+        _write_baseline_receipt(_baseline_receipt("early", meta, passed=True, skipped=True, skip_reason="no_plan9_target"), out_path)
+        return 0
+    if not shutil.which(args.go):
+        _write_baseline_receipt(_baseline_receipt("early", meta, skipped=True, skip_reason="go_unavailable",
+                                                  next_action="装好项目要求的 Go 后重跑 baseline --phase early"), out_path)
         return 2
-    return 0 if amd64_passed else 1
+    receipt = _baseline_receipt("early", meta, plan9_packages=packages, **_entry_inputs(args.go, project_root, env_arm64))
+    receipt.update(_entry_builds(args, project_root, module_path, amd64_mode, False, env_arm64, env_amd64))
+    if not _pick_error_kind(receipt["steps"]):
+        receipt["steps"].append(run_step(
+            "arm64_test_dependencies", _test_dependency_command(args.go, packages), project_root, env_arm64, args.timeout_sec))
+    receipt["error_kind"] = _pick_error_kind(receipt["steps"])
+    items = receipt["pending_items"] = pending_items(receipt)
+    if items:
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(render_pending_items(items, "阶段 3"), encoding="utf-8")
+        receipt["next_action"] = f"把 reports/{PENDING_FILE} 的问题与阶段 1、2 的待确认项一起提问，不在阶段 3 修源码"
+    return _finish_entry(receipt, out_path)
+
+
+def _baseline_prewarm(
+    args: argparse.Namespace, project_root: Path, work_dir: Path, out_path: Path, module_path: str, preflight: Dict[str, Any],
+    env_arm64: Dict[str, str], meta: Dict[str, Any],
+) -> int:
+    """预编译分析工具和目标包测试的依赖。只为节省后面的时间，失败不影响流程，退出码恒为 0。"""
+    packages = plan9_packages(preflight)
+    receipt = _baseline_receipt("prewarm", meta, plan9_packages=packages, steps=[])
+    if not packages or not shutil.which(args.go):
+        receipt.update(skipped=True, skip_reason="go_unavailable" if packages else "no_plan9_target")
+    else:
+        environments = {"extractor": dict(os.environ), "arm64_test_compile": env_arm64}
+        for name, command in _prewarm_commands(args.go, project_root, work_dir, packages):
+            step = run_step(name, command, project_root, environments[name], args.timeout_sec, keep_full_output=True)
+            output = step.pop("full_output", "")
+            if name == "arm64_test_compile" and not step["passed"]:
+                receipt["test_error_packages"] = sorted(_parse_go_build_errors_by_pkg(output, module_path, project_root=project_root))
+            receipt["steps"].append(step)
+        receipt["error_kind"] = _pick_error_kind(receipt["steps"])
+    receipt["passed"] = all(step["passed"] for step in receipt["steps"])
+    _write_baseline_receipt(receipt, out_path)
+    return 0
+
+
+def _baseline_probe(
+    args: argparse.Namespace, project_root: Path, work_dir: Path, out_path: Path, module_path: str,
+    amd64_mode: str, env_arm64: Dict[str, str], env_amd64: Dict[str, str], meta: Dict[str, Any],
+) -> int:
+    """阶段 4 入口摸底：输入与阶段 3 的提前构建相同时直接沿用，否则重新构建，失败时说明来源。"""
+    early, digests = load_json_dict(receipt_path(work_dir, "early")), _entry_inputs(args.go, project_root, env_arm64)
+    receipt = _baseline_receipt("probe", meta, **digests)
+    if reusable_early(early, digests, amd64_mode):
+        receipt.update({key: early[key] for key in (
+            "amd64_mode", "amd64_passed", "amd64_verified", "amd64_inconclusive", "amd64_error_packages", "arm64_passed", "arm64_error_packages", "steps",
+        )}, reused_from=str(receipt_path(work_dir, "early")))
+        return _finish_entry(receipt, out_path)
+    receipt.update(_entry_builds(args, project_root, module_path, amd64_mode, bool(early.get("amd64_verified")), env_arm64, env_amd64))
+    if not (receipt["amd64_passed"] or receipt["amd64_inconclusive"] or _cut_short(receipt["steps"][0]) or _pick_error_kind(receipt["steps"])):
+        receipt["failure_origin"] = failure_origin(early, receipt["amd64_error_packages"], digests)
+        receipt["next_action"] = ORIGIN_ACTIONS[receipt["failure_origin"]]
+    return _finish_entry(receipt, out_path)
 
 
 def _baseline_ready(
@@ -2271,7 +2389,8 @@ def _baseline_ready(
     out_path: Path,
     module_path: str,
     neg_tags: List[str],
-    can_amd64: bool,
+    amd64_mode: str,
+    amd64_proven: bool,
     targets: set,
     env_arm64: Dict[str, str],
     env_amd64: Dict[str, str],
@@ -2356,6 +2475,7 @@ def _baseline_ready(
                 aborted = True
                 break
 
+    can_amd64 = amd64_mode != "skip"
     if not aborted:
         if can_amd64:
             amd_step = _run_baseline_build_step(
@@ -2366,6 +2486,11 @@ def _baseline_ready(
             elif amd_step.get("error_kind"):
                 amd_step.pop("full_output", None)
                 aborted = True
+            elif amd64_mode == "try" and not amd64_proven and not _cut_short(amd_step):
+                # 本机缺交叉 C 编译器，又没有构建通过的记录：失败可能来自依赖的 CGO，按跳过处理。
+                amd_step.pop("full_output", None)
+                amd_step["inconclusive"] = CGO_INCONCLUSIVE
+                can_amd64 = False
             else:
                 consume_failure(amd_step, exempt=False)
             steps.append(amd_step)
@@ -2399,6 +2524,7 @@ def _baseline_ready(
         "phase": "ready",
         "passed": passed,
         "ready_for_asm": passed,
+        **input_digests(project_root),
         "error_kind": error_kind,
         "go_module_env": meta,
         "expected_missing_asm_packages": sorted(expected_found),
@@ -2425,30 +2551,36 @@ def _baseline_ready(
 
 
 def cmd_baseline(args: argparse.Namespace) -> int:
-    """执行 `baseline` 子命令：分发到 dry-run、阶段 4 入口 probe 或适配后 ready 基线构建。"""
+    """执行 `baseline` 子命令：分发到 dry-run、阶段 3 的 early 与 prewarm、阶段 4 入口 probe 或适配后 ready。"""
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     preflight_path = args.preflight or (work_dir / "reports" / "preflight.json")
     preflight = load_json_dict(preflight_path)
     neg_tags = detect_negative_tags(preflight_path if preflight_path.is_file() else None, args.neg_tag)
-    out_path = args.out or (
-        work_dir / "reports" / f"baseline_{'probe' if args.phase == 'probe' else 'ready'}_receipt.json"
-    )
+    out_path = args.out or receipt_path(work_dir, args.phase)
+    # 阶段 3 的构建没有缓存可用，时限放宽。
+    args.timeout_sec = args.timeout_sec or (900 if args.phase in ("early", "prewarm") else 180)
     module_path = _go_module_path(project_root)
     host_arch = str((preflight.get("host") or {}).get("arch") or platform.machine() or "")
-    can_amd64 = _can_cross_compile_amd64(preflight, host_arch)
+    amd64_mode = _amd64_build_mode(preflight, host_arch)
 
     if args.dry_run:
-        return _baseline_dry_run(args, project_root, work_dir, preflight, neg_tags, can_amd64)
+        return _baseline_dry_run(args, project_root, work_dir, preflight, neg_tags, amd64_mode)
 
     env_arm64, meta = build_go_env(work_dir, "linux", "arm64", preflight=preflight, return_meta=True)
     env_amd64 = build_go_env(work_dir, "linux", "amd64", preflight=preflight)
+    if args.phase == "early":
+        return _baseline_early(args, project_root, work_dir, out_path, module_path, preflight, amd64_mode, env_arm64, env_amd64, meta)
+    if args.phase == "prewarm":
+        return _baseline_prewarm(args, project_root, work_dir, out_path, module_path, preflight, env_arm64, meta)
     if args.phase == "probe":
-        return _baseline_probe(args, project_root, out_path, module_path, can_amd64, env_arm64, env_amd64, meta)
+        return _baseline_probe(args, project_root, work_dir, out_path, module_path, amd64_mode, env_arm64, env_amd64, meta)
     targets = _no_fallback_asm_target_packages(preflight, project_root)
     sonic_targets = _sonic_native_target_packages(preflight, project_root)
     return _baseline_ready(
-        args, project_root, out_path, module_path, neg_tags, can_amd64, targets, env_arm64, env_amd64, meta,
+        args, project_root, out_path, module_path, neg_tags, amd64_mode,
+        any(load_json_dict(receipt_path(work_dir, phase)).get("amd64_verified") for phase in ("early", "probe")),
+        targets, env_arm64, env_amd64, meta,
         sonic_targets=sonic_targets,
     )
 
@@ -2575,14 +2707,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_go_env.add_argument("--state", type=Path)
     p_go_env.add_argument("--format", choices=["json", "shell"], default="json")
 
-    p_base = sub.add_parser("baseline", help="阶段 4 pre-edit probe or post-adaptation ready baseline build")
+    p_base = sub.add_parser("baseline", help="whole-module builds: early and prewarm in stage 3, probe and ready in stage 4")
     p_base.add_argument("--project-root", required=True, type=Path)
     p_base.add_argument("--work-dir", required=True, type=Path)
     p_base.add_argument("--preflight", type=Path)
     p_base.add_argument("--go", default="go")
-    p_base.add_argument("--phase", required=True, choices=["probe", "ready"])
+    p_base.add_argument("--phase", required=True, choices=["early", "prewarm", "probe", "ready"],
+                        help="early: before the dependency switch, only with Plan 9 targets; prewarm: compile the analysis tool and test dependencies "
+                             "in the background; probe: entry of stage 4, reuses early when nothing changed; ready: after the source adaptation")
     p_base.add_argument("--neg-tag", action="append", default=[])
-    p_base.add_argument("--timeout-sec", type=int, default=180)
+    p_base.add_argument("--timeout-sec", type=int, help="limit per build (default: 900 for early and prewarm, 180 for probe and ready)")
     p_base.add_argument("--out", type=Path)
     p_base.add_argument("--dry-run", action="store_true")
 

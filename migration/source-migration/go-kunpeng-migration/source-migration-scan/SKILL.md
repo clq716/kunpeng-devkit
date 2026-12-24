@@ -13,7 +13,7 @@ metadata:
 
 ## 1. 入口摸底构建
 
-阶段 3 完成依赖切换后，先运行一次 `go_verify_gate.py baseline --phase probe`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`）：amd64 默认构建必须通过；失败时核查或回滚阶段 3 依赖切换后重跑，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理（用 `go_verify_gate.py go-env` 核对代理与缓存）。`arm64` 主机 CGO 项目缺 `x86_64-linux-gnu-gcc` 时 amd64 步骤记 `skipped_cgo_cross`，不阻断；`arm64_error_packages` 只作诊断。
+阶段 3 完成依赖切换后，先运行一次 `go_verify_gate.py baseline --phase probe`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`）：amd64 默认构建必须通过；阶段 3 的提前构建仍然有效时直接沿用，不重复构建。失败时按 `failure_origin` 决定回滚依赖切换还是补齐原项目的构建条件（见 [early-build.md](../references/early-build.md)），`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理（用 `go_verify_gate.py go-env` 核对代理与缓存）。`arm64` 主机 CGO 项目缺 `x86_64-linux-gnu-gcc` 时 amd64 步骤记 `skipped_cgo_cross`，没有 CGO 文件的项目照常构建，无法判定时记 `amd64_inconclusive`，两者都不阻断；`arm64_error_packages` 只作诊断。
 
 ## 2. AI Migration 扫描与 C / 构建配置适配
 
