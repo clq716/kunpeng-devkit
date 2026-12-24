@@ -1,3 +1,9 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/lift.py
+verified: c28fd647
+---
 # 函数行为视图 lifted.txt
 
 [返回工具设计](AMD64静态分析工具设计.md)。`Report.write` 为每个函数生成 `lifted.txt`，与索引一起发布。它把已算出的操作、数据流边、区域、写点、事实和缺口排成可读的语句，供按区域阅读和回查。它不解析汇编，不重新匹配，也不改动任何事实。选择、覆盖、缺口和绑定在生成它之前已经确定。
@@ -38,4 +44,4 @@
 
 `summary.json` 和 `index.json` 的函数项带 `lifted`：`file`、`lines`、`bytes`、`flags_omitted` 和 `defects`。`defects` 是投影丢失或出错的操作数，必须为 0。旧导出没有这个字段，按视图不可用处理。`briefs.md` 的函数小节用 `Behavior view` 一行给出该文件的位置，旧摘要没有这一行。
 
-投影模块是 `scripts/plan9-cfg/lift.py`。`project(function, ops, edges, regions, gaps, facts, bound)` 只接收 `Report.write` 已有的事实，返回 `View`：`text` 是全文，`lines` 逐行给出所属区域、操作、事件和值，`stats` 是展示计数。输入与导出目录里的 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`regions.json`、`gaps.json`、`facts.jsonl` 及 `matches.json` 的绑定同构，按目录重放得到相同文本。
+投影模块是 `scripts/plan9-analysis/plan9-cfg/lift.py`。`project(function, ops, edges, regions, gaps, facts, bound)` 只接收 `Report.write` 已有的事实，返回 `View`：`text` 是全文，`lines` 逐行给出所属区域、操作、事件和值，`stats` 是展示计数。输入与导出目录里的 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`regions.json`、`gaps.json`、`facts.jsonl` 及 `matches.json` 的绑定同构，按目录重放得到相同文本。

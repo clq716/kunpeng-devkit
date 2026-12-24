@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/asset_gaps.py
+  - assets/plan9-analysis/maintenance/gaps.json
+verified: 800b2b7f
+---
 # 阶段 4 的 AMD64 资产缺口与分层验收
 
 只读已有静态分析产物和资产声明。用固定输入判断本层规则是否符合预期，用真实语料统计影响范围。无需连接目标机。下列 Bash 命令在仓库根运行，外置自测目录由 Git 忽略。

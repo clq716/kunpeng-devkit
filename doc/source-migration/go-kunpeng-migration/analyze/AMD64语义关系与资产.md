@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_relations.py
+  - scripts/plan9-analysis/plan9_patterns.py
+verified: 800b2b7f
+---
 # AMD64 行为与组合资产的关系规范
 
 路径相对 `assets/plan9-analysis/`。L2 放在 `behaviors/`，L3 放在 `patterns/`。两者使用同一查询格式，示例取自 `patterns/masked-crc32c-table-update.json`。

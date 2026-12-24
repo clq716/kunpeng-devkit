@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9_views.py
+  - scripts/plan9_adopt.py
+verified: 26edb30b
+---
 # Plan 9 签名展开与循环段匹配设计
 
 前置：[通用召回与对拍认定](Plan9算子通用召回与对拍认定设计.md)、[算子参数化](Plan9算子参数化设计.md)。本文是第三步。

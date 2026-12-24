@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - assets/plan9-analysis/maintenance/gaps.json
+  - scripts/plan9-analysis/plan9_asset_graph.py
+verified: 88ea32eb
+---
 # Go Plan 9 AMD64 静态分析资产维护
 
 阶段 4 的路径相对 `migration/source-migration/go-kunpeng-migration/`。JSON 识别条件与 C 实现按标识和契约关联。改动前先看[缺口与分层验收](AMD64资产缺口与分层验收.md)。
@@ -6,7 +13,7 @@
 
 | 现象 | 先核对 | 维护位置 |
 |---|---|---|
-| 没有入口，或行号与文件不符 | 构建条件、头文件和模板位置 | `scripts/plan9-cfg/` 中的 Go 前端 |
+| 没有入口，或行号与文件不符 | 构建条件、头文件和模板位置 | `scripts/plan9-analysis/plan9-cfg/` 中的 Go 前端 |
 | 指令形态不认识，或目的旧值丢失 | `semantics.jsonl` 中的角色、宽度、标志、地址 | `assets/plan9-analysis/architecture/` 和 `instructions/` |
 | 操作正确，缺少局部行为 | 同一事件上的输入值、通道、写入和已知常量 | `behaviors/` 的 L2 规则 |
 | 行为已识别，缺少跨块关联 | 合流与回边、支配关系、访存范围、预算 | `patterns/` 的 L3 规则 |

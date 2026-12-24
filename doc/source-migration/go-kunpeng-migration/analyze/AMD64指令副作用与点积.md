@@ -1,11 +1,20 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_isa.py
+  - scripts/plan9-analysis/plan9-cfg/effects.py
+  - scripts/plan9-analysis/plan9-cfg/avx_effects.py
+  - scripts/plan9-analysis/plan9-cfg/static_ir.py
+verified: 9e22e5a3
+---
 # AMD64 指令副作用与点积
 
 阶段 4 的 L1 从类型化操作数和指令表提取读写，L2、L3 按事实连接值，L4 只为满足实现契约的站点生成绑定。这里的路径以 Skill 根目录为基准。
 
 ## 如何判断一条指令是否能使用
 
-- `assets/plan9-analysis/instructions/amd64.json` 描述操作数角色、位宽、隐式读写、条件码和通道属性。读取架构表时展开形态并检查冲突。编码约束由 `scripts/plan9_isa.py` 和 `scripts/plan9-cfg/avx_effects.py` 核对。
-- `scripts/plan9-cfg/effects.py` 在重放时重新生成副作用。`cpg.py` 按可达路径计算定义、活跃值和未定义条件码。`static_ir.py` 生成局部值 ID，并将缺口传播给实际使用者。
+- `assets/plan9-analysis/instructions/amd64.json` 描述操作数角色、位宽、隐式读写、条件码和通道属性。读取架构表时展开形态并检查冲突。编码约束由 `scripts/plan9-analysis/plan9_isa.py` 和 `scripts/plan9-analysis/plan9-cfg/avx_effects.py` 核对。
+- `scripts/plan9-analysis/plan9-cfg/effects.py` 在重放时重新生成副作用。`cpg.py` 按可达路径计算定义、活跃值和未定义条件码。`static_ir.py` 生成局部值 ID，并将缺口传播给实际使用者。
 - 一条操作可同时有正常路径的读写和未解决的条件。先查 `semantics.jsonl`，再查 `gaps.json`。没有未知指令仍可能缺少返回、异常、写入或输入范围的证据。
 - 只声明读写结构和编码约束的指令族以 `formula-unknown` 为操作名，如 `XGETBV`。命中后照常展开读写、访存与栈变化，并带 `unmodelled-instruction-formula:<助记符>` 缺口，不生成常量、通道公式或可绑定结果。未知只沿该指令的输出传播，结构未知的指令仍按可能改写全部寄存器处理。该缺口在 `gaps.json` 归入 L1/G6/P1；公式未建模时保持缺口，不补造公式。
 

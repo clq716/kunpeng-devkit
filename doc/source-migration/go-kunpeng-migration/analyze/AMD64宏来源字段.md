@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/macro_origin.go
+  - scripts/plan9-analysis/plan9-cfg/preprocess.go
+verified: 840ef91d
+---
 # 宏定义、调用实例与指令来源
 
 [返回工具设计](AMD64静态分析工具设计.md)。Go 前端在提取 CFG 时登记宏定义和调用实例，展开仍由 `gasm-sdk` 完成。去掉下列字段后，指令、操作数、控制流、定位和诊断与新增前逐字节相同。

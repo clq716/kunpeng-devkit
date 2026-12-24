@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_regions.py
+  - assets/plan9-analysis/recognition/regions.json
+verified: da49cab6
+---
 # AMD64 宽乘法与归约判定
 
 阶段 4 区分三件事。指令产生了哪些值，哪些值能由已有原语提供，整个函数的行为能否由标准内核覆盖。前两项成立时，未证明的控制流、访存和其他计算仍须保留。
@@ -46,7 +53,7 @@ X + Y + a × b + cf_in + of_in = R + B² × (cf_out + of_out)
 
 ## 整函数归约需要额外证据
 
-对单切片整数归约，`scripts/plan9_regions.py` 检查唯一自然循环的入口、迭代体、返回路径和全部可达块。`recognition/regions.json` 的 `ascending_index_guards` 声明继续迭代的分支边和比较中下标的位置。
+对单切片整数归约，`scripts/plan9-analysis/plan9_regions.py` 检查唯一自然循环的入口、迭代体、返回路径和全部可达块。`recognition/regions.json` 的 `ascending_index_guards` 声明继续迭代的分支边和比较中下标的位置。
 
 1. 参数、结果槽与初始化可证。切片数据和长度来自准确的 FP 槽位，下标和累加器均为零。排除额外读取、写 SP 和部分清零。
 2. 入口先比较下标与长度，空切片直接退出。每轮读取当前下标对应的一个等宽元素，合并一次，步长为 1。可以先加载再合并。

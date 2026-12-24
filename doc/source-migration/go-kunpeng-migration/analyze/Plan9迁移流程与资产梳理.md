@@ -1,16 +1,16 @@
+---
+status: current
+covers:
+  - scripts/plan9_deliver.py
+  - scripts/plan9_match.py
+  - scripts/plan9_context.py
+  - scripts/plan9_routes.py
+  - scripts/c2plan9.py
+verified: ef740ee4
+---
 # Plan 9 汇编迁移流程与资产梳理
 
-日期：2026-12-24。对象：`migration/source-migration/go-kunpeng-migration`，分支 `go-mig-v8`，提交 `8e80e21c`。本文只描述现状，问题分析与优化思路见[耗时与性能分析](../plans/Plan9迁移耗时与性能分析及优化思路-20261224.md)，实测数据见[实测记录](../reports/Plan9迁移实测记录-20261224.md)。
-
-阅读范围：
-
-- 主 `SKILL.md` 和 `source-migration-scan/SKILL.md` 全文；`environment-prepare`、`dependency-analysis` 只看了阶段 1 到 3 用到的命令；阶段 5、6 对应的两个子 Skill 没有细读。
-- `source-migration-scan/references/plan9/` 的 39 份参考文档里读了 12 份：`plan9-deliver`、`plan9-operator-workflow`、`plan9-channels`、`plan9-plan-records`、`plan9-adopt`、`plan9-brief-routes`、`plan9-asset-tiers`、`operator-libraries`、`plan9-diff-oracle`、`arm64-performance-patterns`、`sve-idioms`、`isa-tier-dispatch`。其余 27 份是专题文档，只看了标题和触发条件。
-- 脚本：`plan9_deliver.py`、`plan9_adopt.py`、`plan9_context.py` 读得较全；`plan9_plan.py`、`c2plan9.py`、`go_oracle.py`、`go_verify_gate.py`、`plan9_verify_entries.py`、`asset_registry.py`、`state_manager.py` 只读了入口和本文用到的部分。
-- 资产：`assets/plan9-arm64/` 的目录结构、元数据统计，和实验涉及的几个内核、原语、模式。
-- 设计与报告：`analyze/` 下 12 月 24 日的 4 份 Plan 9 设计文档、目标流程设计文档、11 个项目的实测报告。
-
-没读到的部分，本文不下结论。
+本文描述 Plan 9 汇编迁移的整体链路，是读其他设计之前的概览。数量见现状，流程细节见[阶段 4 流程](Plan9阶段4流程收敛设计.md)，性能问题见[耗时与性能分析](../plans/Plan9迁移耗时与性能分析及优化思路-20261224.md)。
 
 ## 1. 一句话概括
 
@@ -24,9 +24,9 @@
 | :--- | :--- | :--- |
 | 1 环境 | 预检、自动补工具 | 确认 Go、Clang、objdump，记录 CPU 特性与 SVE 向量长度 |
 | 2 依赖 | 静态盘点 | 列出 amd64 `.s` 清单、构建标签、纯 Go 回退线索 |
-| 3 确认 | 汇总待确认项，锁定路线 | `perf-kernel`、`generator`、`lightweight` 三选一 |
+| 3 确认 | 提前构建原项目，汇总待确认项，锁定路线 | `perf-kernel`、`generator`、`lightweight` 三选一 |
 | 4 源码适配 | 摸底构建、标签修复、逐包迁移 | Plan 9 迁移在 4.3b，循环一条命令 |
-| 5 验收 | 全仓回归、ABBA、门禁 | 性能第一次被测量是在这里 |
+| 5 验收 | 全仓回归、ABBA、门禁 | 与项目自带基准的性能对比在这里 |
 | 6 交付 | 报告、补丁 | 无 |
 
 ## 3. 阶段 4.3b 主链路
@@ -37,7 +37,7 @@
 python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 ```
 
-它对一个包依次执行 11 步。退出码 0 表示交付或空闲，2 表示有事要模型处理，3 表示差分用尽尝试次数要交给人，1 是环境或输入错误。
+它先核对阶段 4 的两份全仓构建回执，不合格就返回 `run-baseline`，再对一个包依次执行 12 步。退出码 0 表示交付或空闲，2 表示有事要模型处理，3 表示差分用尽尝试次数要交给人，1 是环境或输入错误。
 
 | 步骤 | 调用的脚本 | 做什么 | 谁出力 |
 | :--- | :--- | :--- | :--- |
@@ -48,24 +48,26 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | `ready` | 内部 | 检查 C 文件和计划字段是否齐全，不齐就停下 | 模型写 C、补计划 |
 | `generate` | `plan9_plan.py materialize`、`c2plan9.py --batch` | 校验计划，编译 C，产出 `*_arm64.s` 与生成记录 | 脚本 |
 | `build` | `go build` | arm64 默认、arm64 加每个负向标签、amd64 三种构建 | 脚本 |
+| `calibrate` | `go_oracle.py cutoff` | 实测 1 至 256 字节，汇编在短输入上更慢时改由 Go 处理，并重做接线到构建 | 脚本 |
 | `differential` | `go_oracle.py verify` | 逐入口正式差分 | 脚本，失败由模型修 |
 | `gate` | `go_verify_gate.py pkg --stage quick` | 单包门禁 | 脚本 |
 | `checkpoint` | git | 工作副本内提交检查点 | 脚本 |
 | `register` | `state_manager.py entry` | 按源符号登记入口 | 脚本 |
 
-模型被叫到时，输出里的 `next` 会列出动作、文件、字段和要读的文档。动作共 18 种：其中 `fix-<步骤>` 是某一步调用的脚本自己失败时给出的，步骤名随情况变化。
+模型被叫到时，输出里的 `next` 会列出动作、文件、字段和要读的文档。其中 `fix-<步骤>` 是某一步调用的脚本自己失败时给出的，步骤名随情况变化。
 
 | 类别 | 动作 |
 | :--- | :--- |
-| 写实现 | `write-c`、`complete-plan`、`declare-entry`、`change-signature` |
+| 构建 | `run-baseline` |
+| 写实现 | `write-c`、`write-short`、`complete-plan`、`declare-entry`、`change-signature` |
 | Go 侧 | `wire-go`、`confirm-callers`、`cover-symbols`、`choose-output` |
-| 修问题 | `fix-plan`、`fix-difference`、`fix-gate`、`fix-environment`、`fix-<步骤>` |
+| 修问题 | `fix-plan`、`fix-difference`、`fix-gate`、`fix-calibrate`、`fix-environment`、`tune-long-input`、`fix-<步骤>` |
 | 交给人 | `review-probe`、`sign-off` |
 | 推进 | `rerun`、`deliver-first`、`quick-verify` |
 
 `quick-verify` 在全部包交付后给出，是阶段 5 的入口。
 
-命令行选项不多：`--package` 选包，`--reference <入口>=<函数>` 指定 Go 参考，`--reference-tags` 指定选出参考的构建标签，`--march` 设定库内核可用的特性上限（默认 `armv8-a+simd`），`--in-place` 声明调用方输入输出同址，`--refresh` 清掉该包的旧结论。`c2plan9.py` 的 `--mtune` 和 `--align-loops` 没有透传。
+命令行选项不多：`--package` 选包，`--reference <入口>=<函数>` 指定 Go 参考，`--reference-tags` 指定选出参考的构建标签，`--march` 设定库内核可用的特性上限（默认 `armv8-a+simd`），`--in-place` 声明调用方输入输出同址，`--cutoff` 与 `--long-input` 控制短输入的处理，`--refresh` 清掉该包的旧结论。`c2plan9.py` 的 `--mtune` 和 `--align-loops` 没有透传。
 
 几个影响耗时的常数：试跑每批 4 个入口（`TRIAL_BATCH`），提示每次最多详细列 8 个入口（`BATCH`），逐入口步骤累计到 420 秒先返回（`SOFT_SECONDS`），差分同一入口最多失败 3 次。
 
@@ -110,26 +112,24 @@ build/deliver/<包>/delivery.json（各步耗时、试跑结论、差分结果�
 
 ## 4. 脚本清单
 
-主链路脚本及规模（行数取自当前提交）：
+主链路脚本，规模见现状：
 
-| 脚本 | 行数 | 职责 |
-| :--- | ---: | :--- |
-| `plan9_deliver.py` | 977 | 单包编排，只调用下面这些脚本，不放宽判据 |
-| `plan9-analysis/plan9_analyzer.py` | 954 | amd64 汇编到 CPG、逐函数事实、行为视图。所在目录另有提取器 `plan9-cfg/` |
-| `plan9_match.py` | 235 | 把事实交给匹配器，写迁移摘要 |
-| `asset_registry.py` | 3185 | 三库加载、严格校验、适用性判定 |
-| `plan9_routes.py` | 695 | 通道与路线判定、重构策略、摘要 Markdown |
-| `plan9_context.py` | 211 | 通道 B 的上下文包 |
-| `plan9_views.py` | 400 | 签名视图，把 Go 签名展开成内核能接的形状 |
-| `plan9_adopt.py` | 899 | 试跑认定与档位计时 |
-| `plan9_plan.py` | 3022 | 计划校验与物化 |
-| `c2plan9.py` | 4760 | C 经 Clang 到 Plan 9 `WORD`，生成 ABI0 序言与尾声 |
-| `go_oracle.py`、`go_diff_matrix.py` | 921、465 | 差分预言机与输入矩阵 |
-| `go_verify_gate.py` | 2605 | 摸底、就绪、单包、全仓门禁 |
-| `plan9_verify_entries.py` | 1806 | 阶段 5 的 ABBA 性能评测 |
-| `state_manager.py` | 5606 | 状态机、台账、门禁、报告 |
-
-规模：`scripts/` 顶层 32 个脚本约 3.9 万行。`scripts/plan9-analysis/` 另有 Python 约 2.2 万行、自有 Go 代码约 0.95 万行，以及 vendor 进来的汇编解析库约 2.9 万行。
+| 脚本 | 职责 |
+| :--- | :--- |
+| `plan9_deliver.py` | 单包编排，只调用下面这些脚本，不放宽判据 |
+| `plan9-analysis/plan9_analyzer.py` | amd64 汇编到 CPG、逐函数事实、行为视图。所在目录另有提取器 `plan9-cfg/` |
+| `plan9_match.py` | 把事实交给匹配器，写迁移摘要 |
+| `asset_registry.py` | 三库加载、严格校验、适用性判定 |
+| `plan9_routes.py` | 通道与路线判定、重构策略、摘要 Markdown |
+| `plan9_context.py` | 通道 B 的上下文包 |
+| `plan9_views.py` | 签名视图，把 Go 签名展开成内核能接的形状 |
+| `plan9_adopt.py` | 试跑认定与档位计时 |
+| `plan9_plan.py` | 计划校验与物化 |
+| `c2plan9.py` | C 经 Clang 到 Plan 9 `WORD`，生成 ABI0 序言与尾声 |
+| `go_oracle.py`、`go_diff_matrix.py` | 差分预言机与输入矩阵 |
+| `go_verify_gate.py` | 摸底、就绪、单包、全仓门禁 |
+| `plan9_verify_entries.py` | 阶段 5 的 ABBA 性能评测 |
+| `state_manager.py` | 状态机、台账、门禁、报告 |
 
 ### 4.1 c2plan9 的编译约定
 
@@ -144,15 +144,15 @@ build/deliver/<包>/delivery.json（各步耗时、试跑结论、差分结果�
 
 ## 5. 资产三库
 
-位置 `assets/plan9-arm64/`，`asset_registry.py validate --strict` 在当前提交通过。
+位置 `assets/plan9-arm64/`，当前数量见现状，改动后运行 `asset_registry.py validate --strict`。
 
-| 库 | 内容 | 规模 |
-| :--- | :--- | :--- |
-| atoms | `isa-mapping.csv` 指令映射 527 行；`primitives/` 11 组头文件；`abi-patterns` 9 个 | 解析到 238 个 `kp_` 原语函数 |
-| operators | 算子契约 | 298 个，279 个已实现，19 个待补 |
-| optimizations | 内核 231 个、骨架 48 个、手册 63 份、`BACKLOG.md` | 内核直出层 117 个、参考层 114 个 |
+| 库 | 内容 |
+| :--- | :--- |
+| `atoms/` | `isa-mapping.csv` 指令映射，`primitives/` 原语头文件，`abi-patterns/` 结构模板 |
+| `operators/` | 算子契约，包括适用条件和 `tier_role` |
+| `optimizations/` | C 内核、循环骨架、调优手册和待补清单 `BACKLOG.md` |
 
-内核的档位分布：
+内核的档位分布（按 `ef740ee4` 统计）：
 
 | 档位 | 内核数 |
 | :--- | ---: |
@@ -169,14 +169,14 @@ build/deliver/<包>/delivery.json（各步耗时、试跑结论、差分结果�
 同目录下还有三样东西：
 
 - `adapters/signature-views.json`：签名视图，决定 Go 签名能展开成哪些内核能接的形状。
-- `atoms/abi-patterns/`：9 个结构模式，其中 `structure-neon-tail` 规定「16 字节 NEON 主循环加标量尾」，`structure-constant-table` 是手写汇编的常量表模板。
+- `atoms/abi-patterns/`：结构模式，其中 `structure-neon-tail` 规定「16 字节 NEON 主循环加标量尾」，`structure-constant-table` 是手写汇编的常量表模板。
 - `tests/`：差分驱动、保护页测试、微基准等模板。
 
 分析侧资产在 `assets/plan9-analysis/`（指令语义、行为、模式、识别规则）。
 
 ## 6. 参考文档
 
-`source-migration-scan/references/plan9/` 共 39 份、1903 行，按主 `SKILL.md` 的加载表按需读取。按用途分四组：
+`source-migration-scan/references/plan9/` 按主 `SKILL.md` 的加载表按需读取。按用途分四组：
 
 | 组 | 文档 |
 | :--- | :--- |
@@ -194,12 +194,12 @@ build/deliver/<包>/delivery.json（各步耗时、试跑结论、差分结果�
 3. 核对调用方。试跑认定的内核若依赖别名或长度前提，要给出 `file:line` 证据。
 4. Go 侧分派。脚本能自动处理常见标签，带长度阈值或 CPU 探测的分派要模型改。
 5. 修差分。根据最小反例修 C。
-6. 阶段 5 的调优。ABBA 判退化后改 C 重测，或设 `cutoff`。
+6. 阶段 5 的调优。短输入的长度判断通常已由 `calibrate` 加好；ABBA 仍判退化时改 C 重测，或用 `--cutoff` 指定长度。
 
 ## 8. 我对这套设计的理解
 
 1. 正确性的防线很扎实。实测 xxhash 时，计划校验、三种构建、差分、门禁全部由一条命令串起来，改一处 C 后重跑只要十几秒，模型没有机会跳过校验。
 2. 试跑认定是对的方向。它把「能不能用库内核」从静态模式识别换成了实际对拍。实测 fzf 的两个入口一次调用全部认定，parquet-go 根包 34 个入口首轮认定 12 个，都不需要模型写 C。
 3. 计划里的区域是声明，不是结构约束。草稿按 amd64 循环划分区域、`carried` 里预填的是 x86 寄存器名，但校验只要求每个可观察写点恰好归一个区域。实测中把两个 amd64 循环改写成直线代码，计划照样通过。这一点对性能很重要，下一篇会展开。
-4. 整条链路里，性能不是阶段 4 的一等信号。阶段 4 的每一步都在回答「对不对」，只有试跑的档位计时碰了性能，而且只在库内候选之间比较。和纯 Go、和官方 arm64 的比较都要等到阶段 5。
+4. 阶段 4 的性能信号还不完整。`calibrate` 已把短输入和 Go 实现比较，但试跑选档只在库内候选之间比，长度从 16 起。与项目负载的比较仍在阶段 5。
 5. 资产既是提速的手段，也是性能的上限。入口一旦被认定，交付的就是库里那份 C 的性能。

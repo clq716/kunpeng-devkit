@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_analyzer.py
+  - scripts/plan9-analysis/plan9-cfg/analysis_report.py
+verified: 48565797
+---
 # plan9-analyzer 使用与语义说明
 
 内置分析 Go 项目中调用栈完整且不含外部调用的 AMD64 Plan 9 汇编。脚本位于 `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/`，规则资产位于同一 Skill 的 `assets/plan9-analysis/`。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存、区域模式与优化提示。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。

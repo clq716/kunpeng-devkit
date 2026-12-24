@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9_adopt.py
+  - scripts/go_diff_matrix.py
+verified: ee686336
+---
 # Plan 9 算子通用召回与对拍认定设计
 
 日期：2026-12-24。范围：阶段 4 的算子匹配。本文是三步计划的第一步，第二步（算子参数化）和第三步（循环段匹配）各自另写设计。

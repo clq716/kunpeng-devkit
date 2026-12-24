@@ -8,7 +8,7 @@
 - 实测日期：2026-12-22。引擎指纹 `engine_sha256=38eb4ce752f4`，对应分支 `go-mig-v8` 提交 `416ef91f`（阶段一 P0）与 `ca67b9da`（文档）。
 - 数据来源：当前引擎对 v1 固定语料 183 项目的完整复跑，结果目录 `plan9-analysis-results/run-fov2li73`（dev 111 项）与 `run-63sri8_8`（validation 72 项）。逐函数证据读取自 `matching/p*/migration-briefs.json`。
 - 复跑命令：`python3 -B migration/source-migration-test/go-kunpeng-migration-selftest/run_analysis_corpus.py --split dev|validation --work-dir "$HOME/Workspace/plan9-analysis-results"`。
-- 通道判定条件与[目标流程设计](../Go源码迁移Skill目标流程设计文档.md)一致：通道 A 为 `fast_path=true`；通道 B 为 `fallback_status.verdict=="located"` 或 `upstream_c_source` 非空；通道 C 为两者皆无的有效函数。本报告另核算设计意图上限口径：同包存在签名兼容的跨构建纯 Go 孪生（`other_build_implementations.signature_verdict=="compatible"`）也计入通道 B。
+- 通道判定条件与[目标流程设计](Go源码迁移Skill目标流程设计文档.md)一致：通道 A 为 `fast_path=true`；通道 B 为 `fallback_status.verdict=="located"` 或 `upstream_c_source` 非空；通道 C 为两者皆无的有效函数。本报告另核算设计意图上限口径：同包存在签名兼容的跨构建纯 Go 孪生（`other_build_implementations.signature_verdict=="compatible"`）也计入通道 B。
 - 12-16 冻结基线由旧引擎产出，其基线口径为调用点线索（continuation、alternate-branch 即算），与现行口径不可直接比较，仅作对照。
 
 ## 2. 项目漏斗

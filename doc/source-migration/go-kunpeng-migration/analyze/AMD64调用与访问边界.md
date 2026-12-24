@@ -1,3 +1,11 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_frame.py
+  - scripts/plan9-analysis/plan9_loop_opt.py
+  - scripts/plan9-analysis/plan9-cfg/repo_callers.go
+verified: 48565797
+---
 # AMD64 调用与访问边界
 
 阶段 4 面向「Go 侧调用栈完整且不含外部 `CALL`」的生效 amd64 函数保留单函数分析证据，不再跨过程展开普通被调函数的副作用与返回值。入口为 `scripts/plan9-analysis/plan9_frame.py`、`scripts/plan9-analysis/plan9-cfg/repo_callers.go` 与 `scripts/plan9-analysis/plan9-cfg/cpg.py`。
