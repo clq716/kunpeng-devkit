@@ -68,6 +68,12 @@ CONFIRMATIONS = {
     "boundary_differences": "boundary_differences: where the source assembly gives the kernel's result for extreme values, not the Go reference's",
     "ambiguous_constants": "ambiguous_constants: where the source assembly shows the constant the trial could not tell apart",
 }
+# 差分没有跑起来时的说明：预言机要的选项写在计划里，交付命令没有对应的参数。
+DIFFERENTIAL_OPTIONS = (
+    "the differential of this entry did not start: `go_oracle.py verify` rejected its arguments, so nothing was tested. An option the message asks for "
+    "goes into this entry's `differential` in the plan under the option name without the dashes, for example "
+    "`\"differential\": {\"numeric-type\": [\"<type>=[N]<element>\"]}`; then rerun. If the message is not about an option, report it to the user"
+)
 
 
 class Stop(Exception):
@@ -439,7 +445,7 @@ class Delivery:
         wanted = {}
         for row in self.undecided(plan):
             name = entry_name(row)
-            key = digest_of([row["function_id"], hash_file_sha256(self.project / row["file"]), references, registry_digest(), self.options])
+            key = digest_of([row["function_id"], hash_file_sha256(self.project / row["file"]), references, registry_digest(), self.trial_options(name)])
             if (known.get(name) or {}).get("key") != key or (known[name]["status"] == "adopted") != (name in planned):
                 wanted[name] = key
         if not wanted:
@@ -453,6 +459,15 @@ class Delivery:
             print(f"[deliver] trying library kernels for {', '.join(batch)} ({start + len(batch)}/{len(names)})", file=sys.stderr, flush=True)
             known.update({name: {**line, "key": wanted[name]} for name, line in self.trial(batch).items()})
             self.save()
+
+    def trial_options(self, name: str) -> Dict[str, Any]:
+        """一个入口的试跑结论取决于的选项：对全包生效的档位、原地约定和参考标签，加上它自己的参考函数。
+
+        别的入口换了参考不影响这个入口的结论，所以不进它的键；没写入口名的参考对所有入口生效。
+        """
+        chosen = self.options["reference"]
+        return {"march": self.options["march"], "in_place": self.options["in_place"], "reference_tags": self.options["reference_tags"],
+                "reference": chosen.get(name) or chosen.get("", "")}
 
     def trial(self, names: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         """试跑一批入口，返回每个入口的结论。"""
@@ -950,6 +965,18 @@ class Delivery:
             self.save()
             if result["status"] in ("passed", "needs-signoff"):
                 continue
+            plan_file = (self.csrc / "plan.json").as_posix()
+            if result["status"] == "environment":
+                # 模块下载、鉴权或差分驱动自己的问题：候选没有被测到，也没有占用尝试次数，不是要改 C 的失败。
+                items.append(action("fix-environment", f"{result.get('error_kind') or 'environment'}: {result.get('next_action') or ''}", entry=name,
+                                    plan=plan_file, reason=str((result.get("verdict") or {}).get("reason") or "")[-TAIL:],
+                                    receipt=result.get("receipt_path"), doc="plan9-diff-oracle.md", log=self.log("differential")))
+                continue
+            if result["status"] == "error":
+                # 差分没有跑起来：缺的选项填在计划里，不是按反例改 C。
+                items.append(action("fix-plan", DIFFERENTIAL_OPTIONS, entry=name, plan=plan_file, problems=[str(result.get("message") or "")[-TAIL:]],
+                                    doc="plan9-diff-oracle.md", log=self.log("differential")))
+                continue
             stopped = stopped or result["status"] == "stopped"
             example = result.get("counterexample") or {}
             detail = str(result.get("message") or f"{result['status']}: {result.get('next_action') or ''}")
@@ -961,7 +988,7 @@ class Delivery:
             if is_adopted(entry):
                 detail += " Otherwise replace the adopted region with your own C."
             rows = [self.by_id[source] for source in entry.get("sources") or [] if source in self.by_id]
-            items.append(action("fix-difference", detail, entry=name, file=entry.get("c_file"), plan=(self.csrc / "plan.json").as_posix(),
+            items.append(action("fix-difference", detail, entry=name, file=entry.get("c_file"), plan=plan_file,
                                 counterexample={key: example[key] for key in ("failure_class", "case", "case_kind", "length", "first_diff_offset", "attempt")
                                                 if example.get(key) is not None}, callers=[text for row in rows for text in call_sites(row)],
                                 reason=str((result.get("verdict") or {}).get("reason") or "")[-TAIL:], receipt=result.get("receipt_path"),

@@ -14,6 +14,7 @@
 每次 `verify` 按差分矩阵生成临时差分驱动 `<入口>_oracle_test.go`，跑完即删除；同一包同时只保留一个驱动。
 失败类别三种：`local_boundary_or_alias` 修补守卫或指针分支，`compile_or_lowering` 换 ACLE 写法或降档，
 `whole_semantic_mismatch` 退回通道 C 复查。同一入口的失败尝试默认最多 3 次，用尽即停机转人工。
+差分驱动自己编译不过（编译诊断全部指向驱动文件）时候选没有被测到：结论是 `environment`，`error_kind` 为 `oracle_driver`，不计尝试次数。
 
 用法：
   python3 -B go_oracle.py verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package <包> \\
@@ -80,6 +81,8 @@ _SIGNAL_TEXT = re.compile(
 _BUILD_FAIL_TEXT = re.compile(
     r"\[build failed\]|cannot find package|undefined: |syntax error|too many errors|setup failed|build constraints exclude"
 )
+# 编译器和 vet 的诊断行：带列号，测试日志和调用栈里的文件位置没有列号。
+_DIAGNOSTIC = re.compile(r"^(\S+\.go):\d+:\d+: ")
 # 工具链自身的问题（找不到模块、缺 go.sum、权限）不是候选的失败。
 _RUNTIME_CRASH = re.compile(r"fatal error:|panic: |goroutine \d+ \[running\]", re.M)
 _TOOL_FAIL_TEXT = re.compile(
@@ -98,6 +101,24 @@ ACTIONS = {
     "whole_semantic_mismatch": "Stop vector-level tuning; return to channel C and re-check scalar.c or the baseline consistency.",
 }
 STOP_ACTION = "Attempts exhausted: stop and hand the entry over to a human; raising --max-attempts is the human's decision."
+# 与候选无关的结论：不写尝试历史，档位循环遇到即停，各有自己的处理提示。
+DRIVER_ERROR = "oracle_driver"
+ENVIRONMENT_ACTIONS = {
+    "network_timeout": (
+        "Go module network timeout: check `go_verify_gate.py go-env` for the resolved GOPROXY/GOMODCACHE "
+        "and retry; do not consume a candidate attempt"
+    ),
+    "dependency_auth": (
+        "Private repository authentication failed: ask for a local checkout path and point the dependency "
+        "to it with a replace directive before retrying"
+    ),
+    DRIVER_ERROR: (
+        "The differential driver did not compile, so the candidate was not tested and no attempt was counted. "
+        "Do not change the C source. The diagnostics name what the driver could not use: check the entry signature, "
+        "--reference, --invariant and --numeric-type, and that the entry and the reference are declared under the build "
+        "tags in use; if those are right, report the diagnostics to the user."
+    ),
+}
 CROSS_BUILD_REASON = (
     "the cross-build twin shares the entry's Go name; run baseline-golden (--baseline-tree / --baseline-tags) "
     "or the cross-build tag differential (go_dual_build_diff.py) instead of an in-process comparison"
@@ -295,11 +316,35 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
     return document if isinstance(document, dict) else None
 
 
-def outcome(step: Dict[str, Any], result_path: Path) -> Dict[str, Any]:
+def driver_fault(text: str, driver: str) -> Optional[str]:
+    """编译失败且诊断全部指向差分驱动文件时给出原因，否则为 None。
+
+    只认编译器和 vet 的写法 `<路径>:<行>:<列>: <说明>`；测试日志的 `<文件>:<行>: ` 和调用栈的 `<文件>:<行> +0x..`
+    没有列号，不算。别的文件也有诊断时候选树自己就编译不过，仍按候选的失败处理。输出只留末尾，
+    被截断的只可能是第一行，所以第一行按文件名的结尾比较，其余各行的文件名必须就是驱动。
+    """
+    if not _BUILD_FAIL_TEXT.search(text):
+        return None
+    found = []
+    for index, line in enumerate(text.splitlines()):
+        match = _DIAGNOSTIC.match(line.strip())
+        if not match:
+            continue
+        name = re.split(r"[/\\]", match.group(1))[-1]
+        if name != driver and not (index == 0 and driver.endswith(name)):
+            return None
+        found.append(line.strip())
+    if not found:
+        return None
+    return "the oracle driver did not compile: " + "; ".join(list(dict.fromkeys(found))[:4])
+
+
+def outcome(step: Dict[str, Any], result_path: Path, driver: Optional[str] = None) -> Dict[str, Any]:
     """把一步执行的返回码、输出和结果文件归成一种结论。
 
     完整的结果文件给出 `passed`、`mismatch`（契约内有失败）或 `environment`（驱动自身报错）。结果不完整时：
     超时、信号、编译失败各归其类，其余非零退出只要不是工具链报错就按 `crashed` 处理，因为进程死在候选里。
+    给出 `driver`（候选树里的驱动文件名）时，诊断全部指向它的编译失败归 `environment`，不算候选的失败。
     """
     result = _read_json(result_path)
     text = step.get("output_tail") or ""
@@ -325,6 +370,9 @@ def outcome(step: Dict[str, Any], result_path: Path) -> Dict[str, Any]:
     if rc == 0 and result is None:
         return {"status": "environment", "result": None, "reason": "exit code 0 without a result file"}
     if _BUILD_FAIL_TEXT.search(text):
+        fault = driver_fault(text, driver) if driver else None
+        if fault:
+            return {"status": "environment", "error_kind": DRIVER_ERROR, "result": result, "reason": fault}
         return {"status": "build-failed", "result": result}
     if _TOOL_FAIL_TEXT.search(text) and result is None and rc == 1:
         return {"status": "environment", "result": None, "reason": text[-600:]}
@@ -484,6 +532,7 @@ class _Context:
         self.package_dir = self.tree / self.package
         self.pkg_arg = "." if self.package in ("", ".") else "./" + self.package
         self.entry, self.test, self.out_dir, self.stem = entry, test, out_dir, stem
+        self.driver_name = f"{entry}_oracle_test.go"
         self.go = str(spec.get("go") or "go")
         self.timeout = int(spec.get("timeout") or DEFAULT_TIMEOUT)
         cand_tags = _normalize_tags(spec.get("tags"))
@@ -513,7 +562,7 @@ def _driver_run(ctx: _Context, mode: str, *, golden: Optional[Path] = None) -> T
     }
     step = _run_go(ctx, ["test", "-count=1", f"-timeout={ctx.timeout}s", "-run", f"^{ctx.test}$", *ctx.tag_args, ctx.pkg_arg],
                    env, ctx.timeout + 30, f"oracle-{mode}", driver=True)
-    return outcome(step, result_path), step, {"result_path": result_path}
+    return outcome(step, result_path, ctx.driver_name), step, {"result_path": result_path}
 
 
 _EXPORT_REASONS = {
@@ -626,6 +675,11 @@ def _run_pkg_tests(ctx: _Context) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[
         if infra:
             verdict["error_kind"] = infra
             verdict["reason"] = f"Go module {infra}: " + (step.get("output_tail") or "")[-600:]
+            return verdict, step, extra
+        # 驱动文件就放在包目录里：它编译不过，包测试也跟着编译不过，这不是候选的失败。
+        fault = driver_fault(step.get("output_tail") or "", ctx.driver_name)
+        if fault:
+            verdict.update(error_kind=DRIVER_ERROR, reason=fault)
             return verdict, step, extra
     reasons = [] if step["passed"] else ["the package tests failed"]
     if ctx.invariant:
@@ -810,7 +864,7 @@ def verify(spec: Dict[str, Any]) -> Dict[str, Any]:
             })
             if (
                 verdict["status"] in ("passed", "mismatch", "crashed", "build-failed", "timed-out")
-                or verdict.get("error_kind") in ("network_timeout", "dependency_auth")
+                or verdict.get("error_kind") in ENVIRONMENT_ACTIONS
             ):
                 break
             # 其余结论说明这一档在当前环境里得不到对照，降到下一档。
@@ -883,10 +937,10 @@ def _finish(
     receipt: Dict[str, Any], verdict: Dict[str, Any], history: Dict[str, Any], history_file: Path, work_dir: Path,
     out_dir: Path, stem: str, max_attempts: int,
 ) -> Dict[str, Any]:
-    """写回执与尝试历史：通过即清空历史，失败记一次最小反例并判断是否停机。"""
+    """写回执与尝试历史：通过即清空历史，失败记一次最小反例并判断是否停机；与候选无关的结论不记。"""
     mode = receipt.get("oracle_mode")
     infra = verdict.get("error_kind")
-    if infra in ("network_timeout", "dependency_auth"):
+    if infra in ENVIRONMENT_ACTIONS:
         receipt["error_kind"] = infra
         receipt["go_module_env"] = receipt.get("go_module_env") or {}
     verified = bool(receipt.get("passed")) and mode in RUNTIME_ORACLES
@@ -903,19 +957,9 @@ def _finish(
             atomic_write_json(history_file, history)
         return dict(summary, stop=False, counterexample=None, next_action=None, history=str(history_file),
                     **({} if verified else {"note": "no runtime oracle ran: the gate blocks this entry until a human signs it off"}))
-    if infra in ("network_timeout", "dependency_auth"):
-        if infra == "network_timeout":
-            next_action = (
-                "Go module network timeout: check `go_verify_gate.py go-env` for the resolved GOPROXY/GOMODCACHE "
-                "and retry; do not consume a candidate attempt"
-            )
-        else:
-            next_action = (
-                "Private repository authentication failed: ask for a local checkout path and point the dependency "
-                "to it with a replace directive before retrying"
-            )
+    if infra in ENVIRONMENT_ACTIONS:
         return dict(summary, status="environment", error_kind=infra, stop=False, counterexample=None,
-                    history=str(history_file), next_action=next_action)
+                    history=str(history_file), next_action=ENVIRONMENT_ACTIONS[infra])
     history["max_attempts"] = max_attempts
     counterexample = counterexample_from_verdict(
         verdict, entry=receipt["entry"], oracle_mode=mode, candidate=receipt.get("candidate") or [], history=history,
@@ -999,6 +1043,9 @@ def cmd_counterexample(args: argparse.Namespace) -> int:
     receipt = _read_json(Path(args.receipt))
     if not receipt or "verdict" not in receipt:
         raise ValueError(f"--receipt must be a receipt written by go_oracle.py verify: {args.receipt}")
+    if receipt["verdict"].get("error_kind") in ENVIRONMENT_ACTIONS:
+        raise ValueError(f"the receipt records an environment problem ({receipt['verdict']['error_kind']}), not a candidate failure; "
+                         "there is no counterexample to derive")
     work_dir = Path(args.work_dir).resolve()
     package, entry = str(receipt.get("package") or ""), str(receipt.get("entry") or "")
     history_file = history_path(Path(args.receipt).parent, package, entry)

@@ -43,10 +43,12 @@ python3 -B "$S/go_oracle.py" counterexample --receipt <回执> --work-dir "$WORK
 | `failure_class` | 依据 | 动作 |
 | :--- | :--- | :--- |
 | `local_boundary_or_alias` | 常规长度用例通过，或差异只占少数字节 | 修补对应的 C/ACLE 守卫或指针分支 |
-| `compile_or_lowering` | 编译失败、信号、超时 | 换 ACLE 写法或降到 `NEON`、`scalar`，不改算法 |
+| `compile_or_lowering` | 候选编译失败、信号、超时 | 换 ACLE 写法或降到 `NEON`、`scalar`，不改算法 |
 | `whole_semantic_mismatch` | 常规长度也大面积不一致 | 停止向量层微调，退回通道 C 复查标量还原或基线一致性 |
 
 同一入口默认最多 3 次失败尝试，候选文件摘要变了才计一次；第 3 次失败返回退出码 3，之后拒绝再跑。提高 `--max-attempts` 是人的决定。候选通过后历史清零。
+
+编译诊断全部指向驱动 `<入口>_oracle_test.go` 时候选没有被测到，记 `environment`（`error_kind` 为 `oracle_driver`，退出码 1）：不计尝试，不改 C，按 `next_action` 核对签名与选项。
 
 ## 4. 长度阈值与调优重测
 
@@ -82,7 +84,7 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" -
 
 | 报错 | 处理 |
 | :--- | :--- |
-| `slots the matrix cannot generate` | 签名含结构体、接口等参数，改用 `go_verify_gate.py render-diff` 手写驱动 |
+| `slots the matrix cannot generate` | 无指针、无填充的整数结构体已由分析给出布局；其余具名数值类型补 `--numeric-type '<类型>=[N]<元素>'`，含指针、填充或接口的参数用 `go_verify_gate.py render-diff` 手写驱动 |
 | `the comparison is round-trip` | 补 `--invariant` 或 `--round-trip` |
 | `Attempts exhausted` | 停机转人工，由人决定是否提高上限 |
 | `without a retune and re-test` | 调优后带 `--retune-of` 重测并重新登记 |

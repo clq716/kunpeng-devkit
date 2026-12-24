@@ -1429,12 +1429,14 @@ func (w *callWalker) scan(root ast.Node, guards []guardLevel, tail [][]ast.Stmt,
 		return
 	}
 	variable := w.assignedVariable(stmt)
+	// 方法调用 `d.F()`、字面量的键和接口里的方法名只是与汇编函数同名，不是把它当值使用。
+	skipped := nonReferenceIdents(root)
 	ast.Inspect(root, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.Ident:
-			if w.isAsmFunction(node) && !callees[node] {
+			if w.isAsmFunction(node) && !callees[node] && !skipped[node] {
 				w.use(node, useKind(stmt), variable, shorten(goText(w.set, stmt)))
 			}
 		}
@@ -1593,20 +1595,35 @@ func hostCalls(w *callWalker, body *ast.BlockStmt) ([]goCall, []goValueUse, []go
 	return w.calls, w.uses, w.assigns, w.candidates, w.plain, w.indirect
 }
 
-// valueUseIdents 列出 root 里被当作值使用的包级名字：不是调用的被调函数，也不是选择器的字段或字面量的键。
-func valueUseIdents(root ast.Node) []*ast.Ident {
-	called, selected := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+// nonReferenceIdents 收集 root 里写着名字却不引用包级对象的标识符：选择器的字段或方法名、
+// 复合字面量的键，以及类型字面量里声明的字段名和方法名。
+func nonReferenceIdents(root ast.Node) map[*ast.Ident]bool {
+	found := map[*ast.Ident]bool{}
 	ast.Inspect(root, func(n ast.Node) bool {
 		switch node := n.(type) {
-		case *ast.CallExpr:
-			if ident, ok := node.Fun.(*ast.Ident); ok {
-				called[ident] = true
-			}
 		case *ast.SelectorExpr:
-			selected[node.Sel] = true
+			found[node.Sel] = true
 		case *ast.KeyValueExpr:
 			if ident, ok := node.Key.(*ast.Ident); ok {
-				selected[ident] = true
+				found[ident] = true
+			}
+		case *ast.Field:
+			for _, name := range node.Names {
+				found[name] = true
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// valueUseIdents 列出 root 里被当作值使用的包级名字：不是调用的被调函数，也不是 nonReferenceIdents 排除的名字。
+func valueUseIdents(root ast.Node) []*ast.Ident {
+	called, skipped := map[*ast.Ident]bool{}, nonReferenceIdents(root)
+	ast.Inspect(root, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if ident, ok := call.Fun.(*ast.Ident); ok {
+				called[ident] = true
 			}
 		}
 		return true
@@ -1614,7 +1631,7 @@ func valueUseIdents(root ast.Node) []*ast.Ident {
 	var idents []*ast.Ident
 	ast.Inspect(root, func(n ast.Node) bool {
 		ident, ok := n.(*ast.Ident)
-		if !ok || called[ident] || selected[ident] || !packageLevel(ident) {
+		if !ok || called[ident] || skipped[ident] || !packageLevel(ident) {
 			return true
 		}
 		idents = append(idents, ident)
@@ -1848,24 +1865,25 @@ func frameLayout(sig *types.Signature, sizes types.Sizes, syntax *ast.FuncType, 
 // layoutLanesMax 限制展平后的基本数值个数，超出时按不能展平处理。
 const layoutLanesMax = 4096
 
-// flatLayout 把数值、数组和只含同种数值的结构体展平为基本类型名与个数；不能展平时个数为 0。
-func flatLayout(typ types.Type) (string, int64) {
+// flatLayout 把数值、数组和结构体展平为基本类型名与个数；不能展平时个数为 0。
+// 结构体的字段全是同一种数值时按那种数值展平，字段类型不一时交给 mixedLayout。
+func flatLayout(typ types.Type, sizes types.Sizes) (string, int64) {
 	switch t := typ.Underlying().(type) {
 	case *types.Basic:
 		if t.Info()&(types.IsInteger|types.IsFloat|types.IsBoolean) != 0 && t.Info()&types.IsUntyped == 0 {
 			return types.Typ[t.Kind()].Name(), 1
 		}
 	case *types.Array:
-		name, lanes := flatLayout(t.Elem())
+		name, lanes := flatLayout(t.Elem(), sizes)
 		if lanes > 0 && t.Len() > 0 && t.Len() <= layoutLanesMax/lanes {
 			return name, lanes * t.Len()
 		}
 	case *types.Struct:
 		name, total := "", int64(0)
 		for i := 0; i < t.NumFields(); i++ {
-			field, lanes := flatLayout(t.Field(i).Type())
+			field, lanes := flatLayout(t.Field(i).Type(), sizes)
 			if lanes == 0 || name != "" && field != name {
-				return "", 0
+				return mixedLayout(t, sizes)
 			}
 			name, total = field, total+lanes
 		}
@@ -1876,9 +1894,47 @@ func flatLayout(typ types.Type) (string, int64) {
 	return "", 0
 }
 
+// mixedLayout 展平字段类型不一的结构体：叶子全是整数且任何一层都没有填充时，按与结构体对齐同宽的
+// 无符号整数计数，这样按元素类型分配的缓冲区自然满足结构体的对齐。填充字节的内容没有保证，
+// 布尔与浮点不能按整数随意填写，uintptr 可能存着地址，遇到这些都不展平。
+func mixedLayout(typ *types.Struct, sizes types.Sizes) (string, int64) {
+	size, align := sizes.Sizeof(typ), sizes.Alignof(typ)
+	name := map[int64]string{1: "uint8", 2: "uint16", 4: "uint32", 8: "uint64"}[align]
+	if name == "" || size <= 0 || integerBytes(typ, sizes) != size || size/align > layoutLanesMax {
+		return "", 0
+	}
+	return name, size / align
+}
+
+// integerBytes 给出类型里整数叶子的总字节数，与 Sizeof 相等就说明没有填充；含其他叶子时为 -1。
+func integerBytes(typ types.Type, sizes types.Sizes) int64 {
+	switch t := typ.Underlying().(type) {
+	case *types.Basic:
+		if t.Info()&types.IsInteger != 0 && t.Info()&types.IsUntyped == 0 && t.Kind() != types.Uintptr {
+			return sizes.Sizeof(t)
+		}
+	case *types.Array:
+		// 个数上限乘最宽的 8 字节就是能展平的最大字节数，更长的数组不必再算。
+		if elem := integerBytes(t.Elem(), sizes); elem >= 0 && t.Len() <= layoutLanesMax*8 {
+			return elem * t.Len()
+		}
+	case *types.Struct:
+		total := int64(0)
+		for i := 0; i < t.NumFields(); i++ {
+			field := integerBytes(t.Field(i).Type(), sizes)
+			if field < 0 {
+				return -1
+			}
+			total += field
+		}
+		return total
+	}
+	return -1
+}
+
 // layoutText 写出展平布局：数值写基本类型名，数组与结构体写成一维数组。
-func layoutText(typ types.Type) string {
-	name, lanes := flatLayout(typ)
+func layoutText(typ types.Type, sizes types.Sizes) string {
+	name, lanes := flatLayout(typ, sizes)
 	if lanes == 0 {
 		return ""
 	}
@@ -1918,9 +1974,9 @@ func sameSignature(fn *types.Func, sig *types.Signature, declared map[string][]s
 	return found
 }
 
-// numericLayouts 给出签名里具名数值、命名长度数组与纯数值结构体展平后的布局，键与签名文本的写法一致。
+// numericLayouts 给出签名里具名数值、命名长度数组与不含指针的数值结构体展平后的布局，键与签名文本的写法一致。
 // 类型取自函数对象：不检查函数体时 types.Info 只记录标识符，数组字面类型查不到。
-func numericLayouts(set *token.FileSet, fn *ast.FuncType, sig *types.Signature, info *types.Info) map[string]string {
+func numericLayouts(set *token.FileSet, fn *ast.FuncType, sig *types.Signature, info *types.Info, sizes types.Sizes) map[string]string {
 	found := map[string]string{}
 	collect := func(list *ast.FieldList, vars *types.Tuple) {
 		if list == nil {
@@ -1949,7 +2005,7 @@ func numericLayouts(set *token.FileSet, fn *ast.FuncType, sig *types.Signature, 
 				typ = outer.Elem()
 			}
 			key := typeKey(set, expr, info)
-			if layout := layoutText(typ); layout != "" && prefix+layout != key {
+			if layout := layoutText(typ, sizes); layout != "" && prefix+layout != key {
 				found[key] = prefix + layout
 			}
 		}
@@ -2917,7 +2973,7 @@ func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes
 						item.Frame = frameLayout(sig, sizes, f.Type, set)
 						if len(item.Assembly) == 1 {
 							item.GCPointerSlots = pointerSlots(set, sig, sizes)
-							item.NumericTypes = numericLayouts(set, f.Type, sig, info)
+							item.NumericTypes = numericLayouts(set, f.Type, sig, info, sizes)
 							item.SameSignature = sameSignature(fn, sig, source.declared[pkg])
 						}
 					}

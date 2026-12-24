@@ -29,7 +29,7 @@ func featuresFromAuxv(auxv []byte) arm64Features {
 	for ; len(auxv) >= 16; auxv = auxv[16:] {
 		var pair [2]uint64
 		for i, b := range auxv[:16] {
-			pair[i/8] |= uint64(b) << (i % 8 * 8)
+			pair[i/8] |= uint64(b) << (uint(i) % 8 * 8)
 		}
 		switch pair[0] {
 		case atHWCAP:

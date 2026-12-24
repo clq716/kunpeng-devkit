@@ -43,7 +43,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR"
 | `rerun` | 本步入口较多，已完成的有记录，直接重跑同一命令 |
 | `deliver-first` | 先用 `--package` 做完列出的包 |
 | `change-signature` | 生成器不支持该签名（如返回值超过两个）。入口改用输出指针，由保留原签名的 Go 函数转调，并在计划里写 `wrapper` |
-| `fix-plan` | 按 `problems` 改计划或 C 源 |
+| `fix-plan` | 按 `problems` 改计划或 C 源；带 `entry` 时按 `detail` 补该入口的 `differential` |
+| `fix-environment` | 候选没有被测到，不计尝试：按 `detail` 处理，不改 C |
 | `fix-difference` | 按 `counterexample` 改 C，规则见[差分预言机](plan9-diff-oracle.md)。逐个核对 `callers` 后确认不会传入该输入时，改填计划的 `differential.guaranteed` |
 | `quick-verify` | 全部包交付后出现，是阶段 5 性能对比的完整参数，全仓校验通过后使用。项目在没有汇编时会跳过的用例，改用 `--tests`、`--benchmarks` 指定两边都能跑的 |
 | `write-short`、`fix-calibrate`、`tune-long-input` | 短输入的实测与分派，见[短输入与长输入](plan9-short-input.md) |

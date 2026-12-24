@@ -584,7 +584,8 @@ func oracleBuild(c oracleCase, args *oracleArgs) []oracleSlot {
 				// Counts and indices stay within range of the slices; the extreme cases probe the other values.
 				// Go's remainder keeps the sign of the dividend, so a signed count takes the unsigned remainder.
 				// A narrow kind cannot hold every length: its remainder stays inside the kind's range first.
-				span, width := uint64(c.Length+1), field.Type().Bits()
+				// Shift counts are unsigned so that the driver also compiles in modules whose go directive predates Go 1.13.
+				span, width := uint64(c.Length+1), uint(field.Type().Bits())
 				if oracleIsSigned(field.Kind()) {
 					if width < 64 && span > uint64(1)<<(width-1) {
 						span = uint64(1) << (width - 1)
@@ -611,13 +612,14 @@ func oracleSetBoundary(ev oracleReflect.Value, index int) {
 		oracleSetExtreme(ev, 0, index)
 		return
 	}
-	low := uint64(1) << (ev.Type().Bits() - 1)
+	width := uint(ev.Type().Bits())
+	low := uint64(1) << (width - 1)
 	bits := []uint64{low, low - 1, 0, 1, ^uint64(0)}[index%5]
+	shift := 64 - width
 	if oracleIsSigned(ev.Kind()) {
-		shift := 64 - ev.Type().Bits()
 		ev.SetInt(int64(bits<<shift) >> shift)
 	} else {
-		ev.SetUint(bits << (64 - ev.Type().Bits()) >> (64 - ev.Type().Bits()))
+		ev.SetUint(bits << shift >> shift)
 	}
 }
 
@@ -868,7 +870,7 @@ func oracleWrite(path string, doc interface{}) {
 	}
 	file := oracleFiles[path]
 	if file == nil {
-		if file, err = oracleOs.OpenFile(path, oracleOs.O_CREATE|oracleOs.O_TRUNC|oracleOs.O_WRONLY, 0o644); err != nil {
+		if file, err = oracleOs.OpenFile(path, oracleOs.O_CREATE|oracleOs.O_TRUNC|oracleOs.O_WRONLY, 0644); err != nil {
 			return
 		}
 		oracleFiles[path] = file
