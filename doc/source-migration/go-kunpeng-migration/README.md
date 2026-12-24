@@ -65,11 +65,11 @@ verified: ef740ee4
 - 实测报告写明日期和被测提交，之后不改数据。
 - 文档按内容归类，不按工具名建目录。仓库是公开的，文档里不写机器地址、账号和密钥名。
 
-提交前运行：
+检查脚本是[doc_check.py](tools/doc_check.py)。提交前在仓库根目录运行：
 
 ```bash
-python3 -B tools/go-migration-docs/doc_check.py status --write
-python3 -B tools/go-migration-docs/doc_check.py check
+python3 -B doc/source-migration/go-kunpeng-migration/tools/doc_check.py status --write
+python3 -B doc/source-migration/go-kunpeng-migration/tools/doc_check.py check
 ```
 
 `check` 有错误时返回 1，包括失效链接、入口找不到的文档、缺少文档头、《现状》过期。“待复核”列出代码已改、文档还没有重新核对的篇目，加 `--strict` 时也返回 1。文档头的写法照抄任意一篇设计文档，实测报告改用 `status: report` 和 `tested: <被测提交>`。

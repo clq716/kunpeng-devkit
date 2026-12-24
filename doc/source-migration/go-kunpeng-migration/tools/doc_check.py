@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[2]
-DOCS = ROOT / "doc/source-migration/go-kunpeng-migration"
+DOCS = Path(__file__).resolve().parents[1]
+ROOT = DOCS.parents[2]
 SKILL = ROOT / "migration/source-migration/go-kunpeng-migration"
 ENTRY, STATUS, ARCHIVE = DOCS / "README.md", DOCS / "现状.md", DOCS / "archive"
 GENERATED = {DOCS / "资产沉淀报告.md"}  # 由收割工具生成，没有文档头
@@ -113,7 +113,7 @@ def render_status() -> str:
         ("试跑默认特性", f"`{constant('plan9_adopt.py', 'DEFAULT_MARCH')}`"),
     ]
     out = ["---", "status: current", "covers: []", "verified: generated", "---", "# 现状", "",
-           "由 `tools/go-migration-docs/doc_check.py status --write` 按当前代码生成，不要手改。其他文档需要这些数字时链接到这里。", "",
+           "由 `tools/doc_check.py status --write` 按当前代码生成，不要手改。其他文档需要这些数字时链接到这里。", "",
            "## 1. 规模", "", "| 项目 | 当前值 |", "| :--- | :--- |", *(f"| {name} | {value} |" for name, value in rows), "",
            "## 2. 流程常数", "", "| 项目 | 当前值 |", "| :--- | :--- |", *(f"| {name} | {value} |" for name, value in facts), "",
            "## 3. 子命令", "", "| 脚本 | 子命令 |", "| :--- | :--- |",

@@ -62,17 +62,6 @@ python3 -B "$S/plan9_verify_entries.py" quick-verify --tree "$PROJECT_ROOT" --go
   --output "$WORK_DIR/build/verify/abba/retune"
 ```
 
-重测后必须重新登记，并显式绑定重测回执。`gate` 只自动读取 `abba/final/results.json`，不带 `--abba-receipt` 时仍按上一轮结果判退化：
-
-```bash
-python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
-  --pkg "<包>" --symbol <入口> --route c2plan9 --c2plan9-generated --operator-id "<候选或 none>" \
-  --selected-isa "<tier>" --status done --asm-file "<包>/x_arm64.s" --abi0-verified --dual-tags-ok \
-  --source-symbol <源符号> --build-record "$WORK_DIR/reports/plan9/<包>/x.build.json" \
-  --gate-receipt "$PKG_RECEIPT" --fix-note "<调优说明>" \
-  --abba-receipt final="$WORK_DIR/build/verify/abba/retune/results.json"
-```
-
 `gate` 重读两轮回执：上一轮同样全区间退化、候选摘要有变化、本轮测的是当前交付的汇编，才把退化降为警告并写入 `gate.disclosures`，报告「性能退化披露」逐条列出。手改 `.s` 仍被生成记录的 `output.sha256` 拒绝。
 
 ## 5. 按性能理由交付纯 Go
@@ -98,5 +87,5 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" -
 | `slots the matrix cannot generate` | 无指针、无填充的整数结构体已由分析给出布局；其余具名数值类型补 `--numeric-type '<类型>=[N]<元素>'`，含指针、填充或接口的参数用 `go_verify_gate.py render-diff` 手写驱动 |
 | `the comparison is round-trip` | 补 `--invariant` 或 `--round-trip` |
 | `Attempts exhausted` | 停机转人工，由人决定是否提高上限 |
-| `without a retune and re-test` | 调优后带 `--retune-of` 重测，并按第 4 节带 `--abba-receipt final=<重测 results.json>` 重新登记 |
+| `without a retune and re-test` | 调优后带 `--retune-of` 重测并重新登记 |
 | `needs delivery_policy perf-first`、`needs a human confirmation`、`regressed over the whole measured range` | 补齐对应的锁，缺一把都不得交付纯 Go |
