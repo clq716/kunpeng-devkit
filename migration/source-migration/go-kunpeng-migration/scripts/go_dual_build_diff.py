@@ -31,6 +31,7 @@ from script_common import (  # noqa: E402
     build_project_go_env,
     classify_go_infra_error,
     now_iso,
+    prepend_go_to_path,
     run_process_group,
 )
 
@@ -159,6 +160,8 @@ def _run_once(
         env["GOTOOLCHAIN"] = "local"
     env["GOFLAGS"] = _build_goflags(env.get("GOFLAGS") or "", tags)
     env["GO"] = go_bin
+    # --cmd 里常写裸 go，须与回执记录的 Go 一致。
+    env["PATH"] = prepend_go_to_path(go_bin, env.get("PATH") or "")
     started = time.time()
     rc, out, err, timed_out = run_process_group(
         cmd,

@@ -25,7 +25,7 @@
 ## 3. 手工接线的入口
 
 ```bash
-python3 -B "$SKILL_DIR/scripts/go_oracle.py" cutoff --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" \
+python3 -B "$SKILL_DIR/scripts/go_oracle.py" cutoff --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --go "$PROJECT_GO" \
   --package "$PKG_REL" --signature "<Go 签名>" --entry <汇编入口> --reference <Go 函数>
 ```
 

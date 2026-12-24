@@ -45,6 +45,8 @@ from script_common import (
     inspect_asm_header,
     load_json_dict,
     now_iso,
+    prepend_go_to_path,
+    required_go_version,
     run_process_group,
     slugify,
 )
@@ -216,13 +218,12 @@ def _build_oom_retry_cmd(cmd: List[str], killed_pkgs: List[str]) -> Optional[Lis
 
 
 def resolve_auto_compat_go(preflight_path: Optional[Path]) -> Optional[str]:
-    """从 preflight.json 选出最旧的可执行兼容 Go（>=1.16、<主 Go、>=go.mod 要求）。"""
+    """从 preflight.json 选出最旧的可执行兼容 Go（>=1.16、<项目 Go、>=go.mod 要求）。"""
     doc = load_json_dict(preflight_path)
     if not doc:
         return None
     installs = [i for i in (doc.get("host", {}).get("tools", {}).get("go_installations") or []) if isinstance(i, dict)]
-    go_mod_ver = str(doc.get("project", {}).get("build_system", {}).get("go_mod", {}).get("go_version") or "")
-    return select_compat_go(installs, go_mod_ver, check_executable=True)
+    return select_compat_go(installs, required_go_version(doc.get("project") or {}), check_executable=True)
 
 
 def extract_semantic_tokens(name: str) -> List[str]:
@@ -1739,7 +1740,10 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
 
 def cmd_go_env(args: argparse.Namespace) -> int:
-    """执行 `go-env` 子命令：只读输出解析后的 Go 模块代理与缓存环境摘要或 shell export 行。"""
+    """执行 `go-env` 子命令：只读输出解析后的 Go 模块代理与缓存环境摘要或 shell export 行。
+
+    shell 行另把预检选定的项目 Go 放到 PATH 首位，随后执行的裸 `go` 与门禁使用同一个 Go。
+    """
     env, meta = build_project_go_env(
         args.work_dir, preflight=args.preflight, state=args.state, create=False
     )
@@ -1748,6 +1752,12 @@ def cmd_go_env(args: argparse.Namespace) -> int:
             f"{key}={shlex.quote(env.get(key, ''))}"
             for key in ("GOPROXY", "GOSUMDB", "GOMODCACHE", "GOCACHE", "GOTOOLCHAIN")
         ]
+        preflight = load_json_dict(args.preflight or Path(args.work_dir) / "reports" / "preflight.json")
+        project_go = str(((preflight.get("host") or {}).get("tools") or {}).get("project_go") or "")
+        current = env.get("PATH") or ""
+        path = prepend_go_to_path(project_go, current)
+        if path != current:
+            parts.append(f"PATH={shlex.quote(path)}")
         sys.stdout.write("export " + " ".join(parts) + "\n")
     else:
         print(json.dumps(meta, ensure_ascii=False, indent=2))

@@ -43,6 +43,7 @@
   ],
   "notes": [
     "internal 链接由内部定制包提供，留空时按 link_priority 回退；下载前必须先钉死 versions 中的版本与真实资产名。",
+    "go 的 versions 只登记默认版本（满足提取器的 1.23 要求）；项目 go.mod 的 go 或 toolchain 行更高时，tool_installer.py 用提取出的版本替换 {version} 下载，不需要在这里逐个登记。",
     "sha256 留空表示该资产未发布或未核对校验和，tool_installer.py 会在报告里记 checksum=unverified，不得当作已校验。",
     "arch 取值由 tool_installer.py 按主机架构映射：aarch64 -> arm64 / Kunpeng，x86_64 -> amd64 / x86-64。",
     "ai_migration 由阶段 1 的 tool_installer.py 下载安装并登记，阶段 4 只使用登记路径；目前只核实了 Linux-Kunpeng（aarch64）资产。"
@@ -52,7 +53,6 @@
       "kind": "tarball",
       "install_dir": "go{version}",
       "strip_components": 1,
-      "min_version": "1.23.0",
       "versions": [
         "1.23.12"
       ],
@@ -60,6 +60,10 @@
         "internal": "",
         "mirror": "https://mirrors.aliyun.com/golang/go{version}.linux-{arch}.tar.gz",
         "official": "https://golang.google.cn/dl/go{version}.linux-{arch}.tar.gz"
+      },
+      "checksum_url": {
+        "mirror": "https://dl.google.com/go/go{version}.linux-{arch}.tar.gz.sha256",
+        "official": "https://dl.google.com/go/go{version}.linux-{arch}.tar.gz.sha256"
       },
       "arch_map": {
         "aarch64": "arm64",

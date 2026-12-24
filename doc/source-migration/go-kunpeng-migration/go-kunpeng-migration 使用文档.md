@@ -29,7 +29,7 @@ python3 -B migration/source-migration/go-kunpeng-migration/scripts/plan9-analysi
 
 阶段 1 先只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，再由 `scripts/tool_installer.py` 自动补齐缺失或版本不符的工具（Go 工具链、系统 Clang 与 `objdump`、C 编译器、AI Migration Tool、`git`、`file` 与构建系统工具），统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到该文件。工具每台机器安装一次，之后的迁移任务直接复用（`python3 scripts/tool_registry.py list` 可查看已登记项与失效路径）。
 
-复检后会读取首个可用 Go（`PROJECT_GO`）在项目目录下的实际 `GOVERSION` 与 `CGO_ENABLED`，并按实际构建上下文 `ASM_CONTEXT`（`--go-version`、`--amd64-level`、`--cgo` 及适用时的 `--tags`）重扫一次预检。自动装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill 等）写入 `stage_1_pending_items.md`，在阶段 3 汇总提问；安装结果与失败原因见 `reports/tool_install_report.json`。
+复检后会读取项目 Go（`PROJECT_GO`，即第一个满足 `go.mod` 中 `go` 行的 Go）在项目目录下的实际 `GOVERSION` 与 `CGO_ENABLED`，并按实际构建上下文 `ASM_CONTEXT`（`--go-version`、`--amd64-level`、`--cgo` 及适用时的 `--tags`）重扫一次预检。自动装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill 等）写入 `stage_1_pending_items.md`，在阶段 3 汇总提问；安装结果与失败原因见 `reports/tool_install_report.json`。
 
 必装软件：
 

@@ -46,7 +46,7 @@ from script_common import ensure_plan9_analyzer  # noqa: E402
 
 from asm2arm_build import detect_host_vl as _asm2arm_detect_vl  # noqa: E402
 from asm2arm_build import resolve_toolchain as _asm2arm_resolve_tc  # noqa: E402
-from go_toolchain import probe_go_version, select_compat_go  # noqa: E402
+from go_toolchain import probe_go_version, select_compat_go, select_project_go  # noqa: E402
 from host_tool_discovery import (  # noqa: E402
     discover_ai_migration as _discover_ai_migration,
     discover_clang as _discover_clang,
@@ -57,6 +57,7 @@ from script_common import (  # noqa: E402
     amd64_target_state,
     arch_filename_component,
     extract_text_symbols,
+    go_version_satisfies,
     is_amd64_recall_candidate,
     isolated_go_environment,
     load_go_module_env_config,
@@ -65,7 +66,6 @@ from script_common import (  # noqa: E402
     load_tool_sources,
     now_iso,
     parse_go_semver,
-    parse_go_ver_pair,
     pick_executable,
     required_go_version,
     resolve_gomodcache,
@@ -693,7 +693,8 @@ def probe_host(
             "go_installations": go_bins,
             "go_cpg": go_cpg_info["path"] if go_cpg_info else None,
             "go_cpg_version": go_cpg_info["version"] if go_cpg_info else "",
-            "compat_go": None,  # scan_project 按 go.mod 要求重算后写回
+            "project_go": None,  # 与 compat_go 一样由 scan_project 按 go.mod 要求选出后写回
+            "compat_go": None,
             "clang": aux["clang"],
             "clang_ready": aux["clang_ready"],
             "custom_llvm_clang": aux["custom_llvm_clang"],
@@ -1455,21 +1456,16 @@ def _scan_project_files(project_root: Path, all_files: List[Path]) -> Dict[str, 
     }
 
 
-def _recompute_compat_go(host: Optional[Dict[str, Any]], build_sys: Dict[str, Any]) -> None:
-    """按 go.mod 版本要求从已装 Go 中选最旧的兼容版本，写回 host["tools"]["compat_go"]。"""
+def _select_host_go(host: Optional[Dict[str, Any]], build_sys: Dict[str, Any]) -> None:
+    """按 go.mod 的 go 行从已装 Go 中选项目 Go 与最旧的兼容版本，写回 host["tools"]。"""
     if host is None:
         return
     tools_ref = host.get("tools") or {}
-    go_mod_ver_req = str((build_sys.get("go_mod") or {}).get("go_version") or "")
-    if not go_mod_ver_req and build_sys.get("go_mods"):
-        best_pair: Optional[Tuple[int, int]] = None
-        for md in build_sys["go_mods"]:
-            gv = str(md.get("go_version") or "")
-            vp = parse_go_ver_pair(gv)
-            if vp and (best_pair is None or vp > best_pair):
-                best_pair = vp
-                go_mod_ver_req = gv
-    tools_ref["compat_go"] = select_compat_go(tools_ref.get("go_installations") or [], go_mod_ver_req)
+    go_bins = tools_ref.get("go_installations") or []
+    required = required_go_version(build_sys)
+    tools_ref["project_go"] = (select_project_go(go_bins, required) or {}).get("path")
+    tools_ref["compat_go"] = select_compat_go(go_bins, required)
+
 
 def _record_arm64_candidates(asm_files: List[Dict[str, Any]]) -> None:
     """按目录和普通包内 TEXT 查重。异名和拆分实现只供复核，不据此缩小迁移范围。"""
@@ -1752,7 +1748,7 @@ def _collect_confirmation_blockers(
             confirmation_blockers.append("missing_go")
         else:
             required_go = required_go_version(build_sys)
-            if required_go and not any(_go_satisfies(required_go, str(g.get("version", ""))) for g in go_bins):
+            if required_go and not any(go_version_satisfies(required_go, str(g.get("version", ""))) for g in go_bins):
                 confirmation_blockers.append("missing_go_version")
         if (actionable_amd64_asms or bool(missing_arm64_accel_files)) and not tools.get("go_cpg"):
             confirmation_blockers.append("missing_go_cpg")
@@ -1949,7 +1945,7 @@ def scan_project(
     build_sys = detect_build_system(project_root, all_files, file_scope=file_scope)
     fs = _scan_project_files(project_root, all_files)
     build_sys["go_mods"] = fs["all_gomod_details"]
-    _recompute_compat_go(host, build_sys)
+    _select_host_go(host, build_sys)
 
     go_bin = _project_cfg_go((host or {}).get("tools") or {}, go_version)
     if work_dir is not None:
@@ -2175,15 +2171,6 @@ def _md_table(headers: List[str], rows: List[List[str]]) -> List[str]:
     return out
 
 
-def _go_satisfies(required: str, installed: str) -> bool:
-    """判断已安装 Go 版本是否满足要求；任一侧无法解析时按满足处理（保守放行）。"""
-    req = parse_go_semver(required)
-    got = parse_go_semver(installed)
-    if not req or not got:
-        return True
-    return got >= req
-
-
 def _installed_go_versions(host: Dict[str, Any]) -> List[str]:
     """列出宿主机已检测到的全部 Go 版本字符串，用于待确认项文案。"""
     return [str(g.get("version", "")) for g in (host.get("tools", {}).get("go_installations") or [])]
@@ -2363,19 +2350,20 @@ def _stage1_go_items(
             "预检未在 PATH、/usr/local、/opt 或 /opt/kunpeng-migration 下发现 go 可执行文件",
         ))
     else:
-        required = required_go_version(proj.get("build_system", {}) or {})
+        required = required_go_version(proj)
         if "missing_go_version" in blockers or (
-            required and not any(_go_satisfies(required, v) for v in installed)
+            required and not any(go_version_satisfies(required, v) for v in installed)
         ):
             items.append(_pending_item(
                 "env_go_version", "环境检测",
                 f"项目要求 Go {required}，已安装版本均低于该要求（{', '.join(installed) or '无'}）。如何处理？",
                 [
-                    {"id": "install_required", "label": f"安装 Go {required}（推荐）"},
+                    {"id": "install_required", "label": f"安装满足 Go >= {required} 的版本（推荐）"},
                     {"id": "use_installed", "label": "使用已安装版本继续，风险由后续编译暴露"},
                     {"id": "abort", "label": "中止"},
                 ],
-                "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败；安装后需重跑预检刷新 PROJECT_GO",
+                "最低版本取 go.mod 的 go 行（有 toolchain 行时不低于 1.21），低于要求会在编译阶段失败；toolchain 行写的版本只影响安装哪个版本。"
+                "安装后需重跑预检刷新 PROJECT_GO",
             ))
 
     if "missing_go_cpg" in blockers:
@@ -3479,7 +3467,9 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
     gme_effective = gme.get("effective") or {}
     lines += [
         "",
-        f"- 项目要求版本：{required_go_version(build) or '未声明'}",
+        f"- 项目最低 Go 版本（go 行，有 toolchain 行时不低于 1.21）：{required_go_version(build) or '未声明'}",
+        f"- go.mod 建议工具链（toolchain 行，仅影响安装版本）：{(build.get('go_mod') or {}).get('toolchain') or '未声明'}",
+        f"- 项目 Go（PROJECT_GO）：{tools.get('project_go') or '未检测到'}",
         f"- CPG 提取器 Go (>= 1.23)：{go_cpg_disp}",
         f"- 兼容旧版 Go（满足 go.mod 的最旧版本）：{tools.get('compat_go') or '未检测到（将跳过旧版兼容构建校验）'}",
         f"- Go 模块代理模式：{gme.get('mode') or '未探测'}",

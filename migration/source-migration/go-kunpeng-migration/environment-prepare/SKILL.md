@@ -31,10 +31,10 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --output "$WORK_DIR/reports/preflight.json" \
   --stage-reports 1 --summary
 # 复检后按项目实际的 Go 版本与 CGO 复扫，再记录 phase 1 end
-PROJECT_GO="$(python3 -B -c 'import json,sys; g=json.load(open(sys.argv[1]))["host"]["tools"]["go_installations"]; print(g[0]["path"] if g else "")' "$WORK_DIR/reports/preflight.json")"
+PROJECT_GO="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"]["tools"]["project_go"] or "")' "$WORK_DIR/reports/preflight.json")"
 if [ -n "$PROJECT_GO" ]; then
-  VERSION="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env GOVERSION)" || exit 1
-  CGO="$(cd "$PROJECT_ROOT" && "$PROJECT_GO" env CGO_ENABLED)" || exit 1
+  VERSION="$(cd "$PROJECT_ROOT" && GOTOOLCHAIN=local "$PROJECT_GO" env GOVERSION)" || exit 1
+  CGO="$(cd "$PROJECT_ROOT" && GOTOOLCHAIN=local "$PROJECT_GO" env CGO_ENABLED)" || exit 1
   ASM_CONTEXT=(--go-version "$VERSION" --amd64-level 1)
   case "$CGO" in 1) ASM_CONTEXT+=(--cgo) ;; 0) ;; *) exit 1 ;; esac
   python3 -B "$SKILL_DIR/scripts/preflight_scan.py" --project-root "$PROJECT_ROOT" \
@@ -44,7 +44,7 @@ fi
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
 
-复检后取首个可用 Go 作为 `PROJECT_GO`。在项目目录读实际版本和 CGO，按实际配置调整 `ASM_CONTEXT` 的 `--tags`、`--amd64-level` 与 `--cgo`；无法确定时保留待确认项。后续各阶段的 `--go` 一律使用项目 Go。预检返回 `no_go_sources` 阻断时，按主 `SKILL.md` 的[异常处理](../references/exception-handling.md)中止确认。预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单。
+复检后取 `host.tools.project_go` 作为 `PROJECT_GO`：它是按[查找顺序](references/tool-registry.md)第一个满足 `go.mod` 中 `go` 行的 Go，不一定是 `PATH` 里的那个；都不满足时为第一个 Go，并报 `missing_go_version`。在项目目录读实际版本和 CGO，按实际配置调整 `ASM_CONTEXT` 的 `--tags`、`--amd64-level` 与 `--cgo`；无法确定时保留待确认项。后续各阶段的 `--go` 一律使用项目 Go。预检返回 `no_go_sources` 阻断时，按主 `SKILL.md` 的[异常处理](../references/exception-handling.md)中止确认。预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单。
 
 探测采集分四类：
 
@@ -59,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 | 缺失项 | 自动动作 | 落点 |
 | :--- | :--- | :--- |
-| `missing_go` / `missing_go_version` / `missing_go_cpg` | 下载满足 `go.mod` 与 `>= 1.23` 的 Go tarball | `/opt/kunpeng-migration/tools/go<版本>/`，登记 `go_cpg` |
+| `missing_go` / `missing_go_version` / `missing_go_cpg` | 下载 Go tarball，版本取 `go.mod` 中 `go` 与 `toolchain` 行的较高者，不低于清单默认版本 | `/opt/kunpeng-migration/tools/go<版本>/`，登记 `go_cpg` |
 | `missing_clang_toolchain` | 包管理器安装 `clang` 与 `binutils` | 系统路径，登记 `clang` / `objdump` |
 | `missing_c_compiler` | arm 主机装 `gcc`，x86 交叉装 `gcc-aarch64-linux-gnu` | 系统路径 |
 | `missing_ai_migration`（仅 `ai_migration_required == true`） | 下载 `DevKit-AI-Migration-Tool-<版本>-Linux-Kunpeng.tar.gz` | `/opt/kunpeng-migration/tools/ai-migration/`，登记 `ai_migration` |

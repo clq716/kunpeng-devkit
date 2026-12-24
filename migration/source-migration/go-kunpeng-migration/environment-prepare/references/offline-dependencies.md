@@ -4,7 +4,7 @@
 
 ## 1. 阶段 1 离线自动安装
 
-`tool_installer.py --offline --offline-dir <目录>` 不联网，只用目录里按真实资产名放好的预下载包（Go tarball、`DevKit-AI-Migration-Tool-*.tar.gz`、`bazel-<版本>-linux-<架构>`），装完同样校验、登记并写报告。资产名与版本以 [tool-sources.json](../assets/tool-sources.json) 为准，缺哪个资产对应项就失败并进待确认项。系统包离线时不自动安装，改用发行版离线源或手动装。
+`tool_installer.py --offline --offline-dir <目录>` 不联网，只用目录里按真实资产名放好的预下载包（Go tarball、`DevKit-AI-Migration-Tool-*.tar.gz`、`bazel-<版本>-linux-<架构>`），装完同样校验、登记并写报告。资产名与版本以 [tool-sources.json](../assets/tool-sources.json) 为准，其中 Go 的版本按 `go.mod` 确定，规则见 [build-tools-reference.md](build-tools-reference.md)。缺哪个资产对应项就失败并进待确认项。系统包离线时不自动安装，改用发行版离线源或手动装。
 
 ## 2. 提取器构建（CPG，阶段 4）
 

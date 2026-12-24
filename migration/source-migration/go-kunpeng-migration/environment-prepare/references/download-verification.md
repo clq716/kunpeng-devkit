@@ -38,7 +38,7 @@ echo "<sha256>  <包>" | sha256sum -c -    # 有官方校验和时必须校验�
 
 预检脚本只认「探测通过」的结果：阶段 1 的 `preflight.json` 会记录架构与版本判定。`tool_installer.py` 安装并登记后必须重跑 `preflight_scan.py --stage-reports 1` 刷新，否则 `state_manager.py confirm` 仍按旧结论阻断。
 
-安装脚本的固定顺序：按 `tool-sources.json` 钉死的版本与资产名下载 → 有校验和就核对（`sha256` 字段或随资产发布的 `.sha256`）→ `file` 核对架构 → 跑真实命令验证 → 登记 `manifest.json`。任一步失败即写进 `tool_install_report.json` 并转成阶段 1 待确认项，不静默跳过。
+安装脚本的固定顺序：按 `tool-sources.json` 的版本与资产名下载（Go 的版本取自 `go.mod`） → 有校验和就核对（`sha256` 字段或随资产发布的 `.sha256`）→ `file` 核对架构 → 跑真实命令验证 → 登记 `manifest.json`。任一步失败即写进 `tool_install_report.json` 并转成阶段 1 待确认项，不静默跳过。
 
 ## 4. 正反例
 

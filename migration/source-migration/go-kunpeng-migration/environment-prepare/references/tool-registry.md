@@ -18,7 +18,7 @@
 
 | 键 | 值 | 用途 |
 | :--- | :--- | :--- |
-| `go` | Go 根目录或 `bin/go` | 工程主 Go 的候选（`PATH` 中的 `go` 优先） |
+| `go` | Go 根目录或 `bin/go` | 工程主 Go 的候选（`PATH` 中的 `go` 满足 `go.mod` 时优先） |
 | `go_cpg` | 同上 | 构建 CPG 提取器，需 1.23 及以上 |
 | `go_extra` | 上述形式的列表 | 其他版本，兼容版构建从中选择 |
 | `gomodcache` | 目录 | 机器级共享 Go 模块缓存，默认 `/opt/kunpeng-migration/cache/gomodcache` |
@@ -42,7 +42,7 @@
 | AI Migration Tool | 登记表 → `/opt/kunpeng-migration/tools/ai-migration/ai-migration`、`/opt/kunpeng-migration/tools/DevKit-AI-Migration-Tool-Linux-Kunpeng/ai-migration` → `PATH` |
 | readelf | 登记表 → `PATH`（`llvm-readelf` 备选） |
 
-`preflight.json` 的 `host.tools.go_installations[0].path` 是工程主 Go（`PROJECT_GO`），`compat_go` 是低于主版本的最接近版本；兼容版选满足 `go.mod` 的最旧版本。
+`preflight.json` 的 `host.tools.project_go` 是工程主 Go（`PROJECT_GO`），即上述顺序中第一个满足 `go.mod` 中 `go` 行的 Go；`compat_go` 是低于主版本且满足 `go` 行的最旧版本。`toolchain` 行写的版本不作为最低要求，因为构建固定 `GOTOOLCHAIN=local`，Go 此时只检查 `go` 行；但低于 1.21 的 Go 不认识 `toolchain` 指令，所以有这一行时最低要求按不低于 1.21 计算。
 
 ## 4. 手动补装步骤（阶段 1 自动安装失败或覆盖不到时）
 

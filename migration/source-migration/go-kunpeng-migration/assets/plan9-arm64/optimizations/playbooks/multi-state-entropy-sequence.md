@@ -8,7 +8,7 @@
 - 写第一行代码前，先运行偏移探测工具获取当前项目结构体布局：
   ```bash
   python3 -B "$SKILL_DIR/scripts/go_layout_probe.py" inspect \
-    --project-root "$PROJECT_ROOT" --pkg <target_pkg> \
+    --project-root "$PROJECT_ROOT" --pkg <target_pkg> --go "$PROJECT_GO" \
     --types <readerType,stateType> --format header --out layout.h
   ```
 - 推荐采用 Flat ABI 私有上下文：在 Go 侧组装仅由迁移代码拥有的紧凑全值结构体（含输入输出指针、表基址与纯值字段），传给汇编内核，使内核不受上游结构体改动影响。

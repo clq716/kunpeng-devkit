@@ -27,7 +27,7 @@
 基线导出失败时自动降档并记 `downgrades`。临时驱动 `<入口>_oracle_test.go` 跑完即删，每包同时只留一个。
 
 ```bash
-python3 -B "$S/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" \
+python3 -B "$S/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --go "$PROJECT_GO" \
   --package "$PKG_REL" --signature "<Go 签名>" --context "$WORK_DIR/build/csrc/<包>/<入口>.context.json" \
   [--baseline-tree "$SOURCE_ROOT"] [--baseline-tags purego] \
   [--asm-file <候选汇编>] [--function-json <function.json>] [--oracle-mode <档>] [--max-attempts 3]

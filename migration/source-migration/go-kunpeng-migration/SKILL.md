@@ -42,7 +42,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其�
 
 ### 阶段 1：环境检测与准备（[environment-prepare/SKILL.md](environment-prepare/SKILL.md)）
 
-探测（含 Go 模块代理原始值与 3 秒只读探针，离线可加 `--no-network-probe`）→ `tool_installer.py` 自动安装并初始化共享 `gomodcache` → 复检后按项目实际的 Go 版本与 CGO 重扫，取首个可用 Go 作为 `PROJECT_GO`，后续 `--go` 一律用它。本阶段严禁试编译、运行项目探针或改动工作副本；返回 `no_go_sources` 时按 [exception-handling.md](references/exception-handling.md) 中止确认。
+探测（含 Go 模块代理原始值与 3 秒只读探针，离线可加 `--no-network-probe`）→ `tool_installer.py` 自动安装并初始化共享 `gomodcache` → 复检后按项目实际的 Go 版本与 CGO 重扫，取预检选出的 `host.tools.project_go` 作为 `PROJECT_GO`，后续 `--go` 一律用它。本阶段严禁试编译、运行项目探针或改动工作副本；返回 `no_go_sources` 时按 [exception-handling.md](references/exception-handling.md) 中止确认。
 
 ### 阶段 2：依赖分析与静态兼容性评估（[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)）
 

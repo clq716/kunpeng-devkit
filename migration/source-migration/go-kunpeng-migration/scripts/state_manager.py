@@ -44,6 +44,7 @@ from script_common import (
     atomic_write_json,
     ensure_plan9_analyzer,
     extract_build_tags,
+    go_version_satisfies,
     hash_file_sha256,
     inspect_asm_header,
     confirmed_asm_context,
@@ -52,7 +53,6 @@ from script_common import (
     oracle_receipt_problem,
     oracle_record_problem,
     parse_go_proxy_offline_decision,
-    parse_go_semver,
     signoff_complete,
     sonic_mode_choice,
     sonic_mode_decision_problem,
@@ -238,14 +238,8 @@ def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
         return bool(tools.get("go_installations"))
     if blocker == "missing_go_version":
         req = required_go_version(proj)
-        if not req:
-            return True
-        need = parse_go_semver(req)
-        if not need:
-            return True
-        return any(
-            (got := parse_go_semver(str(g.get("version", "")))) is not None and got >= need
-            for g in (tools.get("go_installations") or [])
+        return not req or any(
+            go_version_satisfies(req, str(g.get("version", ""))) for g in (tools.get("go_installations") or [])
         )
     if blocker == "missing_go_cpg":
         return bool(tools.get("go_cpg"))

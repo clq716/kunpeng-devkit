@@ -763,23 +763,53 @@ def parse_go_ver_pair(text: str) -> Optional[Tuple[int, int]]:
     return (sv[0], sv[1]) if sv else None
 
 
-def required_go_version(project_or_build: Dict[str, Any]) -> str:
-    """推导项目要求的最低 Go 版本：优先根 go.mod，否则取全部 go_mods 中的最高版本。"""
+def go_version_satisfies(required: str, installed: str) -> bool:
+    """判断已安装 Go 是否满足要求；任一侧无法解析时按满足处理（保守放行）。"""
+    need, got = parse_go_semver(required), parse_go_semver(installed)
+    return not need or not got or got >= need
+
+
+def _go_mod_directives(project_or_build: Any) -> List[Dict[str, Any]]:
+    """返回参与版本判定的 go.mod：根 go.mod 声明了 go 行时只看它，否则看全部模块。"""
     if not isinstance(project_or_build, dict):
-        return ""
+        return []
     build_sys = project_or_build.get("build_system") if "build_system" in project_or_build else project_or_build
     build_sys = build_sys if isinstance(build_sys, dict) else {}
-    gomod = build_sys.get("go_mod") or {}
-    req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
-    if req:
-        return req
-    best_pair: Optional[Tuple[int, int]] = None
-    for md in build_sys.get("go_mods") or []:
-        gv = str(md.get("go_version") or "")
-        pair = parse_go_ver_pair(gv)
-        if pair and (best_pair is None or pair > best_pair):
-            best_pair, req = pair, gv
-    return req
+    root = build_sys.get("go_mod") or {}
+    if root.get("go_version"):
+        return [root]
+    return [root, *(build_sys.get("go_mods") or [])]
+
+
+def _highest_go_version(values: Iterable[Any]) -> str:
+    """返回可解析版本中最高的一个原始字符串；没有时返回空串。"""
+    parsed = [(parse_go_semver(str(value or "")), str(value)) for value in values]
+    return max((item for item in parsed if item[0]), default=(None, ""), key=lambda item: item[0])[1]
+
+
+def required_go_version(project_or_build: Dict[str, Any]) -> str:
+    """推导项目要求的最低 Go 版本：取 go 行，有 toolchain 行时不低于 1.21。
+
+    构建固定 GOTOOLCHAIN=local，此时 Go 只强制检查 go 行，toolchain 行写的版本不构成最低要求；
+    但低于 1.21 的 Go 不认识 toolchain 指令，解析 go.mod 就会失败。
+    """
+    mods = _go_mod_directives(project_or_build)
+    floor = ["1.21"] if any(md.get("toolchain") for md in mods) else []
+    return _highest_go_version([md.get("go_version") for md in mods] + floor)
+
+
+def prepend_go_to_path(go_bin: str, path: str) -> str:
+    """返回让裸 `go` 命令解析到 go_bin 的 PATH；go_bin 不是绝对路径或已被优先解析时原样返回。"""
+    if not os.path.isabs(go_bin or "") or shutil.which("go", path=path) == go_bin:
+        return path
+    return os.pathsep.join(filter(None, (os.path.dirname(go_bin), path)))
+
+
+def go_install_version(project_or_build: Dict[str, Any]) -> str:
+    """需要安装 Go 时的目标版本：go 行与 toolchain 行中较高者，补全为三段；未声明时返回空串。"""
+    mods = _go_mod_directives(project_or_build)
+    best = parse_go_semver(_highest_go_version(md.get(key) for md in mods for key in ("go_version", "toolchain")))
+    return ".".join(str(part) for part in best) if best else ""
 
 
 def parse_sve_vl_choice(choice: str) -> Tuple[Optional[int], bool]:

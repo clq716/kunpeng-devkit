@@ -24,7 +24,7 @@ src/main.go:10:2: undefined: min
 
 - 不覆盖 `/usr/local/go`，也不全局 `export GOROOT`；多版本共存靠切换 `PATH`。
 - 不降级 `go.mod` 的 `go` 指令，也不为迁就旧版本改写泛型、`min`/`max` 等语法。阶段 5 的 `compat_go` 兼容构建已经覆盖低版本场景。
-- `plan9-cfg` 提取器要求 `Go >= 1.23`，升级时一并满足；版本与资产名以 [tool-sources.json](../../../environment-prepare/assets/tool-sources.json) 为准。
+- `plan9-cfg` 提取器要求 `Go >= 1.23`，升级时一并满足；版本按 `go.mod` 确定，规则见 [build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md)。
 
 ## VERSION-02：CGO 依赖的 C 库版本与 ARM 环境不匹配
 

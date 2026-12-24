@@ -13,7 +13,7 @@ metadata:
 
 ## 1. 入口摸底构建
 
-阶段 3 完成依赖切换后，先运行一次 `go_verify_gate.py baseline --phase probe`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"`）：amd64 默认构建必须通过；失败时核查或回滚阶段 3 依赖切换后重跑，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理（用 `go_verify_gate.py go-env` 核对代理与缓存）。`arm64` 主机 CGO 项目缺 `x86_64-linux-gnu-gcc` 时 amd64 步骤记 `skipped_cgo_cross`，不阻断；`arm64_error_packages` 只作诊断。
+阶段 3 完成依赖切换后，先运行一次 `go_verify_gate.py baseline --phase probe`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`）：amd64 默认构建必须通过；失败时核查或回滚阶段 3 依赖切换后重跑，`network_timeout`/`dependency_auth` 退出码 2 先按环境故障处理（用 `go_verify_gate.py go-env` 核对代理与缓存）。`arm64` 主机 CGO 项目缺 `x86_64-linux-gnu-gcc` 时 amd64 步骤记 `skipped_cgo_cross`，不阻断；`arm64_error_packages` 只作诊断。
 
 ## 2. AI Migration 扫描与 C / 构建配置适配
 
@@ -94,7 +94,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" delegation \
    - 正例（Good）：`386 || amd64` 已有 `arm64` 同名声明 → `skipped` 留痕、范围不变；反例（Bad）：补 `|| arm64` 致两端符号重复、arm64 构建失败；未登记路径严禁创建项。
    - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
 3. 负向标签互斥（强制）：
-   - 按 `preflight.json` 的 `build_tags` 逐包核对。沿用确认的构建环境与基础标签，对默认及每个相关负向标签分别运行 `go list -json <包>`，比较 `GoFiles`、`SFiles` 和声明。一个包用 `noasm`，另一个可能只响应 `purego`。
+   - 按 `preflight.json` 的 `build_tags` 逐包核对。沿用确认的构建环境与基础标签，对默认及每个相关负向标签分别运行 `"$PROJECT_GO" list -json <包>`，比较 `GoFiles`、`SFiles` 和声明。一个包用 `noasm`，另一个可能只响应 `purego`。
    - 按实际选择给静态分析指定 `--baseline-tag`。不得据此改写已确认的构建上下文、查询资格或交付验证标签。选中同一实现时不能声称已有独立基线。
    - 新增 `*_arm64.go` / `*_arm64.s` 必须写等价的双兼容头，保留包内原有回退条件并支持 `noasmtest`。仅有这一项时使用 `//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest`。回退条件须排除所有仍选用原实现的构建。无体声明与对应汇编必须同时生效或同时排除。
    - 含括号或逻辑或的标签由生成器调用 PATH 中 Go 1.17+ 的 `gofmt` 转换。保留全部旧式约束行，用 `go vet` 核对。缺工具或无法等价转换时停止生成，不得直接替换运算符。例如 `a && (b || c)` 对应两行 `// +build a` 和 `// +build b c`，不能写成 `// +build a,(b c)`。
@@ -106,7 +106,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" delegation \
 
 ## 3. 适配后基线构建
 
-第 2 节适配完成后运行 `go_verify_gate.py baseline --phase ready`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"`，按需 `--neg-tag`）。
+第 2 节适配完成后运行 `go_verify_gate.py baseline --phase ready`（`--project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`，按需 `--neg-tag`）。
 
 - 无纯 Go 回退的已登记 `amd64-only` 目标包（手写 `.s`、`avo` 或 `sonic-native` 作用域 `.s`，无同臂实现、非 `hw-probe` 且无纯 Go 回退）在 arm64 构建仅报 `missing function body` 或 `build constraints exclude all Go files` 时按包记 `expected_missing_asm` 放行；排除目标包后的其余业务包须真实编译通过。
 - Sonic Native 目标包（`project.generators.sonic_native` 为真，`project.file_ownership.sonic_native_asm` 所在目录与 `/native/`、`/loader/` 作用域下无纯 Go arm64 回退的包）另放行缺生成符号的 `undefined:` 诊断，前提是未混入 `syntax error`、`cannot find package`、`redeclared` 或 `cgo:`；其余诊断规则不变。

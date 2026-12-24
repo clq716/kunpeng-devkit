@@ -12,7 +12,7 @@
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_oracle.py" verify --work-dir "$WORK_DIR" --tree "$PROJECT_ROOT" --package "$PKG_REL" \
-  --signature "<Go 签名>" --asm-file <候选汇编> --round-trip <测试名> <标准库解码包> "<理由，含 文件:行>"
+  --go "$PROJECT_GO" --signature "<Go 签名>" --asm-file <候选汇编> --round-trip <测试名> <标准库解码包> "<理由，含 文件:行>"
 ```
 
 ## 2. 要求

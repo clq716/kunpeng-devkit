@@ -16,7 +16,7 @@ $WORK_DIR/reports/tool_install_report.json，由 preflight_scan.py 转成阶段 
 安装计划按路线生成：baseline 工具 + preflight.json 的 routing.involved_routes 对应路线所需工具，
 路线到工具的映射在 environment-prepare/assets/route-tools.json；preflight.json 没有 involved_routes
 时退回按 confirmation_blockers 规划。下载源、版本与真实资产名来自 tool-sources.json，按
-internal > mirror > official 选取链接。Sonic Native 定制工具链与同级 cpp Skill 需要用户提供信息，
+internal > mirror > official 选取链接；Go 的版本从 go.mod 提取，不低于清单里的默认版本。Sonic Native 定制工具链与同级 cpp Skill 需要用户提供信息，
 不在本脚本范围内。
 Exit codes: 0 全部就绪或无事可做，1 存在安装失败项，2 参数或输入文件不可用。
 """
@@ -40,10 +40,10 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from script_common import (  # noqa: E402
     atomic_write_json,
+    go_install_version,
     load_route_tools,
     now_iso,
     parse_go_semver,
-    required_go_version,
 )
 import tool_registry as _registry  # noqa: E402  复用键白名单、校验与原子写盘
 
@@ -256,7 +256,7 @@ class Installer:
         raise InstallError("tool-sources.json 未提供可用下载链接")
 
     def _pick_version(self, spec: Dict[str, Any], tool: str) -> str:
-        """根据版本声明文件与最低 Go 约束从 tool-sources.json 中选定要安装的版本号。"""
+        """选定要安装的版本号：版本声明文件须命中清单，Go 按 go.mod 提取，其余取清单首个版本。"""
         versions = [str(v) for v in (spec.get("versions") or [])]
         if not versions:
             raise InstallError("tool-sources.json 未提供可用版本")
@@ -269,22 +269,9 @@ class Installer:
                     return want
                 raise InstallError(f"项目 {version_file} 要求 {want}，tool-sources.json 中没有该版本资产")
         if tool == "go":
-            required = _semver(str(spec.get("min_version") or ""))
-            project_req = _semver(self._required_go())
-            if project_req and (not required or project_req > required):
-                required = project_req
-            ok = [v for v in versions if (_semver(v) or (0, 0, 0)) >= (required or (0, 0, 0))]
-            if not ok:
-                raise InstallError(
-                    f"项目与提取器要求 Go >= {required}，tool-sources.json 仅有 {', '.join(versions)}；"
-                    "请补充已核实的版本资产或手动安装"
-                )
-            return sorted(ok, key=lambda v: _semver(v) or (0, 0, 0))[0]
+            # 清单里的默认版本满足提取器；项目声明更高时按声明的版本下载，版本不存在由下载步骤报错。
+            return max(versions[0], go_install_version(self.project), key=lambda v: _semver(v) or (0, 0, 0))
         return versions[0]
-
-    def _required_go(self) -> str:
-        """从 preflight 的项目构建系统信息中推导要求的最低 Go 版本。"""
-        return required_go_version(self.project)
 
     def _asset(self, url: str) -> str:
         """从下载 URL 末尾提取资产文件名并还原空格转义。"""

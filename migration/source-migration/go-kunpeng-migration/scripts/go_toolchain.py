@@ -3,7 +3,7 @@
 
 阶段 1 会把满足版本要求的 Go 安装到 `/opt/kunpeng-migration/tools/` 并写入 `manifest.json`，
 本模块按「显式参数 > 登记表 > preflight.json > PATH」顺序筛选满足最低版本的 Go 启动器，
-同时提供兼容旧版 Go（`compat_go`）的统一选择逻辑。只读，纯标准库，Python 3.9+。
+同时提供项目 Go（`project_go`）与兼容旧版 Go（`compat_go`）的统一选择逻辑。只读，纯标准库，Python 3.9+。
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from script_common import load_json_dict, parse_go_semver, parse_go_ver_pair  # noqa: E402
+from script_common import (  # noqa: E402
+    go_version_satisfies,
+    load_json_dict,
+    parse_go_semver,
+    parse_go_ver_pair,
+)
 from tool_registry import MANIFEST_DEFAULT  # noqa: E402
 
 
@@ -69,23 +74,31 @@ def probe_go_version(exe: str, env: Optional[Dict[str, str]] = None) -> Optional
     return lines[0].strip() if lines else ""
 
 
+def select_project_go(go_bins: List[Dict[str, Any]], go_mod_version: str = "") -> Optional[Dict[str, Any]]:
+    """按发现顺序选首个满足 go.mod go 行的 Go；都不满足时返回首个，缺版本由 missing_go_version 报告。"""
+    usable = [info for info in go_bins if isinstance(info, dict) and info.get("path")]
+    for info in usable:
+        if go_version_satisfies(go_mod_version, str(info.get("version") or "")):
+            return info
+    return usable[0] if usable else None
+
+
 def select_compat_go(
     go_bins: List[Dict[str, Any]],
     go_mod_version: str = "",
     *,
     check_executable: bool = False,
 ) -> Optional[str]:
-    """从已发现的 Go 列表中选取最旧的兼容构建版本（>=1.16、<主版本、>=go.mod 要求）。"""
-    if len(go_bins) < 2:
+    """从已发现的 Go 列表中选取最旧的兼容构建版本（>=1.16、<项目 Go、>=go.mod 要求）。"""
+    primary = select_project_go(go_bins, go_mod_version)
+    if primary is None:
         return None
-    primary_path = str(go_bins[0].get("path") or "")
-    primary_pair = parse_go_ver_pair(str(go_bins[0].get("version") or ""))
-    primary_real = os.path.realpath(primary_path) if primary_path else ""
-    go_mod_pair = parse_go_ver_pair(go_mod_version)
+    primary_pair = parse_go_ver_pair(str(primary.get("version") or ""))
+    primary_real = os.path.realpath(str(primary["path"]))
 
     cands: List[Tuple[Tuple[int, int, int], str]] = []
     seen: set = set()
-    for info in go_bins[1:]:
+    for info in go_bins:
         if not isinstance(info, dict):
             continue
         p = str(info.get("path") or "")
@@ -95,7 +108,7 @@ def select_compat_go(
         if check_executable and not os.access(p, os.X_OK):
             continue
         real = os.path.realpath(p)
-        if real in seen or (primary_real and real == primary_real):
+        if real in seen or real == primary_real:
             continue
         seen.add(real)
         pair = (sv[0], sv[1])
@@ -103,7 +116,7 @@ def select_compat_go(
             continue
         if primary_pair and pair >= primary_pair:
             continue
-        if go_mod_pair and pair < go_mod_pair:
+        if not go_version_satisfies(go_mod_version, str(info.get("version") or "")):
             continue
         cands.append((sv, p))
     if not cands:

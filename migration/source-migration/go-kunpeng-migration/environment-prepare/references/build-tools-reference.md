@@ -13,14 +13,19 @@
 
 ## Go 工具链（arm64）
 
-Go 官方提供 `linux-arm64` 原生包。`plan9-cfg` 提取器要求 `>= 1.23`，项目自身版本以 `go.mod` 为准：
+Go 官方提供 `linux-arm64` 原生包，x86 主机另取 `linux-amd64` 包。`plan9-cfg` 提取器要求 `>= 1.23`，自动安装按 `go.mod` 定版本，手动补装沿用同一规则：
 
-- `go1.23.12`（提取器与多数项目通用）：`https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz`
-- x86 主机另取 `linux-amd64` 包
+| `go.mod` 声明 | 安装版本 |
+|---|---|
+| `go 1.21`、`go 1.23.0`（低于默认版本） | 默认版本 `1.23.12` |
+| `go 1.24` | `1.24.0`，须补全成三段，`go1.24` 没有对应的包 |
+| `go 1.24.0` 与 `toolchain go1.24.5` | `1.24.5`，取两行中的较高者 |
 
 ```bash
-GO_VERSION="1.23.12"
+GO_VERSION="1.23.12"   # 按上表替换
 wget "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-arm64.tar.gz" -O /tmp/go-${GO_VERSION}-arm64.tgz
+# 校验和取 dl.google.com；golang.google.cn 的同名 .sha256 地址返回网页，不能用于校验
+echo "$(curl -fsSL "https://dl.google.com/go/go${GO_VERSION}.linux-arm64.tar.gz.sha256")  /tmp/go-${GO_VERSION}-arm64.tgz" | sha256sum -c -
 sudo mkdir -p /opt/kunpeng-migration/tools
 sudo tar -C /tmp -xzf /tmp/go-${GO_VERSION}-arm64.tgz && sudo mv /tmp/go "/opt/kunpeng-migration/tools/go${GO_VERSION}"
 # 登记到 manifest.json（register --key go 或 go-add），不要全局 export GOROOT
@@ -30,7 +35,7 @@ file "/opt/kunpeng-migration/tools/go${GO_VERSION}/bin/go"     # 期望 ARM aarc
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/tools/go<版本>` 并登记，切换时只改 `PATH`，不设全局 `GOROOT`（见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
+- 各版本解压到 `/opt/kunpeng-migration/tools/go<版本>` 并登记，切换时只改 `PATH`，不设全局 `GOROOT`。不用 `GOTOOLCHAIN=go<版本>` 自动切换，它会联网下载工具链，且与门禁固定的 `GOTOOLCHAIN=local` 不一致（见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
 - 交叉编译用 `GOARCH=amd64 go build`；含 CGO 且在 x86 主机交叉编译 arm64 时才需 `aarch64-linux-gnu-gcc`。
 
 ```bash
