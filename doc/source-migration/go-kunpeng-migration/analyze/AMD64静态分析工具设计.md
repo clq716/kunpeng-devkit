@@ -5,7 +5,7 @@ covers:
   - scripts/plan9-analysis/plan9-cfg/analyze.py
   - scripts/plan9-analysis/plan9-cfg/brief.py
   - scripts/plan9-analysis/plan9-cfg/cpg.py
-verified: 48565797
+verified: ef740ee4
 ---
 # Go Plan 9 amd64 静态分析工具设计
 
@@ -13,12 +13,13 @@ verified: 48565797
 
 阶段 4 由工具解析生效且符合准入边界的 amd64 汇编，输出计算语义、算子候选、参数绑定、优化结构证据、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。验收口径见[测试文档](AMD64静态分析工具测试.md)。
 
-静态分析引擎与规则资产均内置于迁移 Skill `migration/source-migration/go-kunpeng-migration/`：脚本位于 `scripts/plan9-analysis/`，规则资产位于 `assets/plan9-analysis/`。两个入口共用分析引擎，默认 `--scope` 为 `repo-callstack`。
+静态分析引擎与规则资产均内置于迁移 Skill `migration/source-migration/go-kunpeng-migration/`：脚本位于 `scripts/plan9-analysis/`，规则资产位于 `assets/plan9-analysis/`。三个入口按顺序使用。`plan9_analyzer.py analyze` 的 `--scope` 默认为 `repo-callstack`，`brief.py` 直接运行时默认为 `all`。
 
 | 入口 | 输入与输出 |
 |---|---|
 | `scripts/plan9-analysis/plan9_analyzer.py analyze` / `scripts/plan9-analysis/plan9-cfg/analyze.py` | 项目、文件或旧 CPG，可按 `--scope` 筛选并发导出 `analysis/[tag]/`，`--summary-only` 复用同一判定向标准输出写筛查结果 |
-| `scripts/plan9-analysis/plan9-cfg/brief.py --analysis-dir` | 阶段 4 的当前 CPG。保留摘要和计划接口，额外导出函数明细 |
+| `scripts/plan9-analysis/plan9-cfg/brief.py --analysis-dir` | 已有 CPG。生成摘要，按需导出函数明细，也用于区域查询 |
+| `scripts/plan9_match.py --analysis-dir analysis/<tag>` | 读取上面的源端事实，用三库匹配资产并选择路线，写到 `matching/<tag>/` |
 
 ## 区域查询
 
@@ -75,9 +76,11 @@ verified: 48565797
 
 `index.json` 记录构建条件、源码/跨包调用/资产摘要、准入模式 `scope`、排除列表 `out_of_scope`、`hw_probes`、诊断、未生效函数和 `functions[]`，`go_source_sha256` 含主构建与基线构建读取过的 Go 文件。按每项的 `directory` 定位明细。独立命令还写出 `briefs.json` 和 `briefs.md`。
 
+`analysis/<tag>/` 只有源端事实。`matching/<tag>/` 另有自己的 `index.json`、`migration-briefs.json` 和 `migration-briefs.md`，每个函数的目录名与源端相同。下面各节提到的绑定、候选和路线字段都在 `matching/<tag>/` 里。
+
 | 函数文件 | 内容 |
 |---|---|
-| `summary.json` | 函数 ID、状态、事实数量、已绑定资产、覆盖与缺口；`lifted` 指向行为视图 |
+| `summary.json` | 函数 ID、状态、事实数量、覆盖与缺口；`lifted` 指向行为视图。匹配目录里的同名文件另有已绑定资产 |
 | `function.json` | 签名、帧、控制流、读写来源、出口、整体契约与优化证据 `optimization`；汇编使用宏时带 `macro_templates`、`macro_calls`、`macro_incomplete` |
 | `lifted.txt` | 由下列事实排成的逐语句行为视图，每条语句以操作 ID 开头；读法与省略规则见[函数行为视图](AMD64函数行为视图.md) |
 | `regions.json` | 函数体、循环、基本块、出入口、活跃值和操作集合 |
@@ -85,8 +88,9 @@ verified: 48565797
 | `dataflow.jsonl` | 定义使用、控制依赖、循环携带和可能别名边 |
 | `facts.jsonl` | 行为、区域事实、值绑定、操作 ID 和来源事实 ID |
 | `relations.json` | 预算、已消耗工作量、关系求证计数和最多 32 条未决样例 |
-| `matches.json` | 识别结果、实现适用性、引用、绑定、冲突及待核条件；可选原语已核对的站点在 `advisory_sites` |
-| `residuals.json` | 块内未绑定区间、操作 ID、跨界值和访存 |
+| `matches.json`（匹配目录） | 识别结果、实现适用性、引用、绑定、冲突及待核条件；可选原语已核对的站点在 `advisory_sites` |
+| `bindings.json`（匹配目录） | 可绑定站点的输入、输出、加载宽度和活跃值 |
+| `residuals.json`（匹配目录） | 块内未绑定区间、操作 ID、跨界值和访存 |
 | `coverage.json`、`gaps.json` | 按最高层级去重的覆盖、重叠和未确定项 |
 
 ## 判断边界
@@ -97,9 +101,9 @@ verified: 48565797
 
 `migration_route` 只说明实施路线：整核、上游 C、短叶、局部原语、骨架或自写，取值里不再有 `go-pure-fallback`。`c_seed_route` 独立选择编写 C 的参考：已选的 `full` 内核、`confidence` 不低于 `medium` 的上游 C、`fallback_status.verdict` 为 `located` 的入口基线（`go-pure-fallback`）。都没有时为 `c2plan9-isa-synthesize`，`c_seed_reason` 写明须据行为证据实现。旧摘要只有 `pure_go_fallback` 而没有 `fallback_status` 时，只保留线索并要求重新提取。续写、互补分支、调用方基线与其他构建下的实现只列为阅读线索。
 
-摘要另有函数级的 `pending_bindings` 与 `advisory_sites`，按资产汇总站点数、操作数与原因，与 `bindable`、`manual_candidates` 分开，逐站点记录仍在 `candidates`。只凭被替换的 x86 指令或通用信号召回、又未证明局部条件的候选是弱提示：不进入 Markdown 默认列表，也不进入 `suggested_routes` 和 `matched_operator`。判为 `incompatible` 的非弱提示单列为 `Key conflicts`，有候选时 `Candidate display` 行给出显示数、召回总数与隐藏原因。完整候选与反证保留在 `briefs.json` 和 `matches.json`，展示不改变选中内核、档位与覆盖。
+摘要另有函数级的 `pending_bindings` 与 `advisory_sites`，按资产汇总站点数、操作数与原因，与 `bindable`、`manual_candidates` 分开，逐站点记录仍在 `candidates`。只凭被替换的 x86 指令或通用信号召回、又未证明局部条件的候选是弱提示：不进入 Markdown 默认列表，也不进入 `suggested_routes` 和 `matched_operator`。判为 `incompatible` 的非弱提示单列为 `Key conflicts`，有候选时 `Candidate display` 行给出显示数、召回总数与隐藏原因。完整候选与反证保留在 `migration-briefs.json` 和 `matches.json`，展示不改变选中内核、档位与覆盖。
 
-`brief.py` 生成摘要与 `asset_registry.py match --brief-json` 共用变体规则：完整文档按分组重算角色，冗余档位的两个路线字段都是 `skip-redundant-x86-tier`；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。
+`plan9_match.py` 生成摘要与 `asset_registry.py match --brief-json` 共用变体规则：完整文档按分组重算角色，冗余档位的两个路线字段都是 `skip-redundant-x86-tier`；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。
 
 16 位表与要求至少 32 位表项的骨架不兼容。可单独绑定已证明的哈希计算，保留表读写。
 

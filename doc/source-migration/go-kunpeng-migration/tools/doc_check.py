@@ -161,7 +161,9 @@ def check(strict: bool) -> int:
         errors += [f"covers 指向不存在的路径：{name(path)} -> {item}" for item in missing]
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=ROOT, capture_output=True).returncode:
             errors.append(f"verified 不是当前分支上的提交：{name(path)} -> {commit}")
-        elif covers and not missing:
+        elif covers and not missing and subprocess.run(
+                ["git", "diff", "--quiet", commit, "HEAD", "--", *(str(covered(item)) for item in covers)], cwd=ROOT).returncode:
+            # 改动后又还原的代码内容没有变化，不需要复核。
             changed = run("git", "log", "--format=%h", f"{commit}..HEAD", "--", *(str(covered(item)) for item in covers)).split()
             if changed:
                 review.append(f"{name(path)}：{commit} 之后有 {len(changed)} 个提交改了它描述的代码（{'、'.join(changed[:5])}）")

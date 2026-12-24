@@ -2,7 +2,7 @@
 status: current
 covers:
   - scripts/plan9-analysis/plan9-cfg/asset_audit.py
-verified: 88ea32eb
+verified: ef740ee4
 ---
 # 从已有的 AMD64 与 ARM64 实现提炼算子
 

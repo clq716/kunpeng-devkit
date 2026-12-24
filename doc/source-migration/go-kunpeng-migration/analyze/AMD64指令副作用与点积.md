@@ -5,7 +5,7 @@ covers:
   - scripts/plan9-analysis/plan9-cfg/effects.py
   - scripts/plan9-analysis/plan9-cfg/avx_effects.py
   - scripts/plan9-analysis/plan9-cfg/static_ir.py
-verified: 9e22e5a3
+verified: ef740ee4
 ---
 # AMD64 指令副作用与点积
 
@@ -21,20 +21,20 @@ verified: 9e22e5a3
 | 形态 | 能证明的事实 | 必须保留的条件 |
 |---|---|---|
 | `DIV`、`IDIV` | 正常返回的商和余数。字节除法写 AL、AH，其他宽度写 AX、DX 对应位段 | `traps` 包含除数为零和商溢出。不得据此替换可能触发异常的站点 |
-| `BSF`、`BSR` | ZF 反映输入是否为零 | 零输入的扫描结果未定义。局部先按源宽度检查常量，无法证明时保留 `result_requires_nonzero`。叶调用的返回证明更保守 |
+| `BSF`、`BSR` | ZF 反映输入是否为零 | 零输入的扫描结果未定义。局部先按源宽度检查常量，无法证明时保留 `result_requires_nonzero`，并记 `result-requires-nonzero-source` |
 | 移位与旋转 | 数据结果和条件码分开。有效计数为零时传递旧条件码 | 变量计数可能产生未定义的 OF，窄逻辑移位还需检查 CF。仅使用相应标志的操作继承该项缺口 |
 | `PUSHQ` | 使用压栈前的源地址和值，按隐式栈变更计算新 SP。立即数按编码符号扩展 | 内存源有两个访问。不得折叠成单地址，也不得自动视作已有栈槽的逆操作 |
 
 正例中，`DIVQ` 后先执行 `CLC`，后续 `ADCQ` 得到确定的 CF。若改用 `SHRQ $0, BX`，则 CF 延续此前的不确定性，BX 的数据结果仍可用。`ROLB $8, BL` 数据旋转一整圈，CF 来自旋转结果，OF 未定义。
 
-`undefined_flag_inputs` 记录到达使用点的未定义标志。调用的保守读取集合还需与叶摘要的实际输入求交。查看[调用与访问边界](AMD64调用与访问边界.md)了解跨函数限制。
+`undefined_flag_inputs` 记录到达使用点的未定义标志。工具不做叶函数摘要，调用按保守读取集合处理。跨函数限制见[调用与访问边界](AMD64调用与访问边界.md)。
 
 ## 从原始字节恢复指令
 
 `raw_encodings` 可变位填零，拼接完整的小端 `BYTE/WORD/LONG` 后复用助记符校验。续接须有 `raw_prev_id`，不得跨对齐或标签。DATA 引用的函数不拼接。重放核对 `encoding_evidence` 与节点和边，缺证须重提。
 
 - 无 REX 的 `PABSD`、`PMINUD`、`PSRLL` 限 X0 至 X7，保留 XMM 以上旧值。4×32 位通道取绝对值保留最小负数位模式，最小值按无符号比较。移位计数 0 至 127，≥32 时结果为零。
-- `0f 01 d0` 只恢复 `XGETBV` 读写，保留公式缺口，禁止查询豁免。
+- `0f 01 d0` 只恢复 `XGETBV` 读写，保留公式缺口。`plan9_source_disposition.py` 判断探测函数在 ARM64 上是否用得到时，逐字节一致才认作这条指令。
 - `PREFETCHW`（`0f 0d /1`）仅认基址加有符号 disp32，禁前缀和 SIB。只读基址，无数据访存。
 - `66 0f 72 d2 0c` 还原为 `PSRLL $12, X2`。未登记寻址、跳入中段或未知字节均保留整函数原始控制流，严禁猜解后缀。
 

@@ -3,7 +3,7 @@ status: current
 covers:
   - scripts/plan9_views.py
   - assets/plan9-arm64/adapters/signature-views.json
-verified: df53f562
+verified: ef740ee4
 ---
 # Plan 9 算子参数化设计
 
