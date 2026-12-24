@@ -18,21 +18,21 @@
 TEXT ·syncICache(SB), $0-0
 	MOVD	addr+0(FP), R3
 	DSB	$0xb		// DSB ISH：写侧存储完成并对本核可见
-	SYS	$0x370a0, R3	// IC IVAU, R3：失效 R3 所在指令行的取指缓存
+	SYS	$0x37520, R3	// IC IVAU, R3：失效 R3 所在指令行的取指缓存
 	DSB	$0xb		// 等待失效完成
 	ISB	$15		// ISB SY：丢弃已取指的旧指令流水
 	RET
 ```
 
-- 编码实测（go1.26 arm64 汇编器）：`DSB $0xb` → `0xd5033b9f`；`SYS $0x370a0, R3` → `0xd50b70a3`；`ISB $15` → `0xd5033fdf`；`IC $0x370a0, R5` → `0xd50b70a5`（与 SYS 形式同码，IC 通用寄存器形式尚未提供变体名）。
-- 命名表缺口：Go 1.26 汇编器的系统指令变体表只覆盖 DC 与 TLBI，没有 IVAU/IALLU 变体名，IC IVAU 须以 `SYS $imm, Rt` 通用形式落地。imm 为 SYSARG4(op1, CRn, CRm, op2) 系统指令字段编码，IC IVAU = SYSARG4(3, 7, 0, 5) = 0x370a0；Rt 必须是寄存器，不能写立即数地址。
+- 编码实测（go1.26 arm64 汇编器）：`DSB $0xb` → `0xd5033b9f`；`SYS $0x37520, R3` → `0xd50b7523`；`ISB $15` → `0xd5033fdf`；`IC $0x37520, R5` → `0xd50b7525`（与 SYS 形式同码，IC 通用寄存器形式尚未提供变体名）。
+- 命名表缺口：Go 1.26 汇编器的系统指令变体表只覆盖 DC 与 TLBI，没有 IVAU/IALLU 变体名，IC IVAU 须以 `SYS $imm, Rt` 通用形式落地。imm 为 SYSARG4(op1, CRn, CRm, op2) 系统指令字段编码，IC IVAU = SYSARG4(3, 7, 5, 1) = 0x37520；Rt 必须是寄存器，不能写立即数地址。
 - 多行改写：按缓存行步进（920B 行长 64B）逐行执行 IC IVAU，全部完成后统一 DSB + ISB，不必每行都加屏障。
 - 跨核合同：IC IVAU 只失效执行它的那个核。代码页可能被其它核执行时，采用完整形态：每写入行先 DC CVAU（`SYS $0x37b20, Rt`，把数据侧清理到统一点）再进入上述序列，并约定每个执行核各自执行一次本序列（内核 flush_icache_range 的通行形态）。
 - C 内联对照：等价写法为 `__builtin___clear_cache(start, end)`（编译器内建，非 libc 头）；手写汇编侧严禁省略序列中的任何一步。
 
 ## 3. 验证要点
 
-- 机器码检查：汇编产物必须同时包含 `0xd5033b9f`、`0xd50b70xx`（xx=Rt 编号）、`0xd5033fdf` 三类字；缺任一判不合格。
+- 机器码检查：汇编产物必须同时包含 `0xd5033b9f`、`0xd50b7520 + Rt` 编号（如 R3 为 `0xd50b7523`）、`0xd5033fdf` 三类字；缺任一判不合格。
 - 行为验证必须在多核真机（920B）执行 patch → sync → call 循环数千次；单核模拟或单核环境复现不了跨核陈旧取指。
 - 首次调用与重改写都要覆盖：新代码页第一次跳转前完成同步；reset 后再次 mock（同段第二次改写）同样先失效再跳。
 - 逐行推进必须覆盖到最后一行；跨页边界的改写按两页分别扫行，避免漏行。
