@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9_views.py
+  - assets/plan9-arm64/adapters/signature-views.json
+verified: ef740ee4
+---
 # Plan 9 算子参数化设计
 
 前置：[通用召回与对拍认定](Plan9算子通用召回与对拍认定设计.md)。本文是第二步，解决「算法相同、常数不同就用不上」的问题。

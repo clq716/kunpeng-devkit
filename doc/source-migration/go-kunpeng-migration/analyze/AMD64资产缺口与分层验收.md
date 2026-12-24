@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/asset_gaps.py
+  - assets/plan9-analysis/maintenance/gaps.json
+verified: ef740ee4
+---
 # 阶段 4 的 AMD64 资产缺口与分层验收
 
 只读已有静态分析产物和资产声明。用固定输入判断本层规则是否符合预期，用真实语料统计影响范围。无需连接目标机。下列 Bash 命令在仓库根运行，外置自测目录由 Git 忽略。
@@ -7,7 +14,7 @@
 ```bash
 G=migration/source-migration/go-kunpeng-migration
 T=migration/source-migration-test/go-kunpeng-migration-selftest
-AUDIT="$G/scripts/plan9-cfg/asset_audit.py"
+AUDIT="$G/scripts/plan9_target_graph.py"
 OUT="$(mktemp -d)"
 python3 -B "$T/run_analysis_acceptance.py" --inventory-only > "$OUT/cases.json"
 python3 -B "$AUDIT" graph --cases "$OUT/cases.json" > "$OUT/graph.json"
@@ -16,13 +23,14 @@ python3 -B "$AUDIT" impact --node "$NODE" --direction downstream --cases "$OUT/c
 python3 -B "$T/run_analysis_acceptance.py" --affected-by "$NODE"
 ```
 
+- `plan9_target_graph.py` 在源端依赖图上加了算子、原语和内核。只查 L0 到 L3 时用 `scripts/plan9-analysis/plan9-cfg/asset_audit.py`，子命令相同。
 - 边由提供者指向使用者，沿用 ISA 编译结果、行为和模式声明、识别表、算子及优化注册表。无需另写依赖清单。用 `--direction upstream` 反查，`--direct` 只看一跳。
 - `hint` 仅用于召回，`runtime` 需核对动态证据。静态图不推断脚本内部隐式生产者。`unconsumed` 是未发现静态消费者的输出类型，不能据此删除。缺失必需引用或实现时命令失败。
 - 无外置测试时可省略 `--cases`。提供清单时，`case_ids` 和 `untested` 仅对清单有效。`--affected-by` 取当前节点及其下游，包含指令形态所属的操作码。变更或删除引用前先保存旧图，删除后再查新图会遗漏旧消费者。
 
 ## 2. 确认缺口
 
-`ANALYSIS` 指向含 `index.json` 的单项目目录，生成步骤见[工具测试](AMD64静态分析工具测试.md)。`RUN_DIR` 指向已完成的固定语料 `run-*` 目录。
+`ANALYSIS` 指向 `matching/<tag>/`，由 `plan9_match.py` 生成。换用 `asset_audit.py` 时改为 `analysis/<tag>/`，两者混用会报资产摘要不一致。生成步骤见[工具测试](AMD64静态分析工具测试.md)。`RUN_DIR` 指向已完成的固定语料 `run-*` 目录。
 
 ```bash
 python3 -B "$AUDIT" gaps --analysis-dir "$ANALYSIS" > "$OUT/gaps.json"

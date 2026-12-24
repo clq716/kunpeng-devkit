@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_analyzer.py
+  - scripts/plan9-analysis/plan9-cfg/analysis_report.py
+verified: ef740ee4
+---
 # plan9-analyzer 使用与语义说明
 
 内置分析 Go 项目中调用栈完整且不含外部调用的 AMD64 Plan 9 汇编。脚本位于 `migration/source-migration/go-kunpeng-migration/scripts/plan9-analysis/`，规则资产位于同一 Skill 的 `assets/plan9-analysis/`。L0 提取指令与控制流，L1 计算寄存器、标志和内存效果，L2 识别行为，L3 识别循环、访存、区域模式与优化提示。ARM64 对端用于核对包内声明和文件选择。工具仅输出源端证据。
@@ -43,6 +50,8 @@ python3 -B "$ANALYZER" analyze --project-root "$PROJECT" --work-dir "$WORK" \
 
 `--tags`、`--amd64-level` 和 `--cgo` 必须与实际项目构建一致。`--baseline-tag` 默认 `noasmtest`，传空串关闭基线标签。`--scope` 控制函数准入范围，可选 `repo-callstack`（默认）、`all-go-hosts` 或 `all`。
 
+自动发现汇编时，`--exclude-file <相对路径>` 跳过指定文件，可重复传。`--exclude-preflight <preflight.json>` 跳过其中登记的 Sonic Native 汇编。被跳过的文件不会打开。两者对 `classify`、`analyze` 和 `batch` 有效，不能与 `--cpg` 合用，在 `classify` 里也不能与 `--file` 合用。
+
 ## 输出与重放
 
 默认在 `<work-dir>/analysis/<tag>/` 发布 `index.json`、`briefs.json` 和 `briefs.md`。指定 `--save-cpg` 时同时发布 `cpg.json`。使用 `--out-dir` 可直接指定输出目录。未选择包或显式文件时，按构建约束从项目发现 AMD64 源。
@@ -56,7 +65,9 @@ python3 -B "$ANALYZER" query --cpg "$OUT/cpg.json" --function pkg.Fn --region bo
 python3 -B "$ANALYZER" render-cfg --input "$OUT/cpg.json" --output "$WORK/cfg.md"
 ```
 
-索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。索引另记录 `scope`、`out_of_scope`、`hw_probes` 及跨包调用哈希 `cross_package_call_sha256`；`function.json` 与 `briefs.json` 包含单函数优化证据 `optimization`。按当前索引核对摘要及 CPG 的校验值。
+索引及快速摘要采用 `schema_version=2`。按索引中每个函数的 `directory` 读取 `function.json`、`semantics.jsonl`、`dataflow.jsonl`、`facts.jsonl`、`regions.json`、`relations.json`、`gaps.json`、`coverage.json`、`summary.json` 与 `lifted.txt`。索引另记录 `scope`、`out_of_scope`、`hw_probes` 及跨包调用哈希 `cross_package_call_sha256`；`function.json` 与 `briefs.json` 包含单函数优化证据 `optimization`。按当前索引核对摘要及 CPG 的校验值。`briefs.json` 的 `go_host` 另有 `numeric_types`（签名里各数值类型展平后的布局）和 `same_signature`（同包签名相同的 Go 函数），供试跑认定使用。
+
+工具到此为止，不做资产匹配。绑定、候选、剩余操作和迁移路线由 Skill 的 `scripts/plan9_match.py` 读取这个目录后写到 `matching/<tag>/`。
 
 `--summary-only` 只向标准输出写摘要，不能与 `--save-cpg` 合用。带 `--project-root` 重放时复核构建条件、源码和图中已用的内置头摘要，必要时传原提取器对应的 `--build-go`。省略项目根时仅使用图内信息。`query` 接受函数名或 ID，可重复传 `--region`。
 
@@ -68,7 +79,7 @@ Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2
 
 指针参数只证明指针本身占用一个机器字。目标结构体或数组含未解析的内联类型时，工具保留可证的输入槽和 GC 字段前缀，标记帧不完整。遇到指针字段时只计算该字段的布局，不递归解引用。
 
-对含 `CALL` 或隐式调用伪指令的函数，仅当可达路径只包含单处直接 `CALL runtime·memmove(SB)` 后接正常 `RET` 时予以放行；其余跨函数 `CALL` 一律拦截。CPUID、XGETBV 与硬件寄存器读取叶函数及包初始化探测归入 `hw-probe`，跳过重数据流与缺口统计。依据 `architecture/amd64.json` 的 `system_registers` 与 `instructions/amd64.json` 的 `system_primitives`（端口读写、MSR、控制/调试/描述符寄存器、直接段寄存器读写、非常规 32 位 TLS 读取、无环叶函数 `PUSHFQ`/`POPFQ` 及仅含屏障与返回的裸 `LFENCE` 包装），非计算类系统原语在默认与 `all-go-hosts` 作用域归入 `out-of-scope`（原因 `x86-system-primitive`），传 `--scope all` 时仍照常展开分析供指令校验。
+对含 `CALL` 或隐式调用伪指令的函数，仅当可达路径只包含单处直接 `CALL runtime·memmove(SB)` 后接正常 `RET` 时予以放行；其余跨函数 `CALL` 一律拦截。放行只表示进入分析范围，调用本身仍记 `call-effects-require-summary`，函数状态为 `partial`。CPUID、XGETBV 与硬件寄存器读取叶函数及包初始化探测归入 `hw-probe`，跳过重数据流与缺口统计。依据 `architecture/amd64.json` 的 `system_registers` 与 `instructions/amd64.json` 的 `system_primitives`（端口读写、MSR、控制/调试/描述符寄存器、直接段寄存器读写、非常规 32 位 TLS 读取、无环叶函数 `PUSHFQ`/`POPFQ` 及仅含屏障与返回的裸 `LFENCE` 包装），非计算类系统原语在默认与 `all-go-hosts` 作用域归入 `out-of-scope`（原因 `x86-system-primitive`），传 `--scope all` 时仍照常展开分析供指令校验。
 
 对同包符号槽的间接调用（如 `CALL *·fnptr(SB)`），默认准入模式按含调用排除；显式使用 `--scope all` 时仍按类型化地址与未知调用效果标记缺口。
 
@@ -76,7 +87,7 @@ Go 帧的 `name` 保留原显示名。它可能与自动分配的 `arg1`、`arg2
 
 Go 会按文本顺序调整 `PUSH`、`POP` 和 `ADJSP` 后的具名槽位移。直接写物理 SP 时，汇编器不会同步修正这些位移。从改写后的第一条指令起，若路径上的 SP 位置未证，具名 SP 和 FP 访问保留 `inconsistent-stack-offset`，不据此确认参数指针或返回槽。回边重新进入改写所在块时也须复核块首。
 
-普通寄存器压栈在所有正常返回路径上确认同一逻辑槽时，`push_offset` 记录相对入口的位移。按源寄存器追踪压入的值，物理 SP 的不确定性继续传给后续读者。不能据此恢复 POP 的值，或确认显式 SP 访存。
+压栈和出栈只用于计算栈深。工具不把 POP 的结果当作压入的值，也不据此确认显式 SP 访存。物理 SP 的不确定性继续传给后续读者。
 
 具名 SP 位移加上局部帧大小和动态栈深。FP 还须计入返回地址和实际保存的 BP。调整后的位移超出有符号 32 位范围时保留同一缺口，允许截断的 `LEAL` 除外。
 
@@ -90,9 +101,7 @@ Go 会按文本顺序调整 `PUSH`、`POP` 和 `ADJSP` 后的具名槽位移。�
 
 起点在帧外或槽间填充内时，记录 `group=frame` 和字节偏移 `fp_offset`，不指定槽名或槽宽。按槽检查以实际偏移和类型布局为准，不能证明汇编中的参数名正确。取址、变址、预取和掩码读不作固定宽度的跨槽判定。
 
-单层紧密排列的整数结构体在 `frame` 槽的 `fields` 中记录成员原名和绝对偏移。标量记录 `size`，定长数组只记录 `array_length` 和 `element_size`。例如 `x` 含 `A [2]uint32` 时，须逐一搬运 `x_A_0+0(FP)` 和 `x_A_1+4(FP)`。整槽 `MOVQ x+0(FP), AX` 不能证明转调。
-
-数组长度须用整数字面量或同包唯一且直接由整数字面量初始化的无类型常量。含数组的结构体按 ABI0 资产的 `max_array_struct_parts` 限制每槽展开数量。零长整数数组保留字段名和对齐约束，无须搬运。原名、数组父名和元素名冲突，或含填充、指针、嵌套数组时保留未证结论。
+结构体参数在 `frame` 里只占一个槽，记录名字、偏移、大小和类型，不展开成员。汇编按成员访问时，按偏移核对是否落在槽内。例如 `x` 的类型含 `A [2]uint32` 和 `B uint64`，`x_A_1+4(FP)` 与 `x_B+8(FP)` 都算作对 `x` 槽的读取。成员名写错不会报告。
 
 交换律对称的 L2 行为规则可在主 JSON 中声明 `"symmetric"`（最多 4 组 `[alias, field_a, field_b]`），由 `plan9_query.py` 在编译期展开对称变体并以规范 `id` 归因去重。
 
@@ -122,7 +131,7 @@ AMD64 的 `FMOVF` 和 `FMOVD` 从内存载入 `F0` 时，使用 x87 浮点栈。
 
 AMD64 的 `go_register_aliases` 将小写 `g` 归入 `R14`，保留源码原文。寄存器、基址和变址共用此映射。`CALL *g` 和 `JMP g` 保留间接目标，`·g(SB)` 仍是包符号。旧图若把寄存器目标解析为标签，须从源码重新提取。
 
-同文件私有 TEXT 收到的结果地址按所有直接尾跳入口分别核对。提取器在私有定义记录该文件的 TEXT 总数 `private_text_count`，缺少数量、图被裁剪或存在未证入口时不推断。允许入口通过已核对的 PC 条件分支跳过一条同包备用尾跳。此时只归因直接到达私有正文的路径。整宽定址写的 `origin.kind=tail-result` 保留各包装的取址指令和结果偏移，私有正文仍独立报告缺失 Go 帧。指令结果值未证时，仅在读写范围已知且基址唯一定义仍为入口寄存器时归因，原有值缺口单独保留。
+包装函数取结果槽地址后尾跳到同文件私有 TEXT 时，不跨函数归因写回。包装函数按没有本地写回处理，私有正文因缺少 Go 声明列入 `out_of_scope`。
 
 普通基址允许通用寄存器。具名 FP、SP、SB 由符号字段表示，裸 `(FP)` 和 `(SB)` 不合法。段寄存器和 TLS 作基址时不能再配普通变址。
 
@@ -164,7 +173,7 @@ AMD64 的 `go_register_aliases` 将小写 `g` 归入 `R14`，保留源码原文�
 
 Linux AMD64 上，Go 汇编器在普通链接和共享链接下以不同方式取得线程本地存储地址。对只有一个基本块、无内部入口的完整函数，按架构表中的 `thread_local_load` 识别连续的初始化与加载。保留临时寄存器的条件写入，不将它的旧值解释为线程地址。孤立的 TLS 变址保留未解析操作数。
 
-按 [Go AMD64 汇编约定](https://go.dev/doc/asm#amd64)，正帧序言保存 `BP`。在普通 ABI0 入口、固定栈深且 `BP` 唯一来自入口时，直接负位移按帧大小加位移核对边界。仅有调用返回后 `SP` 恢复的证据不能证明 `BP` 未被改写。
+按 [Go AMD64 汇编约定](https://go.dev/doc/asm#amd64)，正帧序言保存 `BP`。在普通 ABI0 入口、固定栈深且 `BP` 唯一来自入口时，直接负位移按帧大小加位移核对边界。调用之后 `SP` 与 `BP` 都按未知处理。
 
 正常 AMD64 Go ABI0 入口的 SP 按机器字对齐。对重设 SP 后的访问，只有已证入口、帧大小和单一地址来源才可按掩码收窄偏移区间。区间内任一可能的访问越过局部帧，继续保留写入来源缺口。
 

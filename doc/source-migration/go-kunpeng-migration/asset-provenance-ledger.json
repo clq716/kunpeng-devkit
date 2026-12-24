@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-21T02:08:37Z",
+  "updated_at": "2026-12-24T12:39:47Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -9655,6 +9655,370 @@
       "kind": "playbook",
       "id": "plain-word-read",
       "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:elementwise_ops": {
+      "asset_key": "primitive:elementwise_ops",
+      "kind": "primitive",
+      "id": "elementwise_ops",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:sequence_ops": {
+      "asset_key": "primitive:sequence_ops",
+      "kind": "primitive",
+      "id": "sequence_ops",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:bitset-logic-popcount": {
+      "asset_key": "kernel:bitset-logic-popcount",
+      "kind": "kernel",
+      "id": "bitset-logic-popcount",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:bytes-andnot": {
+      "asset_key": "kernel:bytes-andnot",
+      "kind": "kernel",
+      "id": "bytes-andnot",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:bytes-plane-merge": {
+      "asset_key": "kernel:bytes-plane-merge",
+      "kind": "kernel",
+      "id": "bytes-plane-merge",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:bytes-plane-split": {
+      "asset_key": "kernel:bytes-plane-split",
+      "kind": "kernel",
+      "id": "bytes-plane-split",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:delta-decode-i32": {
+      "asset_key": "kernel:delta-decode-i32",
+      "kind": "kernel",
+      "id": "delta-decode-i32",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:delta-decode-i64": {
+      "asset_key": "kernel:delta-decode-i64",
+      "kind": "kernel",
+      "id": "delta-decode-i64",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:delta-encode-i32": {
+      "asset_key": "kernel:delta-encode-i32",
+      "kind": "kernel",
+      "id": "delta-encode-i32",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:delta-encode-i64": {
+      "asset_key": "kernel:delta-encode-i64",
+      "kind": "kernel",
+      "id": "delta-encode-i64",
+      "domain": "codec-transform",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:raster-coverage-accum-f32": {
+      "asset_key": "kernel:raster-coverage-accum-f32",
+      "kind": "kernel",
+      "id": "raster-coverage-accum-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-arith-const-f32": {
+      "asset_key": "kernel:vector-arith-const-f32",
+      "kind": "kernel",
+      "id": "vector-arith-const-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-arith-f32": {
+      "asset_key": "kernel:vector-arith-f32",
+      "kind": "kernel",
+      "id": "vector-arith-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-arith-f64": {
+      "asset_key": "kernel:vector-arith-f64",
+      "kind": "kernel",
+      "id": "vector-arith-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-f32": {
+      "asset_key": "kernel:vector-bounds-f32",
+      "kind": "kernel",
+      "id": "vector-bounds-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-f64": {
+      "asset_key": "kernel:vector-bounds-f64",
+      "kind": "kernel",
+      "id": "vector-bounds-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-i32": {
+      "asset_key": "kernel:vector-bounds-i32",
+      "kind": "kernel",
+      "id": "vector-bounds-i32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-i64": {
+      "asset_key": "kernel:vector-bounds-i64",
+      "kind": "kernel",
+      "id": "vector-bounds-i64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-u32": {
+      "asset_key": "kernel:vector-bounds-u32",
+      "kind": "kernel",
+      "id": "vector-bounds-u32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-bounds-u64": {
+      "asset_key": "kernel:vector-bounds-u64",
+      "kind": "kernel",
+      "id": "vector-bounds-u64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-f32": {
+      "asset_key": "kernel:vector-extrema-f32",
+      "kind": "kernel",
+      "id": "vector-extrema-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-f64": {
+      "asset_key": "kernel:vector-extrema-f64",
+      "kind": "kernel",
+      "id": "vector-extrema-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-i32": {
+      "asset_key": "kernel:vector-extrema-i32",
+      "kind": "kernel",
+      "id": "vector-extrema-i32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-i64": {
+      "asset_key": "kernel:vector-extrema-i64",
+      "kind": "kernel",
+      "id": "vector-extrema-i64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-u32": {
+      "asset_key": "kernel:vector-extrema-u32",
+      "kind": "kernel",
+      "id": "vector-extrema-u32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-extrema-u64": {
+      "asset_key": "kernel:vector-extrema-u64",
+      "kind": "kernel",
+      "id": "vector-extrema-u64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-offset-i32": {
+      "asset_key": "kernel:vector-offset-i32",
+      "kind": "kernel",
+      "id": "vector-offset-i32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-offset-i64": {
+      "asset_key": "kernel:vector-offset-i64",
+      "kind": "kernel",
+      "id": "vector-offset-i64",
+      "domain": "numeric-vector",
       "origin_projects": [
         "baseline-pre-harvester"
       ],

@@ -1,0 +1,84 @@
+diff --git a/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/atoms/isa-mapping.csv b/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/atoms/isa-mapping.csv
+index ea162ff7..e0443056 100644
+--- a/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/atoms/isa-mapping.csv
++++ b/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/atoms/isa-mapping.csv
+@@ -2108,6 +2108,6 @@ M22,向量整数运算,无对应单指令等价；标量层 if (v >= q) v -= q 
+ KB01,SIMD/浮点/密码学,"ADDL R1, R2; CMPL R2, $2130706433; MOVL R2, R3; SUBL $2130706433, R3; CMOVLCS R3, R2",D,可直接转换,"VADD V2.S4, V3.S4, V30.S4; VSUB V30.S4, V0.S4, V31.S4; VUMIN V30.S4, V31.S4, V31.S4",模 p 加法三指令组：第一条求和，第二条无条件减 p 到暂存寄存器，第三条按 lane 取二者较小值。要求两个操作数都已小于 p，否则和会达到 3p，一次条件减不够，结果错。减法方向取反即为 VSUB/VADD/VUMIN 三指令组；加倍是 VSHL $1 接同一条件减。标量侧等价物是 ADD 加 CMP 加条件传送链，不得写成裸回绕加法。,,,,,,,,,,,,,,,,,,
+ KB02,SIMD/浮点/密码学,"MULQ R; MOVQ AX, lo; MOVQ DX, hi; IMULQ $2130706431, lo; ADDQ lo, DX; MOVQ DX, r",E,需要多条指令展开或整体改写,"UMULL V30.2D, V2.2S, V2.2S; UMULL2 V31.2D, V2.4S, V2.4S; UZP1 V29.4S, V30.4S, V31.4S; MUL V29.4S, V29.4S, V1.4S; UMULL V26.2D, V29.2S, V0.2S; UMULL2 V27.2D, V29.4S, V0.4S; UZP2 V18.4S, V30.4S, V31.4S; VADD V30.D2, V26.D2, V30.D2; VADD V31.D2, V27.D2, V31.D2; UZP2",31 位模乘的 REDC 折叠：UMULL 与 UMULL2 求出 64 位积，UZP1 与 UZP2 把每个 64 位 lane 拆成低 32 位与高 32 位；低字乘 p 减 2（等于负 p 的逆模 2 的 32 次方），再 UMULL 回 p 并按 64 位 lane 加到原积上；此时低 32 位恰好为零，取高 32 位即为约化结果，最多再做一次条件减。源码中这段以内联裸字形式出现，等价于一次蒙哥马利约分：操作数处于 R 等于 2 的 32 次方的蒙哥马利域；换成规范域输入时须先做域转换，或改用 64 位拓宽乘加取余。要求操作数小于 p，否则单次条件减不封顶。,,,,,,,,,,,,,,,,,,
+ KB03,SIMD/浮点/密码学,"ANDL $1, R2; NEGL R2; ANDL $2130706433, R2; ADDL R2, R1; SHRL $1, R1",E,需要多条指令展开或整体改写,"VAND V5.B16, V28.B16, V30.B16; VSHL $31, V30.S4, V30.S4; SSHR V30.S4, V30.S4, $31; VAND V0.B16, V30.B16, V31.B16; UHADD V5.4S, V5.4S, V31.4S",除以 2 的免除法恒等式：先 AND 取奇偶位，VSHL 31 送到最高位，SSHR 31 必须是算术右移（逻辑右移 USHR 会丢掉符号扩散），把奇偶位扩成全 0 或全 1 掩码，AND p 得到奇数时的 p 修正量，最后 UHADD 截断式减半加完成精确减半。重复 k 次即乘 2 的负 k 次方：内部对角矩阵的 1/2、1/8、1/16、1/2^8、1/2^24 项都由这条链展开，不得换成除法指令或先乘后取余的逆元素路径。x 与 x 加 p 都在 32 位内不回绕，前提仍是 x 小于 p。,,,,,,,,,,,,,,,,,,
+-O02,控制流/栈/原子/系统,无对应指令（自修改代码依赖 amd64 串行取指与硬件维护的取指一致性，跳板热补丁、桩垫改写、JIT 生成代码后直接跳转即可）,E,需要多条指令展开或整体改写,"DSB $0xb（ISH，写侧存储完成）→ 逐修改行 SYS $0x370a0, Rt（IC IVAU）→ DSB $0xb（ISH，失效完成）→ ISB $15（SY，刷新指令流水）","仅覆盖用户态自修改代码合同：改写可执行页内指令（跳板、桩垫、JIT 首次生成）后必须在跳转前执行完整同步序列。严禁用 DMB 数据屏障（O01）替代 IC IVAU：数据屏障只排序数据访存，不作用于取指通道；严禁只插 ISB 不做 IVAU；严禁假设其它核自动看到新指令，IC IVAU 仅失效执行它的那个核；代码页可能被其它核执行时，每写入行先 DC CVAU（SYS $0x37b20, Rt，把数据侧清理到统一点）再进入本序列，并约定每个执行核各自执行一次（内核 flush_icache_range 通行形态）。多行改写按缓存行步进（64B）逐行 IVAU 后统一 DSB+ISB。Go 1.26 命名表无 IVAU/IALLU 系统指令变体名（变体表仅覆盖 DC 与 TLBI），IC IVAU 须以 SYS $imm, Rt 通用形式落地：imm=SYSARG4(op1=3, CRn=7, CRm=0, op2=5)=0x370a0，Rt 必须是寄存器且取指令行内任意虚拟地址；DSB/ISB 立即数为选项编码（0xb=ISH、0xf=SY）。行为验证必须在多核真机执行 patch、sync、call 循环压测，单核模拟复现不了跨核陈旧取指。",,,,,,,,,,,,,,,,,,
++O02,控制流/栈/原子/系统,无对应指令（自修改代码依赖 amd64 串行取指与硬件维护的取指一致性，跳板热补丁、桩垫改写、JIT 生成代码后直接跳转即可）,E,需要多条指令展开或整体改写,"DSB $0xb（ISH，写侧存储完成）→ 逐修改行 SYS $0x37520, Rt（IC IVAU）→ DSB $0xb（ISH，失效完成）→ ISB $15（SY，刷新指令流水）","仅覆盖用户态自修改代码合同：改写可执行页内指令（跳板、桩垫、JIT 首次生成）后必须在跳转前执行完整同步序列。严禁用 DMB 数据屏障（O01）替代 IC IVAU：数据屏障只排序数据访存，不作用于取指通道；严禁只插 ISB 不做 IVAU；严禁假设其它核自动看到新指令，IC IVAU 仅失效执行它的那个核；代码页可能被其它核执行时，每写入行先 DC CVAU（SYS $0x37b20, Rt，把数据侧清理到统一点）再进入本序列，并约定每个执行核各自执行一次（内核 flush_icache_range 通行形态）。多行改写按缓存行步进（64B）逐行 IVAU 后统一 DSB+ISB。Go 1.26 命名表无 IVAU/IALLU 系统指令变体名（变体表仅覆盖 DC 与 TLBI），IC IVAU 须以 SYS $imm, Rt 通用形式落地：imm=SYSARG4(op1=3, CRn=7, CRm=5, op2=1)=0x37520，Rt 必须是寄存器且取指令行内任意虚拟地址；DSB/ISB 立即数为选项编码（0xb=ISH、0xf=SY）。行为验证必须在多核真机执行 patch、sync、call 循环压测，单核模拟复现不了跨核陈旧取指。",,,,,,,,,,,,,,,,,,
+ H03,控制流/栈/原子/系统,"BYTE $0x0F；BYTE $0x01；BYTE $0xF9；SHLQ $32, DX；ADDQ DX, AX（BYTE 编码 RDTSCP 等待先前指令全部执行完成后读取并合成 64 位计数，作区间测量终点）",D,可直接转换,"ISB $15（SY）；MRS CNTVCT_EL0, Rtmp",本行只覆盖 BYTE 编码 RDTSCP 的受限合同：amd64 侧 RDTSCP 等待全部先前指令执行完成后再读取 TSC，专用于区间测量的终点采集，随后 SHLQ/ADDQ 把 EDX:EAX 合成 64 位计数；与 H01 的裸 RDTSC 读取、H02 的 串行化查询指令（见 C28）；RDTSC 起点变体互斥：裸 RDTSC 走 H01，串行化查询指令起点走 H02，仅 BYTE 编码 0F 01 F9 的 RDTSCP 序列路由本行。arm64 侧 RDTSCP 的等待先前指令语义只能由 MRS 之前的 ISB $15 提供：ISB 是上下文同步事件，保证其之前全部指令完成后才执行 MRS 读 CNTVCT_EL0；ISB $15 严禁省略，也不得用 DMB 替代（DMB 只排序访存，不保证指令完成）。RDTSCP 本身不约束后续指令：典型用法读后紧跟串行化查询指令（见 C28）完成「读后串行化」终点，在 arm64 侧对应 MRS 之后再补一条 ISB $15（SY），需要防止下一次测量的起点读取被提前投机执行到本终点读取之前时必须补上。读数单位是 CNTVCT tick 不是 CPU 周期也不是纳秒，区间时长换算必须用本机 CNTFRQ_EL0，两侧 tick 频率数量级不同，严禁把一侧读数或频率常量直接搬给另一侧比较。RDTSCP 同时把 IA32_TSC_AUX 写入 ECX，本行只覆盖 EDX:EAX 的 64 位计数，读取并使用 TSC_AUX 的场景维持父项 C29 的不转换判定，不得由本行延伸覆盖。读数是单调计数器值不是纪元墙钟时间，绝对时间走 OS 的 clock_gettime 接口；CNTVCT_EL0 的 EL0 访问被内核关闭或读数为 0 时降级到 OS 计时接口，不得改读其他系统寄存器；虚拟化下 CNTVCT 含 hypervisor 设置的偏移，跨虚拟机数值不可比；相邻访存排序需求按 O01/N01/C26 处理。,,,,,,,,,,,,,,,,,,C29
+ H02,控制流/栈/原子/系统,"串行化查询指令（见 C28）；RDTSC；SHLQ $32, DX；ORQ DX, AX（串行化查询指令完成后读取时间戳计数器并合成 64 位计数，作区间测量起点）",D,可直接转换,"ISB $15（SY）；MRS CNTVCT_EL0, Rtmp",本行只覆盖串行化查询指令（见 C28）作纯串行化用途后紧接 RDTSC 的受限合同：amd64 侧该指令强制其之前全部指令执行完毕后再读 TSC，读数不受先前指令执行进度干扰，专用于区间测量的起点采集；与 H01 的裸 RDTSC 读取区分：无串行化前缀的普通读取走 H01，本行仅覆盖显式串行化变体。arm64 侧 ISB $15 既是指令流屏障又是上下文同步事件，保证其之前全部指令完成后才执行 MRS 读 CNTVCT_EL0，一个 ISB 同时承担 amd64 侧串行化指令的串行化职责与计数器读取顺序职责；ISB $15 严禁省略，也不得用 DMB 替代（DMB 只排序访存，不保证指令完成）；读数单位是 CNTVCT tick 不是纳秒，区间时长换算必须用本机 CNTFRQ_EL0，两侧 tick 频率数量级不同，严禁把一侧读数或频率常量直接搬给另一侧比较；本行仅覆盖时间测量用途：串行化查询指令用于查询特性位、厂商或缓存拓扑时维持 C28 的不转换判定，RDTSCP、CNTPCT_EL0/CNTFRQ_EL0 及其他系统寄存器读取维持父项 C29 判定；串行化指令开销大且有测量扰动，非测量起点场景的普通读取禁止无谓加插串行化指令；CNTVCT_EL0 的 EL0 访问被内核关闭或读数为 0 时降级到 OS 计时接口，不得改读其他系统寄存器；虚拟化下 CNTVCT 含 hypervisor 设置的偏移，跨虚拟机数值不可比。,,,,,,,,,,,,,,,,,,C29
+diff --git a/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/optimizations/playbooks/code-patch-icache-sync.md b/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/optimizations/playbooks/code-patch-icache-sync.md
+index 00a28707..ab12e762 100644
+--- a/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/optimizations/playbooks/code-patch-icache-sync.md
++++ b/migration/source-migration/go-kunpeng-migration/assets/plan9-arm64/optimizations/playbooks/code-patch-icache-sync.md
+@@ -18,21 +18,21 @@
+ TEXT ·syncICache(SB), $0-0
+ 	MOVD	addr+0(FP), R3
+ 	DSB	$0xb		// DSB ISH：写侧存储完成并对本核可见
+-	SYS	$0x370a0, R3	// IC IVAU, R3：失效 R3 所在指令行的取指缓存
++	SYS	$0x37520, R3	// IC IVAU, R3：失效 R3 所在指令行的取指缓存
+ 	DSB	$0xb		// 等待失效完成
+ 	ISB	$15		// ISB SY：丢弃已取指的旧指令流水
+ 	RET
+ ```
+ 
+-- 编码实测（go1.26 arm64 汇编器）：`DSB $0xb` → `0xd5033b9f`；`SYS $0x370a0, R3` → `0xd50b70a3`；`ISB $15` → `0xd5033fdf`；`IC $0x370a0, R5` → `0xd50b70a5`（与 SYS 形式同码，IC 通用寄存器形式尚未提供变体名）。
+-- 命名表缺口：Go 1.26 汇编器的系统指令变体表只覆盖 DC 与 TLBI，没有 IVAU/IALLU 变体名，IC IVAU 须以 `SYS $imm, Rt` 通用形式落地。imm 为 SYSARG4(op1, CRn, CRm, op2) 系统指令字段编码，IC IVAU = SYSARG4(3, 7, 0, 5) = 0x370a0；Rt 必须是寄存器，不能写立即数地址。
++- 编码实测（go1.26 arm64 汇编器）：`DSB $0xb` → `0xd5033b9f`；`SYS $0x37520, R3` → `0xd50b7523`；`ISB $15` → `0xd5033fdf`；`IC $0x37520, R5` → `0xd50b7525`（与 SYS 形式同码，IC 通用寄存器形式尚未提供变体名）。
++- 命名表缺口：Go 1.26 汇编器的系统指令变体表只覆盖 DC 与 TLBI，没有 IVAU/IALLU 变体名，IC IVAU 须以 `SYS $imm, Rt` 通用形式落地。imm 为 SYSARG4(op1, CRn, CRm, op2) 系统指令字段编码，IC IVAU = SYSARG4(3, 7, 5, 1) = 0x37520；Rt 必须是寄存器，不能写立即数地址。
+ - 多行改写：按缓存行步进（920B 行长 64B）逐行执行 IC IVAU，全部完成后统一 DSB + ISB，不必每行都加屏障。
+ - 跨核合同：IC IVAU 只失效执行它的那个核。代码页可能被其它核执行时，采用完整形态：每写入行先 DC CVAU（`SYS $0x37b20, Rt`，把数据侧清理到统一点）再进入上述序列，并约定每个执行核各自执行一次本序列（内核 flush_icache_range 的通行形态）。
+ - C 内联对照：等价写法为 `__builtin___clear_cache(start, end)`（编译器内建，非 libc 头）；手写汇编侧严禁省略序列中的任何一步。
+ 
+ ## 3. 验证要点
+ 
+-- 机器码检查：汇编产物必须同时包含 `0xd5033b9f`、`0xd50b70xx`（xx=Rt 编号）、`0xd5033fdf` 三类字；缺任一判不合格。
++- 机器码检查：汇编产物必须同时包含 `0xd5033b9f`、`0xd50b7520 + Rt` 编号（如 R3 为 `0xd50b7523`）、`0xd5033fdf` 三类字；缺任一判不合格。
+ - 行为验证必须在多核真机（920B）执行 patch → sync → call 循环数千次；单核模拟或单核环境复现不了跨核陈旧取指。
+ - 首次调用与重改写都要覆盖：新代码页第一次跳转前完成同步；reset 后再次 mock（同段第二次改写）同样先失效再跳。
+ - 逐行推进必须覆盖到最后一行；跨页边界的改写按两页分别扫行，避免漏行。
+diff --git a/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-diff-oracle.md b/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-diff-oracle.md
+index 399576cd..29914de4 100644
+--- a/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-diff-oracle.md
++++ b/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-diff-oracle.md
+@@ -62,6 +62,17 @@ python3 -B "$S/plan9_verify_entries.py" quick-verify --tree "$PROJECT_ROOT" --go
+   --output "$WORK_DIR/build/verify/abba/retune"
+ ```
+ 
++重测后必须重新登记，并显式绑定重测回执。`gate` 只自动读取 `abba/final/results.json`，不带 `--abba-receipt` 时仍按上一轮结果判退化：
++
++```bash
++python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
++  --pkg "<包>" --symbol <入口> --route c2plan9 --c2plan9-generated --operator-id "<候选或 none>" \
++  --selected-isa "<tier>" --status done --asm-file "<包>/x_arm64.s" --abi0-verified --dual-tags-ok \
++  --source-symbol <源符号> --build-record "$WORK_DIR/reports/plan9/<包>/x.build.json" \
++  --gate-receipt "$PKG_RECEIPT" --fix-note "<调优说明>" \
++  --abba-receipt final="$WORK_DIR/build/verify/abba/retune/results.json"
++```
++
+ `gate` 重读两轮回执：上一轮同样全区间退化、候选摘要有变化、本轮测的是当前交付的汇编，才把退化降为警告并写入 `gate.disclosures`，报告「性能退化披露」逐条列出。手改 `.s` 仍被生成记录的 `output.sha256` 拒绝。
+ 
+ ## 5. 按性能理由交付纯 Go
+@@ -87,5 +98,5 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --pkg "$PKG_REL" -
+ | `slots the matrix cannot generate` | 无指针、无填充的整数结构体已由分析给出布局；其余具名数值类型补 `--numeric-type '<类型>=[N]<元素>'`，含指针、填充或接口的参数用 `go_verify_gate.py render-diff` 手写驱动 |
+ | `the comparison is round-trip` | 补 `--invariant` 或 `--round-trip` |
+ | `Attempts exhausted` | 停机转人工，由人决定是否提高上限 |
+-| `without a retune and re-test` | 调优后带 `--retune-of` 重测并重新登记 |
++| `without a retune and re-test` | 调优后带 `--retune-of` 重测，并按第 4 节带 `--abba-receipt final=<重测 results.json>` 重新登记 |
+ | `needs delivery_policy perf-first`、`needs a human confirmation`、`regressed over the whole measured range` | 补齐对应的锁，缺一把都不得交付纯 Go |
+diff --git a/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-fp-pair.md b/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-fp-pair.md
+index 56bae62b..0476383a 100644
+--- a/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-fp-pair.md
++++ b/migration/source-migration/go-kunpeng-migration/source-migration-scan/references/plan9/plan9-fp-pair.md
+@@ -25,7 +25,7 @@
+ 
+ - `n` 取自源契约，三段有效范围至少有 `n` 个元素。必须在首次写入前完成边界检查。保证 `0 <= prefix <= n`，`groups` 是只读的 `uint16_t` 数组，批长单位为元素，`count` 为档数。
+ - 当任一输入的起始地址低于输出且范围相交，按批次把结果暂存后再写回。暂存区须与三段切片分离。通常按最大一批分配，整函数内核可按下述规则缩小。两个输入分居输出两侧时，正序或倒序单独使用都可能改错。
+-- 每批至少 16 字节时，骨架先单独保留末 16 字节结果，故全部批次都满足此前提时可从最大批量暂存中扣除 16 字节。较小批次仍须完整暂存。
++- 批长至少为 16 个 float32 或 8 个 float64 时，骨架先单独保留末 64 字节结果。全部批次都满足此前提时，才可从最大批量暂存中扣除 64 字节。只要有更短的批次，就须按完整批长暂存，否则写入会越过暂存区。
+ - 常规路径可先传空暂存区，在 C 适配中用 `kp_snapshot_backward` 分别核对两个输入。若存在上述重叠且可能执行整批，必须在任何写入前返回重试标记。由 Go 包装层提供足够的临时数组并再次调用汇编，检查二次返回成功。禁止将空指针传入需要暂存的分支。
+ - 选择对齐前缀、批长和尾部均与目标源变体一致的实现。必须先验证逐位等价才能合并变体。若不同，回到调用链核实实际选择条件，分别适配。按[生成流程](plan9-operator-workflow.md)验证计划、物化和构建记录。
+ 

@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/macro_origin.go
+  - scripts/plan9-analysis/plan9-cfg/preprocess.go
+verified: ef740ee4
+---
 # 宏定义、调用实例与指令来源
 
 [返回工具设计](AMD64静态分析工具设计.md)。Go 前端在提取 CFG 时登记宏定义和调用实例，展开仍由 `gasm-sdk` 完成。去掉下列字段后，指令、操作数、控制流、定位和诊断与新增前逐字节相同。
@@ -46,7 +53,7 @@ SDK 展开宏时把展开记号全部盖上调用名记号的行列，内层调�
 
 - 正例：`#define APPLY(r) ADDQ $STEP, r` 以 `APPLY(DX)` 调用，`STEP` 是 `#define STEP 3`。归属 `direct`，`inner` 引用 `STEP` 的定义，按模板和别名能还原出 `ADDQ $3, DX`。
 - 正例：`MIX(BX, 3); MIX(SI, (1+2))` 同行两次调用，列号 2 和 14 各有一条记录，`arguments` 分别是 `BX`、`3` 和 `SI`、`(1+2)`。
-- 正例：`#define PAIR LEAF; LEAF;` 里的 `LEAF` 在 `PAIR` 正文出现两次。两次展开的指令还原后行列相同，靠两条记录和各自的 `instance` 区分。
+- 正例：`#define PAIR LEAF; LEAF;` 里的 `LEAF` 在 `PAIR` 正文出现两次。两次展开的指令还原后行列相同，靠两条记录区分：书写位置不同，`column` 各异，`parent` 都指向 `PAIR` 的那次调用。
 - 反例：`#define OUTER(a, b) INNER(a); INNER(b)` 以 `OUTER(3, 5)` 调用，两条 `INNER` 都盖着 `OUTER` 的位置。只发布 `OUTER` 的调用，`attribution` 为 `outer`，两条指令保留各自的 ID。
 - 反例：`#define M(x) x` 以 `M(NOP; INCQ AX)` 调用，实参里的分号把一条模板语句拆成两条指令，归属 `outer`。
 - 反例：把 `outer` 调用里的指令按 `inner` 折叠成内层模板的实例，或给未带 `macro_id` 的指令补来源。

@@ -1,3 +1,9 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9-cfg/asset_audit.py
+verified: ef740ee4
+---
 # 从已有的 AMD64 与 ARM64 实现提炼算子
 
 先按相同修订、包、入口和实际构建条件配对。两端检查声明、参数与返回布局和显式帧大小，排除空实现、解析缺口及不明确的外部引用。函数体摘要用于减少重复审阅。签名或摘要相同不能证明语义等价。

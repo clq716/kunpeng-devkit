@@ -1,3 +1,9 @@
+---
+status: current
+covers:
+  - scripts/plan9_deliver.py
+verified: ef740ee4
+---
 # Plan 9 阶段 4 流程收敛设计
 
 日期：2026-12-24。范围：阶段 4 逐包迁移里从领取包到登记检查点的命令链。算子匹配见[通用召回与对拍认定设计](Plan9算子通用召回与对拍认定设计.md)，本文不改匹配规则。
@@ -33,6 +39,8 @@
 python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--package <包>]
 ```
 
+迁移前先核对 `probe` 与 `ready` 两份构建回执。没有运行、没有通过，或之后 `go.mod`、`go.sum`、`go.work`、`vendor/modules.txt` 变了，返回 `run-baseline` 和要执行的命令。
+
 一次处理一个包。不给 `--package` 时先取进行中的包，没有再按优先级领取。Go、Clang、构建条件、源码目录全部取自阶段 3 确认的状态与预检，不再由模型传递。
 
 | 可选参数 | 用途 |
@@ -40,6 +48,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--p
 | `--reference <入口>=<函数>` | 指定试跑用的 Go 参考，可重复，记住后不用再传 |
 | `--march` | 允许使用的特性上限，默认 `armv8-a+simd`，同样记住 |
 | `--in-place` | 调用方原地使用缓冲区 |
+| `--cutoff <入口>[=[<参数>:]<长度>]` | 短于该长度的输入走 Go；省略长度时在本机实测 |
+| `--long-input <入口>=<依据>` | 入口只处理整块数据，短输入只披露 |
 | `--refresh` | 忽略记录，重新提取并试跑 |
 
 | 退出码 | `status` | 含义 |
@@ -67,6 +77,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--p
 | `ready` | 汇总缺的 C、计划字段、调用方证据，并编译 ARM64 的 Go 侧 | 每次执行 | 有任何一项缺失，一次全部列出 |
 | `generate` | `plan9_plan.py materialize`、`c2plan9.py` | 每次执行 | 计划校验或编译失败 |
 | `build` | 三种构建：ARM64 默认、ARM64 负向标签、AMD64 | 每次执行 | 编译失败 |
+| `calibrate` | `go_oracle.py cutoff`，实测 1 至 256 字节 | 内核、特性上限与长度参数不变 | 显式要求了长度判断，但实测失败，或最长的实测长度上汇编也不比 Go 快 |
 | `differential` | `go_oracle.py verify` | 汇编与参数不变且上次通过 | 差分失败、待签收，或用时过长 |
 | `gate` | `go_verify_gate.py pkg --stage quick` | 每次执行 | 单测或符号检查失败 |
 | `checkpoint` | 在工作副本提交该包 | 没有改动 | 无 |
@@ -100,6 +111,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--p
 
 **先构建后差分。** 编译失败会占用差分的 3 次机会，所以先做构建检查，接线问题在这里解决。
 
+**短输入分派。** 只对含切片或字符串参数、且有 Go 实现的入口实测。汇编在短输入上更慢时，原函数名留给 Go 侧的长度判断，短输入走 `<入口>Short`，其余走 `<入口>Asm`，长度写在 `<入口>Cutoff`。没有显式指定 `--cutoff` 时，测不了不影响交付，阶段 5 仍会检查。只看长输入、自带包装函数和输出允许不同的入口不测。
+
 **衔接阶段 5。** 全部包交付后，输出 `quick-verify` 的完整参数：每个入口一个候选，基线用负向标签下的原实现。
 
 **不替模型下结论。** 调用方证据、人工签收、放弃认定改写 C 都不自动填写。差分失败时原样转述失败类别、最小用例和建议动作。
@@ -120,6 +133,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--p
 
 ## 8. 实测结果
 
+数据早于短输入实测和构建回执检查。
+
 920B、Go 1.26.10。时间只含脚本执行，停下后要补的 C 和 Go 接线取自以往迁移记录或人工编写，不是模型现场完成，因此不能当作端到端耗时。
 
 | 项目 | 入口 | 调用次数 | 脚本时间 | 结果 |
@@ -137,5 +152,4 @@ python3 -B "$SKILL_DIR/scripts/plan9_deliver.py" run --work-dir "$WORK_DIR" [--p
 
 ## 9. 遗留
 
-- `CPUID` 加 `XGETBV` 组合的探测函数不能自动证明在 ARM64 上不需要，仍要人工复核。
-- 尚未用模型从头完整迁移一个项目，流程节省的时间有待实测。
+见[待办](../待办.md)的 C-01 至 C-03 和 V-01。探测函数现在按“ARM64 用不到它的结果”自动取证，含 `CPUID` 加 `XGETBV` 的形态也在内；证据不足时仍返回 `review-probe`。

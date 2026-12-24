@@ -1,3 +1,10 @@
+---
+status: current
+covers:
+  - scripts/plan9-analysis/plan9_regions.py
+  - assets/plan9-analysis/recognition/regions.json
+verified: ef740ee4
+---
 # AMD64 宽乘法与归约判定
 
 阶段 4 区分三件事。指令产生了哪些值，哪些值能由已有原语提供，整个函数的行为能否由标准内核覆盖。前两项成立时，未证明的控制流、访存和其他计算仍须保留。
@@ -40,19 +47,20 @@ X + Y + a × b + cf_in + of_in = R + B² × (cf_out + of_out)
 }
 ```
 
+- 该原语的 `binding_role` 是 `advisory-inline`。站点核对通过后写入 `matches.json` 候选的 `advisory_sites`，不占用操作，也不进 `bindable`。下面的规则对占用操作的绑定同样适用。
 - `analysis_binding.result` 为单个字段名时沿用单值输出。列表允许 2 至 8 个互异的值字段，与参数名不能重叠，顺序须对应实现的返回成员。
 - 多值绑定的 `results` 将每个成员映射到原指令的值 ID。`live_results` 记录切片外、回边或调用方仍使用的成员。若标志等其他结果仍被使用，保留原计算并报告 `shared-output`。
 - 当 b 来自内存时，`required_loads` 指出原读取位置、位宽和加载值。实现方必须在该位置保留读取。乘积的绑定不覆盖后续的进位合并。
 
 ## 整函数归约需要额外证据
 
-对单切片整数归约，`scripts/plan9_regions.py` 检查唯一自然循环的入口、迭代体、返回路径和全部可达块。`recognition/regions.json` 的 `ascending_index_guards` 声明继续迭代的分支边和比较中下标的位置。
+对单切片整数归约，`scripts/plan9-analysis/plan9_regions.py` 检查唯一自然循环的入口、迭代体、返回路径和全部可达块。`recognition/regions.json` 的 `ascending_index_guards` 声明继续迭代的分支边和比较中下标的位置。
 
 1. 参数、结果槽与初始化可证。切片数据和长度来自准确的 FP 槽位，下标和累加器均为零。排除额外读取、写 SP 和部分清零。
 2. 入口先比较下标与长度，空切片直接退出。每轮读取当前下标对应的一个等宽元素，合并一次，步长为 1。可以先加载再合并。
 3. 退出时直接写入累加器。只在同一站点给出 `iteration_domain=entire-slice`、`initial_value=0` 和 `result_flow=direct`，用 `fold_evidence` 回查指令。内核还要核对签名、合并操作、位宽、所有出口和分析缺口。
 
-例如按长度遍历 `[]uint64` 并逐项相加有机会使用 `u64-sum`。改用容量、先自增、每次加常数、带进位相加或者返回前加工结果都不满足该契约。展开循环及多累加器尚不在此证明范围内，可保留局部事实。
+例如按长度遍历 `[]uint64` 并逐项相加有机会使用 `u64-sum`。改用容量、先自增、每次加常数、带进位相加或者返回前加工结果都不满足该契约。展开循环及多累加器不在这项证明的范围内，保留局部事实。已登记的展开形态由 `regions.json` 的 `whole_profiles` 按整核模板识别。
 
 ## 复测
 
